@@ -13725,6 +13725,8 @@ test('each is saved as markups every app knows, grouped, and opens as it was, sa
     eq(all.filter(({ d }) => d.has(nn('PMData'))).length, 1, `${at}: its data once`);
     const w = by.words.d;
     eq([w.lookup(nn('BS')).get(nn('W')).asNumber(), w.lookup(nn('C')).size(), w.has(nn('CL')), w.has(nn('Shape'))], [0, 0, false, false], `${at}: the words have no box of their own`);
+    // (Foxit throws words down the page when it moves a box that says they're in its middle)
+    for (const { d } of [by.words, by.words2].filter(Boolean)) ok(!/text-valign/.test(d.lookup(nn('DS')).decodeText() + d.lookup(nn('RC')).decodeText()), `${at}: nor say they're in its middle`);
     eq(by.outline.d.lookup(nn('BS')).get(nn('W')).asNumber(), 1.5, `${at}: the outline has the line`);
     ok(by.outline.d.has(nn('IC')) && by.outline.d.get(nn('FillOpacity')).asNumber() === 0.4 && !by.outline.d.has(nn('CA')), `${at}: and the fill, see-through under a solid line`);
     let bytes = first;
@@ -13914,6 +13916,22 @@ test('with an installed font missing, in a symbol, a group, a Bluebeam tool set,
     eq([P.filter((p) => p.k === 'xobj').length, P.filter((p) => p.k === 'text').length, P.some((p) => p.hitFill && p.stroke)], [shape === 'detail' ? 2 : 1, 0, true], `${shape}: its words as saved, its outline drawn`);
     const f = await partsOf(await exportPdf(r.bytes, r.items, { looks: r.looks }));
     for (const k of shape === 'detail' ? ['words', 'words2'] : ['words']) ok(/Tinos/.test(f.by[k].d.lookup(nn('DS')).decodeText()), `${shape}: ${k} saved in it again`);
+  }
+  // Words that break into other lines in the font used instead: still drawn, and saved again, at their size.
+  {
+    const it = ownShape('hexagon', { font: 'fam:Tinos', rect: [200, 400, 300, 520], text: 'Verify in field with inspector before the pour starts' });
+    const saved = async (bytes) => { const { by } = await partsOf(bytes); return numsIn(by.words.d, 'Rect'); };
+    await useInstalledFonts(TINOS, tinosFile);
+    let bytes;
+    let tall;
+    try { bytes = await exportPdf(await blankSheet(), [it]); tall = textBoxGeometry(it, 0).textH; } finally { await useInstalledFonts([], null); }
+    ok(tall !== textBoxGeometry(it, 0).textH, 'the other font breaks it elsewhere');
+    const was = await saved(bytes);
+    const r = await importPdf(bytes, color);
+    eq(inOrder(r.items), inOrder([it]), 'other lines: read back');
+    const [k] = primitives(r.items[0], { rot: 0, items: r.items, looks: r.looks }).filter((p) => p.k === 'xobj');
+    ok(k && near2([k.M[4], k.M[5], k.w, k.h], [was[0], was[3], was[2] - was[0], was[3] - was[1]], 0.6), `other lines: drawn where they were (${k && [k.M, k.w, k.h]} / ${was})`);
+    ok(near2(await saved(await exportPdf(r.bytes, r.items, { looks: r.looks })), was, 0.01), 'other lines: saved where they were');
   }
   // In a symbol of your own, and in a group with others.
   const hex = ownShape('hexagon', { leaders: [twoTips[0]] });

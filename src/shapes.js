@@ -1258,6 +1258,13 @@ export function textBoxGeometry(it, rot) {
   return { f, lines, rich, textH, M: frameMatrix(f.o, rot) };
 }
 
+// How far down its box a text box's words start, by its top / middle / bottom.
+function textDrop(it, g) {
+  // (Bluebeam centres text a little lower)
+  const free = Math.max(0, g.f.h - g.textH + (it.lh > 0 && it.vAlign === 'middle' ? 0.154 * it.fontSize : 0));
+  return it.vAlign === 'middle' ? free / 2 : it.vAlign === 'bottom' ? free : 0;
+}
+
 // The shape of a text box or callout only PlanMark has (circle, diamond, detail bubble…: the shape inside
 // the box), or null. No other app knows these: one redrawing such a text box draws a rectangle.
 export const ownBoxShape = (it) => { const s = boxShapeOf(it); return s && it.rect && !BLUEBEAM_SHAPES[s] ? s : null; };
@@ -1298,8 +1305,12 @@ export function boxShapePieces(it, rot) {
   const { boxShape, leaders, firstLeader, joins, boxH, fill, fillPattern, hatchSpec, blend, lineStyle, linePattern, lineDash, lineScale, dash: _d, ...plain } = it;
   const words = { ...plain, type: 'text', noBox: true, fill: null, leaders: [], subject: common.subject };
   if (shape !== 'detail') {
-    const [l, t, r, b] = BOX_INNER[shape] || [0, 0, 1, 1];
-    return { outline, divider: null, words: [{ ...words, rect: boxAt(l * f.w, t * f.h, (r - l) * f.w, (b - t) * f.h) }] };
+    // (their box is just as tall as they are, where they're drawn, not middled in a taller one: Foxit
+    // throws words down the page when it moves a box that says they're in its middle or at its bottom)
+    const [l, t, r] = BOX_INNER[shape] || [0, 0, 1];
+    const g = textBoxGeometry(it, rot);
+    const { vAlign, ...top } = words;
+    return { outline, divider: null, words: [{ ...top, rect: boxAt(l * f.w, t * f.h + textDrop(it, g), (r - l) * f.w, g.textH) }] };
   }
   const { rich, underline, vAlign, lh, comment, ...one } = words;
   const [top, ...rest] = String(it.text || '').split('\n');
@@ -2148,9 +2159,7 @@ function textBoxPrimsOf(it, rot, only = null) {
   // Alignment: left / center / right in the box, and top / middle / bottom when the box is taller
   // than its text (a resized box).
   const lh = lineHeightOf(it);
-  // (and it centres text a little lower)
-  const free = Math.max(0, g.f.h - g.textH + (it.lh > 0 && it.vAlign === 'middle' ? 0.154 * fs : 0));
-  const dy = it.vAlign === 'middle' ? free / 2 : it.vAlign === 'bottom' ? free : 0;
+  const dy = textDrop(it, g);
   const ux = (s) => {
     if (it.textAlign !== 'center' && it.textAlign !== 'right') return pad;
     const w = tw(s, fs, it.bold, it.italic);

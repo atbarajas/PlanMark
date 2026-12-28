@@ -2435,14 +2435,16 @@ function shapeWith(it, was, now, rot) {
   if (o && o.subject !== o0.subject && lead.subject === lead0.subject) next.subject = o.subject;
   // Those parts still where, and drawn as, this text box has them.
   // (words by the middle of their box, 2.5 points: an app lays a text box out again a point or two off;
-  // retyped there, the box may have grown with them)
+  // retyped there, the box may have grown with them. Its height is the words' own, a line more or less
+  // where they wrap differently, which moves its middle by half of that)
   const want = boxShapePieces(next, rot);
   const turned = (a, b) => Math.abs((((a || 0) - (b || 0) + 540) % 360) - 180);
+  const tall = (r) => r[3] - r[1] + r[2] - r[0];
   const inside = (p) => p[0] > next.rect[0] && p[0] < next.rect[2] && p[1] > next.rect[1] && p[1] < next.rect[3];
   for (const [i, w] of now.words.entries()) {
     const x = want.words.find((y) => y.part === was.words[i].part);
     if (!x) continue; // (its words all deleted there)
-    if (turned(w.angle, x.angle) > 1 || (apart(mid(w.rect), mid(x.rect)) > 2.5 && !(edited && inside(mid(w.rect))))) return null;
+    if (turned(w.angle, x.angle) > 1 || (apart(mid(w.rect), mid(x.rect)) > 2.5 + Math.abs(tall(w.rect) - tall(x.rect)) / 2 && !(edited && inside(mid(w.rect))))) return null;
   }
   if (now.divider) {
     const [a, b] = [now.divider, want.divider];
