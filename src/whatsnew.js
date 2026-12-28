@@ -3,6 +3,22 @@
 // Plain words, written for the people using PlanMark, not for programmers.
 
 export const WHATS_NEW = {
+  '2026.12.20': {
+    title: 'PlanMark 2026.12.20',
+    intro: 'Live sessions keep going when OneDrive is slow, and PlanMark no longer freezes when a Mac asks for your password.',
+    groups: [
+      { head: 'Microsoft sign-in on a Mac', short: 'what to do if macOS asks for your password.', items: [
+        'If you\'ve signed in to Microsoft in PlanMark, macOS may ask for your Mac password after this update. Check that the box names PlanMark, type your Mac password and choose Always Allow.',
+        'Fixed: PlanMark froze until that box was answered, even when it was hidden behind a window. Now you can keep working, and a hint tells you to look for it.',
+      ] },
+      { head: 'Live sessions', short: 'one slow moment no longer holds everyone up.', items: [
+        'If one of your changes is slow to send, the others\' changes keep coming in. Yours are kept and sent as soon as they can be.',
+        'The Session panel says what\'s wrong and what to do: sign in again, check your internet connection, or wait because OneDrive is busy.',
+        'Someone who goes quiet stays in the list, marked with when they were last heard from. You\'re told if it\'s the host.',
+        'While the host is ending the session, everyone else\'s markups wait a moment, so last-second changes don\'t miss the saved PDF. Keep working lets you carry on anyway.',
+      ] },
+    ],
+  },
   '2026.12.19': {
     title: 'PlanMark 2026.12.19',
     intro: 'PlanMark is open source, markups come through Bluebeam and Foxit looking the same, moving a markup snaps, and live sessions keep everyone\'s work.',
