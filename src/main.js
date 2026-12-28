@@ -87,7 +87,7 @@ import {
 import { INK_COLORS, SIG_FONTS, initialsOf, knockOutPaper, trimCanvas, canvasPng, markupsDigest } from './mysigs.js';
 import { MS_LEVELS, msAvailable, msStatus, msSignIn, msSignOut, shareIdFromUrl } from './msgraph.js';
 import { emptyStitch, cleanStitch, regionsOf, regionOfLine, defaultKeep, nextName, pairLines, autoPair, pairByName, lineProblem, stitchGroups, groupOf, groupBounds, insidePoly as stInPoly, rectPoly, MAX_SIDE } from './stitchplan.js';
-import { isRemote, driveIO, uploadFile, downloadFile, newSessionFolder, shareLink, openShared, setRootLevel, findSessions, findFolders, invitePeople } from './livedrive.js';
+import { isRemote, driveIO, uploadFile, downloadFile, newSessionFolder, shareLink, openShared, setRootLevel, findSessions, findFolders, invitePeople, sessionTrouble } from './livedrive.js';
 import { Project, createProject, isProject, isProjectName, projectTitle, setProjectLevel, mapPage, pagesKnown, PROJECT_SUFFIX, HERE_EVERY } from './projects.js';
 import {
   IDENTITY, mul, inv, apply, similarity, renderMapped, composite, changeBoxes, mergeBoxes,
@@ -887,10 +887,11 @@ function markDirty(d = true, refresh = false) {
 
 // ---------- opening & page rendering ----------
 
-function busy(text, onCancel = null) {
+function busy(text, onCancel = null, cancelText = 'Cancel') {
   $('#busyText').textContent = text || '';
   $('#busy').hidden = !text;
   $('#busyCancel').hidden = !onCancel;
+  $('#busyCancel').textContent = cancelText;
   $('#busyCancel').onclick = onCancel;
 }
 
@@ -21994,6 +21995,8 @@ const LIVE_HERE = 15000;     // ms between "still here" lines
 const LIVE_GONE = 45000;     // ms without a line: shown as gone
 const LIVE_CHAT = 500;       // chat messages kept
 const LIVE_CLOSING = 60000;  // ms the host waits, when ending, for everyone's last changes
+const LIVE_PAUSE = 120000;   // ms a guest's markups wait, at most, for the host to finish ending
+const LIVE_STUCK = 20000;    // ms changes can't be sent (or read) before it's said
 const LIVE_PEOPLE = 200;     // people tracked in one session
 const myLiveClients = new Set(); // the client ids this window has used (a host back in the same window)
 let liveEnding = false; // the host's final save (reading failed there: it doesn't end, see leaveLive)
@@ -22075,6 +22078,7 @@ function liveSend(L, lines) {
   });
   for (const o of ops) if (o.k === 'put' || o.k === 'del') { const id = o.k === 'put' ? o.item.id : o.id; if (later(revOf(o), L.revs.get(id))) L.revs.set(id, revOf(o)); L.mine.push([o.s, id]); } // (never back)
   L.outbox.push(`${ops.map((o) => JSON.stringify(o)).join('\n')}\n`);
+  L.waitSince ||= Date.now();
   return liveDrain(L);
 }
 function liveDrain(L) {
@@ -22088,19 +22092,81 @@ function liveDrain(L) {
           const n = isRemote(L.file) ? L.outbox.length : 1;
           try { await liveIO('append', L.file, { text: L.outbox.slice(0, n).join('') }); } catch (err) {
             console.warn('Live session: couldn\'t write (will try again)', err);
-            if (!L.trouble) { L.trouble = true; renderLive(); }
+            liveTrouble(L, 'write', err);
             return false; // tried again on the next poll
           }
           L.outbox.splice(0, n);
         }
-        if (L.trouble && !L.readTrouble) { L.trouble = false; renderLive(); }
+        liveTrouble(L, 'write', null);
         // (a batch sent while the last one was being written: written too, before this finishes)
-        if (!L.outbox.length) return true;
+        if (!L.outbox.length) { L.waitSince = 0; return true; }
       }
     } finally { L.draining = null; }
   })();
   return L.draining;
 }
+// What isn't working just now: L.trouble[what] = { err, since }, what being 'write', 'pictures' or
+// 'read'. err null: it works again.
+function liveTrouble(L, what, err) {
+  const was = L.trouble[what];
+  if (!err && !was) return;
+  if (err) L.trouble[what] = { err, since: was?.since || Date.now() }; else delete L.trouble[what];
+  if (state.live === L) renderLive();
+}
+// In plain words, what's wrong (null: nothing, or not for long enough to say).
+function liveTroubleText(L, after = 0) {
+  const now = Date.now();
+  const what = ['write', 'pictures', 'read'].find((k) => L.trouble[k] && now - L.trouble[k].since >= after);
+  if (what) return sessionTrouble(L.trouble[what].err, { remote: isRemote(L.dir), reading: what === 'read' });
+  // (a request with no answer yet, neither done nor failed)
+  if (L.waitSince && now - L.waitSince > LIVE_STUCK) return `Your last changes are taking a while to send${isRemote(L.dir) ? ' (OneDrive is slow to answer)' : ''}. They're kept here and go as soon as they can.`;
+  return null;
+}
+// Said in the hint line too (the panel may be closed), once each time: that my changes aren't getting
+// through, and that the host has gone quiet.
+function liveWatch(tab, L) {
+  if (tab !== active || state.live !== L) return;
+  const text = liveTroubleText(L, LIVE_STUCK);
+  if (text && !L.toldTrouble) { L.toldTrouble = true; $('#hint').textContent = `Live session: ${text}`; }
+  if (!text && L.toldTrouble && !L.outbox.length && !liveTroubleText(L)) { L.toldTrouble = false; $('#hint').textContent = 'Live session: working again, and your changes are sent.'; }
+  const host = !L.host && !L.info.project && L.people.get(L.info.hostClient);
+  if (host && !host.gone) {
+    const quiet = liveQuiet(L, host);
+    if (quiet && !L.toldQuiet) { L.toldQuiet = true; $('#hint').textContent = `Live session: nothing has come from ${host.name}, the host, since ${liveClock(host.heard)}. Your changes still go to the session; check with them before you count on the saved PDF.`; }
+    if (!quiet && L.toldQuiet) { L.toldQuiet = false; $('#hint').textContent = `Live session: ${host.name}, the host, is back.`; }
+  }
+  renderLive();
+}
+const liveClock = (t) => new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+// Whether someone has gone quiet: no line from them for a while, as of the last time the others' lines
+// were read here (while this computer can't read, nobody else is quiet: it is).
+const liveQuiet = (L, p) => (L.readAt || Date.now()) - p.heard >= LIVE_GONE;
+
+// The host is ending the session: once this guest has said all their changes are in, a new one would
+// miss the saved PDF. So their markups wait until it has ended, or the host stays in it after all, or
+// they choose to carry on (or the host isn't heard from: LIVE_PAUSE).
+function livePause(tab, L, token, who) {
+  if (tab !== active || L.pause || L.pauseSkipped === token) return;
+  L.pause = { token, timer: setTimeout(() => livePauseEnd(L), LIVE_PAUSE) };
+  document.activeElement?.blur?.();
+  busy(`${who} is ending the live session: your last changes are being saved into the PDF…`, () => {
+    L.pauseSkipped = token;
+    livePauseEnd(L);
+    $('#hint').textContent = `${who} is ending the live session: changes you make now may miss the saved PDF (you'll be told).`;
+  }, 'Keep working');
+}
+function livePauseEnd(L) {
+  if (!L.pause) return;
+  clearTimeout(L.pause.timer);
+  L.pause = null;
+  busy(null);
+}
+// (keys too: undo, Delete, arrows)
+window.addEventListener('keydown', (e) => {
+  if (!state.live?.pause || $('#busy').hidden || e.target === $('#busyCancel') || document.querySelector('dialog[open]:modal')) return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+}, true);
 // Sessions left with lines still waiting to be written (the shared folder held when leaving): kept
 // trying every few seconds until they're written.
 const liveLeftovers = new Set();
@@ -22149,14 +22215,14 @@ function liveSendPictures(L) {
             await writePicture(a, await liveIO('list', L.dir), (name, text) => liveIO('write', `${L.dir}/${name}`, { text }));
           } catch (err) {
             console.warn('Live session: couldn\'t send a picture (will try again)', err);
-            if (!L.trouble) { L.trouble = true; renderLive(); }
+            liveTrouble(L, 'pictures', err);
             return false;
           }
         }
         L.picOut.delete(id);
         renderLive();
       }
-      if (L.trouble && !L.readTrouble && !L.outbox.length) { L.trouble = false; renderLive(); }
+      liveTrouble(L, 'pictures', null);
       return true;
     } finally { L.picSending = null; }
   })();
@@ -22425,7 +22491,7 @@ async function joinLive(info, host = false, client = newClientId()) {
   const dir = `${root}/${info.id}`;
   const L = {
     info, host, dir, client, file: `${dir}/${journalName(liveName(), client)}`, seq: 0, clock: new Clock(), revs: new Map(), offsets: new Map(),
-    known: new Map(), people: new Map(), chat: [], record: [], unread: 0, lastHere: 0, joined: Date.now(), outbox: [], seen: new Set(), queue: [], fails: 0, gone: new Set(),
+    known: new Map(), people: new Map(), chat: [], record: [], unread: 0, lastHere: 0, joined: Date.now(), outbox: [], seen: new Set(), queue: [], fails: 0, trouble: {}, waitSince: 0, readAt: 0, gone: new Set(),
     mine: [], // my markup changes: [line number, markup id] (which of them the host had, when it ends)
     picKnown: new Set(), picMine: new Set(), picOut: new Set(), picTooBig: new Set(), picWant: new Map(), picTried: new Map(),
     baked: info.project && info.baked && typeof info.baked === 'object' ? info.baked : null, // (a project drawing: the changes already in its version)
@@ -22481,8 +22547,24 @@ function liveStartTimer() {
   liveTimer = setInterval(() => {
     const tabs = liveTabs();
     if (!tabs.length) { clearInterval(liveTimer); liveTimer = 0; return; }
-    for (const s of tabs) livePoll(s, get(s, 'live')).catch((err) => console.warn('Live session', err));
+    for (const s of tabs) {
+      const L = get(s, 'live');
+      livePoll(s, L).catch((err) => console.warn('Live session', err));
+      liveWatch(s, L);
+    }
   }, LIVE_POLL);
+}
+
+// (hidden or minimized, a window's timers can be slowed down: caught up at once when it's back)
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) for (const s of liveTabs()) livePoll(s, get(s, 'live')).catch((err) => console.warn('Live session', err));
+});
+
+// A line that says I'm still here, now and then.
+function liveStillHere(tab, L) {
+  if (Date.now() - L.lastHere <= LIVE_HERE) return;
+  L.lastHere = Date.now();
+  liveSend(L, [{ k: 'here', page: get(tab, 'currentPage') }]);
 }
 
 // Reads what's new in the others' journals and applies it (to the tab in front; a tab behind keeps
@@ -22496,17 +22578,26 @@ async function livePoll(tab, L, catchUp = false, force = false) {
   const front = tab === active;
   // (a rendering benchmark under way: others' changes wait in their journals, read when it ends)
   if (benchRun) { polled(); return false; }
-  if (front && !catchUp && !force && (drag || state.draft || state.textEdit || state.editing || pending)) { polled(); return false; } // in the middle of a markup: next time
+  if (front && !catchUp && !force && (drag || state.draft || state.textEdit || state.editing || pending)) {
+    // In the middle of a markup: the others' changes next time. Mine still go, and that I'm here.
+    polled();
+    if (L.outbox.length && Date.now() - (L.sentAt || 0) >= LIVE_POLL_REMOTE - 100) { L.sentAt = Date.now(); liveDrain(L); }
+    liveStillHere(tab, L);
+    return false;
+  }
   if (!catchUp && !force && isRemote(L.dir) && Date.now() - (L.polledAt || 0) < LIVE_POLL_REMOTE - 100) { polled(); return false; }
   L.polling = true;
   L.polledAt = Date.now();
   try {
-    if (L.outbox?.length) await liveDrain(L);
+    // (not waited for, or one stuck write would keep everyone's changes from coming in; before a save it is)
+    if (L.outbox.length) { const sent = liveDrain(L); if (force) await sent; }
     if (L.picOut.size) liveSendPictures(L); // (not waited for: a big one takes a while)
     let list = null;
-    try { list = await liveIO('list', L.dir); } catch { list = null; }
-    if (!list) { if (++L.fails >= 3 && !L.readTrouble) { L.readTrouble = L.trouble = true; renderLive(); } return false; }
-    if (L.readTrouble) { L.readTrouble = false; L.fails = 0; if (!L.outbox.length) L.trouble = false; renderLive(); } else L.fails = 0;
+    let why = null;
+    try { list = await liveIO('list', L.dir); } catch (err) { list = null; why = err; }
+    if (!list) { if (++L.fails >= 3) { console.warn('Live session: couldn\'t read (will try again)', why); liveTrouble(L, 'read', why || new Error('No answer.')); } return false; }
+    L.fails = 0;
+    liveTrouble(L, 'read', null);
     const ops = [];
     let readFailed = false;
     for (const f of list) {
@@ -22540,6 +22631,7 @@ async function livePoll(tab, L, catchUp = false, force = false) {
     }
     if (tab !== liveTabOf(L) && !catchUp) return false;
     L.readOk = !readFailed;
+    if (L.readOk) L.readAt = Date.now();
     // The host's end (only the host's), after the rest of what came with it.
     const end = ops.find((o) => o.k === 'end' && o.c === L.info.hostClient && !L.host);
     const rest = ops.filter((o) => o !== end);
@@ -22564,12 +22656,17 @@ async function livePoll(tab, L, catchUp = false, force = false) {
     const closing = !L.host && ops.findLast((o) => o.closing && o.c === L.info.hostClient);
     if (closing) {
       L.closing = String(closing.closing).slice(0, 40);
-      if (tab === active) $('#hint').textContent = `${closing.u} is ending the live session: your last changes are being sent.`;
+      if (ops.some((o) => o.open === closing.closing && o.c === L.info.hostClient)) L.closing = null; // (and stayed in it after all)
+      else livePause(tab, L, L.closing, closing.u);
+    }
+    if (L.pause && ops.some((o) => o.open === L.pause.token && o.c === L.info.hostClient)) {
+      L.closing = null;
+      livePauseEnd(L);
+      if (tab === active) $('#hint').textContent = `${L.info.host} is still in the live session after all: carry on.`;
     }
     if (L.closing) liveAnswerClosing(tab, L);
     if (L.host && L.closeToken) for (const o of ops) if (o.closed === L.closeToken) L.closed.set(o.c, o.has);
-    // Still here.
-    if (Date.now() - L.lastHere > LIVE_HERE) { L.lastHere = Date.now(); liveSend(L, [{ k: 'here', page: get(tab, 'currentPage') }]); }
+    liveStillHere(tab, L);
     // The session as session.json has it: ended, or replaced by another (two started at once).
     if (!L.info.project && Date.now() - (L.infoAt || 0) > LIVE_HERE / 2) {
       L.infoAt = Date.now();
@@ -22765,6 +22862,7 @@ async function liveLastPictures(tab, L) {
 
 function liveStopTab(tab) {
   const L = get(tab, 'live');
+  if (L) livePauseEnd(L);
   liveKeepWriting(L); // lines still waiting are written all the same
   // What came in for this tab while it was behind: taken in now (in front), or when it's brought to the front.
   if (L?.queue?.length) {
@@ -22846,7 +22944,7 @@ async function liveAskLast(tab, L) {
   const cameBack = (p) => Date.now() - p.heard > LIVE_HERE * 2 && others.some(([, q]) => q !== p && q.name === p.name && q.since > p.heard);
   const here = others.filter(([, p]) => now - p.heard < LIVE_GONE * 2);
   let stop = false;
-  L.closeToken = newClientId();
+  L.closeToken = L.askedToken = newClientId();
   L.closed = new Map();
   const answered = (c) => {
     if (!L.closed.has(c)) return false;
@@ -22869,6 +22967,49 @@ async function liveAskLast(tab, L) {
   return { silent: [...new Set(others.filter(([c, p]) => !p.gone && !answered(c) && !cameBack(p)).map(([, p]) => p.name))], pictures: liveMissingPictures(tab, L).length };
 }
 
+async function liveEndHosted(tab, L, stopIt) {
+  // Everyone's changes must be in before it ends: if they can't be read now, it doesn't end.
+  // (this document stays the one in front throughout: if another comes to the front, it stops there)
+  const moved = () => active !== tab || state.live !== L;
+  const stopped = () => alert('Another document came to the front, so the live session hasn\'t ended. Go back to its PDF and end it from there.');
+  const last = await liveAskLast(tab, L);
+  if (moved()) { stopped(); return; }
+  if (last.silent.length || last.pictures) {
+    const what = [
+      last.silent.length && `${last.silent.join(', ')} ${last.silent.length === 1 ? 'hasn\'t' : 'haven\'t'} confirmed that all their changes are in (still syncing, not at the computer, or on an older PlanMark).`,
+      last.pictures && `${manyPictures(last.pictures).replace(/^a/, 'A')} from the others ${last.pictures === 1 ? 'hasn\'t' : 'haven\'t'} come in yet: the saved PDF would have an empty frame there.`,
+    ].filter(Boolean).join('\n\n');
+    if (!confirm(`${what}\n\nOK: end the session anyway (anyone whose changes are missing from the saved PDF is told, and still has them). Cancel: stay in the session and try again in a moment.`)) { $('#hint').textContent = 'The live session is still on.'; return; }
+    if (moved()) { stopped(); return; }
+  }
+  busy('Reading everyone\'s last changes…');
+  const caught = await liveBeforeHostSave().finally(() => busy(null));
+  if (moved()) { stopped(); return; }
+  if (!caught) { alert('PlanMark couldn\'t read everyone\'s last changes from the live session just now (OneDrive slow or out of reach), so it hasn\'t ended. Try again in a moment.'); return; }
+  liveEnding = true;
+  let saved;
+  try { saved = await save(); } finally { liveEnding = false; } // (save reads once more, and tells the others it saved)
+  if (moved()) { stopped(); return; }
+  if (!saved) return;
+  // From the save to the end: no switching documents (it's this one's file and session).
+  docJobStart('Ending the live session…');
+  let stamp;
+  let root;
+  let wrote;
+  try {
+    stamp = await liveSavedStamp(true);
+    root = liveRootOf(tab);
+    const had = { got: L.savedGot || {}, noPictures: (L.savedNoPictures || []).slice(0, 500) };
+    await liveSend(L, [{ k: 'end', stamp, ...had }]);
+    wrote = !L.outbox.length;
+    try { await liveIO('write', `${root}/session.json`, { text: `${JSON.stringify({ ...L.info, ended: true, endedAt: nowIso(), stamp, ...had }, null, 2)}\n` }); } catch { wrote = false; }
+  } finally { docJobEnd(); }
+  if (!wrote && !confirm('PlanMark couldn\'t tell the others the session has ended (the shared folder can\'t be written just now). Your PDF is saved.\n\nOK: end it here anyway (the others will see it ended once OneDrive catches up). Cancel: stay in the session and try again.')) return;
+  stopIt();
+  if (isRemote(root)) rememberHosted(get(tab, 'fileHandle')?.path, { ...hostedRemote(get(tab, 'fileHandle')?.path), ended: true });
+  $('#hint').textContent = isRemote(root) ? 'Live session ended. Its record stays in your OneDrive (Apps › PlanMark).' : 'Live session ended. The session\'s record stays in the .planmark-session folder next to the PDF.';
+}
+
 async function leaveLive() {
   const L = state.live;
   if (!L) return;
@@ -22876,46 +23017,11 @@ async function leaveLive() {
   const stopIt = () => { if (get(tab, 'live') === L) liveStopTab(tab); if (tab === active) $('#liveDlg').close(); };
   if (L.host) {
     if (!confirm('End the live session for everyone? Your PDF is saved first, with everyone\'s changes.')) return;
-    // Everyone's changes must be in before it ends: if they can't be read now, it doesn't end.
-    // (this document stays the one in front throughout: if another comes to the front, it stops there)
-    const moved = () => active !== tab || state.live !== L;
-    const stopped = () => alert('Another document came to the front, so the live session hasn\'t ended. Go back to its PDF and end it from there.');
-    const last = await liveAskLast(tab, L);
-    if (moved()) { stopped(); return; }
-    if (last.silent.length || last.pictures) {
-      const what = [
-        last.silent.length && `${last.silent.join(', ')} ${last.silent.length === 1 ? 'hasn\'t' : 'haven\'t'} confirmed that all their changes are in (still syncing, not at the computer, or on an older PlanMark).`,
-        last.pictures && `${manyPictures(last.pictures).replace(/^a/, 'A')} from the others ${last.pictures === 1 ? 'hasn\'t' : 'haven\'t'} come in yet: the saved PDF would have an empty frame there.`,
-      ].filter(Boolean).join('\n\n');
-      if (!confirm(`${what}\n\nOK: end the session anyway (anyone whose changes are missing from the saved PDF is told, and still has them). Cancel: stay in the session and try again in a moment.`)) { $('#hint').textContent = 'The live session is still on.'; return; }
-      if (moved()) { stopped(); return; }
+    try { await liveEndHosted(tab, L, stopIt); } finally {
+      // (still in it after all: everyone asked for their last changes carries on)
+      if (get(tab, 'live') === L && L.askedToken) liveSend(L, [{ k: 'here', page: get(tab, 'currentPage'), open: L.askedToken }]);
+      L.askedToken = null;
     }
-    busy('Reading everyone\'s last changes…');
-    const caught = await liveBeforeHostSave().finally(() => busy(null));
-    if (moved()) { stopped(); return; }
-    if (!caught) { alert('PlanMark couldn\'t read everyone\'s last changes from the live session just now (OneDrive slow or out of reach), so it hasn\'t ended. Try again in a moment.'); return; }
-    liveEnding = true;
-    let saved;
-    try { saved = await save(); } finally { liveEnding = false; } // (save reads once more, and tells the others it saved)
-    if (moved()) { stopped(); return; }
-    if (!saved) return;
-    // From the save to the end: no switching documents (it's this one's file and session).
-    docJobStart('Ending the live session…');
-    let stamp;
-    let root;
-    let wrote;
-    try {
-      stamp = await liveSavedStamp(true);
-      root = liveRootOf(tab);
-      const had = { got: L.savedGot || {}, noPictures: (L.savedNoPictures || []).slice(0, 500) };
-      await liveSend(L, [{ k: 'end', stamp, ...had }]);
-      wrote = !L.outbox.length;
-      try { await liveIO('write', `${root}/session.json`, { text: `${JSON.stringify({ ...L.info, ended: true, endedAt: nowIso(), stamp, ...had }, null, 2)}\n` }); } catch { wrote = false; }
-    } finally { docJobEnd(); }
-    if (!wrote && !confirm('PlanMark couldn\'t tell the others the session has ended (the shared folder can\'t be written just now). Your PDF is saved.\n\nOK: end it here anyway (the others will see it ended once OneDrive catches up). Cancel: stay in the session and try again.')) return;
-    stopIt();
-    if (isRemote(root)) rememberHosted(get(tab, 'fileHandle')?.path, { ...hostedRemote(get(tab, 'fileHandle')?.path), ended: true });
-    $('#hint').textContent = isRemote(root) ? 'Live session ended. Its record stays in your OneDrive (Apps › PlanMark).' : 'Live session ended. The session\'s record stays in the .planmark-session folder next to the PDF.';
     return;
   }
   await liveSend(L, [{ k: 'leave' }]);
@@ -22965,16 +23071,18 @@ function renderLive() {
   const L = state.live;
   if (!L) { if ($('#liveDlg').open) $('#liveDlg').close(); return; }
   if (!$('#liveDlg').open) { renderCats(); return; }
-  const now = Date.now();
-  const people = [...L.people.values()].filter((p) => !p.gone && now - p.last < LIVE_GONE);
-  $('#lvWho').innerHTML = `<li><span class="dot" style="background:#495057"></span>You${L.host ? ' (host)' : ''}</li>${people.map((p) => `<li><span class="dot" style="background:${/^#[0-9a-f]{3,8}$/i.test(p.color || '') ? p.color : '#868e96'}"></span>${esc(p.name)}${p.host ? ' (host)' : ''}${p.page != null ? ` <span class="muted">· ${esc(hasLabels() ? pageLabel(p.page) : `p.${p.page + 1}`)}</span>` : ''}</li>`).join('')}`;
+  // (someone gone quiet stays in the list a while, marked so; the host for as long as the session is on)
+  const listed = [...L.people.values()].filter((p) => !p.gone);
+  const people = listed.filter((p) => !liveQuiet(L, p) || ((p.host || (L.readAt || Date.now()) - p.heard < 15 * 60000) && !listed.some((q) => q !== p && q.name === p.name && !liveQuiet(L, q))));
+  $('#lvWho').innerHTML = `<li><span class="dot" style="background:#495057"></span>You${L.host ? ' (host)' : ''}</li>${people.map((p) => `<li><span class="dot" style="background:${/^#[0-9a-f]{3,8}$/i.test(p.color || '') ? p.color : '#868e96'}"></span>${esc(p.name)}${p.host ? ' (host)' : ''}${p.page != null ? ` <span class="muted">· ${esc(hasLabels() ? pageLabel(p.page) : `p.${p.page + 1}`)}</span>` : ''}${liveQuiet(L, p) ? ` <span class="muted">· not heard from since ${esc(liveClock(p.heard))}</span>` : ''}</li>`).join('')}`;
   $('#lvChat').innerHTML = L.chat.slice(-60).map((m) => `<div class="msg"><b>${esc(m.c === L.client ? 'You' : m.who)}</b> ${esc(m.text)}</div>`).join('') || '<p class="muted small">No messages yet.</p>';
   $('#lvChat').scrollTop = 1e6;
   $('#lvRecord').innerHTML = L.record.slice(0, 40).map((r) => `<li${r.id ? ` data-id="${esc(r.id)}"` : ''}><span class="muted">${new Date(r.t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</span> ${esc(r.who)} ${esc(r.what)}</li>`).join('');
-  $('#lvState').textContent = L.trouble ? 'Can\'t write to the shared folder: check OneDrive is running.' : `${L.host ? 'You host it: Save saves everyone\'s changes into the PDF.' : `${L.info.host} hosts it and saves the PDF.`} ${isRemote(L.dir) ? 'Changes arrive within a few seconds, through OneDrive.' : 'Changes arrive as OneDrive syncs (usually within seconds).'}`;
+  const trouble = liveTroubleText(L);
+  $('#lvState').textContent = trouble || `${L.host ? 'You host it: Save saves everyone\'s changes into the PDF.' : `${L.info.host} hosts it and saves the PDF.`} ${isRemote(L.dir) ? 'Changes arrive within a few seconds, through OneDrive.' : 'Changes arrive as OneDrive syncs (usually within seconds).'}`;
   const coming = liveMissingPictures(active, L).length;
-  if (!L.trouble && L.picOut.size) $('#lvState').textContent += ` Sending ${manyPictures(L.picOut.size)}…`;
-  if (!L.trouble && coming) $('#lvState').textContent += ` Waiting for ${manyPictures(coming)} from the others…`;
+  if (!trouble && L.picOut.size) $('#lvState').textContent += ` Sending ${manyPictures(L.picOut.size)}…`;
+  if (!trouble && coming) $('#lvState').textContent += ` Waiting for ${manyPictures(coming)} from the others…`;
   $('#lvLeave').textContent = L.host ? 'End session' : 'Leave';
   $('#lvInvite').hidden = !state.liveRemote?.link;
   $('#lvInvitePeople').hidden = !(state.liveRemote?.root && L.host);
