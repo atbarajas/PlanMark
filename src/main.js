@@ -22122,13 +22122,14 @@ function liveTroubleText(L, after = 0) {
   if (L.waitSince && now - L.waitSince > LIVE_STUCK) return `Your last changes are taking a while to send${isRemote(L.dir) ? ' (OneDrive is slow to answer)' : ''}. They're kept here and go as soon as they can.`;
   return null;
 }
-// Said in the hint line too (the panel may be closed), once each time: that my changes aren't getting
+// Said in the hint line too (the panel may be closed), once for each reason: that my changes aren't getting
 // through, and that the host has gone quiet.
 function liveWatch(tab, L) {
   if (tab !== active || state.live !== L) return;
-  const text = liveTroubleText(L, LIVE_STUCK);
-  if (text && !L.toldTrouble) { L.toldTrouble = true; $('#hint').textContent = `Live session: ${text}`; }
-  if (!text && L.toldTrouble && !L.outbox.length && !liveTroubleText(L)) { L.toldTrouble = false; $('#hint').textContent = 'Live session: working again, and your changes are sent.'; }
+  // (said once it has lasted; from then on, the reason as soon as it's known or changes)
+  const text = liveTroubleText(L, L.toldTrouble ? 0 : LIVE_STUCK);
+  if (text && text !== L.toldTrouble) { L.toldTrouble = text; $('#hint').textContent = `Live session: ${text}`; }
+  if (!text && L.toldTrouble && !L.outbox.length) { L.toldTrouble = null; $('#hint').textContent = 'Live session: working again, and your changes are sent.'; }
   const host = !L.host && !L.info.project && L.people.get(L.info.hostClient);
   if (host && !host.gone) {
     const quiet = liveQuiet(L, host);
@@ -22146,7 +22147,8 @@ const liveQuiet = (L, p) => (L.readAt || Date.now()) - p.heard >= LIVE_GONE;
 // miss the saved PDF. So their markups wait until it has ended, or the host stays in it after all, or
 // they choose to carry on (or the host isn't heard from: LIVE_PAUSE).
 function livePause(tab, L, token, who) {
-  if (tab !== active || L.pause || L.pauseSkipped === token) return;
+  if (tab !== active || L.pause?.token === token || L.pauseSkipped === token) return;
+  livePauseEnd(L); // (one for an earlier ending)
   L.pause = { token, timer: setTimeout(() => livePauseEnd(L), LIVE_PAUSE) };
   document.activeElement?.blur?.();
   busy(`${who} is ending the live session: your last changes are being saved into the PDF…`, () => {
@@ -22653,16 +22655,19 @@ async function livePoll(tab, L, catchUp = false, force = false) {
       await liveFetchPictures(tab, L, list);
     }
     // The host is ending the session: told once everything of mine is written (see liveAskLast).
-    const closing = !L.host && ops.findLast((o) => o.closing && o.c === L.info.hostClient);
-    if (closing) {
-      L.closing = String(closing.closing).slice(0, 40);
-      if (ops.some((o) => o.open === closing.closing && o.c === L.info.hostClient)) L.closing = null; // (and stayed in it after all)
-      else livePause(tab, L, L.closing, closing.u);
-    }
-    if (L.pause && ops.some((o) => o.open === L.pause.token && o.c === L.info.hostClient)) {
-      L.closing = null;
-      livePauseEnd(L);
-      if (tab === active) $('#hint').textContent = `${L.info.host} is still in the live session after all: carry on.`;
+    // The host may also have stayed in it after all (open), and even be ending it again since: what it
+    // said last counts, however much of that comes in at once.
+    if (!L.host) {
+      const stayed = new Set(ops.filter((o) => o.open && o.c === L.info.hostClient).map((o) => String(o.open).slice(0, 40)));
+      const closing = ops.findLast((o) => o.closing && o.c === L.info.hostClient);
+      const token = closing && String(closing.closing).slice(0, 40);
+      if (stayed.has(L.closing)) L.closing = null;
+      const waited = L.pause && stayed.has(L.pause.token);
+      if (waited) livePauseEnd(L);
+      if (token && !stayed.has(token)) {
+        L.closing = token;
+        livePause(tab, L, token, closing.u);
+      } else if (waited && tab === active) $('#hint').textContent = `${L.info.host} is still in the live session after all: carry on.`;
     }
     if (L.closing) liveAnswerClosing(tab, L);
     if (L.host && L.closeToken) for (const o of ops) if (o.closed === L.closeToken) L.closed.set(o.c, o.has);

@@ -243,9 +243,10 @@ function sync() {
     // (the panel only shows what's in it while it's open)
     const text = (k, id) => page[k].evaluate((id) => document.querySelector(id).textContent, id);
     let stuck = true;
+    let refuse = false;
     let asked = 0;
     await page.A.route('**/__host', async (route) => {
-      if (/"op":"append"/.test(route.request().postData() || '')) { asked++; while (stuck) await wait(200); }
+      if (/"op":"append"/.test(route.request().postData() || '')) { asked++; while (stuck) await wait(200); if (refuse) { await route.abort(); return; } }
       await route.continue();
     });
     await place('A', 'fromA');
@@ -258,7 +259,12 @@ function sync() {
     check(await until(async () => /nothing has come from Alex, the host/.test(await text('B', '#hint'))), 'and is told', await text('B', '#hint'));
     check(!/not heard from/.test(await text('A', '#lvWho')) && /Riley/.test(await text('A', '#lvWho')), 'the host still sees the guest', await text('A', '#lvWho'));
     check(!(await has('B', 'fromA')) && asked === 1, 'nothing sent twice meanwhile');
+    // Then it fails, with a reason: the hint line says that instead.
+    refuse = true;
     stuck = false;
+    check(await until(async () => /check OneDrive is running/.test(await text('A', '#hint')), 8000), 'it fails: the hint line gives the reason now', await text('A', '#hint'));
+    refuse = false;
+    check(await until(async () => /working again/.test(await text('A', '#hint'))), 'and that it works again', await text('A', '#hint'));
     check(await until(() => has('B', 'fromA')), 'answered: the change reaches the guest');
     check(await until(async () => !/not heard from/.test(await text('B', '#lvWho')) && !/taking a while/.test(await text('A', '#lvState'))), 'and all is well again');
     // Half way through a markup for a long time: still heard from.
@@ -286,6 +292,29 @@ function sync() {
     await page.A.click('#busyCancel');
     check(await until(async () => !(await paused())), 'the host stays in it after all: the guest carries on');
     check(await inSession('A') && await inSession('B'), 'both still in the session');
+    // The host cancels and ends again before the guest has read either: the guest waits, and confirms.
+    await end();
+    await until(paused);
+    let holding = true; // (B reads nothing meanwhile)
+    await page.B.route('**/__host', async (route) => {
+      if (/"op":"(list|read)"/.test(route.request().postData() || '')) while (holding) await wait(100);
+      await route.continue();
+    });
+    await wait(500);
+    await until(() => page.A.locator('#busyCancel').isVisible());
+    await page.A.click('#busyCancel');
+    await until(async () => !(await page.A.locator('#busy').isVisible()));
+    await wait(500);
+    await end();
+    await wait(1500);
+    await page.B.evaluate(() => { document.querySelector('#hint').textContent = ''; });
+    holding = false;
+    check(await until(() => page.A.evaluate(() => window.planmark.state.live.closed?.size > 0), 12000), 'cancelled and ended again at once: the guest confirms the new one');
+    check(await paused() && !/carry on/.test(await page.B.evaluate(() => document.querySelector('#hint').textContent)), 'and still waits, not told to carry on');
+    await page.B.unroute('**/__host');
+    await until(() => page.A.locator('#busyCancel').isVisible());
+    await page.A.click('#busyCancel');
+    check(await until(async () => !(await paused())), 'cancelled again: the guest carries on');
     // Again, and the guest chooses to keep working.
     await end();
     check(await until(paused), 'ending again: the guest waits again');
