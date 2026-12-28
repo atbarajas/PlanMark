@@ -63,8 +63,11 @@ enum MSAuth {
     // MARK: Keychain
 
     private static let service = "PlanMark Microsoft sign-in"
-    // One at a time, in the order asked: a sign-in is saved after a read still waiting for an answer.
-    private static let keychain = DispatchQueue(label: "PlanMark Keychain", qos: .userInitiated)
+    // Saving (and deleting) has its own queue, one at a time in the order asked. It doesn't wait for a
+    // read macOS is still asking about: a sign-in or sign-out made meanwhile is the newer one, and
+    // behind that read it would be lost if PlanMark quit before the password box was answered.
+    private static let reads = DispatchQueue(label: "PlanMark Keychain read", qos: .userInitiated)
+    private static let writes = DispatchQueue(label: "PlanMark Keychain save", qos: .userInitiated)
 
     /// Runs `then` (on the main thread) once the saved sign-in is known: right away if it is already.
     private static func whenRead(_ then: @escaping () -> Void) {
@@ -72,7 +75,7 @@ enum MSAuth {
         whenReadWaiting.append(then)
         guard !reading else { return }
         reading = true
-        keychain.async {
+        reads.async {
             let s = load()
             DispatchQueue.main.async {
                 // (signed in or out while macOS was still asking: that's the newer answer)
@@ -98,7 +101,7 @@ enum MSAuth {
 
     private static func store(_ s: Saved?) {
         let data = s.flatMap { try? JSONEncoder().encode($0) }
-        keychain.async {
+        writes.async {
             let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: "default"]
             SecItemDelete(q as CFDictionary)
             guard let data else { return }
@@ -109,6 +112,13 @@ enum MSAuth {
             SecItemAdd(add as CFDictionary, nil)
         }
         nowRead(s)
+    }
+
+    /// PlanMark is quitting: lets a sign-in or sign-out just made reach the Keychain (a few seconds at most).
+    static func finishSaving() {
+        let done = DispatchSemaphore(value: 0)
+        writes.async { done.signal() }
+        _ = done.wait(timeout: .now() + 3)
     }
 
     /// Who's signed in. Answers once the saved sign-in could be read (macOS may be asking first).
