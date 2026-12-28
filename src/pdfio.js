@@ -2329,7 +2329,7 @@ function partHomes(annots) {
     const lead = leads.find((l) => String(l.ref) === up);
     const of = text(d, 'PMOf');
     if (!of) return at.has(up) ? at.get(up).ref : null; // (saved before parts said whose they are)
-    if (lead) return lead.ref;
+    if (lead && parsePM(lead.d)?.id === of) return lead.ref; // (not another one it was grouped with there)
     const root = rootOf(d);
     const mine = leads.filter((l) => (String(l.ref) === root || rootOf(l.d) === root) && parsePM(l.d)?.id === of);
     return mine.length === 1 ? mine[0].ref : null;
@@ -2478,7 +2478,8 @@ function readShapes(pmAt, owners, bits, { arrows, arrowOwners, found, looks }, r
       const name = it.subject;
       replace(next);
       if (it.subject === was.words[0].subject && name === undefined) delete it.subject;
-      boxShapePieces(it, rot).words.forEach((w, i) => { const at = i ? bit('words2') : d; if (at) rememberLook(w, at, looks); });
+      // (each from its own annotation: a detail bubble's bottom line is the only one once its top is cleared)
+      for (const w of boxShapePieces(it, rot).words) { const at = was.words[1] && w.part === was.words[1].part ? bit('words2') : d; if (at) rememberLook(w, at, looks); }
     } else {
       const lines = textBoxLeaderLines(it, rot);
       const own = arrows.filter((a) => a.irt === ref && (lines[a.k] || nums(a.d, 'Vertices')?.length >= 4)).map((a) => asNow(arrowItem(it, lines[a.k] || lines[0]), a.d));

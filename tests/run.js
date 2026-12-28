@@ -13900,6 +13900,17 @@ test('copied elsewhere, or grouped with others there: each its own text box', as
   r = await g.open();
   eq(r.map((x) => [x.type, x.boxShape]).sort(), [['callout', 'detail'], ['rect', null]], 'inside a larger group');
   ok(r[0].group && r[0].group === r[1].group, 'and still in it');
+  // Grouped with another that has parts of its own, whose first words every member names then.
+  const other = { id: 's-other', rect: [60, 100, 180, 180], leaders: [{ id: 'z', tip: [260, 60] }] };
+  for (const [what, b] of [['a borderless callout', base('callout', { ...other, noBox: true, text: 'B', fontSize: 12 })], ['a diamond', ownShape('diamond', other)], ['another detail bubble', ownShape('detail', other)]]) {
+    const h = await partsOf(await exportPdf(await blankSheet(), [it, b]));
+    const of = (x) => h.all.filter(({ d }) => d.lookup(nn('NM')).decodeText().startsWith(x.id));
+    const main = of(b).find(({ d }) => d.has(nn('PMData'))).ref;
+    for (const { d } of of(it)) { d.set(nn('IRT'), main); d.set(nn('RT'), nn('Group')); }
+    r = await h.open();
+    eq(inOrder(r.map(({ group, ...x }) => x)), inOrder([it, b]), `grouped with ${what}: both as they were`);
+    ok(r[0].group && r[0].group === r[1].group, `grouped with ${what}: in one group`);
+  }
 });
 
 test('no border, no fill, a line only; Bluebeam\'s shapes and plain boxes as before', async () => {
@@ -13962,6 +13973,21 @@ test('with an installed font missing, in a symbol, a group, a Bluebeam tool set,
     const [k] = primitives(r.items[0], { rot: 0, items: r.items, looks: r.looks }).filter((p) => p.k === 'xobj');
     ok(k && near2([k.M[4], k.M[5], k.w, k.h], [was[0], was[3], was[2] - was[0], was[3] - was[1]], 0.6), `other lines: drawn where they were (${k && [k.M, k.w, k.h]} / ${was})`);
     ok(near2(await saved(await exportPdf(r.bytes, r.items, { looks: r.looks })), was, 0.01), 'other lines: saved where they were');
+  }
+  // A detail bubble's top line cleared elsewhere: the bottom one drawn, and saved, as it was.
+  {
+    const it = ownShape('detail', { font: 'fam:Tinos' });
+    await useInstalledFonts(TINOS, tinosFile);
+    let f;
+    try { f = await partsOf(await exportPdf(await blankSheet(), [it])); } finally { await useInstalledFonts([], null); }
+    const was = numsIn(f.by.words2.d, 'Rect');
+    f.by.words.d.set(nn('Contents'), PDFString.of('')); f.by.words.d.delete(nn('RC'));
+    const r = await importPdf(await f.doc.save(), color);
+    eq(r.items.map((x) => [x.boxShape, x.text]), [['detail', '\nC-301']], 'top line cleared');
+    const drawn = primitives(r.items[0], { rot: 0, items: r.items, looks: r.looks }).filter((p) => p.k === 'xobj');
+    ok(drawn.length === 1 && near2([drawn[0].M[4], drawn[0].M[5]], [was[0], was[3]], 0.6), `top line cleared: the bottom one's drawing (${JSON.stringify(drawn.map((p) => p.M))} / ${was})`);
+    const again = await partsOf(await exportPdf(r.bytes, r.items, { looks: r.looks }));
+    ok(near2(numsIn(again.by.words.d, 'Rect'), was, 0.01) && again.by.words.d.lookup(nn('Contents')).decodeText() === 'C-301', 'top line cleared: saved so');
   }
   // In a symbol of your own, and in a group with others.
   const hex = ownShape('hexagon', { leaders: [twoTips[0]] });
