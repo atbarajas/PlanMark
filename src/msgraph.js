@@ -48,6 +48,10 @@ const b64 = (bytes) => {
   return btoa(s);
 };
 const unb64 = (s) => Uint8Array.from(atob(s || ''), (c) => c.charCodeAt(0));
+const inTime = (p, ms) => {
+  let t;
+  return Promise.race([p, new Promise((_, no) => { t = setTimeout(() => no(new Error('Couldn\'t reach Microsoft: no answer.')), ms); })]).finally(() => clearTimeout(t));
+};
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // How long Microsoft asked us to wait (Retry-After: seconds, or a date); 1 s, 2 s, 4 s… if it didn't say.
@@ -65,14 +69,17 @@ export function retryDelay(retryAfter, attempt) {
  * with { raw: true }), with .etag. Throttled requests (429, 503) wait and try again, up to 4 times.
  * send: the app's request (tests pass their own).
  */
-export async function graph(method, path, { body, headers = {}, level = 0, raw = false, send = call, tries = 4 } = {}) {
+export async function graph(method, path, { body, headers = {}, level = 0, raw = false, send = call, tries = 4, timeout = 0 } = {}) {
   const h = { ...headers };
   let data = '';
   if (body instanceof Uint8Array) data = b64(body);
   else if (typeof body === 'string') { data = b64(new TextEncoder().encode(body)); h['Content-Type'] ||= 'text/plain'; }
   else if (body !== undefined) { data = b64(new TextEncoder().encode(JSON.stringify(body))); h['Content-Type'] ||= 'application/json'; }
   for (let attempt = 0; ; attempt++) {
-    const r = await send({ cmd: 'graph', method, path, headers: h, body: data, level });
+    const asked = send({ cmd: 'graph', method, path, headers: h, body: data, level, ...(timeout ? { timeout } : {}) });
+    // (the app gives up after timeout seconds. Should it not, reading is given up on here; never a write,
+    // which could still arrive later, over a newer one)
+    const r = await (timeout && method === 'GET' ? inTime(asked, (timeout + 5) * 1000) : asked);
     if (r?.signIn) throw new GraphError(r.error || 'Sign in to Microsoft first.', { status: 401, signIn: true, level });
     const status = r?.status || 0;
     if ((status === 429 || status === 503) && attempt < tries - 1) { await sleep(retryDelay(r.headers?.['retry-after'], attempt)); continue; }

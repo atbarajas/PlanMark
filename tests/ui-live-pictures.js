@@ -3,7 +3,7 @@
 // told it isn't in the saved PDF. Two browsers stand in for two computers, each with its own copy of
 // the shared folder; a small copier stands in for OneDrive, and can be held one way (slow syncing).
 // Run with `python3 serve.py` going, then: node tests/ui-live-pictures.js. Exits 1 on a failure.
-// (one part alone, so parts can run side by side: node tests/ui-live-pictures.js pictures | waits | ended | older | slow | behind | names | left1 | left2 | reopened | project)
+// (one part alone, so parts can run side by side: node tests/ui-live-pictures.js pictures | waits | ended | older | slow | stuck | pause | behind | names | left1 | left2 | reopened | project)
 const { chromium } = require('playwright');
 const fs = require('fs');
 const path = require('path');
@@ -235,6 +235,101 @@ function sync() {
     await until(() => new Set(walk(DIR.A).filter((f) => /pic-/.test(f))).size === 2);
     check(await page.A.evaluate(() => window.planmark.save()), 'the host saves meanwhile');
     for (const x of await saved(['slow1', 'slow2'])) check(x.there && x.bytes === size[x.id], `${x.id} is in the saved PDF with its picture`, `${x.bytes} of ${size[x.id]} bytes`);
+    }
+
+    // ---- one write that gets no answer: the others' changes still come in, and it's said ----
+    if (!PART || PART === 'stuck') {
+    await both();
+    // (the panel only shows what's in it while it's open)
+    const text = (k, id) => page[k].evaluate((id) => document.querySelector(id).textContent, id);
+    let stuck = true;
+    let refuse = false;
+    let asked = 0;
+    await page.A.route('**/__host', async (route) => {
+      if (/"op":"append"/.test(route.request().postData() || '')) { asked++; while (stuck) await wait(200); if (refuse) { await route.abort(); return; } }
+      await route.continue();
+    });
+    await place('A', 'fromA');
+    check(await until(() => asked === 1), 'the host\'s change gets no answer');
+    await place('B', 'fromB');
+    check(await until(() => has('A', 'fromB')), 'the guest\'s change still reaches the host');
+    check(await until(async () => /taking a while to send/.test(await text('A', '#lvState')), 30000), 'the host is told theirs aren\'t going', await text('A', '#lvState'));
+    check(/Live session: .*taking a while/.test(await text('A', '#hint')), 'in the hint line too');
+    check(await until(async () => /Alex.*\(host\).*not heard from since/.test(await text('B', '#lvWho')), 60000), 'the guest sees the host has gone quiet', await text('B', '#lvWho'));
+    check(await until(async () => /nothing has come from Alex, the host/.test(await text('B', '#hint'))), 'and is told', await text('B', '#hint'));
+    check(!/not heard from/.test(await text('A', '#lvWho')) && /Riley/.test(await text('A', '#lvWho')), 'the host still sees the guest', await text('A', '#lvWho'));
+    check(!(await has('B', 'fromA')) && asked === 1, 'nothing sent twice meanwhile');
+    // Then it fails, with a reason: the hint line says that instead.
+    refuse = true;
+    stuck = false;
+    check(await until(async () => /check OneDrive is running/.test(await text('A', '#hint')), 8000), 'it fails: the hint line gives the reason now', await text('A', '#hint'));
+    refuse = false;
+    check(await until(async () => /working again/.test(await text('A', '#hint'))), 'and that it works again', await text('A', '#hint'));
+    check(await until(() => has('B', 'fromA')), 'answered: the change reaches the guest');
+    check(await until(async () => !/not heard from/.test(await text('B', '#lvWho')) && !/taking a while/.test(await text('A', '#lvState'))), 'and all is well again');
+    // Half way through a markup for a long time: still heard from.
+    const heard = () => page.A.evaluate(() => [...window.planmark.state.live.people.values()][0].heard);
+    await page.B.evaluate(() => { window.planmark.state.textEdit = { held: true }; });
+    const from = Date.now();
+    check(await until(async () => (await heard()) > from + 10000, 40000), 'someone in the middle of a markup is still heard from');
+    await page.B.evaluate(() => { window.planmark.state.textEdit = null; });
+    }
+
+    // ---- the host is ending: a guest's markups wait, and carry on if the host stays after all ----
+    if (!PART || PART === 'pause') {
+    await both();
+    const paused = () => page.B.locator('#busy').isVisible();
+    // The host stays in it: a picture of B's that can't come in, and Cancel.
+    hold = 'pic-';
+    await place('B', 'pauseB');
+    await until(() => has('A', 'pauseB'));
+    decline = /haven't come in|hasn't come in/;
+    await end();
+    check(await until(paused), 'the guest waits while the host ends', await page.B.locator('#busyText').textContent());
+    await page.B.keyboard.press('Control+z');
+    check(await has('B', 'pauseB'), 'keys wait too');
+    await until(() => page.A.locator('#busyCancel').isVisible());
+    await page.A.click('#busyCancel');
+    check(await until(async () => !(await paused())), 'the host stays in it after all: the guest carries on');
+    check(await inSession('A') && await inSession('B'), 'both still in the session');
+    // The host cancels and ends again before the guest has read either: the guest waits, and confirms.
+    await end();
+    await until(paused);
+    let holding = true; // (B reads nothing meanwhile)
+    await page.B.route('**/__host', async (route) => {
+      if (/"op":"(list|read)"/.test(route.request().postData() || '')) while (holding) await wait(100);
+      await route.continue();
+    });
+    await wait(500);
+    await until(() => page.A.locator('#busyCancel').isVisible());
+    await page.A.click('#busyCancel');
+    await until(async () => !(await page.A.locator('#busy').isVisible()));
+    await wait(500);
+    await end();
+    await wait(1500);
+    await page.B.evaluate(() => { document.querySelector('#hint').textContent = ''; });
+    holding = false;
+    check(await until(() => page.A.evaluate(() => window.planmark.state.live.closed?.size > 0), 12000), 'cancelled and ended again at once: the guest confirms the new one');
+    check(await paused() && !/carry on/.test(await page.B.evaluate(() => document.querySelector('#hint').textContent)), 'and still waits, not told to carry on');
+    await page.B.unroute('**/__host');
+    await until(() => page.A.locator('#busyCancel').isVisible());
+    await page.A.click('#busyCancel');
+    check(await until(async () => !(await paused())), 'cancelled again: the guest carries on');
+    // Again, and the guest chooses to keep working.
+    await end();
+    check(await until(paused), 'ending again: the guest waits again');
+    await page.B.click('#busyCancel');
+    await wait(4000);
+    check(!(await paused()), 'Keep working: not stopped again');
+    await until(() => page.A.locator('#busyCancel').isVisible());
+    await page.A.click('#busyCancel');
+    await wait(1500);
+    decline = null;
+    hold = null;
+    said.B.length = 0;
+    await end();
+    check(await until(async () => !(await inSession('B')), 40000) && !(await paused()), 'it ends: the guest is free again');
+    check(await until(() => said.B.length > 0) && /has your changes/.test(said.B[0]), 'and told their changes are in', said.B[0]);
     }
 
     // ---- a guest looking at another PDF when it ends; and one back after leaving too soon ----

@@ -2271,6 +2271,9 @@ through a folder you already share (a OneDrive or SharePoint folder synced to ea
 - Markups each person adds, changes or deletes reach the others within seconds (as fast as OneDrive
   syncs). Two people changing the same markup: the later change wins. Undo only undoes your own
   changes; it never takes back someone else's.
+- **If something's not getting through**, the Session panel and the hint line say what's wrong (sign in
+  again, no internet, OneDrive busy). Your changes are kept and sent once it works. Someone not heard
+  from for a while is marked so in the list, and you're told if it's the host.
 - **Pictures** (picture and PDF stamps, Snapshots, field photos) go to everyone too, up to 60 MB each.
   A big one can come in a little after its markup: an empty frame shows until then. Everyone needs
   this version or later: an older PlanMark neither sends its pictures nor gets the others'.
@@ -2284,7 +2287,8 @@ through a folder you already share (a OneDrive or SharePoint folder synced to ea
   all; the others are told, and their copy of the PDF updates as OneDrive syncs it. Before saving, it
   waits up to a minute for everyone's last changes to come in, and if someone's can't be confirmed it
   names them and asks. If a change still misses the saved PDF, the person who made it is told: it's
-  still in their copy, to save (Save As) and bring in with **Merge markups**. A guest can
+  still in their copy, to save (Save As) and bring in with **Merge markups**. While the host is ending
+  it, the others' markups wait a moment (**Keep working** carries on anyway). A guest can
   **Leave** at any time. If the host closes PlanMark mid-session, opening the PDF again offers
   *Carry on hosting*.
 - **How it works:** a folder named after the PDF (`Plan.pdf.planmark-session`) sits next to it. Each

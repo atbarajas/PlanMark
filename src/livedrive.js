@@ -51,7 +51,10 @@ const utf8 = (s) => new TextEncoder().encode(s);
 
 /** The app's sessionIO, for a OneDrive path. opts.graph: the request function (tests pass their own). */
 export async function driveIO(op, path, extra = {}, opts = {}) {
-  const g = (method, p, o = {}) => (opts.graph || graph)(method, p, { level: levelOf(path), ...o });
+  // (these are small, but for pictures: one with no answer is given up on soon, and tried again, rather
+  // than holding the session up for minutes)
+  const timeout = /\/pic-[^/]*$/.test(path) ? 120 : 30;
+  const g = (method, p, o = {}) => (opts.graph || graph)(method, p, { level: levelOf(path), timeout, ...o });
   const addr = graphAddr(path);
   try {
     if (op === 'list') {
@@ -91,6 +94,22 @@ export async function driveIO(op, path, extra = {}, opts = {}) {
     throw err;
   }
   throw new Error(`Unknown session operation ${op}`);
+}
+
+/** Why a session's files can't be written (or read) just now, in plain words. */
+export function sessionTrouble(err, { remote = false, reading = false } = {}) {
+  const kept = reading ? 'It\'s tried again every few seconds.' : 'Your changes are kept here and go as soon as it works.';
+  if (!remote) return `Can't ${reading ? 'read' : 'write to'} the shared folder: check OneDrive is running. ${kept}`;
+  const cant = reading ? 'The others\' changes can\'t come in' : 'Your changes can\'t be sent';
+  const { status = 0, signIn = false } = err || {};
+  const said = String(err?.message || err || '').trim().replace(/[.\s]+$/, '').slice(0, 200);
+  if (signIn || status === 401) return `${cant}: sign in to Microsoft again (Preferences › Account). ${kept}`;
+  if (status === 403) return `${cant}: OneDrive says you no longer have access to this session's folder. Ask the host to invite you again. ${kept}`;
+  if (status === 404) return `${cant}: the session's folder isn't in OneDrive any more (moved or deleted). ${kept}`;
+  if (status === 423 || status === 409) return `${cant} just now: OneDrive is busy with the session's file. ${kept}`;
+  if (status === 507) return `${cant}: the host's OneDrive is full. ${kept}`;
+  if (status === 429 || status >= 500) return `${cant} just now: OneDrive is busy. ${kept}`;
+  return `${cant} just now${said ? ` (${said})` : ''}. Check your internet connection. ${kept}`;
 }
 
 // ---- starting and joining ----
