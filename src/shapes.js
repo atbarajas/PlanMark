@@ -1258,6 +1258,75 @@ export function textBoxGeometry(it, rot) {
   return { f, lines, rich, textH, M: frameMatrix(f.o, rot) };
 }
 
+// How far down its box a text box's words start, by its top / middle / bottom.
+function textDrop(it, g) {
+  // (Bluebeam centres text a little lower)
+  const free = Math.max(0, g.f.h - g.textH + (it.lh > 0 && it.vAlign === 'middle' ? 0.154 * it.fontSize : 0));
+  return it.vAlign === 'middle' ? free / 2 : it.vAlign === 'bottom' ? free : 0;
+}
+
+// The shape of a text box or callout only PlanMark has (circle, diamond, detail bubble…: the shape inside
+// the box), or null. No other app knows these: one redrawing such a text box draws a rectangle.
+export const ownBoxShape = (it) => { const s = boxShapeOf(it); return s && it.rect && !BLUEBEAM_SHAPES[s] ? s : null; };
+
+// Such a text box as markups every app knows, each drawn where the text box draws it: its outline (an
+// ellipse or a polygon; null when it has neither a line nor a fill), a detail bubble's line across, and
+// its words, a text box with no border of its own (a detail bubble's two: the first line, then the rest).
+// Its leaders are textBoxLeaderLines, as ever. { outline, divider, words: [text box, …] }
+export function boxShapePieces(it, rot) {
+  const shape = ownBoxShape(it);
+  if (!shape) return null;
+  const a = ((it.angle || 0) * Math.PI) / 180;
+  const c = [(it.rect[0] + it.rect[2]) / 2, (it.rect[1] + it.rect[3]) / 2];
+  const turn = ([x, y]) => (it.angle ? [c[0] + (x - c[0]) * Math.cos(a) - (y - c[1]) * Math.sin(a), c[1] + (x - c[0]) * Math.sin(a) + (y - c[1]) * Math.cos(a)] : [x, y]);
+  const up = { ...it, angle: 0 };
+  const angle = it.angle ? { angle: it.angle } : {};
+  const pick = (keys) => Object.fromEntries(keys.filter((k) => it[k] !== undefined).map((k) => [k, it[k]]));
+  const common = { ...pick(['page', 'layer', 'author', 'created', 'modified', 'hidden', 'locked', 'lineOpacity']), color: it.color, subject: it.subject || subjectOf(it) };
+  const f = frame(it.rect, rot);
+  const M = frameMatrix(f.o, rot);
+  // A box given from the shape's top-left as shown, on the page: turned with the shape, about its own middle.
+  const boxAt = (x, y, w, h) => {
+    const [p, q] = [applyM(M, [x, -y]), applyM(M, [x + w, -(y + h)])];
+    const r = [Math.min(p[0], q[0]), Math.min(p[1], q[1]), Math.max(p[0], q[0]), Math.max(p[1], q[1])];
+    const m = [(r[0] + r[2]) / 2, (r[1] + r[3]) / 2];
+    const t = turn(m);
+    return it.angle ? [r[0] + t[0] - m[0], r[1] + t[1] - m[1], r[2] + t[0] - m[0], r[3] + t[1] - m[1]] : r;
+  };
+  const dash = textBoxDash(it);
+  const line = dash ? { lineStyle: 'dashed', lineDash: dash.dash } : { lineStyle: 'solid' };
+  const border = it.width > 0 && !it.noBox;
+  const outline = !border && !(it.fill && (it.fillOpacity ?? 1) > 0) ? null : {
+    ...common, ...(shape === 'ellipse' || shape === 'detail' ? { type: 'ellipse', rect: [...it.rect], ...angle } : { type: 'polygon', pts: textBoxOutline(up, rot).map(turn) }),
+    width: it.width || 0, ...(border ? line : { lineStyle: 'none' }), ...pick(['fill', 'fillOpacity', 'fillPattern', 'hatchSpec', 'blend']),
+    fillApart: true, // (a see-through fill under a solid line, as a text box's is)
+  };
+  // (id: the first goes by the text box's own, as it carries its data in a PDF)
+  const { boxShape, leaders, firstLeader, joins, boxH, fill, fillPattern, hatchSpec, blend, lineStyle, linePattern, lineDash, lineScale, dash: _d, ...plain } = it;
+  const words = { ...plain, type: 'text', noBox: true, fill: null, leaders: [], subject: common.subject };
+  if (shape !== 'detail') {
+    // (their box is just as tall as they are, where they're drawn, not middled in a taller one: Foxit
+    // throws words down the page when it moves a box that says they're in its middle or at its bottom)
+    const [l, t, r] = BOX_INNER[shape] || [0, 0, 1];
+    const g = textBoxGeometry(it, rot);
+    const { vAlign, ...top } = words;
+    return { outline, divider: null, words: [{ ...top, rect: boxAt(l * f.w, t * f.h + textDrop(it, g), (r - l) * f.w, g.textH) }] };
+  }
+  const { rich, underline, vAlign, lh, comment, ...one } = words;
+  const [top, ...rest] = String(it.text || '').split('\n');
+  const pad = padOf(it);
+  const w = (s) => Math.max(f.w, widthIn(textFont(it))(s, it.fontSize, !!it.bold, !!it.italic) + 2 * pad + 2);
+  const at = (part, text, y) => ({ ...one, part, text, textAlign: 'center', rect: boxAt((f.w - w(text)) / 2, y * f.h + (0.35 - BASE) * it.fontSize - pad, w(text), LH * it.fontSize + 2 * pad) });
+  const both = [at('top', top || '', 0.27), at('bottom', rest.join(' ').trim(), 0.73)].filter((x, i, all) => x.text || (!i && !all[1].text));
+  if (comment) both[0].comment = comment;
+  if (both[1]) both[1].id = `${it.id}-words2`;
+  return {
+    outline,
+    divider: { ...common, type: 'line', width: Math.max(it.width || 0, 0.5), lineStyle: 'solid', pts: [applyM(M, [0, -f.h / 2]), applyM(M, [f.w, -f.h / 2])].map(turn) },
+    words: both,
+  };
+}
+
 // `env`: { rot, items } — items are needed to look up scales for measurement labels.
 export function primitives(it, env) {
   const P = shapePrimitives(it, env);
@@ -1982,13 +2051,21 @@ function textBoxPrims(it, rot, only = null, env = {}) {
   // the file (pdfio.js keptLookShown), in place of the standard font's text, so the screen shows what
   // the file has. Its outline and leaders stay as PlanMark's (the same) for picking and editing.
   const kept = typeof only !== 'number' && only !== 'first' && keptAssetOf(it, env.looks);
-  if (!kept) return P;
+  if (!kept) return typeof only === 'number' ? P : keptWords(P, it, rot, env);
   // The kept drawing has the box's fill, border and leaders too: drawn once, from it. PlanMark's own
   // outline and leaders stay only as invisible shapes to click and pick (hitOnly: no paint, on screen
   // or in a PDF).
   const xo = { k: 'xobj', asset: kept.asset, M: [1, 0, 0, 1, kept.rect[0], kept.rect[3]], w: kept.rect[2] - kept.rect[0], h: kept.rect[3] - kept.rect[1], opacity: 1 };
   const hits = P.filter((p) => p.k === 'path' && !p.deco).map((p) => ({ k: 'path', cmds: p.cmds, hitOnly: true, ...(p.fill || p.hitFill ? { hitFill: true } : {}), ...(p.leader ? { leader: p.leader } : {}) }));
   return [xo, ...hits];
+}
+// The same for a box of a shape only PlanMark has: the file has its words as text boxes of their own
+// (boxShapePieces), so those are drawn from it, and its outline, line across and leaders are PlanMark's.
+function keptWords(P, it, rot, env) {
+  if (!String(it.font || '').startsWith('fam:') || !ownBoxShape(it)) return P;
+  const kept = boxShapePieces(it, rot).words.map((w) => keptAssetOf(w, env.looks));
+  if (!kept.every(Boolean)) return P;
+  return [...P.filter((p) => p.k !== 'text' && !p.deco), ...kept.map((k) => ({ k: 'xobj', asset: k.asset, M: [1, 0, 0, 1, k.rect[0], k.rect[3]], w: k.rect[2] - k.rect[0], h: k.rect[3] - k.rect[1], opacity: 1 }))];
 }
 // Kept drawings (see textBoxPrims): pdfio.js answers for a document's own (env.looks); without one
 // given, the app's document in front (setDefaultLooks).
@@ -2082,9 +2159,7 @@ function textBoxPrimsOf(it, rot, only = null) {
   // Alignment: left / center / right in the box, and top / middle / bottom when the box is taller
   // than its text (a resized box).
   const lh = lineHeightOf(it);
-  // (and it centres text a little lower)
-  const free = Math.max(0, g.f.h - g.textH + (it.lh > 0 && it.vAlign === 'middle' ? 0.154 * fs : 0));
-  const dy = it.vAlign === 'middle' ? free / 2 : it.vAlign === 'bottom' ? free : 0;
+  const dy = textDrop(it, g);
   const ux = (s) => {
     if (it.textAlign !== 'center' && it.textAlign !== 'right') return pad;
     const w = tw(s, fs, it.bold, it.italic);
