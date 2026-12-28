@@ -3395,6 +3395,37 @@ test('text box alignment: centered and in the middle of a taller box, kept and p
   eq(String(ft.get(PDFName.of('Q'))), '1', 'other apps see it centered (/Q 1)');
 });
 
+test('text box in the middle or at the bottom: Bluebeam is told so, and Foxit leaves the box where it is', async () => {
+  const plan = await fetchBytes('../samples/sample-plan.pdf');
+  const base = { page: 0, color: '#000000', textColor: '#000000', width: 1, fontSize: 10, text: 'ONE\nTWO', leaders: [], boxH: true };
+  const items = ['top', 'middle', 'bottom'].flatMap((v, i) => [
+    { ...base, id: `t-${v}`, type: 'text', rect: [100, 100 + i * 120, 220, 200 + i * 120], ...(v === 'top' ? {} : { vAlign: v }) },
+    { ...base, id: `c-${v}`, type: 'callout', rect: [300, 100 + i * 120, 420, 200 + i * 120], leaders: [{ id: 'l1', tip: [260, 110 + i * 120] }], ...(v === 'top' ? {} : { vAlign: v }) }]);
+  const saved = await exportPdf(plan, items);
+  const doc = await PDFDocument.load(saved);
+  const by = new Map(doc.getPage(0).node.Annots().asArray().map((r) => doc.context.lookup(r)).filter((a) => String(a.get(PDFName.of('Subtype'))) === '/FreeText').map((a) => [a.get(PDFName.of('NM')).decodeText(), a]));
+  const said = (id, key) => by.get(id).get(PDFName.of(key)).decodeText().match(/<(?:body|p)\b[^>]*|^[^<]+/g).map((t) => `${/^<(\w+)/.exec(t)?.[1] || 'style'} ${/text-valign:\s*(\w+)/.exec(t)?.[1] || '-'}`);
+  for (const k of ['t', 'c']) {
+    eq([said(`${k}-top`, 'DS'), said(`${k}-top`, 'RC')], [['style -'], ['body -', 'p -', 'p -']], 'nothing said of one at the top');
+    for (const v of ['middle', 'bottom']) {
+      eq(said(`${k}-${v}`, 'DS'), [`style ${v}`], `${v}: the default style, which Bluebeam goes by`);
+      // (not in the body: Bluebeam goes by it for a single paragraph, and moved the words to the top)
+      eq(said(`${k}-${v}`, 'RC'), ['body -', 'p top', 'p top'], `${v}: the paragraphs, which Foxit goes by`);
+    }
+  }
+  // Moved in Foxit, which keeps both styles as they are: the same box, moved, its words where they were.
+  for (const a of by.values()) {
+    a.set(PDFName.of('Rect'), doc.context.obj(a.get(PDFName.of('Rect')).asArray().map((n, i) => n.asNumber() + (i % 2 ? 0 : 5))));
+    a.set(PDFName.of('M'), PDFString.of('D:20300101000000Z'));
+  }
+  const back = (await importPdf(await doc.save(), color)).items;
+  for (const it of items) {
+    const b = back.find((x) => x.id === it.id);
+    eq([b?.vAlign, b?.text], [it.vAlign, it.text], `${it.id} kept`);
+    near(b.rect[0], it.rect[0] + 5, 0.01, `${it.id} moved`);
+  }
+});
+
 test('symbols: drawn into their appearance, named, and kept', async () => {
   const sym = { id: 'sy1', type: 'symbol', page: 0, sym: 'flagger', subject: 'Flagger', color: '#c2410c', rect: [100, 100, 127, 134] };
   const P = primitives(sym, { rot: 0, items: [] });
