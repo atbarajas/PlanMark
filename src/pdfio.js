@@ -18,7 +18,7 @@ import {
 } from '../vendor/pdf-lib.esm.min.js';
 import './pdfrepair.js'; // before any PDF is read: see pdfrepair.js
 import { UNIT_IN, displayBaseUnit, AREA_UNITS, VOLUME_UNITS, areaKey, SCALE_PRESETS, ratioToInchesPerPt, FTIN_DENOMS } from './units.js';
-import { labelSizeOf, cloudSizeOf, cloudTipsAt, markerScale, cloudNames, measureEnds, setMeasureEnds, primitives, primPoints, stampFrame, borderDash, linePatternOf, patternLines, padOf, lineHeightOf, isTextBox, textFont, textRuns, setTextRuns, textBoxLeaders, textBoxLeaderLines, turnedTextBox, setKeptLookSource, setLineTypeReader, keptAssetOf, textTurns, legendRows, legendTotals, legendAllRows, linkVisible, subjectOf, dimGeom, symbolPieces, symbolFromPieces, PART_DROP, hatchId, FILL_PATTERNS, BLUEBEAM_SHAPES, LINE_FADES } from './shapes.js';
+import { labelSizeOf, cloudSizeOf, cloudTipsAt, markerScale, cloudNames, measureEnds, setMeasureEnds, primitives, primPoints, stampFrame, borderDash, linePatternOf, patternLines, padOf, lineHeightOf, isTextBox, textFont, textRuns, setTextRuns, textBoxLeaders, textBoxLeaderLines, turnedTextBox, setKeptLookSource, setLineTypeReader, keptAssetOf, textTurns, legendRows, legendTotals, legendAllRows, linkVisible, subjectOf, dimGeom, symbolPieces, symbolFromPieces, PART_DROP, hatchId, FILL_PATTERNS, BLUEBEAM_SHAPES, LINE_FADES, ownBoxShape, boxShapePieces } from './shapes.js';
 import { BUILTIN_TILES, tilePattern, specFromTile, specId, cleanSpec, clipSpec } from './hatch.js';
 import { measureInfo, TYPE_NAMES } from './measure.js';
 import { bbox, expand, normRect, uid, frameMatrix, applyM, bentPoints, bendArc, bendThrough, hasBends, FINE_ARC } from './geometry.js';
@@ -41,6 +41,8 @@ const VP = PDFName.of('VP');
 const ANNOTS = PDFName.of('Annots');
 const PMSIG = PDFName.of('PMSig'); // what a markup's annotation said when PlanMark wrote it (see applyOutsideEdits)
 const PMREPLY = PDFName.of('PMReply'); // reply/status annotations we write; their data lives in the parent's /PMData
+const PMSHAPE = PDFName.of('PMShape'); // a text box of a shape only PlanMark has, saved as a group: which part this is (shapeParts)
+const PMOF = PDFName.of('PMOf'); // the id of the markup a part (a shape's, a leader's arrow) belongs to
 const pdfDate = (iso) => { const d = iso ? new Date(iso) : new Date(); return PDFString.fromDate(Number.isNaN(+d) ? new Date() : d); };
 
 const decode = (o) => (o instanceof PDFString || o instanceof PDFHexString ? o.decodeText() : null);
@@ -252,6 +254,9 @@ export async function importPdf(bytes, colorFor, { password = '' } = {}) {
       const arrows = []; // borderless text boxes' arrows (arrowParts) as the file has them now
       const arrowOwners = new Map(); // the text boxes saved with them (/PMArrows) → their look as saved
       const refs = new Set(annots.asArray().map(String));
+      const shapeOwners = new Map(); // text boxes of PlanMark's own shapes, saved as groups (shapeParts) → their words' annotation
+      const shapeBits = []; // the other parts of those groups as the file has them now
+      const homeOf = partHomes(annots);
       for (let i = 0; i < annots.size(); i++) {
         const d = annots.lookupMaybe(i, PDFDict);
         if (!d || !isCountItem(d) || !isGroupLink(d) || d.has(PM)) continue; // (a count item of PlanMark's own is a count of its own)
@@ -266,8 +271,12 @@ export async function importPdf(bytes, colorFor, { password = '' } = {}) {
         // A count item whose first item (with the count's data) was deleted elsewhere: kept, as another
         // app's count item, rather than lost with it.
         if (!d.has(PM) && isCountItem(d) && !refs.has(String(d.get(N('IRT'))))) { d.delete(PMREPLY); stripped = true; continue; }
+        // A part taken out of its group there (Ungroup), or whose text box was deleted there: a markup of
+        // its own now, left in the file as any other app's.
+        const home = isOwnPart(d) ? homeOf(annots.get(i)) : null;
+        if (isOwnPart(d) && !home) { for (const k of [PMREPLY, PMSHAPE, PMOF, PMSIG, N('PMLeader')]) d.delete(k); stripped = true; continue; }
         if (!d.has(PM)) {
-          ourNotes.set(String(annots.get(i)), d.get(N('IRT')));
+          ourNotes.set(String(annots.get(i)), home || d.get(N('IRT')));
           if (isMarkedNote(d)) markedHere.add(String(d.get(N('IRT'))));
           if (subtypeOf(d) === 'Text' && !isStateNote(d) && d.has(N('NM'))) {
             const k = String(d.get(N('IRT')));
@@ -278,7 +287,7 @@ export async function importPdf(bytes, colorFor, { password = '' } = {}) {
         const it = d.has(PM) ? parsePM(d) : null;
         if (it && d.has(N('PMMarked'))) markedSaved.add(String(annots.get(i)));
         // (its look as saved, before edits made elsewhere to the text box: an arrow differing from it was edited)
-        if (it && d.has(N('PMArrows'))) arrowOwners.set(String(annots.get(i)), { color: it.color, width: it.width, leaderEnd: it.leaderEnd, dash: borderDash({ ...it, noBox: false }), ls: bluebeamLineStyle({ ...it, noBox: false })?.spec ?? null });
+        if (it && d.has(N('PMArrows'))) arrowOwners.set(String(annots.get(i)), { color: it.color, width: leaderLine(it).width, leaderEnd: it.leaderEnd, dash: borderDash(leaderLine(it)), ls: bluebeamLineStyle(leaderLine(it))?.spec ?? null });
         // Grouped (or ungrouped) in another app: the PDF's groups win over what PlanMark saved.
         if (it && it.type !== 'field') {
           const root = roots.get(String(annots.get(i)));
@@ -299,10 +308,13 @@ export async function importPdf(bytes, colorFor, { password = '' } = {}) {
           } catch { /* keep what PlanMark saved */ }
         }
         // Moved, reshaped, recolored or retyped in another app since PlanMark saved it: those changes win.
-        if (it && it.type !== 'field' && d.has(PMSIG)) {
+        // (one saved as a group: with its other parts, once all are read: readShapes)
+        const shaped = !!it && d.has(PMSHAPE) && !!ownBoxShape(it);
+        if (shaped) shapeOwners.set(String(annots.get(i)), d);
+        if (it && it.type !== 'field' && d.has(PMSIG) && !shaped) {
           try { applyOutsideEdits(it, d, decode(d.get(PMSIG)), page.getRotation().angle); } catch { /* keep what PlanMark saved */ }
         }
-        if (it) rememberLook(it, d, looks); // (a text box in an installed font: its drawing kept, for a computer without the font)
+        if (it && !shaped) rememberLook(it, d, looks); // (a text box in an installed font: its drawing kept, for a computer without the font)
         // Column values changed (or filled in) in Bluebeam's Markups List win.
         if (it && it.type !== 'field' && bbCols.length) {
           const got = columnValuesOf(d, bbCols, fileCols.columns);
@@ -344,8 +356,9 @@ export async function importPdf(bytes, colorFor, { password = '' } = {}) {
         // (its leader's number in /PMLeader, else its /NM: an app that copies it may give it a new /NM)
         if (!it && d.has(PMREPLY) && subtypeOf(d) === 'PolyLine' && d.has(N('IRT'))) {
           const n = d.lookupMaybe(N('PMLeader'), PDFNumber)?.asNumber() ?? +(/-l(\d+)$/.exec(text(d, 'NM'))?.[1] ?? NaN);
-          arrows.push({ irt: String(d.get(N('IRT'))), k: Number.isInteger(n) && n >= 0 ? n : null, d, at: i });
+          arrows.push({ irt: String(home || d.get(N('IRT'))), k: Number.isInteger(n) && n >= 0 ? n : null, d, at: i });
         }
+        if (!it && d.has(PMSHAPE)) shapeBits.push({ of: String(home), part: decodeName(d.get(PMSHAPE)), d });
         if (it?.type === 'count' && isCountItem(d)) {
           const first = countItemAt(d);
           const pts = first ? [first, ...(countItems.get(String(annots.get(i))) || [])] : null;
@@ -360,6 +373,7 @@ export async function importPdf(bytes, colorFor, { password = '' } = {}) {
         if (ref instanceof PDFRef) doc.context.delete(ref);
         stripped = true;
       }
+      readShapes(pmAt, shapeOwners, shapeBits, { arrows, arrowOwners, found, looks }, page.getRotation().angle);
       readArrows(pmAt, arrowOwners, arrows, page.getRotation().angle);
       // A PlanMark reply whose note was deleted elsewhere is gone; one reworded elsewhere takes the
       // new words. (A note another app saved without PlanMark's mark comes back by its id below.)
@@ -1477,6 +1491,8 @@ function bsiLegend(it, items, pageCount) {
   // A symbol of your own is a group of its parts in Bluebeam, which its legend doesn't count as one:
   // a picture keeps the count right (Bluebeam would rebuild the legend with no rows).
   if (all.some((x) => x.sample?.type === 'symbol' && x.sample.parts?.length)) return null;
+  // (nor a text box of a shape only PlanMark has, a group of its parts there too: shapeParts)
+  if (all.some((x) => [x.sample, ...(x.members || [])].some((m) => m && ownBoxShape(m)))) return null;
   const keys = new Map(); // `${type}|${subject}` -> { key, quantity }
   for (const r of all.filter((x) => !x.hidden)) {
     const m = r.sample;
@@ -2245,8 +2261,8 @@ function cloudParts(ctx, it, rot, items, leadRef, layerRefs, res) {
 // each keeps its line when another app redraws it. Marked /PMReply: their data is in the lead's
 // /PMData, so PlanMark takes them off again when the file opens (a tip moved there is read back).
 function arrowParts(ctx, it, rot, items, leadRef, layerRefs, res) {
-  if (!hasArrowParts(it)) return [];
-  const line = { ...it, noBox: false }; // (its line as it would be with the border on)
+  if (!hasArrowParts(it) && !(ownBoxShape(it) && it.leaders?.length)) return [];
+  const line = leaderLine(it);
   return textBoxLeaderLines(it, rot).map((L, i) => {
     const { ap, R } = appearance(ctx, res, it, rot, items, `leader:${i}`, layerOf(layerRefs, it));
     const end = pdfEnd(L.end);
@@ -2255,11 +2271,237 @@ function arrowParts(ctx, it, rot, items, leadRef, layerRefs, res) {
       Vertices: [...L.path, L.tip].flat().map((n) => Math.round(n * 1e6) / 1e6), C: rgb(it.color), LE: ['None', end], ...(SOLID_ENDS.has(end) && L.end !== 'circle' && it.endFill !== 'none' ? { IC: rgb(it.endFill || it.color) } : {}), ...ownEnds(['none', L.end]),
       BS: borderOf(line), ...lineStyleEntries(ctx, line), ...(it.lineOpacity < 1 ? { CA: +Math.max(0, it.lineOpacity).toFixed(3) } : {}),
       AP: { N: ap }, M: pdfDate(it.modified || it.created), ...authorEntry(it), Subj: hexText(annotSubject(it)),
-      IRT: leadRef, RT: 'Group', PMReply: true, PMLeader: i,
+      IRT: leadRef, RT: 'Group', PMReply: true, PMLeader: i, PMOf: hexText(it.id),
     };
     onLayer(ctx, d, ap, it, layerRefs);
-    return { ref: ctx.register(ctx.obj(d)), name: `${it.id}-l${i}` };
+    const o = ctx.obj(d);
+    o.set(PMSIG, hexText(JSON.stringify(editSig(o))));
+    return { ref: ctx.register(o), name: `${it.id}-l${i}` };
   });
+}
+// A text box's leaders' line, as it is with the box's border on (a box without one has 1 point leaders).
+const leaderLine = (it) => ({ ...it, noBox: false, ...(it.width > 0 ? {} : { width: 1 }) });
+// A leader as a line of its own, as its arrow in the file is.
+const arrowItem = (it, L) => {
+  const { width, lineStyle, linePattern, lineDash, lineScale } = leaderLine(it);
+  return JSON.parse(JSON.stringify({ type: 'polyline', pts: [...L.path, L.tip], startEnd: 'none', endEnd: L.end, color: it.color, width, lineStyle, linePattern, lineDash, lineScale,
+    lineOpacity: it.lineOpacity, endSize: it.endSize, endFill: it.endFill, layer: it.layer, author: it.author, created: it.created, modified: it.modified, hidden: it.hidden, locked: it.locked }));
+};
+
+// ---------- text boxes of shapes only PlanMark has ----------
+//
+// A circle, diamond, triangle, hexagon, octagon, rounded box or detail bubble drawn inside a text box is
+// PlanMark's own (shapes.js ownBoxShape): saved as one text box, Bluebeam and Foxit show its drawing but
+// draw a plain rectangle once it's moved or edited there. So it's saved as markups each of them knows,
+// grouped (shapes.js boxShapePieces): the outline, a detail bubble's line across, the words (text boxes
+// with no border) and an arrow per leader (arrowParts). The first words lead the group and carry the
+// markup's data (/PMData, its replies, columns and pay item: once, so nothing counts twice); the others
+// are marked /PMReply, and /PMShape says which part each is. readShapes makes them one text box again.
+// (One whose words are kept as another computer drew them, in a font not here, stays as it was: keepLook.)
+function savedPieces(res, it, rot) {
+  if (!ownBoxShape(it)) return null;
+  const k = res.looks?.byId.get(it.id);
+  if (k && k.print === lookPrint(it) && !textFont(it)?.startsWith('fam:')) return null;
+  return boxShapePieces(it, rot);
+}
+function shapeParts(ctx, res, it, pieces, rot, items, leadRef, layerRefs) {
+  return [['outline', pieces.outline], ['divider', pieces.divider], ['words2', pieces.words[1]]].filter(([, x]) => x).map(([part, x]) => {
+    const name = `${it.id}-${part}`;
+    const d = markupAnnot(ctx, res, { ...x, id: name }, rot, items, layerRefs);
+    d.delete(PM);
+    for (const [k, v] of Object.entries({ IRT: leadRef, RT: 'Group', PMReply: true, PMShape: part, PMOf: hexText(it.id) })) d.set(N(k), ctx.obj(v));
+    return { ref: ctx.register(d), name };
+  });
+}
+const isOwnPart = (d) => !d.has(PM) && d.has(PMREPLY) && (d.has(PMSHAPE) || d.has(N('PMLeader')));
+// Finds the markup each part belongs to now (its ref, or null when it's in none any more): the one its
+// /IRT names; or, where another app put the whole group in a larger one and named that one's first
+// markup instead, the one in the same group it was saved with (/PMOf).
+function partHomes(annots) {
+  const at = new Map();
+  for (let i = 0; i < annots.size(); i++) { const d = annots.lookupMaybe(i, PDFDict); if (d) at.set(String(annots.get(i)), { ref: annots.get(i), d }); }
+  const rootOf = (d) => { let r = null; for (let n = 0; n < 32 && isGroupLink(d); n++) { r = String(d.get(N('IRT'))); d = at.get(r)?.d; } return r; };
+  const leads = [...at.values()].filter(({ d }) => d.has(PM) && (d.has(PMSHAPE) || d.has(N('PMArrows'))));
+  return (ref) => {
+    const { d } = at.get(String(ref));
+    if (!isGroupLink(d)) return null;
+    const up = String(d.get(N('IRT')));
+    const lead = leads.find((l) => String(l.ref) === up);
+    const of = text(d, 'PMOf');
+    if (!of) return at.has(up) ? at.get(up).ref : null; // (saved before parts said whose they are)
+    if (lead) return lead.ref;
+    const root = rootOf(d);
+    const mine = leads.filter((l) => (String(l.ref) === root || rootOf(l.d) === root) && parsePM(l.d)?.id === of);
+    return mine.length === 1 ? mine[0].ref : null;
+  };
+}
+
+// The affine map (a 2 x 2 and a shift) nearest to taking points a to b, and how far off it leaves the
+// worst of them; null for points in a line.
+function affineOf(a, b) {
+  const mid = (p) => [0, 1].map((k) => p.reduce((t, q) => t + q[k], 0) / p.length);
+  const [ma, mb] = [mid(a), mid(b)];
+  let [xx, xy, yy, ux, uy, vx, vy] = [0, 0, 0, 0, 0, 0, 0];
+  a.forEach((p, i) => {
+    const [x, y, u, v] = [p[0] - ma[0], p[1] - ma[1], b[i][0] - mb[0], b[i][1] - mb[1]];
+    xx += x * x; xy += x * y; yy += y * y; ux += u * x; uy += u * y; vx += v * x; vy += v * y;
+  });
+  const det = xx * yy - xy * xy;
+  if (!(det > 1e-9)) return null;
+  const m = [(ux * yy - uy * xy) / det, (uy * xx - ux * xy) / det, (vx * yy - vy * xy) / det, (vy * xx - vx * xy) / det];
+  const off = Math.max(...a.map((p, i) => Math.hypot(m[0] * (p[0] - ma[0]) + m[1] * (p[1] - ma[1]) + mb[0] - b[i][0], m[2] * (p[0] - ma[0]) + m[3] * (p[1] - ma[1]) + mb[1] - b[i][1])));
+  return { m, from: ma, to: mb, off };
+}
+// Where a shape's box is, from its outline moved, stretched or turned elsewhere: { rect, angle }, or null
+// when it's no longer that shape (a corner moved, skewed).
+function boxFromOutline(it, was, now) {
+  if (was.type === 'ellipse') return now.type === 'ellipse' ? { rect: now.rect, angle: now.angle || 0 } : null;
+  if (now.pts?.length !== was.pts.length || now.bend) return null;
+  const f = affineOf(was.pts, now.pts);
+  if (!f || f.off > 0.25) return null;
+  const a = ((it.angle || 0) * Math.PI) / 180;
+  const [c, s] = [Math.cos(a), Math.sin(a)];
+  // (the map as seen along the box's own sides: a stretch each way, then a turn)
+  const [p, q, r, t] = f.m;
+  const along = [p * c + q * s, r * c + t * s]; // where a step along the box's width goes
+  const up = [-p * s + q * c, -r * s + t * c];
+  const [sx, sy] = [Math.hypot(...along), Math.hypot(...up)];
+  if (!(sx > 0.01 && sy > 0.01) || Math.abs(along[0] * up[0] + along[1] * up[1]) > 0.01 * sx * sy || along[0] * up[1] - along[1] * up[0] <= 0) return null;
+  const angle = (Math.atan2(along[1], along[0]) * 180) / Math.PI;
+  const m = [(it.rect[0] + it.rect[2]) / 2 - f.from[0], (it.rect[1] + it.rect[3]) / 2 - f.from[1]];
+  const mid = [p * m[0] + q * m[1] + f.to[0], r * m[0] + t * m[1] + f.to[1]];
+  const [w, h] = [((it.rect[2] - it.rect[0]) * sx) / 2, ((it.rect[3] - it.rect[1]) * sy) / 2];
+  return { rect: [mid[0] - w, mid[1] - h, mid[0] + w, mid[1] + h], angle: Math.abs(angle - (it.angle || 0)) < 0.05 ? it.angle || 0 : Math.round(angle * 1000) / 1000 };
+}
+
+const WORD_KEYS = ['text', 'rich', 'fontSize', 'font', 'bold', 'italic', 'underline', 'textColor', 'textAlign', 'vAlign', 'pad', 'lh'];
+const LINE_KEYS = ['lineStyle', 'linePattern', 'lineDash', 'lineScale'];
+const sameValue = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+// The text box with what another app changed on its parts (was: as saved, now: as the file has them, by
+// part), or null when they no longer make one of its kind: a part deleted, moved off by itself, given a
+// look of its own.
+function shapeWith(it, was, now, rot) {
+  const next = structuredClone(it);
+  const put = (k, v) => { if (v === undefined || v === null) delete next[k]; else next[k] = v; };
+  const [lead0, lead] = [was.words[0], now.words[0]];
+  if ((was.outline && !now.outline) || (was.divider && !now.divider) || was.words.some((_, i) => !now.words[i])) return null;
+  if (now.words.some((w) => w.fill || !w.noBox || w.boxShape || w.leaders?.length)) return null; // (the words' box given a look of its own)
+  const mid = (r) => [(r[0] + r[2]) / 2, (r[1] + r[3]) / 2];
+  const apart = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+  // Where it is: by its outline (with none, by its words).
+  const o0 = was.outline;
+  const o = now.outline;
+  if (o0) {
+    if (!sameValue(o0.type === 'ellipse' ? [o0.rect, o0.angle] : o0.pts, o.type === 'ellipse' ? [o.rect, o.angle] : o.pts)) {
+      const b = boxFromOutline(it, o0, o);
+      if (!b) return null;
+      next.rect = b.rect;
+      put('angle', b.angle || null);
+      delete next.firstLeader;
+      if (next.boxH && Math.abs(b.rect[3] - b.rect[1] - (it.rect[3] - it.rect[1])) > 0.05) next.boxH = b.rect[3] - b.rect[1];
+    }
+    // Its line and fill.
+    if (o.color !== o0.color) {
+      if (!next.textColor) next.textColor = lead.textColor || it.color; // (its words keep their color)
+      next.color = o.color;
+    }
+    if (o0.lineStyle === 'none' ? o.lineStyle !== 'none' : o.width !== o0.width) { next.width = o.width; if (o0.lineStyle === 'none') delete next.noBox; }
+    if (o.lineStyle === 'none' && o0.lineStyle !== 'none') next.noBox = true;
+    else if (LINE_KEYS.some((k) => !sameValue(o[k], o0[k]))) for (const k of LINE_KEYS) put(k, o[k]);
+    for (const k of ['fill', 'fillOpacity', 'fillPattern', 'hatchSpec', 'lineOpacity', 'blend']) if (!sameValue(o[k], o0[k])) put(k, o[k]);
+    if (o.comment) next.comment = [it.comment, o.comment].filter(Boolean).join('\n\n');
+  } else {
+    const [a, b] = [mid(lead0.rect), mid(lead.rect)];
+    if (apart(a, b) > 0.05) next.rect = it.rect.map((v, i) => v + b[i % 2] - a[i % 2]);
+  }
+  // Its words.
+  const edited = was.words.some((w, i) => w.text !== now.words[i].text);
+  if (!was.divider) { for (const k of WORD_KEYS) if (!sameValue(lead[k], lead0[k])) put(k, lead[k]); } else {
+    // (a detail bubble's two lines have one look, centred)
+    for (const k of ['fontSize', 'font', 'bold', 'italic', 'textColor']) {
+      if (now.words.every((w, i) => sameValue(w[k], was.words[i][k]))) continue;
+      if (now.words.some((w) => !sameValue(w[k], lead[k]))) return null;
+      put(k, lead[k]);
+    }
+    if (now.words.some((w) => w.rich || w.underline || w.textAlign !== 'center')) return null;
+    if (edited) {
+      const of = (part) => now.words.find((_, i) => was.words[i].part === part)?.text ?? '';
+      if (of('top').includes('\n')) return null;
+      next.text = `${of('top')}\n${of('bottom')}`.replace(/\n$/, '');
+      delete next.rich;
+    }
+  }
+  for (const k of ['hidden', 'locked', 'subject']) if (!sameValue(lead[k], lead0[k])) put(k, lead[k]);
+  if (o && o.subject !== o0.subject && lead.subject === lead0.subject) next.subject = o.subject;
+  // Those parts still where, and drawn as, this text box has them.
+  // (words by the middle of their box, 2.5 points: an app lays a text box out again a point or two off;
+  // retyped there, the box may have grown with them)
+  const want = boxShapePieces(next, rot);
+  const turned = (a, b) => Math.abs((((a || 0) - (b || 0) + 540) % 360) - 180);
+  const inside = (p) => p[0] > next.rect[0] && p[0] < next.rect[2] && p[1] > next.rect[1] && p[1] < next.rect[3];
+  for (const [i, w] of now.words.entries()) {
+    const x = want.words.find((y) => y.part === was.words[i].part);
+    if (!x) continue; // (its words all deleted there)
+    if (turned(w.angle, x.angle) > 1 || (apart(mid(w.rect), mid(x.rect)) > 2.5 && !(edited && inside(mid(w.rect))))) return null;
+  }
+  if (now.divider) {
+    const [a, b] = [now.divider, want.divider];
+    const near = (p, q) => a.pts?.length === 2 && apart(a.pts[0], p) < 3 && apart(a.pts[1], q) < 3;
+    if (!(near(...b.pts) || near(b.pts[1], b.pts[0])) || a.color !== b.color || Math.abs(a.width - b.width) > 0.01 || (a.lineStyle || 'solid') !== 'solid') return null;
+  }
+  const dates = [[o0, o], [was.divider, now.divider], ...was.words.map((w, i) => [w, now.words[i]])].filter(([a, b]) => a && b.modified !== a.modified).map(([, b]) => b.modified).sort();
+  if (dates.length) next.modified = dates[dates.length - 1];
+  return next;
+}
+// Those text boxes read back from their parts as the file has them now. Changed there into something
+// that isn't one of them any more, they stay the markups they are there (grouped, if they still are),
+// the words with everything the text box had (its id, replies, columns, pay item).
+function readShapes(pmAt, owners, bits, { arrows, arrowOwners, found, looks }, rot) {
+  const asNow = (x, d) => { const c = structuredClone(x); try { applyOutsideEdits(c, d, decode(d.get(PMSIG)), rot); } catch { /* as saved */ } return c; };
+  for (const [ref, d] of owners) {
+    const it = pmAt.get(ref);
+    const was = boxShapePieces(it, rot);
+    const mine = bits.filter((b) => b.of === ref);
+    const bit = (part) => mine.find((b) => b.part === part)?.d;
+    const now = { outline: null, divider: null, words: [asNow(was.words[0], d)] };
+    for (const k of ['outline', 'divider']) if (was[k] && bit(k)) now[k] = asNow(was[k], bit(k));
+    if (was.words[1] && bit('words2')) now.words.push(asNow(was.words[1], bit('words2')));
+    const next = shapeWith(it, was, now, rot);
+    const replace = (x) => { for (const k of Object.keys(it)) delete it[k]; Object.assign(it, x); };
+    // (a part copied inside its group there: a markup of its own beside the text box)
+    const spare = mine.filter((b, i) => mine.findIndex((x) => x.part === b.part) !== i && (b.part === 'words2' ? was.words[1] : was[b.part])).map((b) => asNow(b.part === 'words2' ? was.words[1] : was[b.part], b.d));
+    const { page, group } = it;
+    const extra = [...spare];
+    if (next) {
+      const name = it.subject;
+      replace(next);
+      if (it.subject === was.words[0].subject && name === undefined) delete it.subject;
+      boxShapePieces(it, rot).words.forEach((w, i) => { const at = i ? bit('words2') : d; if (at) rememberLook(w, at, looks); });
+    } else {
+      const lines = textBoxLeaderLines(it, rot);
+      const own = arrows.filter((a) => a.irt === ref && (lines[a.k] || nums(a.d, 'Vertices')?.length >= 4)).map((a) => asNow(arrowItem(it, lines[a.k] || lines[0]), a.d));
+      const name = it.subject;
+      const words = { ...now.words[0], page, id: it.id };
+      if (name === undefined && words.subject === was.words[0].subject) delete words.subject;
+      delete words.part;
+      extra.unshift(...[now.words[1], now.divider, now.outline].filter(Boolean));
+      extra.push(...own);
+      replace(words);
+      arrowOwners.delete(ref);
+      rememberLook(it, d, looks);
+    }
+    if (!extra.length) continue;
+    const g = group || `shape-${uid()}`;
+    it.group = g;
+    const { layer, author } = it;
+    const parts = extra.map((x) => {
+      const y = { ...x };
+      for (const k of [...PART_DROP, 'part']) delete y[k];
+      if (x.comment && x.type !== 'text') y.comment = x.comment;
+      return { ...y, id: uid(), page, group: g, ...(layer ? { layer } : {}), ...(author !== undefined ? { author } : {}), ...(x.hidden ? { hidden: true } : {}), ...(x.locked ? { locked: true } : {}) };
+    });
+    found.splice(found.indexOf(it) + 1, 0, ...parts); // (read back to front: under the words)
+  }
 }
 
 // Fonts and stamp artwork shared by every appearance in a document.
@@ -2545,8 +2787,11 @@ function writeMarkupAnnots(doc, res, list, layerRefs, { items = list, bbOrder = 
       if (link) add(page, ctx.register(link));
       continue;
     }
-    const annot = markupAnnot(ctx, res, it, page.getRotation().angle, items, layerRefs);
+    // (a text box of a shape only PlanMark has: its words lead, its other parts are grouped with them)
+    const pieces = savedPieces(res, it, page.getRotation().angle);
+    const annot = markupAnnot(ctx, res, pieces ? pieces.words[0] : it, page.getRotation().angle, items, layerRefs);
     if (!annot) continue;
+    if (pieces) { annot.set(PM, pmJson(it)); annot.set(PMSHAPE, N('words')); }
     if (bbOrder && columnData) annot.set(N('BSIColumnData'), columnData(it));
     if (it.type === 'legend') { // a live legend in Bluebeam, where it can be one
       const bsi = bsiLegend(it, items, pages.length);
@@ -2557,9 +2802,10 @@ function writeMarkupAnnots(doc, res, list, layerRefs, { items = list, bbOrder = 
     const clouds = cloudParts(ctx, it, page.getRotation().angle, items, ref, layerRefs, res);
     // A Cloud+'s clouds come before its text, in the order Bluebeam keeps its own (and a borderless
     // text box's arrows likewise: PlanMark reads its text box first, back to front).
-    const arrowsOf = arrowParts(ctx, it, page.getRotation().angle, items, ref, layerRefs, res);
+    const arrowsOf = pieces || hasArrowParts(it) ? arrowParts(ctx, it, page.getRotation().angle, items, ref, layerRefs, res) : [];
     if (arrowsOf.length) annot.set(N('PMArrows'), PDFBool.True); // (its leaders are arrows of their own: see readArrows)
     clouds.push(...arrowsOf);
+    if (pieces) clouds.push(...shapeParts(ctx, res, it, pieces, page.getRotation().angle, items, ref, layerRefs));
     for (const p of clouds) { ctx.lookup(p.ref).set(N('P'), page.ref); add(page, p.ref); }
     add(page, ref);
     const counted = countParts(ctx, it, page.getRotation().angle, items, ref, layerRefs, res, annot);

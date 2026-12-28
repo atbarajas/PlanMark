@@ -125,6 +125,21 @@ for (const [i, w] of [1, 3, 6].entries()) {
   add(`own16-callout${w}`, 'callout', { ...words, width: w, text: 'LED', rect: [x + 110, 200, x + 180, 230], leaders: [{ id: 'l1', tip: [x + 20, 170] }] });
 }
 
+// Text boxes of shapes only PlanMark has, saved as groups: the outline, the words and an arrow per leader.
+for (const rot of [0, 90]) {
+  sheet(`${rot ? 10 : 9}  PlanMark's own text box shapes${rot ? ', on a turned sheet' : ''}: each a group`, rot);
+  const k = rot ? 'r' : '';
+  ['ellipse', 'triangle', 'hexagon', 'diamond', 'octagon', 'rounded', 'detail'].forEach((boxShape, i) => {
+    const x = 40 + i * 104;
+    const text = boxShape === 'detail' ? '5\nC-301' : 'NOTE 5';
+    const look = { ...words, boxShape, text, textAlign: 'center', vAlign: 'middle', width: 2, fill: '#ffff00', fillOpacity: 0.4 };
+    say(x, 520, boxShape);
+    add(`own17${k}-${boxShape}`, 'text', { ...look, rect: [x, 440, x + 88, 505] });
+    add(`own17${k}-${boxShape}-led`, 'callout', { ...look, fill: null, textColor: BLUE, rect: [x, 300, x + 88, 365], leaders: [{ id: 'l1', tip: [x + 10, 405] }, { id: 'l2', tip: [x + 80, 260] }] });
+    add(`own17${k}-${boxShape}-turned`, 'callout', { ...look, lineStyle: 'dashed', angle: 30, rect: [x, 130, x + 80, 185], leaders: [{ id: 'l1', tip: [x + 40, 75] }] });
+  });
+}
+
 // In the page: the sheets, and other apps' markups PlanMark must hand back untouched, then PlanMark's.
 const MAKE = async ({ base, items, sheets, W, H }) => {
   const { PDFDocument, StandardFonts, PDFName, PDFString: S, rgb, degrees } = await import(`${base}/vendor/pdf-lib.esm.min.js`);
