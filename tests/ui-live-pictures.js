@@ -3,7 +3,7 @@
 // told it isn't in the saved PDF. Two browsers stand in for two computers, each with its own copy of
 // the shared folder; a small copier stands in for OneDrive, and can be held one way (slow syncing).
 // Run with `python3 serve.py` going, then: node tests/ui-live-pictures.js. Exits 1 on a failure.
-// (one part alone, so parts can run side by side: node tests/ui-live-pictures.js pictures | waits | ended | older | slow | stuck | pause | stays | elsewhere | behind | names | left1 | left2 | reopened | project)
+// (one part alone, so parts can run side by side: node tests/ui-live-pictures.js pictures | waits | ended | older | slow | stuck | pause | stays | elsewhere | behind | names | left1 | left2 | reopened | returned1 | returned2 | project)
 const { chromium } = require('playwright');
 const fs = require('fs');
 const path = require('path');
@@ -48,8 +48,8 @@ function sync() {
   const page = {};
   const said = { A: [], B: [], C: [] };
   let decline = null; // a question to answer Cancel to
-  const start = async (k) => {
-    const c = await b.newContext({ viewport: { width: 1400, height: 900 } });
+  const start = async (k, storageState) => { // (storageState: what PlanMark kept on that computer)
+    const c = await b.newContext({ viewport: { width: 1400, height: 900 }, ...(storageState ? { storageState } : {}) });
     const p = page[k] = await c.newPage();
     said[k] = [];
     p.on('pageerror', (e) => { console.log('page error:', k, e.message); failed++; });
@@ -497,6 +497,36 @@ function sync() {
     check(await until(async () => !(await inSession('A')), 20000), 'ended without the picture');
     check(await until(() => said.B.length > 0, 20000) && /saved PDF doesn't have it/.test(said.B[0]), 'the guest is told their picture isn\'t in it', said.B[0]);
     hold = null;
+    }
+
+    // ---- the host back under a new id, its journal synced before session.json says so ----
+    for (const [part, late] of [['returned1', 'closing'], ['returned2', 'end']]) {
+      if (PART && PART !== part) continue;
+      if (!PART) fs.rmSync(path.join(DIR.A, 'Plan.pdf.planmark-session'), { recursive: true, force: true });
+      if (!PART) fs.rmSync(path.join(DIR.B, 'Plan.pdf.planmark-session'), { recursive: true, force: true });
+      await both();
+      const kept = await page.A.context().storageState();
+      await page.A.context().close(); await start('A', kept); await open('A');
+      check(/Carry on hosting/.test(await page.A.locator('#lvBarJoin').textContent()), 'the host opens it again and can carry on');
+      hold = 'session.json';
+      await page.A.click('#lvBarJoin');
+      await until(() => inSession('A'));
+      await place('A', `back${late}`);
+      check(await until(() => has('B', `back${late}`)), 'the guest gets their changes');
+      said.A.length = said.B.length = 0;
+      const lines = (re) => walk(DIR.B).filter((f) => /\.jsonl$/.test(f) && !/pic-/.test(f)).some((f) => re.test(fs.readFileSync(f, 'utf8')));
+      await end();
+      check(await until(() => lines(/"closing":/)), 'the guest\'s folder has the line that it\'s ending');
+      if (late === 'end') {
+        await until(() => page.A.locator('#busyCancel').isVisible());
+        await page.A.click('#busyCancel');
+        check(await until(() => lines(/"k":"end"/), 20000), 'and that it ended');
+      }
+      await wait(5000); // (read by the guest, who can't tell yet that it's from the host)
+      check(await inSession('B'), 'the guest is still in it');
+      hold = null;
+      check(await until(async () => !(await inSession('B')), 25000), `session.json arrives after the ${late} line: the guest leaves`, said.B[0]);
+      if (late === 'closing') check(!said.A.some((t) => /confirmed/.test(t)) && /has your changes/.test(said.B[0]), 'having confirmed: the host isn\'t asked', said.A.slice(1).join(' | '));
     }
 
     // ---- a project's drawing (OneDrive in memory: what computer A leaves there, B opens) ----

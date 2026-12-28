@@ -22674,17 +22674,20 @@ async function livePoll(tab, L, catchUp = false, force = false) {
     L.readOk = !readFailed;
     if (L.readOk) L.readAt = Date.now();
     // Someone else speaking as the host: the host back after closing PlanMark, under a new id. Its lines
-    // count once session.json says so (kept until that can be read).
+    // count once session.json says it's the host. In a synced folder that can come after them, so they're
+    // kept until then (for ten minutes, or until it's clear they're an earlier host's).
     let told = ops;
     if (!L.host && !catchUp && !L.info.project) {
-      const before = L.claims.splice(0);
-      const claims = [...before, ...ops.filter((o) => o.c !== L.info.hostClient && (o.host || o.closing || o.open || o.k === 'end'))];
-      if (claims.length) {
+      const asHost = (o) => o.c !== L.info.hostClient && !L.info.hostClients?.includes?.(o.c);
+      L.claims.push(...ops.filter((o) => asHost(o) && (o.host || o.closing || o.open || o.k === 'end')).map((o) => ({ o, at: Date.now() })));
+      if (L.claims.length) {
         const info = await liveInfo(liveRootOf(tab));
         if (get(tab, 'live') !== L) return false;
-        if (info?.id === L.info.id) liveNewHost(L, info); else if (!info) L.claims = claims.slice(-50);
+        if (info?.id === L.info.id) liveNewHost(L, info);
+        const now = L.claims.filter(({ o }) => o.c === L.info.hostClient).map(({ o }) => o);
+        L.claims = L.claims.filter(({ o, at }) => asHost(o) && Date.now() - at < 10 * 60000).slice(-50);
+        told = [...now.filter((o) => !ops.includes(o)), ...ops];
       }
-      told = [...before, ...ops];
     }
     // The host's end (only the host's), after the rest of what came with it.
     const end = told.find((o) => o.k === 'end' && o.c === L.info.hostClient && !L.host);
