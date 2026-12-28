@@ -3,7 +3,7 @@
 // told it isn't in the saved PDF. Two browsers stand in for two computers, each with its own copy of
 // the shared folder; a small copier stands in for OneDrive, and can be held one way (slow syncing).
 // Run with `python3 serve.py` going, then: node tests/ui-live-pictures.js. Exits 1 on a failure.
-// (one part alone, so parts can run side by side: node tests/ui-live-pictures.js pictures | waits | ended | older | slow | stuck | pause | behind | names | left1 | left2 | reopened | project)
+// (one part alone, so parts can run side by side: node tests/ui-live-pictures.js pictures | waits | ended | older | slow | stuck | pause | stays | elsewhere | behind | names | left1 | left2 | reopened | project)
 const { chromium } = require('playwright');
 const fs = require('fs');
 const path = require('path');
@@ -330,6 +330,67 @@ function sync() {
     await end();
     check(await until(async () => !(await inSession('B')), 40000) && !(await paused()), 'it ends: the guest is free again');
     check(await until(() => said.B.length > 0) && /has your changes/.test(said.B[0]), 'and told their changes are in', said.B[0]);
+    }
+
+    // ---- the end can't be written, and the host stays: nobody has been told it ended ----
+    if (!PART || PART === 'stays') {
+    await both();
+    const info = () => JSON.parse(fs.readFileSync(path.join(DIR.A, 'Plan.pdf.planmark-session/session.json'), 'utf8'));
+    const journal = () => walk(DIR.A).filter((f) => /\.jsonl$/.test(f) && !/pic-/.test(f)).map((f) => fs.readFileSync(f, 'utf8')).join('\n');
+    let lands = false; // the write lands all the same, its answer lost
+    let tried = 0;
+    await page.A.route('**/__host', async (route) => {
+      const d = route.request().postData() || '';
+      if (/"op":"write"/.test(d) && /session\.json/.test(d) && /\\"ended\\": ?true/.test(d)) { tried++; if (lands) await route.fetch(); await route.abort(); return; }
+      await route.continue();
+    });
+    decline = /couldn't tell the others/;
+    said.A.length = said.B.length = 0;
+    await end();
+    check(await until(() => said.A.some((t) => decline.test(t)), 60000) && tried === 1, 'the end can\'t be written: the host is asked');
+    await wait(4000);
+    check(await inSession('A') && await inSession('B') && !said.B.length, 'Cancel: both still in the session', said.B[0]);
+    check(!/"k":"end"/.test(journal()), 'no end line was written');
+    check(await until(async () => !(await page.B.locator('#busy').isVisible())), 'the guest carries on');
+    await place('B', 'afterB'); await place('A', 'afterA');
+    check(await until(async () => (await has('A', 'afterB')) && (await has('B', 'afterA'))), 'changes still go both ways');
+    // Again, but the write lands (not yet reaching B): put back.
+    lands = true;
+    said.A.length = 0;
+    await end();
+    await until(() => said.A.some((t) => /End the live session/.test(t)));
+    await until(() => page.B.locator('#busy').isVisible());
+    await until(() => page.A.evaluate(() => window.planmark.state.live.closed?.size > 0));
+    on.A = false;
+    check(await until(() => said.A.some((t) => decline.test(t)), 60000) && tried === 2, 'its answer lost: the host is asked again');
+    check(await until(() => !info().ended), 'staying: session.json says it\'s still going on');
+    on.A = true;
+    await wait(8000);
+    check(await inSession('A') && await inSession('B'), 'both still in it');
+    // And then it does end.
+    decline = null;
+    await page.A.unroute('**/__host');
+    await end();
+    check(await until(async () => !(await inSession('A')) && !(await inSession('B')), 60000) && info().ended && /"k":"end"/.test(journal()), 'ended for both, once it can be written');
+    }
+
+    // ---- the guest's wait covers only the session's own document ----
+    if (!PART || PART === 'elsewhere') {
+    await both();
+    // (open in another tab already, so nothing but the switch itself could take the wait away)
+    const other = () => page.B.evaluate(async ([url, full]) => { await window.planmark.openBytes(new Uint8Array(await (await fetch(url)).arrayBuffer()), 'Other.pdf', { path: full }); }, ['/samples/sample-plan.pdf', path.join(DIR.B, 'Other.pdf')]);
+    await other();
+    await open('B');
+    check(await inSession('B'), 'the session\'s PDF in front');
+    hold = 'pic-';
+    await place('B', 'elseB');
+    await until(() => has('A', 'elseB'));
+    await end();
+    check(await until(() => page.B.locator('#busy').isVisible()), 'the guest waits');
+    await other();
+    check(await page.B.evaluate(() => window.planmark.state.fileName === 'Other.pdf' && !window.planmark.state.live), 'another PDF comes to the front');
+    check(!(await page.B.locator('#busy').isVisible()), 'and isn\'t covered by the wait');
+    hold = null;
     }
 
     // ---- a guest looking at another PDF when it ends; and one back after leaving too soon ----

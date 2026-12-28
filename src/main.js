@@ -887,7 +887,10 @@ function markDirty(d = true, refresh = false) {
 
 // ---------- opening & page rendering ----------
 
-function busy(text, onCancel = null, cancelText = 'Cancel') {
+// owner: whose it is (a live session's wait), so that ending it doesn't take away one put up since.
+let busyOwner = null;
+function busy(text, onCancel = null, cancelText = 'Cancel', owner = null) {
+  busyOwner = text ? owner : null;
   $('#busyText').textContent = text || '';
   $('#busy').hidden = !text;
   $('#busyCancel').hidden = !onCancel;
@@ -22155,17 +22158,17 @@ function livePause(tab, L, token, who) {
     L.pauseSkipped = token;
     livePauseEnd(L);
     $('#hint').textContent = `${who} is ending the live session: changes you make now may miss the saved PDF (you'll be told).`;
-  }, 'Keep working');
+  }, 'Keep working', L);
 }
 function livePauseEnd(L) {
   if (!L.pause) return;
   clearTimeout(L.pause.timer);
   L.pause = null;
-  busy(null);
+  if (busyOwner === L) busy(null); // (not another job's, put up since)
 }
 // (keys too: undo, Delete, arrows)
 window.addEventListener('keydown', (e) => {
-  if (!state.live?.pause || $('#busy').hidden || e.target === $('#busyCancel') || document.querySelector('dialog[open]:modal')) return;
+  if (!state.live?.pause || busyOwner !== state.live || e.target === $('#busyCancel') || document.querySelector('dialog[open]:modal')) return;
   e.preventDefault();
   e.stopImmediatePropagation();
 }, true);
@@ -23018,22 +23021,49 @@ async function liveEndHosted(tab, L, stopIt) {
   if (moved()) { stopped(); return; }
   if (!saved) return;
   // From the save to the end: no switching documents (it's this one's file and session).
+  // session.json first: once the others have read the end line they've left, so it's only written when
+  // the session is sure to end. With session.json written, it has ended, and an end line that can't be
+  // written yet is kept trying (liveStopTab).
   docJobStart('Ending the live session…');
-  let stamp;
   let root;
-  let wrote;
+  let endLine;
+  let wrote = true;
   try {
-    stamp = await liveSavedStamp(true);
+    if (L.putBack) { L.putBack.stop = true; await L.putBack.done; } // (an earlier try's, still going)
+    const stamp = await liveSavedStamp(true);
     root = liveRootOf(tab);
     const had = { got: L.savedGot || {}, noPictures: (L.savedNoPictures || []).slice(0, 500) };
-    await liveSend(L, [{ k: 'end', stamp, ...had }]);
-    wrote = !L.outbox.length;
+    endLine = { k: 'end', stamp, ...had };
     try { await liveIO('write', `${root}/session.json`, { text: `${JSON.stringify({ ...L.info, ended: true, endedAt: nowIso(), stamp, ...had }, null, 2)}\n` }); } catch { wrote = false; }
+    if (wrote) await liveSend(L, [endLine]);
   } finally { docJobEnd(); }
-  if (!wrote && !confirm('PlanMark couldn\'t tell the others the session has ended (the shared folder can\'t be written just now). Your PDF is saved.\n\nOK: end it here anyway (the others will see it ended once OneDrive catches up). Cancel: stay in the session and try again.')) return;
+  if (!wrote) {
+    if (!confirm('PlanMark couldn\'t tell the others the session has ended (the shared folder can\'t be written just now). Your PDF is saved.\n\nOK: end it here anyway (the others will see it ended once OneDrive catches up). Cancel: stay in the session and try again.')) { livePutBack(tab, L, root); return; }
+    docJobStart('Ending the live session…');
+    try { await liveSend(L, [endLine]); } finally { docJobEnd(); }
+  }
   stopIt();
   if (isRemote(root)) rememberHosted(get(tab, 'fileHandle')?.path, { ...hostedRemote(get(tab, 'fileHandle')?.path), ended: true });
   $('#hint').textContent = isRemote(root) ? 'Live session ended. Its record stays in your OneDrive (Apps › PlanMark).' : 'Live session ended. The session\'s record stays in the .planmark-session folder next to the PDF.';
+}
+
+// The host stays in the session after session.json couldn't be written as ended. A write that failed here
+// may have landed all the same (its answer lost): then it's put back to going on, or the others would leave.
+function livePutBack(tab, L, root) {
+  const job = L.putBack = { stop: false };
+  const on = () => !job.stop && get(tab, 'live') === L;
+  job.done = (async () => {
+    while (on()) {
+      try {
+        const info = JSON.parse((await liveIO('read', `${root}/session.json`)).text);
+        if (!on()) return;
+        // (only this session, ended by this host: not one started or taken over since)
+        if (info.id === L.info.id && info.hostClient === L.client && info.ended) await liveIO('write', `${root}/session.json`, { text: `${JSON.stringify(L.info, null, 2)}\n` });
+        return;
+      } catch { /* can't be reached yet: tried again */ }
+      for (let i = 0; i < 10 && on(); i++) await new Promise((r) => setTimeout(r, 500));
+    }
+  })().finally(() => { if (L.putBack === job) L.putBack = null; });
 }
 
 async function leaveLive() {
@@ -33646,6 +33676,7 @@ function parkActive() {
 // quiet: only for a moment (runInPane), the list and table as they are.
 function activate(s, quiet = false) {
   if (stView && stView.owner !== s && !quiet) closeStitchedView(); // (Stitched View belongs to its document)
+  if (!quiet && s !== active && state.live?.pause) livePauseEnd(state.live); // (its wait covers only its own document)
   active = s;
   for (const k of DOC_KEYS) state[k] = s[k];
   undoStack = s.undo;
