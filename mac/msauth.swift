@@ -37,7 +37,14 @@ enum MSAuth {
         var errorDescription: String? { text }
     }
 
-    private static var saved: Saved? = load()
+    // The saved sign-in. Read from the Keychain the first time it's needed, away from the main thread:
+    // after an update macOS can ask for the Mac's password before it lets PlanMark read it, and the read
+    // waits until that's answered (read on the main thread, all of PlanMark froze until then). What needs
+    // it goes through whenRead. Everything here but the Keychain calls themselves is on the main thread.
+    private static var saved: Saved?
+    private static var isRead = false
+    private static var reading = false
+    private static var whenReadWaiting: [() -> Void] = []
     private static var tokens: [Int: (token: String, until: Date)] = [:]
     // Bumped by every sign-in and sign-out: an exchange that started before one (a refresh still on its
     // way) is thrown away when it comes back, so it can't sign someone back in, or put the last
@@ -56,6 +63,33 @@ enum MSAuth {
     // MARK: Keychain
 
     private static let service = "PlanMark Microsoft sign-in"
+    // Saving (and deleting) has its own queue, one at a time in the order asked. It doesn't wait for a
+    // read macOS is still asking about: a sign-in or sign-out made meanwhile is the newer one, and
+    // behind that read it would be lost if PlanMark quit before the password box was answered.
+    private static let reads = DispatchQueue(label: "PlanMark Keychain read", qos: .userInitiated)
+    private static let writes = DispatchQueue(label: "PlanMark Keychain save", qos: .userInitiated)
+
+    /// Runs `then` (on the main thread) once the saved sign-in is known: right away if it is already.
+    private static func whenRead(_ then: @escaping () -> Void) {
+        if isRead { return then() }
+        whenReadWaiting.append(then)
+        guard !reading else { return }
+        reading = true
+        reads.async {
+            let s = load()
+            DispatchQueue.main.async {
+                // (signed in or out while macOS was still asking: that's the newer answer)
+                if !isRead { nowRead(s) }
+            }
+        }
+    }
+    private static func nowRead(_ s: Saved?) {
+        saved = s
+        isRead = true
+        let waiting = whenReadWaiting
+        whenReadWaiting = []
+        for w in waiting { w() }
+    }
 
     private static func load() -> Saved? {
         let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
@@ -66,18 +100,30 @@ enum MSAuth {
     }
 
     private static func store(_ s: Saved?) {
-        let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: "default"]
-        SecItemDelete(q as CFDictionary)
-        saved = s
-        guard let s, let data = try? JSONEncoder().encode(s) else { return }
-        var add = q
-        add[kSecValueData as String] = data
-        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        add[kSecAttrLabel as String] = service
-        SecItemAdd(add as CFDictionary, nil)
+        let data = s.flatMap { try? JSONEncoder().encode($0) }
+        writes.async {
+            let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: "default"]
+            SecItemDelete(q as CFDictionary)
+            guard let data else { return }
+            var add = q
+            add[kSecValueData as String] = data
+            add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            add[kSecAttrLabel as String] = service
+            SecItemAdd(add as CFDictionary, nil)
+        }
+        nowRead(s)
     }
 
-    static func status() -> [String: Any] {
+    /// PlanMark is quitting: lets a sign-in or sign-out just made reach the Keychain (a few seconds at most).
+    static func finishSaving() {
+        let done = DispatchSemaphore(value: 0)
+        writes.async { done.signal() }
+        _ = done.wait(timeout: .now() + 3)
+    }
+
+    /// Who's signed in. Answers once the saved sign-in could be read (macOS may be asking first).
+    static func status(_ done: @escaping ([String: Any]) -> Void) { whenRead { done(statusNow()) } }
+    private static func statusNow() -> [String: Any] {
         guard let s = saved else { return ["signedIn": false] }
         return ["signedIn": true, "name": s.name, "email": s.email, "level": s.level, "clientId": s.clientId, "tenant": s.tenant]
     }
@@ -158,7 +204,7 @@ enum MSAuth {
                         finished = true
                         if listener === l { listener = nil; waiting = nil }
                         switch r {
-                        case .success: NSApp.activate(ignoringOtherApps: true); done(.success(status()))
+                        case .success: NSApp.activate(ignoringOtherApps: true); done(.success(statusNow()))
                         case .failure(let e): done(.failure(e))
                         }
                     }
@@ -252,6 +298,7 @@ enum MSAuth {
     /// An access token for a level: a kept one if it has a minute left, else from the refresh token.
     /// Fails with code "signIn" when the person has to sign in (again, or for more access).
     static func token(level: Int, done: @escaping (Result<String, Error>) -> Void) {
+        guard isRead else { return whenRead { token(level: level, done: done) } }
         if let t = tokens[level], t.until.timeIntervalSinceNow > 60 { return done(.success(t.token)) }
         guard let s = saved, !s.refresh.isEmpty else { return done(.failure(Failure(code: "signIn", text: "Sign in to Microsoft in Preferences › Account first."))) }
         exchange(["grant_type": "refresh_token", "refresh_token": s.refresh, "scope": scopes(level)], clientId: s.clientId, tenant: s.tenant, level: level) { r in
@@ -291,10 +338,20 @@ enum MSAuth {
         func urlSession(_ s: URLSession, task: URLSessionTask, willPerformHTTPRedirection r: HTTPURLResponse,
                         newRequest: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) { completionHandler(nil) }
     }
-    private static let session = URLSession(configuration: .ephemeral, delegate: NoRedirects(), delegateQueue: nil)
+    private static func newSession() -> URLSession { URLSession(configuration: .ephemeral, delegate: NoRedirects(), delegateQueue: nil) }
+    private static var session = newSession()
+    // After a request that timed out or lost its connection, the next ones start on new connections:
+    // one gone dead (Wi-Fi changed, the Mac slept) would keep them all waiting. What's still under way
+    // on the old ones finishes.
+    private static func dropConnections(_ used: URLSession, after err: Error) {
+        guard used === session, [.timedOut, .networkConnectionLost].contains((err as? URLError)?.code) else { return }
+        session = newSession()
+        used.finishTasksAndInvalidate()
+    }
 
     /// One Graph request for the page: { method, path ("/me/drive/…" or a full graph.microsoft.com
-    /// or file-host link), headers, body (base64), level }. Answers { status, headers, body (base64) }.
+    /// or file-host link), headers, body (base64), level, timeout (seconds without an answer, 10 to 120;
+    /// 120 if left out) }. Answers { status, headers, body (base64) }.
     static func graph(_ b: [String: Any], reply: @escaping (Any?, String?) -> Void) {
         let method = (b["method"] as? String ?? "GET").uppercased()
         guard ["GET", "POST", "PUT", "PATCH", "DELETE"].contains(method) else { return reply(nil, "Not a request PlanMark makes.") }
@@ -302,9 +359,11 @@ enum MSAuth {
         let url: URL? = path.hasPrefix("/") ? URL(string: "https://graph.microsoft.com/v1.0" + path) : URL(string: path)
         guard let url, isGraph(url) || isFileHost(url) else { return reply(nil, "PlanMark only talks to Microsoft Graph here.") }
         let level = max(0, min(2, (b["level"] as? NSNumber)?.intValue ?? 0))
+        let asked = (b["timeout"] as? NSNumber)?.doubleValue ?? 120
+        let timeout = asked.isFinite ? max(10, min(120, asked)) : 120
         var req = URLRequest(url: url)
         req.httpMethod = method
-        req.timeoutInterval = 120
+        req.timeoutInterval = timeout
         for (k, v) in b["headers"] as? [String: String] ?? [:] where ["content-type", "prefer", "if-match", "if-none-match", "content-range"].contains(k.lowercased()) {
             req.setValue(v, forHTTPHeaderField: k)
         }
@@ -312,15 +371,16 @@ enum MSAuth {
         func send(_ token: String?, hops: Int = 0, _ r: URLRequest) {
             var r = r
             if let token { r.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
-            session.dataTask(with: r) { data, resp, err in
+            let used = session
+            used.dataTask(with: r) { data, resp, err in
                 DispatchQueue.main.async {
-                    if let err { return reply(nil, "Couldn't reach Microsoft: \(err.localizedDescription)") }
+                    if let err { dropConnections(used, after: err); return reply(nil, "Couldn't reach Microsoft: \(err.localizedDescription)") }
                     guard let h = resp as? HTTPURLResponse else { return reply(nil, "No answer from Microsoft.") }
                     // A download: Graph points to a link that carries its own permission (no token sent there).
                     if (300...399).contains(h.statusCode), hops < 3, let loc = h.value(forHTTPHeaderField: "Location"),
                        let next = URL(string: loc, relativeTo: r.url)?.absoluteURL, isFileHost(next) || isGraph(next) {
                         var n = URLRequest(url: next)
-                        n.timeoutInterval = 120
+                        n.timeoutInterval = timeout
                         return send(isGraph(next) ? token : nil, hops: hops + 1, n)
                     }
                     var out: [String: String] = [:]
