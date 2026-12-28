@@ -15,6 +15,7 @@
 //   here { page }      still here (every so often), on that page. From the host about to end the session:
 //                      also closing, a token; the others' answer, once all their changes are written:
 //                      also closed, that token, and has: { client id: the last of their lines read }
+//                      and open, that token, from the host staying in the session after all
 //   join / leave       came in / went
 //   chat { text }      a chat message
 //   saved { stamp }    the host saved the PDF (its size and time, to tell when it has synced)

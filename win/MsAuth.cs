@@ -263,6 +263,7 @@ static class MsAuth
         var level = Math.Clamp(b["level"] is JsonValue lv && lv.TryGetValue<int>(out var l) ? l : 0, 0, 2);
         var bodyBytes = b["body"] is JsonValue bv && bv.TryGetValue<string>(out var bs) && bs.Length > 0 ? Convert.FromBase64String(bs) : null;
         var headers = b["headers"] as JsonObject;
+        var seconds = Math.Clamp(b["timeout"] is JsonValue tv && tv.TryGetValue<int>(out var ts) ? ts : 120, 10, 120);
         string token = null;
         if (!IsFileHost(url))
         {
@@ -290,7 +291,10 @@ static class MsAuth
                 }
             }
             HttpResponseMessage resp;
-            try { resp = await http.SendAsync(req); }
+            // (how long to wait, in seconds: a live session gives up sooner than a big file)
+            using var giveUp = new CancellationTokenSource(TimeSpan.FromSeconds(seconds));
+            try { resp = await http.SendAsync(req, giveUp.Token); }
+            catch (OperationCanceledException) { throw new HostError("Couldn't reach Microsoft: no answer."); }
             catch (Exception e) { throw new HostError("Couldn't reach Microsoft: " + e.Message); }
             using (resp)
             {

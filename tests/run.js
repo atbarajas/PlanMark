@@ -9820,6 +9820,16 @@ test('Microsoft Graph: waits when told to slow down, reads answers, asks to sign
   let e2 = null;
   try { await graph('GET', '/x', { send: async () => ({ status: 404, body: enc({ error: { code: 'itemNotFound', message: 'Item not found' } }) }) }); } catch (e) { e2 = e; }
   ok(e2.code === 'itemNotFound' && e2.message === 'Item not found' && e2.status === 404, 'Graph\'s error code and message');
+  // How long to wait: told to the app; reading is given up on here too, a write never (it could land later).
+  let m1 = null;
+  await graph('GET', '/me', { timeout: 30, send: async (m) => { m1 = m; return { status: 204 }; } });
+  eq(m1.timeout, 30, 'the app is told how long to wait');
+  await graph('GET', '/me', { send: async (m) => { m1 = m; return { status: 204 }; } });
+  ok(!('timeout' in m1), 'only when asked');
+  const slow = () => new Promise((r) => setTimeout(() => r({ status: 204 }), 300));
+  const [readSlow, wroteSlow] = await Promise.allSettled([graph('GET', '/x', { timeout: -4.95, send: slow }), graph('PUT', '/x', { timeout: -4.95, send: slow })]);
+  ok(readSlow.status === 'rejected' && /no answer/.test(readSlow.reason.message), 'a read with no answer: given up on');
+  eq(wroteSlow.status, 'fulfilled', 'a write: waited for');
   // Bytes.
   const raw = await graph('GET', '/f/content', { raw: true, send: async () => ({ status: 200, body: btoa('%PDF') }) });
   eq(new TextDecoder().decode(raw), '%PDF', 'raw bytes');
@@ -9890,6 +9900,26 @@ test('live session pictures: in files of their own, whole or not at all, in a fo
   await writePicture(big, [], (name, text) => io('write', `${root}/s1/${name}`, { text }));
   const there = await readPicture('aBig', await io('list', `${root}/s1`), async (name) => (await io('read', `${root}/s1/${name}`, { from: 0 })).text);
   ok(there && there.bytes.every((x, i) => x === big.bytes[i]), 'the same through OneDrive');
+});
+
+test('live sessions: what is wrong, in plain words', async () => {
+  const { sessionTrouble, driveIO, remoteRoot } = await import('../src/livedrive.js');
+  const { GraphError } = await import('../src/msgraph.js');
+  const say = (status, o = {}) => sessionTrouble(new GraphError('Boo.', { status, ...o }), { remote: true });
+  ok(/check OneDrive is running/.test(sessionTrouble(new Error('x'))), 'a synced folder: the OneDrive app');
+  for (const [status, words] of [[401, /sign in to Microsoft again/], [403, /no longer have access/], [404, /moved or deleted/], [423, /busy with the session's file/], [409, /busy with/], [429, /OneDrive is busy\./], [503, /OneDrive is busy\./], [507, /is full/], [0, /\(Boo\)\. Check your internet/]]) {
+    ok(words.test(say(status)) && /kept here/.test(say(status)) && !/OneDrive is running/.test(say(status)), `${status}: ${say(status)}`);
+  }
+  ok(/sign in/.test(say(0, { signIn: true })), 'a sign-in that ran out');
+  ok(/can't come in/.test(sessionTrouble(null, { remote: true, reading: true })), 'reading');
+  // Session files are given up on sooner than pictures.
+  const waits = [];
+  const g = async (m, p, o) => { waits.push(o.timeout); return o.raw ? new Uint8Array() : { value: [] }; };
+  const root = remoteRoot('d', 'i');
+  await driveIO('append', `${root}/s/Ann-1111111111.jsonl`, { text: 'x\n' }, { graph: g });
+  await driveIO('list', `${root}/s`, {}, { graph: g });
+  await driveIO('write', `${root}/s/pic-a-1of1.jsonl`, { text: 'x\n' }, { graph: g });
+  eq(waits, [30, 30, 120]);
 });
 
 test('live sessions in OneDrive: paths, journals in parts, whole lines, listing, big uploads', async () => {
