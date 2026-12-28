@@ -1137,13 +1137,12 @@ const r3 = (pts) => pts.flat().map((n) => +(+n).toFixed(3));
 
 test('extra leaders saved to a PDF match the drawing: a shaped box, and mixed cloud and arrow leaders', async () => {
   // A triangle callout: the second leader leaves the left side and carries on in to the slanted side.
+  // (a shape only PlanMark has: each leader an arrow of its own, all its corners in it)
   const tri = base('callout', { rect: [100, 100, 300, 200], text: '3', fontSize: 12, boxShape: 'triangle', leaders: [{ id: 'a', tip: [400, 150] }, { id: 'b', tip: [0, 150] }] });
-  const t = await savedLeaders(tri);
-  const L = textBoxLeaderLines(tri, 0);
-  eq(t.aux.length, 2, 'both leaders');
-  const cl = (x) => { const q = [x.tip, ...[...x.path].reverse()]; return r3(q.length > 3 ? [q[0], q[1], q[q.length - 1]] : q); };
-  eq(t.aux.map((a) => r3([a])), L.map(cl), 'each as drawn: tip, bend, box');
-  near(t.aux[1][t.aux[1].length - 2], 150, 0.5, 'the second meets the triangle\'s slanted side (x = 150 at mid-height)');
+  const { by } = await partsOf(await exportPdf(await blankSheet(), [tri]));
+  const t = [by.l0, by.l1].map((x) => numsIn(x.d, 'Vertices'));
+  eq(t.map((a) => r3([a])), textBoxLeaderLines(tri, 0).map((x) => r3([...x.path, x.tip])), 'each as drawn: box, bend, tip');
+  near(t[1][0], 150, 0.5, 'the second meets the triangle\'s slanted side (x = 150 at mid-height)');
   // A Cloud Callout with two clouds and an ordinary leader: all three leaders listed, each to its tip.
   const cc = base('cloudplus', { pts: [[340, 220], [400, 220], [400, 260], [340, 260]], clouds: [[[440, 300], [480, 300], [480, 330]]], rect: [420, 230, 520, 250], text: 'REV 2', fontSize: 10, fill: '#ffffff', fillOpacity: 1, leaders: [{ id: 'x', tip: [600, 100] }] });
   const lines = textBoxLeaderLines(cc, 0);
@@ -1172,14 +1171,13 @@ test('a callout\'s first leader is saved (/CL, /LE) as drawn: its end, a bend, a
   const got = await lead(bent);
   eq(got.cl, r3([L.tip, L.path[1], [200.75, 115]]), 'tip, bend, box (the outside of its 1.5 pt border, where Bluebeam ends it)');
   eq(got.cl.length, 6, 'three points');
-  // A triangle box: the line reaches the slanted side, still as at most three points.
+  // A triangle box, one only PlanMark has: its leader is an arrow of its own from the slanted side.
   const tri = base('callout', { rect: [100, 100, 300, 200], text: '3', fontSize: 12, boxShape: 'triangle', leaders: [{ id: 'a', tip: [0, 150] }] });
-  const T = textBoxLeaderLines(tri, 0)[0];
-  const t = await lead(tri);
-  ok(t.cl.length <= 6, 'no more than three points');
-  eq(t.cl.slice(0, 2), [0, 150], 'from the tip');
-  eq(t.cl.slice(-2), r3([T.path[0]]), 'to where the drawn leader meets the triangle');
-  near(t.cl[t.cl.length - 2], 150, 0.5, 'on its slanted side');
+  const arrow = (await partsOf(await exportPdf(await blankSheet(), [tri]))).by.l0.d;
+  const t = numsIn(arrow, 'Vertices');
+  eq(t.slice(-2), [0, 150], 'to the tip');
+  eq(r3([t.slice(0, 2)]), r3([textBoxLeaderLines(tri, 0)[0].path[0]]), 'from where the drawn leader meets the triangle');
+  near(t[0], 150, 0.5, 'on its slanted side');
   // A Cloud Callout: plain unless set, as drawn.
   const cc = base('cloudplus', { pts: [[340, 220], [400, 220], [400, 260], [340, 260]], rect: [420, 230, 520, 250], text: 'REV 2', fontSize: 10, fill: '#ffffff', fillOpacity: 1, leaders: [] });
   eq((await lead(cc)).le, '/None', 'a Cloud Callout\'s leader ends plain');
@@ -13744,6 +13742,302 @@ test('Borderless callout arrows: /LE taken off, and a solid or null /LineStyle, 
     back = await edit(mk('z5', true), rot, () => {});
     eq(back.lineStyle, 'lt:bb-x', `${at}: unchanged: its line style kept`);
   }
+});
+
+// ---------- text boxes of shapes only PlanMark has ----------
+
+section('Text box shapes saved as groups');
+
+const OWN_SHAPES = ['ellipse', 'triangle', 'hexagon', 'diamond', 'octagon', 'rounded', 'detail'];
+const ownShape = (shape, extra = {}) => base(extra.leaders?.length ? 'callout' : 'text', { id: `s-${shape}`, boxShape: shape, rect: [200, 400, 320, 480], text: shape === 'detail' ? '5\nC-301' : 'NOTE 5', fontSize: 12, textAlign: 'center', vAlign: 'middle', leaders: [], ...extra });
+const twoTips = [{ id: 'a', tip: [120, 560] }, { id: 'b', tip: [420, 350], knee: [380, 440] }];
+const inOrder = (list) => list.map((x) => Object.fromEntries(Object.keys(x).sort().map((k) => [k, x[k]])));
+const nn = (k) => PDFName.of(k);
+const numsIn = (d, k) => d.lookup(nn(k))?.asArray().map((n) => n.asNumber());
+// The file's annotations by the part each is ('outline', 'divider', 'words', 'words2', 'l0'…; a plain one by its /NM).
+async function partsOf(bytes) {
+  const doc = await PDFDocument.load(bytes);
+  const list = doc.getPages()[0].node.lookup(nn('Annots'));
+  const all = list.asArray().map((ref) => ({ ref, d: doc.context.lookup(ref) }));
+  const by = {};
+  for (const x of all) by[x.d.has(nn('PMShape')) ? x.d.get(nn('PMShape')).decodeText() : x.d.has(nn('PMLeader')) ? `l${x.d.get(nn('PMLeader')).asNumber()}` : x.d.lookup(nn('NM')).decodeText()] = x;
+  const set = (d, k, v) => d.set(nn(k), doc.context.obj(v));
+  const map = (d, k, fn) => { const v = numsIn(d, k); if (v) set(d, k, v.flatMap((_, i) => (i % 2 ? [] : fn([v[i], v[i + 1]])))); };
+  const move = (d, fn) => { for (const k of ['Rect', 'Vertices', 'L']) map(d, k, fn); };
+  const drop = (name) => { list.remove(list.asArray().findIndex((r) => String(r) === String(by[name].ref))); doc.context.delete(by[name].ref); };
+  return { doc, list, all, by, set, move, drop, open: async () => (await importPdf(await doc.save(), color)).items };
+}
+const blankSheet = async (rot = 0) => { const d = await PDFDocument.create(); const p = d.addPage([612, 792]); if (rot) p.setRotation(pdfLibAll.degrees(rot)); return d.save(); };
+const looksLike = (a, b, tol, msg) => { // the same outline and leaders on the page
+  const pts = (x) => [...textBoxOutline(x, 0), ...(x.leaders || []).map((l) => l.tip)];
+  const [p, q] = [pts(a), pts(b)];
+  ok(p.length === q.length && p.every((v, i) => Math.hypot(v[0] - q[i][0], v[1] - q[i][1]) < tol), `${msg}: ${JSON.stringify([a.rect, b.rect, a.leaders, b.leaders])}`);
+};
+
+test('each is saved as markups every app knows, grouped, and opens as it was, save after save', async () => {
+  for (const rot of [0, 90, 180, 270]) for (const angle of [0, 30]) for (const leaders of [[], twoTips]) for (const shape of OWN_SHAPES) {
+    const at = `${shape}, sheet ${rot}, turned ${angle}, ${leaders.length} leaders`;
+    const it = ownShape(shape, { leaders, fill: '#ffec99', fillOpacity: 0.4, comment: 'Check', payItem: '12', cols: { c1: 'x' }, replies: [{ id: 'r1', author: 'B', date: '2026-10-30T12:00:00Z', text: 'ok' }], ...(angle ? { angle } : {}) });
+    const first = await exportPdf(await blankSheet(rot), [it]);
+    const { by, all } = await partsOf(first);
+    const kinds = Object.fromEntries(Object.entries(by).filter(([k]) => k !== 'r1').map(([k, { d }]) => [k, String(d.get(nn('Subtype'))).slice(1)]));
+    eq(kinds, { ...(leaders.length ? { l0: 'PolyLine', l1: 'PolyLine' } : {}), outline: shape === 'ellipse' || shape === 'detail' ? 'Circle' : 'Polygon', ...(shape === 'detail' ? { divider: 'Line', words2: 'FreeText' } : {}), words: 'FreeText' }, at);
+    ok(Object.entries(by).filter(([k]) => k !== 'words' && k !== 'r1').every(([, { d }]) => String(d.get(nn('IRT'))) === String(by.words.ref) && String(d.get(nn('RT'))) === '/Group' && !d.has(nn('PMData'))), `${at}: grouped under the words, which alone carry the data`);
+    eq(all.filter(({ d }) => d.has(nn('PMData'))).length, 1, `${at}: its data once`);
+    const w = by.words.d;
+    eq([w.lookup(nn('BS')).get(nn('W')).asNumber(), w.lookup(nn('C')).size(), w.has(nn('CL')), w.has(nn('Shape'))], [0, 0, false, false], `${at}: the words have no box of their own`);
+    // (Foxit throws words down the page when it moves a box that says they're in its middle)
+    for (const { d } of [by.words, by.words2].filter(Boolean)) ok(!/text-valign/.test(d.lookup(nn('DS')).decodeText() + d.lookup(nn('RC')).decodeText()), `${at}: nor say they're in its middle`);
+    eq(by.outline.d.lookup(nn('BS')).get(nn('W')).asNumber(), 1.5, `${at}: the outline has the line`);
+    ok(by.outline.d.has(nn('IC')) && by.outline.d.get(nn('FillOpacity')).asNumber() === 0.4 && !by.outline.d.has(nn('CA')), `${at}: and the fill, see-through under a solid line`);
+    let bytes = first;
+    for (let k = 0; k < 3; k++) {
+      const r = await importPdf(bytes, color);
+      eq(inOrder(r.items), inOrder([it]), `${at}, opened ${k + 1}`);
+      bytes = await exportPdf(r.bytes, r.items);
+      eq((await partsOf(bytes)).all.length, all.length, `${at}: nothing added by saving again`);
+    }
+  }
+});
+
+test('what is saved is drawn as PlanMark draws it', async () => {
+  const shot = async (bytes) => {
+    const doc = await pdfjsLib.getDocument({ data: bytes.slice(), isEvalSupported: false }).promise;
+    const p = await doc.getPage(1);
+    const v = p.getViewport({ scale: 2 });
+    const c = document.createElement('canvas'); c.width = v.width; c.height = v.height;
+    const g = c.getContext('2d', { willReadFrequently: true });
+    await p.render({ canvasContext: g, viewport: v }).promise;
+    const out = g.getImageData(0, 0, c.width, c.height).data;
+    await doc.destroy();
+    return out;
+  };
+  for (const lineStyle of ['solid', 'dashed']) for (const rot of [0, 90]) for (const angle of [0, 30]) for (const shape of OWN_SHAPES) {
+    if (lineStyle === 'dashed' && ['ellipse', 'detail'].includes(shape)) continue; // (an ellipse's dashes run round it the other way: not dot for dot)
+    const text = shape === 'detail' ? '5\nC-301' : 'Verify in the field';
+    const it = ownShape(shape, { text, leaders: twoTips, fill: '#ffec99', lineStyle, textColor: '#1c62b9', ...(shape === 'octagon' ? { rich: [{ t: 'Verify ', b: true }, { t: 'in the field' }], textAlign: 'left', vAlign: 'bottom' } : {}), ...(angle ? { angle } : {}) });
+    const sheet = await blankSheet(rot);
+    const [a, b] = [await shot(await exportPdf(sheet, [it])), await shot(await flattenItems(sheet, [it], [it], { keepData: false }))];
+    let off = 0;
+    let ink = 0;
+    for (let i = 0; i < a.length; i += 4) { if (b[i] + b[i + 1] + b[i + 2] < 700) ink++; if (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]) > 200) off++; }
+    ok(ink > 1000 && !off, `${shape}, ${lineStyle}, sheet ${rot}, turned ${angle}: ${off} of ${ink} pixels differ`);
+  }
+});
+
+test('moved, stretched, turned, recolored or retyped as a group elsewhere: still that text box', async () => {
+  for (const shape of OWN_SHAPES) for (const angle of [0, 30]) {
+    const it = ownShape(shape, { leaders: twoTips, fill: '#ffec99', payItem: '12', ...(angle ? { angle } : {}) });
+    const bytes = await exportPdf(await blankSheet(), [it]);
+    const at = `${shape}, turned ${angle}`;
+    let f = await partsOf(bytes);
+    for (const { d } of f.all) f.move(d, ([x, y]) => [x + 40, y - 25]);
+    let r = await f.open();
+    eq(r.length, 1, `${at}: moved, one markup`);
+    eq([r[0].id, r[0].type, r[0].boxShape, r[0].payItem, r[0].text], [it.id, 'callout', shape, '12', it.text], `${at}: moved, the same markup`);
+    looksLike(r[0], { ...it, rect: it.rect.map((v, i) => v + (i % 2 ? -25 : 40)), leaders: it.leaders.map((l) => ({ ...l, tip: [l.tip[0] + 40, l.tip[1] - 25] })) }, 0.1, `${at}: moved`);
+    if (!angle) { // stretched as a group: twice as wide
+      f = await partsOf(bytes);
+      for (const { d } of f.all) f.move(d, ([x, y]) => [200 + (x - 200) * 2, y]);
+      r = await f.open();
+      eq([r.length, r[0].boxShape], [1, shape], `${at}: stretched, still one`);
+      ok(near2([...r[0].rect], [200, 400, 440, 480], 3), `${at}: stretched (${r[0].rect})`);
+    }
+    f = await partsOf(bytes); // recolored, a wider line, no fill
+    for (const [k, { d }] of Object.entries(f.by)) { if (!k.startsWith('words')) { f.set(d, 'C', [0, 0, 1]); f.set(d, 'BS', { W: 3, S: 'S' }); } }
+    f.by.outline.d.delete(nn('IC'));
+    r = await f.open();
+    eq([r.length, r[0].boxShape, r[0].color, r[0].width, r[0].fill ?? null, r[0].textColor], [1, shape, '#0000ff', 3, null, '#e03131'], `${at}: a new look, its words' color kept`);
+    f = await partsOf(bytes); // retyped, the box laid out again a point off
+    f.by.words.d.set(nn('Contents'), PDFString.of('NEW')); f.by.words.d.delete(nn('RC'));
+    f.move(f.by.words.d, ([x, y]) => [x + 1, y - 1]);
+    r = await f.open();
+    eq([r.length, r[0].boxShape, r[0].text], [1, shape, shape === 'detail' ? 'NEW\nC-301' : 'NEW'], `${at}: retyped`);
+    eq(r[0].rect, it.rect, `${at}: retyped, its shape where it was`);
+  }
+  // Turned there, a shape of straight sides: its corners turned, its words by /Rotation.
+  const it = ownShape('hexagon');
+  const f = await partsOf(await exportPdf(await blankSheet(), [it]));
+  const turned = await partsOf(await exportPdf(await blankSheet(), [{ ...it, angle: 45 }]));
+  f.set(f.by.outline.d, 'Vertices', numsIn(turned.by.outline.d, 'Vertices'));
+  for (const k of ['Rect', 'RD']) f.set(f.by.words.d, k, numsIn(turned.by.words.d, k));
+  f.set(f.by.words.d, 'Rotation', 315);
+  f.doc.context.lookup(f.by.words.d.lookup(nn('AP')).get(nn('N'))).dict.set(nn('Matrix'), f.doc.context.obj([1, 1, -1, 1, 0, 0].map((v) => v * Math.SQRT1_2)));
+  const r = await f.open();
+  eq([r.length, r[0].boxShape, Math.round(r[0].angle)], [1, 'hexagon', 45], 'turned there');
+});
+
+test('taken apart elsewhere: what is there stays, and nothing is lost', async () => {
+  const it = ownShape('diamond', { leaders: twoTips, fill: '#ffec99', payItem: '12', comment: 'Check', replies: [{ id: 'r1', author: 'B', date: '2026-10-30T12:00:00Z', text: 'ok' }] });
+  const bytes = await exportPdf(await blankSheet(), [it]);
+  const data = (x) => [x.id, x.payItem, x.comment, x.replies?.length, x.text, x.noBox];
+  const mine = [it.id, '12', 'Check', 1, 'NOTE 5', true];
+  // The words moved off on their own: every part stays where it is, still a group.
+  let f = await partsOf(bytes);
+  f.move(f.by.words.d, ([x, y]) => [x + 100, y]);
+  let r = await f.open();
+  eq(r.map((x) => x.type), ['polyline', 'polyline', 'polygon', 'text'], 'words moved off: the parts as they are, in drawing order');
+  eq(data(r[3]), mine, 'the words keep the data');
+  ok(new Set(r.map((x) => x.group)).size === 1 && r[0].group && new Set(r.map((x) => x.id)).size === 4, 'grouped, each its own markup');
+  eq(r.filter((x) => x.payItem).length, 1, 'its pay item once');
+  near(r[3].rect[0], 330, 0.1, 'the words where they were put');
+  eq(r[1].pts[r[1].pts.length - 1], [420, 350], 'an arrow where it was');
+  const again = await importPdf(await exportPdf(await blankSheet(), r), color);
+  eq(again.items.map((x) => [x.type, x.id]), r.map((x) => [x.type, x.id]), 'and so after another save');
+  // The outline deleted; a corner of it moved.
+  f = await partsOf(bytes); f.drop('outline');
+  r = await f.open();
+  eq([r.map((x) => x.type), data(r[r.length - 1])], [['polyline', 'polyline', 'text'], mine], 'outline deleted');
+  f = await partsOf(bytes);
+  const v = numsIn(f.by.outline.d, 'Vertices'); v[0] += 30; f.set(f.by.outline.d, 'Vertices', v);
+  r = await f.open();
+  ok(r.find((x) => x.type === 'polygon')?.pts[0][0] === v[0], 'a corner moved: that polygon');
+  // Ungrouped there: the parts are the file's own markups, none lost, none counted as PlanMark's again.
+  f = await partsOf(bytes);
+  for (const { d } of f.all) if (String(d.get(nn('RT'))) === '/Group') { d.delete(nn('IRT')); d.delete(nn('RT')); }
+  let res = await importPdf(await f.doc.save(), color);
+  eq([res.items.map(data), res.foreignCount], [[mine], 3], 'ungrouped');
+  eq((await listForeign(res.bytes)).flat().length, 3, 'its outline and arrows listed as the file has them');
+  // The words deleted there: the outline and arrows stay.
+  f = await partsOf(bytes); f.drop('words');
+  res = await importPdf(await f.doc.save(), color);
+  eq([res.items.length, res.foreignCount >= 3], [0, true], 'words deleted: the rest kept');
+  // A leader's arrow deleted, another moved: the text box's leaders, as for one with no border.
+  f = await partsOf(bytes); f.drop('l0');
+  const l = numsIn(f.by.l1.d, 'Vertices'); f.set(f.by.l1.d, 'Vertices', [...l.slice(0, -2), 430, 340]);
+  r = await f.open();
+  eq([r.length, r[0].boxShape, r[0].leaders], [1, 'diamond', [{ id: 'b', tip: [430, 340], knee: [380, 440] }]], 'leaders changed there');
+});
+
+test('copied elsewhere, or grouped with others there: each its own text box', async () => {
+  const it = ownShape('detail', { leaders: [twoTips[0]] });
+  const f = await partsOf(await exportPdf(await blankSheet(), [it, base('rect', { rect: [50, 50, 90, 90] })]));
+  // A copy: new names, its parts pointing at its own words.
+  const names = ['l0', 'outline', 'divider', 'words2', 'words'];
+  const lead = f.doc.context.nextRef();
+  for (const k of names) {
+    const c = f.by[k].d.clone(f.doc.context);
+    c.set(nn('NM'), PDFString.of(`COPY${k}`));
+    if (k !== 'words') c.set(nn('IRT'), lead);
+    f.move(c, ([x, y]) => [x, y - 200]);
+    if (k === 'words') f.doc.context.assign(lead, c); 
+    f.list.push(k === 'words' ? lead : f.doc.context.register(c));
+  }
+  let r = (await f.open()).filter((x) => x.type !== 'rect');
+  eq(r.map((x) => [x.type, x.boxShape, x.text, Math.round(x.rect[1]), x.leaders.length]), [['callout', 'detail', '5\nC-301', 400, 1], ['callout', 'detail', '5\nC-301', 200, 1]], 'the copy is one too');
+  // In a larger group whose first markup every member names (/IRT).
+  const g = await partsOf(await exportPdf(await blankSheet(), [it, base('rect', { rect: [50, 50, 90, 90] })]));
+  for (const k of names) { g.by[k].d.set(nn('IRT'), g.by['t-rect'].ref); g.by[k].d.set(nn('RT'), nn('Group')); }
+  r = await g.open();
+  eq(r.map((x) => [x.type, x.boxShape]).sort(), [['callout', 'detail'], ['rect', null]], 'inside a larger group');
+  ok(r[0].group && r[0].group === r[1].group, 'and still in it');
+  // Grouped with another that has parts of its own, whose first words every member names then.
+  const other = { id: 's-other', rect: [60, 100, 180, 180], leaders: [{ id: 'z', tip: [260, 60] }] };
+  for (const [what, b] of [['a borderless callout', base('callout', { ...other, noBox: true, text: 'B', fontSize: 12 })], ['a diamond', ownShape('diamond', other)], ['another detail bubble', ownShape('detail', other)]]) {
+    const h = await partsOf(await exportPdf(await blankSheet(), [it, b]));
+    const of = (x) => h.all.filter(({ d }) => d.lookup(nn('NM')).decodeText().startsWith(x.id));
+    const main = of(b).find(({ d }) => d.has(nn('PMData'))).ref;
+    for (const { d } of of(it)) { d.set(nn('IRT'), main); d.set(nn('RT'), nn('Group')); }
+    r = await h.open();
+    eq(inOrder(r.map(({ group, ...x }) => x)), inOrder([it, b]), `grouped with ${what}: both as they were`);
+    ok(r[0].group && r[0].group === r[1].group, `grouped with ${what}: in one group`);
+  }
+});
+
+test('no border, no fill, a line only; Bluebeam\'s shapes and plain boxes as before', async () => {
+  for (const shape of OWN_SHAPES) for (const look of [{ noBox: true }, { noBox: true, fill: '#ffec99' }, { width: 0 }, { width: 0, fill: '#ffec99' }]) {
+    const it = ownShape(shape, { leaders: [twoTips[0]], ...look });
+    const bytes = await exportPdf(await blankSheet(), [it]);
+    eq(inOrder((await importPdf(bytes, color)).items), inOrder([it]), `${shape} ${JSON.stringify(look)}`);
+    const f = await partsOf(bytes);
+    eq(!!f.by.outline, !!look.fill, `${shape} ${JSON.stringify(look)}: an outline only if it draws one`);
+    ok(f.by.l0.d.lookup(nn('BS')).get(nn('W')).asNumber() > 0, 'its leader keeps a line');
+    for (const { d } of f.all) f.move(d, ([x, y]) => [x + 40, y]);
+    const r = await f.open();
+    eq([r.length, r[0].boxShape, r[0].leaders[0].tip], [1, shape, [160, 560]], `${shape} ${JSON.stringify(look)}: moved`);
+    near(r[0].rect[0], 240, 0.1);
+  }
+  const plain = ['rect', 'bbcircle', 'bbtriangle', 'bbhexagon'].map((s, i) => ownShape(s, { id: s, rect: [100, 100 + 120 * i, 200, 140 + 120 * i] }));
+  const f = await partsOf(await exportPdf(await blankSheet(), plain));
+  eq([f.all.length, f.all.map(({ d }) => String(d.get(nn('Shape')) || ''))], [4, ['', '/Circle', '/Triangle', '/Hexagon']], 'one text box each');
+  // Unflattened, and a file from before: one text box still.
+  const one = ownShape('octagon', { leaders: twoTips });
+  const flat = await flattenItems(await blankSheet(), [one], [one]);
+  eq(inOrder((await unflattenPages(flat, [0])).items), inOrder([one]), 'flattened and back');
+});
+
+test('a legend counting them is a picture (Bluebeam counts a group\'s parts, not the group)', async () => {
+  const lg = base('legend', { rect: [50, 50, 250, 150], scope: 'page', title: 'Legend', fontSize: 9 });
+  for (const [it, live] of [[ownShape('diamond'), false], [ownShape('rect'), true]]) {
+    const f = await partsOf(await exportPdf(await blankSheet(), [it, lg]));
+    eq(f.by['t-legend'].d.has(nn('BSILegend')), live, it.boxShape);
+  }
+});
+
+test('with an installed font missing, in a symbol, a group, a Bluebeam tool set, an FDF', async () => {
+  // Saved in a font this computer lacks: its words drawn as they were saved, its shape still drawn.
+  const { useInstalledFonts } = await import('../src/fonts.js');
+  for (const shape of ['hexagon', 'detail']) {
+    const it = ownShape(shape, { leaders: [twoTips[0]], font: 'fam:Tinos', width: 2 });
+    await useInstalledFonts(TINOS, tinosFile);
+    let bytes;
+    try { bytes = await exportPdf(await blankSheet(), [it]); } finally { await useInstalledFonts([], null); }
+    const r = await importPdf(bytes, color);
+    eq(inOrder(r.items), inOrder([it]), `${shape}: read back`);
+    const P = primitives(r.items[0], { rot: 0, items: r.items, looks: r.looks });
+    eq([P.filter((p) => p.k === 'xobj').length, P.filter((p) => p.k === 'text').length, P.some((p) => p.hitFill && p.stroke)], [shape === 'detail' ? 2 : 1, 0, true], `${shape}: its words as saved, its outline drawn`);
+    const f = await partsOf(await exportPdf(r.bytes, r.items, { looks: r.looks }));
+    for (const k of shape === 'detail' ? ['words', 'words2'] : ['words']) ok(/Tinos/.test(f.by[k].d.lookup(nn('DS')).decodeText()), `${shape}: ${k} saved in it again`);
+  }
+  // Words that break into other lines in the font used instead: still drawn, and saved again, at their size.
+  {
+    const it = ownShape('hexagon', { font: 'fam:Tinos', rect: [200, 400, 300, 520], text: 'Verify in field with inspector before the pour starts' });
+    const saved = async (bytes) => { const { by } = await partsOf(bytes); return numsIn(by.words.d, 'Rect'); };
+    await useInstalledFonts(TINOS, tinosFile);
+    let bytes;
+    let tall;
+    try { bytes = await exportPdf(await blankSheet(), [it]); tall = textBoxGeometry(it, 0).textH; } finally { await useInstalledFonts([], null); }
+    ok(tall !== textBoxGeometry(it, 0).textH, 'the other font breaks it elsewhere');
+    const was = await saved(bytes);
+    const r = await importPdf(bytes, color);
+    eq(inOrder(r.items), inOrder([it]), 'other lines: read back');
+    const [k] = primitives(r.items[0], { rot: 0, items: r.items, looks: r.looks }).filter((p) => p.k === 'xobj');
+    ok(k && near2([k.M[4], k.M[5], k.w, k.h], [was[0], was[3], was[2] - was[0], was[3] - was[1]], 0.6), `other lines: drawn where they were (${k && [k.M, k.w, k.h]} / ${was})`);
+    ok(near2(await saved(await exportPdf(r.bytes, r.items, { looks: r.looks })), was, 0.01), 'other lines: saved where they were');
+  }
+  // A detail bubble's top line cleared elsewhere: the bottom one drawn, and saved, as it was.
+  {
+    const it = ownShape('detail', { font: 'fam:Tinos' });
+    await useInstalledFonts(TINOS, tinosFile);
+    let f;
+    try { f = await partsOf(await exportPdf(await blankSheet(), [it])); } finally { await useInstalledFonts([], null); }
+    const was = numsIn(f.by.words2.d, 'Rect');
+    f.by.words.d.set(nn('Contents'), PDFString.of('')); f.by.words.d.delete(nn('RC'));
+    const r = await importPdf(await f.doc.save(), color);
+    eq(r.items.map((x) => [x.boxShape, x.text]), [['detail', '\nC-301']], 'top line cleared');
+    const drawn = primitives(r.items[0], { rot: 0, items: r.items, looks: r.looks }).filter((p) => p.k === 'xobj');
+    ok(drawn.length === 1 && near2([drawn[0].M[4], drawn[0].M[5]], [was[0], was[3]], 0.6), `top line cleared: the bottom one's drawing (${JSON.stringify(drawn.map((p) => p.M))} / ${was})`);
+    const again = await partsOf(await exportPdf(r.bytes, r.items, { looks: r.looks }));
+    ok(near2(numsIn(again.by.words.d, 'Rect'), was, 0.01) && again.by.words.d.lookup(nn('Contents')).decodeText() === 'C-301', 'top line cleared: saved so');
+  }
+  // In a symbol of your own, and in a group with others.
+  const hex = ownShape('hexagon', { leaders: [twoTips[0]] });
+  const box = base('rect', { rect: [100, 380, 420, 600] });
+  const parts = [hex, box].map(({ id, page, ...x }) => x);
+  const { symbolFromPieces } = await import('../src/shapes.js');
+  const sym = { ...symbolFromPieces(parts, 0, { subject: 'Tag' }), id: 'sy', page: 0, author: 'T', created: '2026-10-29T12:00:00Z' };
+  let r = (await roundTrip(await blankSheet(), [sym])).items;
+  eq(r.map((x) => [x.type, x.parts?.length]), [['symbol', 2]], 'a symbol with one in it stays one symbol');
+  r = (await roundTrip(await blankSheet(), [{ ...hex, group: 'g' }, { ...box, group: 'g' }])).items;
+  eq([r.map((x) => [x.type, x.boxShape]), r[0].group === r[1].group && !!r[0].group], [[['rect', null], ['callout', 'hexagon']], true], 'grouped with another');
+  // As a tool for Bluebeam's Tool Chest, and read back.
+  const btx = await exportBtx(await exportPdf(await blankSheet(), [hex]), 'Mine', [{ name: 'Tag', mode: 'place' }]);
+  const tools = (await btxMarkups(await parseBtx(btx.text))).tools;
+  eq([tools.length, tools[0].item.type, tools[0].item.boxShape, tools[0].item.leaders.length], [1, 'callout', 'hexagon', 1], 'a tool set');
+  // Through an FDF.
+  const { bytes: fdf } = await exportFdf(await exportPdf(await blankSheet(), [hex]), { fileName: 'a.pdf' });
+  const into = await injectFdf(await blankSheet(), fdf);
+  eq(inOrder((await importPdf(into.bytes, color)).items), inOrder([hex]), 'an FDF');
 });
 
 await initFonts(); // text metrics for text boxes and labels
