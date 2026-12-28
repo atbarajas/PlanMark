@@ -609,7 +609,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
-    func applicationWillTerminate(_ notification: Notification) { mcp.stop() }
+    func applicationWillTerminate(_ notification: Notification) { mcp.stop(); MSAuth.finishSaving() }
 
     // MARK: Unsaved changes
 
@@ -1147,7 +1147,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
 
         // Microsoft sign-in and Graph (mac/msauth.swift): live sessions and Projects in OneDrive.
         case "msStatus":
-            replyHandler(MSAuth.status(), nil)
+            MSAuth.status { replyHandler($0, nil) }
 
         case "msSignIn":
             MSAuth.signIn(clientId: body["clientId"] as? String ?? "", tenant: body["tenant"] as? String ?? "",

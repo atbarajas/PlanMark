@@ -22239,12 +22239,33 @@ async function liveHostActive(root, info) {
   return list.some((x) => !x.dir && journalClient(x.name) === String(info.hostClient).toLowerCase() && Date.now() - x.mtime * 1000 < LIVE_GONE * 2);
 }
 
+// Who's signed in to Microsoft, for something just clicked. On a Mac, macOS can ask for the Mac's
+// password before PlanMark may read its saved sign-in (after an update, mostly), and there's no answer
+// until that box is: so it's pointed out. null: clicked again meanwhile, or another document came to the
+// front (nothing more to do for that click).
+const msAsking = new Set();
+const MS_ASKING = 'macOS may be asking to let PlanMark use your saved Microsoft sign-in. Look for its password box (it can be behind a window or on another screen), type your Mac password and choose Always Allow.';
+async function msStatusAsked(what) {
+  if (msAsking.has(what)) { $('#hint').textContent = MS_ASKING; return null; }
+  const tab = active;
+  msAsking.add(what);
+  const slow = IS_WIN ? 0 : setTimeout(() => { $('#hint').textContent = MS_ASKING; }, 1500);
+  try {
+    const st = await msStatus().catch(() => ({ signedIn: false })); // (or not in the app)
+    return active === tab ? st : null;
+  } finally {
+    clearTimeout(slow);
+    msAsking.delete(what);
+    if ($('#hint').textContent === MS_ASKING) $('#hint').textContent = '';
+  }
+}
+
 async function startLive() {
   const path = state.fileHandle?.path;
   // Signed in to Microsoft: the session goes in OneDrive (invite by link); else in the shared folder.
-  let signedIn = false;
-  try { signedIn = (await msStatus()).signedIn; } catch { /* not in the app */ }
-  if (signedIn) return startLiveRemote();
+  const st = await msStatusAsked('start');
+  if (!st) return;
+  if (st.signedIn) return startLiveRemote();
   if (!state.pdf || !path) { alert('Save the PDF in the shared folder (OneDrive) first: a live session works on a file everyone opens from there. (Or sign in to Microsoft in Preferences › Account, to start one in OneDrive and invite people by link.)'); return; }
   const root = sessionDir(path);
   if (hostedRemote(path)) rememberHosted(path, null); // (this one is in the shared folder)
@@ -22326,8 +22347,8 @@ async function copyLiveLink(first = false) {
 // Joining: a list of the live sessions I can join (ones I started, ones people invited me to), or a
 // link someone sent. The session's copy of the PDF opens in a new tab, in the session.
 async function joinLiveLink() {
-  let st = { signedIn: false };
-  try { st = await msStatus(); } catch { /* not in the app */ }
+  const st = await msStatusAsked('join');
+  if (!st) return;
   if (!st.signedIn) {
     if (confirm('Joining a live session needs your Microsoft (work) sign-in.\n\nOpen Preferences › Account to sign in?')) openPrefs('account');
     return;
@@ -34563,7 +34584,8 @@ async function renderAccount() {
   $('#pfMsClient').value = clientId;
   $('#pfMsTenant').value = tenant;
   let st = { signedIn: false };
-  try { st = await msStatus(); } catch { /* the browser preview: no app */ }
+  const slow = IS_WIN ? 0 : setTimeout(() => { $('#pfMsState').textContent = MS_ASKING; }, 1500);
+  try { st = await msStatus(); } catch { /* the browser preview: no app */ } finally { clearTimeout(slow); }
   sel.value = String(st.signedIn ? st.level : store.get('msLevel', 0));
   $('#pfMsState').textContent = !msAvailable() ? 'Microsoft sign-in works in the PlanMark app (not in a web browser).'
     : st.signedIn ? `Signed in as ${st.name || st.email}${st.name && st.email ? ` (${st.email})` : ''}: ${MS_LEVELS[st.level]?.name || ''}.`
