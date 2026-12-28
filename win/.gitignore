@@ -1,0 +1,3 @@
+# Windows build output (recreate with win/build.sh)
+bin/
+obj/

@@ -1,0 +1,578 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PlanMark Mac Toolbar Mock-up</title>
+<style>
+/* Layout idea: a Mac document window — unified title/tool bar, page sidebar left, drawing in the middle, Inspector right. */
+:root {
+  --win: #f6f6f8;
+  --chrome: #ececef;
+  --chrome-line: #d9d9de;
+  --ink: #1d1d1f;
+  --muted: #6e6e76;
+  --accent: #1f6fe5;
+  --accent-soft: rgba(31, 111, 229, .12);
+  --canvas: #e3e5ea;
+  --sheet: #ffffff;
+  --panel: #fbfbfc;
+  --red: #e5484d;
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Helvetica, Arial, sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, monospace;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --win: #232327; --chrome: #2c2c31; --chrome-line: #3b3b42; --ink: #ececf0; --muted: #9b9ba6;
+    --accent: #4b8ef5; --accent-soft: rgba(75, 142, 245, .18); --canvas: #1a1b1f; --sheet: #f4f4f2; --panel: #26262b;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --win: #232327; --chrome: #2c2c31; --chrome-line: #3b3b42; --ink: #ececf0; --muted: #9b9ba6;
+  --accent: #4b8ef5; --accent-soft: rgba(75, 142, 245, .18); --canvas: #1a1b1f; --sheet: #f4f4f2; --panel: #26262b;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body { background: var(--canvas); font: 13px/1.35 var(--font); color: var(--ink); display: flex; flex-direction: column; }
+button { font: inherit; color: inherit; }
+button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+/* explanation strip above the window */
+.intro { padding: 12px 16px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; background: var(--win); border-bottom: 1px solid var(--chrome-line); }
+.intro b { font-size: 14px; }
+.intro .tips { color: var(--muted); flex: 1 1 380px; }
+.intro .opts { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.seg { display: inline-flex; border: 1px solid var(--chrome-line); border-radius: 7px; overflow: hidden; }
+.seg button { border: 0; background: transparent; padding: 4px 10px; cursor: pointer; }
+.seg button.on { background: var(--accent); color: #fff; }
+
+/* menu bar (stands in for the Mac's) */
+.menubar { display: flex; gap: 2px; align-items: center; height: 26px; padding: 0 10px; background: var(--chrome); border-bottom: 1px solid var(--chrome-line); font-size: 13px; position: relative; z-index: 30; }
+.menubar .app { font-weight: 700; margin-right: 6px; }
+.menubar > .m { position: relative; }
+.menubar > .m > button { border: 0; background: none; padding: 3px 8px; border-radius: 5px; cursor: default; }
+.menubar > .m.open > button, .menubar > .m > button:hover { background: var(--accent-soft); }
+.menu { position: absolute; top: 25px; left: 0; min-width: 250px; background: var(--panel); border: 1px solid var(--chrome-line); border-radius: 8px; box-shadow: 0 10px 30px rgba(0,0,0,.18); padding: 5px; display: none; }
+.m.open .menu { display: block; }
+.menu button { display: flex; justify-content: space-between; width: 100%; border: 0; background: none; padding: 4px 10px; border-radius: 5px; text-align: left; cursor: default; gap: 20px; }
+.menu button:hover { background: var(--accent); color: #fff; }
+.menu button kbd { font: 12px var(--font); color: inherit; opacity: .6; }
+.menu hr { border: 0; border-top: 1px solid var(--chrome-line); margin: 4px 6px; }
+.menu .h { font-size: 11px; color: var(--muted); padding: 4px 10px 2px; }
+
+/* the window */
+.win { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--win); }
+.titlebar { display: flex; align-items: center; gap: 10px; padding: 7px 12px; background: var(--chrome); border-bottom: 1px solid var(--chrome-line); min-height: 52px; flex-wrap: wrap; }
+.lights { display: flex; gap: 7px; }
+.lights i { width: 12px; height: 12px; border-radius: 50%; display: block; }
+.lights i:nth-child(1) { background: #ff5f57; } .lights i:nth-child(2) { background: #febc2e; } .lights i:nth-child(3) { background: #28c840; }
+.doc { display: flex; flex-direction: column; line-height: 1.15; min-width: 0; }
+.doc b { font-size: 13px; white-space: nowrap; }
+.doc span { font-size: 11px; color: var(--muted); white-space: nowrap; }
+.tools { display: flex; align-items: center; gap: 2px; margin: 0 auto; flex-wrap: wrap; justify-content: center; }
+.tb { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; min-width: 34px; height: 34px; padding: 0 5px; border: 0; background: transparent; border-radius: 7px; cursor: pointer; color: var(--ink); }
+.labels .tb { height: 44px; min-width: 46px; }
+.tb .nm { display: none; font-size: 10px; color: var(--muted); white-space: nowrap; }
+.labels .tb .nm { display: block; }
+.tb:hover { background: rgba(127,127,127,.14); }
+.tb.on { background: var(--accent-soft); color: var(--accent); }
+.tb.on .nm { color: var(--accent); }
+.tb .caret { position: absolute; right: 1px; bottom: 3px; width: 7px; height: 7px; opacity: .55; }
+.labels .tb .caret { bottom: 15px; }
+.tb svg.i { width: 19px; height: 19px; }
+.div { width: 1px; height: 22px; background: var(--chrome-line); margin: 0 6px; }
+.right { display: flex; gap: 2px; align-items: center; }
+.search { display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border-radius: 7px; background: rgba(127,127,127,.12); color: var(--muted); border: 0; cursor: pointer; }
+.search kbd { font: 11px var(--font); opacity: .7; }
+
+/* family drop-down */
+.pop { position: absolute; top: 40px; left: 50%; transform: translateX(-50%); background: var(--panel); border: 1px solid var(--chrome-line); border-radius: 10px; box-shadow: 0 12px 34px rgba(0,0,0,.2); padding: 5px; z-index: 40; min-width: 200px; display: none; }
+.labels .pop { top: 50px; }
+.pop.open { display: block; }
+.pop button { display: flex; align-items: center; gap: 9px; width: 100%; border: 0; background: none; padding: 5px 9px; border-radius: 6px; cursor: pointer; text-align: left; }
+.pop button:hover { background: var(--accent); color: #fff; }
+.pop button kbd { margin-left: auto; font: 11px var(--font); opacity: .6; }
+.pop button.cur { font-weight: 600; }
+.pop svg.i { width: 17px; height: 17px; }
+
+/* mode bar (Forms, Content…) */
+.modebar { display: none; align-items: center; gap: 10px; padding: 6px 14px; background: var(--accent-soft); border-bottom: 1px solid var(--chrome-line); flex-wrap: wrap; }
+.modebar.on { display: flex; }
+.modebar b { color: var(--accent); }
+.modebar .sp { flex: 1; }
+.pill { border: 1px solid var(--chrome-line); background: var(--panel); border-radius: 7px; padding: 4px 10px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
+.pill.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+
+/* body: sidebar, canvas, inspector */
+.body { flex: 1; min-height: 0; display: flex; }
+.side { width: 168px; flex: none; background: var(--panel); border-right: 1px solid var(--chrome-line); display: flex; flex-direction: column; min-height: 0; }
+.side .hd { display: flex; gap: 2px; padding: 8px; border-bottom: 1px solid var(--chrome-line); }
+.side .hd button { flex: 1; border: 0; background: none; padding: 4px 0; border-radius: 6px; font-size: 11px; color: var(--muted); cursor: pointer; }
+.side .hd button.on { background: var(--accent-soft); color: var(--accent); }
+.thumbs { overflow: auto; padding: 10px; display: flex; flex-direction: column; gap: 12px; }
+.th { border: 0; background: none; padding: 0; cursor: pointer; display: flex; flex-direction: column; align-items: center; gap: 4px; font-size: 11px; color: var(--muted); }
+.th .pg { width: 120px; height: 80px; background: var(--sheet); border-radius: 3px; box-shadow: 0 0 0 1px var(--chrome-line); }
+.th.on .pg { box-shadow: 0 0 0 2.5px var(--accent); }
+.th.on { color: var(--accent); font-weight: 600; }
+.stage { flex: 1; min-width: 0; overflow: auto; background: var(--canvas); display: flex; align-items: flex-start; justify-content: center; padding: 22px; position: relative; }
+.sheet { width: min(900px, 100%); aspect-ratio: 36 / 24; background: var(--sheet); box-shadow: 0 2px 14px rgba(0,0,0,.18); position: relative; flex: none; }
+.sheet svg { width: 100%; height: 100%; display: block; }
+.sheet .mk { cursor: pointer; }
+.sheet .mk:hover { filter: drop-shadow(0 0 2px rgba(31,111,229,.7)); }
+.sheet .mk.sel { filter: drop-shadow(0 0 3px rgba(31,111,229,1)); }
+.hud { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); background: rgba(30,30,34,.86); color: #fff; padding: 6px 12px; border-radius: 9px; font-size: 12px; white-space: nowrap; pointer-events: none; }
+.zoom { position: absolute; right: 16px; bottom: 14px; display: flex; gap: 2px; background: var(--panel); border-radius: 9px; box-shadow: 0 1px 6px rgba(0,0,0,.15); padding: 3px; }
+.zoom button { border: 0; background: none; width: 28px; height: 26px; border-radius: 6px; cursor: pointer; }
+.zoom span { padding: 0 6px; align-self: center; font-variant-numeric: tabular-nums; font-size: 12px; }
+
+.insp { width: 252px; flex: none; background: var(--panel); border-left: 1px solid var(--chrome-line); overflow: auto; padding: 14px 14px 20px; display: flex; flex-direction: column; gap: 14px; }
+.insp[hidden] { display: none; }
+.insp h3 { margin: 0; font-size: 13px; display: flex; align-items: center; gap: 8px; }
+.insp h3 svg.i { width: 18px; height: 18px; color: var(--accent); }
+.insp .sub { color: var(--muted); font-size: 12px; margin-top: -8px; }
+.sec { display: flex; flex-direction: column; gap: 8px; }
+.sec > .lb { font-size: 11px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .5px; }
+.swatches { display: flex; gap: 6px; flex-wrap: wrap; }
+.sw { width: 22px; height: 22px; border-radius: 50%; border: 0; cursor: pointer; box-shadow: inset 0 0 0 1px rgba(0,0,0,.15); }
+.sw.on { box-shadow: 0 0 0 2px var(--panel), 0 0 0 4px var(--accent); }
+.row { display: flex; align-items: center; gap: 8px; }
+.row label { flex: 1; color: var(--muted); }
+.row select, .row input[type=text] { width: 120px; font: inherit; padding: 3px 6px; border-radius: 6px; border: 1px solid var(--chrome-line); background: var(--win); color: var(--ink); }
+.row input[type=range] { width: 120px; accent-color: var(--accent); }
+.toggle { width: 34px; height: 20px; border-radius: 10px; border: 0; background: var(--chrome-line); position: relative; cursor: pointer; flex: none; }
+.toggle::after { content: ""; position: absolute; left: 2px; top: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.3); transition: left .15s; }
+.toggle.on { background: var(--accent); }
+.toggle.on::after { left: 16px; }
+.meas { background: var(--win); border-radius: 8px; padding: 10px; display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; font-variant-numeric: tabular-nums; }
+.meas dt { color: var(--muted); }
+.meas dd { margin: 0; text-align: right; font-weight: 600; }
+.note { font-size: 12px; color: var(--muted); }
+.callout-tip { border-left: 3px solid var(--accent); padding: 6px 10px; background: var(--accent-soft); border-radius: 0 6px 6px 0; font-size: 12px; }
+
+/* ⌘K palette and the Customize sheet */
+.scrim { position: fixed; inset: 0; background: rgba(0,0,0,.25); display: none; align-items: flex-start; justify-content: center; padding-top: 12vh; z-index: 60; }
+.scrim.open { display: flex; }
+.palette { width: min(560px, calc(100vw - 32px)); background: var(--panel); border-radius: 12px; box-shadow: 0 20px 50px rgba(0,0,0,.3); overflow: hidden; }
+.palette input { width: 100%; border: 0; border-bottom: 1px solid var(--chrome-line); padding: 14px 16px; font: 15px var(--font); background: transparent; color: var(--ink); outline: none; }
+.palette ul { list-style: none; margin: 0; padding: 6px; max-height: 320px; overflow: auto; }
+.palette li { display: flex; gap: 10px; align-items: center; padding: 7px 10px; border-radius: 7px; cursor: pointer; }
+.palette li.on, .palette li:hover { background: var(--accent); color: #fff; }
+.palette li small { margin-left: auto; opacity: .65; }
+.palette svg.i { width: 17px; height: 17px; }
+.sheetdlg { width: min(720px, calc(100vw - 32px)); background: var(--panel); border-radius: 12px; box-shadow: 0 20px 50px rgba(0,0,0,.3); padding: 18px; display: flex; flex-direction: column; gap: 14px; }
+.sheetdlg h2 { margin: 0; font-size: 15px; }
+.gridtools { display: grid; grid-template-columns: repeat(auto-fill, minmax(82px, 1fr)); gap: 6px; }
+.gt { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 8px 4px; border: 1px dashed transparent; border-radius: 8px; background: none; cursor: pointer; font-size: 11px; color: var(--muted); }
+.gt:hover { border-color: var(--chrome-line); }
+.gt.in { color: var(--accent); background: var(--accent-soft); }
+.gt svg.i { width: 20px; height: 20px; }
+.dlgfoot { display: flex; gap: 8px; align-items: center; justify-content: flex-end; flex-wrap: wrap; }
+.dlgfoot .sp { flex: 1; }
+
+svg.i { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+
+@media (max-width: 900px) {
+  .side { display: none; }
+  .insp { width: 210px; }
+}
+@media (max-width: 640px) {
+  .insp { display: none; }
+  .doc { display: none; }
+  .intro .tips { flex-basis: 100%; }
+}
+@media (prefers-reduced-motion: reduce) { .toggle::after { transition: none; } }
+</style>
+</head>
+<body>
+
+<div class="intro">
+  <b>Mac toolbar mock-up</b>
+  <span class="tips">Click around: tools, the ▾ families (Shapes, Measure, Stamps), a markup on the sheet, ⌘K, the menus, and Customize Toolbar… (right-click the toolbar). Nothing here changes PlanMark.</span>
+  <div class="opts">
+    <div class="seg" role="group" aria-label="Toolbar labels"><button id="optIcons" class="on">Icons</button><button id="optLabels">Icons &amp; names</button></div>
+    <div class="seg" role="group" aria-label="Theme"><button id="thLight">Light</button><button id="thDark">Dark</button></div>
+  </div>
+</div>
+
+<nav class="menubar" id="menubar">
+  <span class="app">PlanMark</span>
+  <div class="m"><button>File</button><div class="menu">
+    <button>Open… <kbd>⌘O</kbd></button><button>Save <kbd>⌘S</kbd></button><button>Save As…</button><hr>
+    <button>Print… <kbd>⌘P</kbd></button><button>Export Markups to Excel…</button></div></div>
+  <div class="m"><button>Edit</button><div class="menu">
+    <button>Undo <kbd>⌘Z</kbd></button><button>Redo <kbd>⇧⌘Z</kbd></button><hr><button>Copy <kbd>⌘C</kbd></button><button>Paste <kbd>⌘V</kbd></button><button>Select All <kbd>⌘A</kbd></button></div></div>
+  <div class="m"><button>View</button><div class="menu">
+    <button data-cmd="labels">Show Tool Names</button><button data-cmd="insp">Show Inspector <kbd>⌥⌘I</kbd></button><hr>
+    <button>Fade Drawing</button><button>Thin Lines</button><button>Markups Only</button><hr><button>Rulers <kbd>⌘R</kbd></button></div></div>
+  <div class="m"><button>Markup</button><div class="menu">
+    <div class="h">Everything, by name</div><button data-tool="text">Text Box <kbd>T</kbd></button><button data-tool="callout">Callout <kbd>Q</kbd></button><button data-tool="cloud">Cloud <kbd>C</kbd></button><button data-tool="highlight">Highlight <kbd>H</kbd></button><hr>
+    <button data-tool="line">Line</button><button data-tool="arrow">Arrow <kbd>A</kbd></button><button data-tool="rect">Rectangle <kbd>R</kbd></button><button data-tool="ellipse">Ellipse <kbd>E</kbd></button><hr><button>Flag</button><button>Redact</button></div></div>
+  <div class="m"><button>Measure</button><div class="menu">
+    <button data-tool="length">Length <kbd>L</kbd></button><button data-tool="area">Area <kbd>M</kbd></button><button data-tool="count">Count <kbd>N</kbd></button><button>Symbol Search…</button><hr>
+    <button>Scales &amp; Viewports…</button><button>Assembly Takeoff</button><button>Estimate</button></div></div>
+  <div class="m"><button>Document</button><div class="menu">
+    <button>Insert Pages…</button><button>Page Labels…</button><button>Headers &amp; Footers…</button><button>Reduce File Size</button><hr>
+    <button data-mode="forms">Edit Form Fields</button><button data-mode="content">Snapshot &amp; Erase Content</button><button>Batch Link…</button><button>Batch Folder…</button></div></div>
+  <div class="m"><button>Window</button><div class="menu"><button>Split View</button><button>Merge All Windows</button></div></div>
+</nav>
+
+<div class="win" id="win">
+  <div class="titlebar" id="titlebar">
+    <div class="lights" aria-hidden="true"><i></i><i></i><i></i></div>
+    <button class="tb" id="sideBtn" title="Show or hide the page sidebar"><svg class="i" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg><span class="nm">Pages</span></button>
+    <div class="doc"><b>Elm Street Conformed Plans.pdf</b><span>C2.0 · Water plan · 1" = 40'</span></div>
+    <div class="tools" id="tools"></div>
+    <div class="right">
+      <button class="search" id="searchBtn" title="Find any tool or command"><svg class="i" viewBox="0 0 24 24" width="15" height="15"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg>Search <kbd>⌘K</kbd></button>
+      <button class="tb" id="inspBtn" title="Show or hide the Inspector"><svg class="i" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></svg><span class="nm">Inspector</span></button>
+    </div>
+  </div>
+  <div class="modebar" id="modebar"></div>
+  <div class="body">
+    <aside class="side" id="side">
+      <div class="hd"><button class="on">Pages</button><button>Marks</button><button>Layers</button></div>
+      <div class="thumbs" id="thumbs"></div>
+    </aside>
+    <main class="stage" id="stage">
+      <div class="sheet" id="sheet"></div>
+      <div class="hud" id="hud">Select · click a markup to see it in the Inspector</div>
+      <div class="zoom"><button aria-label="Zoom out">−</button><span>64%</span><button aria-label="Zoom in">+</button></div>
+    </main>
+    <aside class="insp" id="insp"></aside>
+  </div>
+</div>
+
+<div class="scrim" id="palScrim"><div class="palette" role="dialog" aria-label="Search tools and commands"><input id="palIn" placeholder="Type a tool or command… e.g. count, cloud, estimate" autocomplete="off"><ul id="palList"></ul></div></div>
+<div class="scrim" id="custScrim"><div class="sheetdlg" role="dialog" aria-label="Customize toolbar">
+  <h2>Customize Toolbar</h2>
+  <div class="note">Click an item to put it on the toolbar or take it off (in the real app you'd drag it, the Mac way). Highlighted items are on the toolbar now.</div>
+  <div class="gridtools" id="custGrid"></div>
+  <div class="dlgfoot"><button class="pill" id="custReset">Restore the default set</button><span class="sp"></span><button class="pill primary" id="custDone">Done</button></div>
+</div></div>
+
+<script>
+// ---------- icons (simple line drawings, 24 grid) ----------
+const P = {
+  select: '<path d="M6 3l11 9-5 1 3 6-2 1-3-6-4 4z"/>',
+  pan: '<path d="M8 13V6.5a1.5 1.5 0 013 0V12M11 11V5a1.5 1.5 0 013 0v6M14 11V6.5a1.5 1.5 0 013 0V14c0 4-2.5 7-6 7-2.5 0-4-1.5-5.5-4L4 13.5a1.5 1.5 0 012.6-1.4L8 14"/>',
+  text: '<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M9 9h6M12 9v7"/>',
+  callout: '<path d="M10 4h10v8H10z"/><path d="M10 10L4 19"/><circle cx="4" cy="19" r="1"/>',
+  cloud: '<path d="M7 8a2.5 2.5 0 014-1.5A2.5 2.5 0 0115.5 7 2.5 2.5 0 0119 9.5a2.5 2.5 0 01-.5 4.5 2.5 2.5 0 01-3 3.5 2.5 2.5 0 01-4.5 0 2.5 2.5 0 01-4-1.5A2.5 2.5 0 015 12a2.5 2.5 0 012-4z"/>',
+  highlight: '<path d="M14 4l6 6-8 8H6v-6z"/><path d="M4 21h16"/>',
+  shapes: '<rect x="3" y="11" width="9" height="9" rx="1"/><circle cx="16.5" cy="7.5" r="4.5"/>',
+  line: '<path d="M5 19L19 5"/>',
+  arrow: '<path d="M5 19L19 5M11 5h8v8"/>',
+  rect: '<rect x="4" y="6" width="16" height="12" rx="1"/>',
+  ellipse: '<ellipse cx="12" cy="12" rx="8" ry="6"/>',
+  polyline: '<path d="M4 18l5-8 5 5 6-9"/>',
+  measure: '<path d="M3 17l14-14 4 4L7 21z"/><path d="M7 13l2 2M10 10l2 2M13 7l2 2"/>',
+  length: '<path d="M4 12h16M4 9v6M20 9v6"/>',
+  polylength: '<path d="M4 18l5-7 5 4 6-8"/><circle cx="4" cy="18" r="1.3"/><circle cx="20" cy="7" r="1.3"/>',
+  area: '<path d="M5 6l9-2 6 8-5 8-10-3z"/>',
+  volume: '<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/>',
+  radius: '<circle cx="12" cy="12" r="8"/><path d="M12 12l6-4"/>',
+  angle: '<path d="M4 19h16M4 19L15 6"/><path d="M10 19a6 6 0 00-1.5-4"/>',
+  count: '<circle cx="7" cy="8" r="2"/><circle cx="16" cy="7" r="2"/><circle cx="9" cy="16" r="2"/><circle cx="17" cy="16" r="2"/>',
+  symsearch: '<rect x="3" y="3" width="8" height="8" rx="1" stroke-dasharray="2 2"/><circle cx="16" cy="16" r="4"/><path d="M19 19l2 2"/>',
+  stamp: '<path d="M9 4h6l-1 6h4v4H6v-4h4z"/><path d="M5 19h14"/>',
+  symbols: '<circle cx="8" cy="8" r="4"/><path d="M14 14h6v6h-6zM16 4l4 6h-8z"/>',
+  snapshot: '<path d="M4 8V5a1 1 0 011-1h3M16 4h3a1 1 0 011 1v3M20 16v3a1 1 0 01-1 1h-3M8 20H5a1 1 0 01-1-1v-3"/><circle cx="12" cy="12" r="3"/>',
+  edittext: '<path d="M4 20h4l10-10-4-4L4 16z"/><path d="M13 7l4 4"/>',
+  flag: '<path d="M5 21V4M5 4h11l-2 4 2 4H5"/>',
+  estimate: '<path d="M6 3h9l4 4v14H6z"/><path d="M9 11h3M9 15h3M15.5 10.5c-.4-.6-1.1-.9-1.7-.6-.7.3-.6 1.1 0 1.4l.9.4c.7.3.8 1.2 0 1.5-.7.3-1.4 0-1.8-.6"/>',
+  forms: '<rect x="4" y="5" width="16" height="5" rx="1"/><rect x="4" y="14" width="10" height="5" rx="1"/>',
+  link: '<path d="M10 14a4 4 0 005.7 0l3-3a4 4 0 00-5.7-5.7l-1 1M14 10a4 4 0 00-5.7 0l-3 3a4 4 0 005.7 5.7l1-1"/>',
+  crop: '<path d="M7 3v14h14M3 7h14v14"/>',
+  ai: '<path d="M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8z"/><path d="M18 15l.8 2.2L21 18l-2.2.8L18 21l-.8-2.2L15 18l2.2-.8z"/>',
+};
+const caret = '<svg class="caret" viewBox="0 0 8 8"><path d="M1 2.5l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>';
+const ic = (k, cls = 'i') => `<svg class="${cls}" viewBox="0 0 24 24" aria-hidden="true">${P[k] || P.shapes}</svg>`;
+
+// ---------- the tools ----------
+const TOOLS = {
+  select: { name: 'Select', key: 'V' }, pan: { name: 'Pan', key: '⇧V' }, edittext: { name: 'Edit text', key: 'X' },
+  text: { name: 'Text box', key: 'T' }, callout: { name: 'Callout', key: 'Q' }, cloud: { name: 'Cloud', key: 'C' }, highlight: { name: 'Highlight', key: 'H' },
+  line: { name: 'Line', key: '' }, arrow: { name: 'Arrow', key: 'A' }, rect: { name: 'Rectangle', key: 'R' }, ellipse: { name: 'Ellipse', key: 'E' }, polyline: { name: 'Polyline', key: '' },
+  length: { name: 'Length', key: 'L' }, polylength: { name: 'Polylength', key: '' }, area: { name: 'Area', key: 'M' }, volume: { name: 'Volume', key: '' }, radius: { name: 'Radius', key: '' }, angle: { name: 'Angle', key: '' },
+  count: { name: 'Count', key: 'N' }, symsearch: { name: 'Symbol search', key: '' },
+  stamp: { name: 'Stamps', key: '' }, symbols: { name: 'Symbols', key: '' }, snapshot: { name: 'Snapshot', key: 'G' }, flag: { name: 'Flag', key: '' },
+};
+// Families share one button; it shows (and repeats) the one used last.
+const FAMILIES = {
+  shapes: { name: 'Shapes', items: ['rect', 'ellipse', 'line', 'arrow', 'polyline'], last: 'rect' },
+  measure: { name: 'Measure', items: ['length', 'polylength', 'area', 'volume', 'radius', 'angle'], last: 'length' },
+  stampf: { name: 'Stamps', items: ['stamp', 'symbols', 'snapshot', 'flag'], last: 'stamp' },
+};
+const ALL_ITEMS = ['select', 'pan', 'edittext', '|', 'text', 'callout', 'cloud', 'highlight', 'shapes', '|', 'measure', 'count', 'symsearch', '|', 'stampf', 'estimate', 'ai'];
+const DEFAULT_BAR = ['select', 'pan', '|', 'text', 'callout', 'cloud', 'highlight', 'shapes', '|', 'measure', 'count', '|', 'stampf'];
+let bar = DEFAULT_BAR.slice();
+let tool = 'select';
+let openPop = null;
+let selMark = null;
+
+function itemHtml(id) {
+  if (id === '|') return '<span class="div" aria-hidden="true"></span>';
+  if (FAMILIES[id]) {
+    const f = FAMILIES[id];
+    const on = f.items.includes(tool);
+    const t = TOOLS[f.last];
+    return `<div style="position:relative"><button class="tb${on ? ' on' : ''}" data-fam="${id}" title="${f.name}: ${t.name} (click) · more (hold or ▾)">${ic(f.last)}<span class="nm">${t.name}</span>${caret}</button>
+      <div class="pop${openPop === id ? ' open' : ''}" data-pop="${id}">${f.items.map((x) => `<button data-pick="${x}" data-fam2="${id}" class="${x === f.last ? 'cur' : ''}">${ic(x)}${TOOLS[x].name}${TOOLS[x].key ? `<kbd>${TOOLS[x].key}</kbd>` : ''}</button>`).join('')}</div></div>`;
+  }
+  if (id === 'estimate') return `<button class="tb" data-cmd="estimate" title="Estimate">${ic('estimate')}<span class="nm">Estimate</span></button>`;
+  if (id === 'ai') return `<button class="tb" data-cmd="ai" title="Ask Claude about this drawing">${ic('ai')}<span class="nm">Ask Claude</span></button>`;
+  const t = TOOLS[id];
+  return `<button class="tb${tool === id ? ' on' : ''}" data-tool="${id}" title="${t.name}${t.key ? ` (${t.key})` : ''}">${ic(id)}<span class="nm">${t.name}</span></button>`;
+}
+function renderTools() {
+  document.getElementById('tools').innerHTML = bar.map(itemHtml).join('');
+}
+
+// ---------- the sheet (a made-up water plan) ----------
+function renderSheet() {
+  const mk = (id, svg) => `<g class="mk${selMark === id ? ' sel' : ''}" data-mk="${id}">${svg}</g>`;
+  document.getElementById('sheet').innerHTML = `<svg viewBox="0 0 1800 1200" aria-label="Sample water plan sheet C2.0">
+    <rect x="20" y="20" width="1760" height="1160" fill="none" stroke="#333" stroke-width="3"/>
+    <rect x="1440" y="20" width="340" height="1160" fill="none" stroke="#333" stroke-width="2"/>
+    <text x="1460" y="1080" font-size="54" font-family="Helvetica" font-weight="700" fill="#222">C2.0</text>
+    <text x="1460" y="1120" font-size="22" font-family="Helvetica" fill="#444">WATER PLAN · ELM STREET</text>
+    <text x="1460" y="1150" font-size="18" font-family="Helvetica" fill="#666">SCALE: 1" = 40'</text>
+    <g stroke="#9aa0a6" stroke-width="2" fill="none">
+      <path d="M60 300 H1400 M60 520 H1400 M60 760 H1400 M60 980 H1400"/>
+      <path d="M300 60 V1140 M760 60 V1140 M1180 60 V1140"/>
+    </g>
+    <g fill="#e9ecef" stroke="#adb5bd" stroke-width="1.5">
+      <rect x="80" y="80" width="190" height="190"/><rect x="330" y="80" width="400" height="190"/><rect x="790" y="80" width="360" height="190"/>
+      <rect x="80" y="560" width="190" height="170"/><rect x="330" y="560" width="400" height="170"/><rect x="790" y="560" width="360" height="170"/>
+      <rect x="80" y="800" width="190" height="150"/><rect x="330" y="800" width="400" height="150"/><rect x="790" y="800" width="360" height="150"/>
+    </g>
+    <path d="M60 410 H1400" stroke="#1c4fa3" stroke-width="5" fill="none"/>
+    <text x="80" y="398" font-size="20" font-family="Helvetica" fill="#1c4fa3">(N) 8" PVC C900 WATER MAIN</text>
+    <g fill="#fff" stroke="#111" stroke-width="2.5">
+      <circle cx="300" cy="410" r="10"/><circle cx="760" cy="410" r="10"/><circle cx="1180" cy="410" r="10"/>
+    </g>
+    <g stroke="#111" stroke-width="2.5" fill="none"><circle cx="520" cy="460" r="13"/><path d="M533 460h14M547 452v16"/><circle cx="1000" cy="360" r="13"/><path d="M1013 360h14M1027 352v16"/></g>
+    <text x="545" y="500" font-size="16" font-family="Helvetica" fill="#222">FH-1</text><text x="1020" y="335" font-size="16" font-family="Helvetica" fill="#222">FH-2</text>
+    <text x="250" y="450" font-size="15" font-family="Helvetica" fill="#222">8" TEE</text><text x="720" y="450" font-size="15" font-family="Helvetica" fill="#222">8"x6" RED.</text><text x="1140" y="450" font-size="15" font-family="Helvetica" fill="#222">8" 90°</text>
+    ${mk('cloud', '<path d="M690 380 q20 -24 44 -6 q22 -22 46 0 q26 -10 30 20 q22 14 0 38 q6 26 -24 26 q-14 22 -40 6 q-24 16 -42 -4 q-26 0 -22 -26 q-20 -22 8 -54z" fill="none" stroke="#e5484d" stroke-width="4"/>')}
+    ${mk('count', '<g fill="#1f6fe5" stroke="#fff" stroke-width="2"><circle cx="300" cy="410" r="16" fill-opacity=".85"/><circle cx="760" cy="410" r="16" fill-opacity=".85"/><circle cx="1180" cy="410" r="16" fill-opacity=".85"/></g><text x="1196" y="388" font-size="20" font-family="Helvetica" fill="#1f6fe5" font-weight="700">Fittings: 3</text>')}
+    ${mk('length', '<path d="M300 440 H1180" stroke="#2f9e44" stroke-width="3" stroke-dasharray="10 6"/><path d="M300 428v24M1180 428v24" stroke="#2f9e44" stroke-width="3"/><rect x="664" y="455" width="150" height="28" rx="4" fill="#fff" stroke="#2f9e44"/><text x="739" y="476" font-size="18" text-anchor="middle" font-family="Helvetica" fill="#2f9e44" font-weight="700">880.00\'</text>')}
+    ${mk('text', '<rect x="900" y="620" width="230" height="60" fill="#fffbe6" stroke="#f08c00" stroke-width="2"/><text x="912" y="646" font-size="17" font-family="Helvetica" fill="#7a4a00">VERIFY TEE LOCATION</text><text x="912" y="668" font-size="17" font-family="Helvetica" fill="#7a4a00">W/ SUBMITTAL ITEM 3</text>')}
+  </svg>`;
+}
+function renderThumbs() {
+  const names = ['C1.0 Cover', 'C2.0 Water plan', 'C2.1 Water plan', 'C2.2 Water plan', 'C3.0 Details'];
+  document.getElementById('thumbs').innerHTML = names.map((n, i) => `<button class="th${i === 1 ? ' on' : ''}"><span class="pg"></span>${n}</button>`).join('');
+}
+
+// ---------- the Inspector: what's selected, or the tool's style ----------
+const COLORS = ['#e5484d', '#f08c00', '#f5c400', '#2f9e44', '#1f6fe5', '#7048e8', '#111111', '#868e96'];
+const MARKS = {
+  cloud: { title: 'Cloud', icon: 'cloud', color: '#e5484d', body: '<dl class="meas"><dt>Subject</dt><dd>Revision cloud</dd><dt>Status</dt><dd>Open</dd><dt>Author</dt><dd>You</dd></dl>' },
+  count: { title: 'Count: Fittings', icon: 'count', color: '#1f6fe5', body: '<dl class="meas"><dt>Count</dt><dd>3 ea</dd><dt>On this sheet</dt><dd>3</dd><dt>In the set</dt><dd>29</dd></dl><div class="callout-tip">Symbol search found these. Click a marker to remove it, or Add more.</div>' },
+  length: { title: 'Length: 8" water main', icon: 'length', color: '#2f9e44', body: '<dl class="meas"><dt>Length</dt><dd>880.00\'</dd><dt>Scale</dt><dd>1" = 40\'</dd><dt>Assembly</dt><dd>8" C900 main</dd><dt>Cost</dt><dd>$74,800</dd></dl>' },
+  text: { title: 'Text box', icon: 'text', color: '#f08c00', body: '<div class="row"><label>Font</label><select><option>Helvetica</option><option>Arial</option></select></div><div class="row"><label>Size</label><select><option>12 pt</option><option>14 pt</option></select></div>' },
+};
+function styleSection(color) {
+  return `<div class="sec"><span class="lb">Color</span><div class="swatches">${COLORS.map((c) => `<button class="sw${c === color ? ' on' : ''}" style="background:${c}" aria-label="Color ${c}"></button>`).join('')}</div></div>
+  <div class="sec"><span class="lb">Line</span>
+    <div class="row"><label for="lw">Width</label><input id="lw" type="range" min="0.5" max="6" step="0.5" value="1.5"></div>
+    <div class="row"><label for="ls">Style</label><select id="ls"><option>Solid</option><option>Dashed</option><option>Water (— W —)</option><option>Sewer (— SS —)</option></select></div></div>
+  <div class="sec"><span class="lb">Fill</span>
+    <div class="row"><label>Fill</label><button class="toggle" aria-label="Fill"></button></div>
+    <div class="row"><label>Highlight (see-through)</label><button class="toggle" aria-label="Highlight"></button></div>
+    <div class="row"><label for="op">Opacity</label><input id="op" type="range" min="0" max="100" value="100"></div></div>`;
+}
+function renderInspector() {
+  const el = document.getElementById('insp');
+  if (selMark) {
+    const m = MARKS[selMark];
+    el.innerHTML = `<h3>${ic(m.icon)}${m.title}</h3><div class="sub">Selected on C2.0</div>${m.body}${styleSection(m.color)}
+      <div class="sec"><span class="lb">Comment</span><div class="row"><input type="text" style="width:100%" placeholder="Add a comment…" aria-label="Comment"></div></div>`;
+  } else {
+    const fam = Object.values(FAMILIES).find((f) => f.items.includes(tool));
+    const t = TOOLS[tool];
+    const color = { cloud: '#e5484d', highlight: '#f5c400', count: '#1f6fe5', length: '#2f9e44', area: '#2f9e44', text: '#e5484d', callout: '#e5484d' }[tool] || '#1f6fe5';
+    el.innerHTML = tool === 'select' || tool === 'pan'
+      ? `<h3>${ic('select')}Nothing selected</h3><div class="note">Click a markup on the sheet to see what it measures and change its style here. Pick a tool to set its style before you draw.</div>
+         <div class="sec"><span class="lb">This sheet</span><dl class="meas"><dt>Scale</dt><dd>1" = 40'</dd><dt>Markups</dt><dd>4</dd><dt>Takeoff</dt><dd>880' · 3 ea</dd></dl></div>
+         <div class="callout-tip">The style strip under today's toolbar lives here instead, so the toolbar stays one row.</div>`
+      : `<h3>${ic(tool)}${t.name}</h3><div class="sub">${fam ? `${fam.name} tool · ` : ''}style for the next one you draw</div>${styleSection(color)}`;
+  }
+}
+
+// ---------- mode bars (Forms, Content) ----------
+const MODES = {
+  forms: { name: 'Editing form fields', tools: ['Text field', 'Checkbox', 'Radio', 'Drop-down', 'Signature'], extra: ['Clear form', 'Export data', 'Flatten form'] },
+  content: { name: 'Snapshot & erase content', tools: ['Snapshot', 'Snapshot content', 'Cut content', 'Erase content'], extra: ['Box / polygon'] },
+};
+function setMode(id) {
+  const mb = document.getElementById('modebar');
+  if (!id) { mb.classList.remove('on'); mb.innerHTML = ''; return; }
+  const m = MODES[id];
+  mb.innerHTML = `<b>${m.name}</b>${m.tools.map((t) => `<button class="pill">${t}</button>`).join('')}<span class="sp"></span>${m.extra.map((t) => `<button class="pill">${t}</button>`).join('')}<button class="pill primary" id="modeDone">Done</button>`;
+  mb.classList.add('on');
+  hud(`${m.name}: only these tools show until you click Done (Document menu › ${id === 'forms' ? 'Edit Form Fields' : 'Snapshot & Erase Content'})`);
+}
+
+// ---------- ⌘K ----------
+const COMMANDS = [
+  ...Object.entries(TOOLS).map(([id, t]) => ({ id, name: t.name, kind: 'Tool', icon: id })),
+  { id: 'estimate', name: 'Estimate', kind: 'Measure menu', icon: 'estimate' }, { id: 'x1', name: 'Assembly takeoff', kind: 'Measure menu', icon: 'estimate' },
+  { id: 'x2', name: 'Batch link', kind: 'Document menu', icon: 'link' }, { id: 'x3', name: 'Page labels', kind: 'Document menu', icon: 'text' },
+  { id: 'x4', name: 'Reduce file size', kind: 'Document menu', icon: 'crop' }, { id: 'forms', name: 'Edit form fields', kind: 'Document menu', icon: 'forms' },
+  { id: 'x5', name: 'Headers & footers', kind: 'Document menu', icon: 'text' }, { id: 'x6', name: 'Crop pages', kind: 'Document menu', icon: 'crop' },
+];
+let palSel = 0;
+function renderPal() {
+  const q = document.getElementById('palIn').value.trim().toLowerCase();
+  const list = COMMANDS.filter((c) => !q || c.name.toLowerCase().includes(q)).slice(0, 9);
+  palSel = Math.min(palSel, Math.max(0, list.length - 1));
+  document.getElementById('palList').innerHTML = list.map((c, i) => `<li class="${i === palSel ? 'on' : ''}" data-run="${c.id}">${ic(c.icon)}${c.name}<small>${c.kind}</small></li>`).join('') || '<li>No match</li>';
+}
+function openPal() { document.getElementById('palScrim').classList.add('open'); const i = document.getElementById('palIn'); i.value = ''; palSel = 0; renderPal(); i.focus(); }
+function closePal() { document.getElementById('palScrim').classList.remove('open'); }
+function runCmd(id) {
+  closePal();
+  if (TOOLS[id]) pickTool(id);
+  else if (id === 'forms') setMode('forms');
+  else if (id === 'estimate') hud('Estimate opens (Measure menu, ⌘K, or add it to the toolbar with Customize Toolbar…)');
+  else hud('That command lives in the menu bar, and ⌘K finds it.');
+}
+
+// ---------- Customize Toolbar ----------
+function renderCust() {
+  const names = { '|': 'Divider', shapes: 'Shapes ▾', measure: 'Measure ▾', stampf: 'Stamps ▾', estimate: 'Estimate', ai: 'Ask Claude' };
+  document.getElementById('custGrid').innerHTML = ALL_ITEMS.filter((x, i) => x !== '|' || i === ALL_ITEMS.indexOf('|')).map((id) => {
+    const iconKey = { '|': 'line', shapes: 'shapes', measure: 'measure', stampf: 'stamp' }[id] || id;
+    const inBar = id === '|' ? true : bar.includes(id);
+    return `<button class="gt${inBar ? ' in' : ''}" data-cust="${id}">${ic(iconKey)}${names[id] || TOOLS[id].name}</button>`;
+  }).join('');
+}
+
+// ---------- behaviour ----------
+function hud(text) { document.getElementById('hud').textContent = text; }
+function pickTool(id) {
+  tool = id;
+  selMark = null;
+  const fam = Object.entries(FAMILIES).find(([, f]) => f.items.includes(id));
+  if (fam) fam[1].last = id;
+  openPop = null;
+  renderTools(); renderSheet(); renderInspector();
+  const t = TOOLS[id];
+  hud(id === 'select' ? 'Select · click a markup to see it in the Inspector' : `${t.name}${t.key ? ` (${t.key})` : ''} · its style is in the Inspector →`);
+}
+document.getElementById('tools').addEventListener('click', (e) => {
+  const pick = e.target.closest('[data-pick]');
+  if (pick) { pickTool(pick.dataset.pick); return; }
+  const fam = e.target.closest('[data-fam]');
+  if (fam) {
+    const id = fam.dataset.fam;
+    const onCaret = e.target.closest('.caret') || e.offsetY > fam.offsetHeight - 12;
+    if (openPop === id) { openPop = null; renderTools(); return; }
+    if (onCaret || FAMILIES[id].items.includes(tool)) { openPop = id; renderTools(); return; }
+    pickTool(FAMILIES[id].last);
+    return;
+  }
+  const t = e.target.closest('[data-tool]');
+  if (t) { pickTool(t.dataset.tool); return; }
+  const c = e.target.closest('[data-cmd]');
+  if (c?.dataset.cmd === 'estimate') hud('Estimate opens. (It\'s in the Measure menu too; here it was added with Customize Toolbar…)');
+  if (c?.dataset.cmd === 'ai') hud('A Claude chat panel would open beside the sheet (on the to-do list).');
+});
+document.getElementById('titlebar').addEventListener('contextmenu', (e) => { e.preventDefault(); document.getElementById('custScrim').classList.add('open'); renderCust(); });
+document.getElementById('custGrid').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-cust]');
+  if (!b || b.dataset.cust === '|') return;
+  const id = b.dataset.cust;
+  if (bar.includes(id)) bar = bar.filter((x) => x !== id);
+  else { const at = ALL_ITEMS.indexOf(id); const after = ALL_ITEMS.slice(0, at).reverse().find((x) => bar.includes(x) && x !== '|'); bar.splice(after ? bar.indexOf(after) + 1 : bar.length, 0, id); }
+  renderCust(); renderTools();
+});
+document.getElementById('custReset').onclick = () => { bar = DEFAULT_BAR.slice(); renderCust(); renderTools(); };
+document.getElementById('custDone').onclick = () => document.getElementById('custScrim').classList.remove('open');
+document.getElementById('custScrim').addEventListener('click', (e) => { if (e.target.id === 'custScrim') e.target.classList.remove('open'); });
+
+document.getElementById('sheet').addEventListener('click', (e) => {
+  const m = e.target.closest('[data-mk]');
+  if (tool !== 'select') { hud(`Drawing with ${TOOLS[tool].name} (this is a mock-up: nothing is drawn). Press V or click Select to select markups.`); return; }
+  selMark = m ? m.dataset.mk : null;
+  renderSheet(); renderInspector();
+  hud(selMark ? `${MARKS[selMark].title} selected · see it in the Inspector →` : 'Select · click a markup to see it in the Inspector');
+});
+document.getElementById('insp').addEventListener('click', (e) => {
+  const sw = e.target.closest('.sw');
+  if (sw) { sw.parentElement.querySelectorAll('.sw').forEach((x) => x.classList.toggle('on', x === sw)); return; }
+  const tg = e.target.closest('.toggle');
+  if (tg) tg.classList.toggle('on');
+});
+document.getElementById('modebar').addEventListener('click', (e) => { if (e.target.id === 'modeDone') { setMode(null); hud('Back to markup.'); } });
+document.getElementById('sideBtn').onclick = () => { const s = document.getElementById('side'); s.hidden = !s.hidden; s.style.display = s.hidden ? 'none' : ''; };
+document.getElementById('inspBtn').onclick = () => { const s = document.getElementById('insp'); s.hidden = !s.hidden; };
+document.getElementById('searchBtn').onclick = openPal;
+document.getElementById('palIn').addEventListener('input', () => { palSel = 0; renderPal(); });
+document.getElementById('palIn').addEventListener('keydown', (e) => {
+  const items = [...document.querySelectorAll('#palList [data-run]')];
+  if (e.key === 'ArrowDown') { palSel = Math.min(items.length - 1, palSel + 1); renderPal(); e.preventDefault(); }
+  else if (e.key === 'ArrowUp') { palSel = Math.max(0, palSel - 1); renderPal(); e.preventDefault(); }
+  else if (e.key === 'Enter' && items[palSel]) runCmd(items[palSel].dataset.run);
+  else if (e.key === 'Escape') closePal();
+});
+document.getElementById('palList').addEventListener('click', (e) => { const li = e.target.closest('[data-run]'); if (li) runCmd(li.dataset.run); });
+document.getElementById('palScrim').addEventListener('click', (e) => { if (e.target.id === 'palScrim') closePal(); });
+
+// menus
+const menubar = document.getElementById('menubar');
+menubar.addEventListener('click', (e) => {
+  const head = e.target.closest('.m > button');
+  if (head) { const m = head.parentElement; const was = m.classList.contains('open'); menubar.querySelectorAll('.m').forEach((x) => x.classList.remove('open')); if (!was) m.classList.add('open'); return; }
+  const item = e.target.closest('.menu button');
+  if (!item) return;
+  menubar.querySelectorAll('.m').forEach((x) => x.classList.remove('open'));
+  if (item.dataset.tool) pickTool(item.dataset.tool);
+  else if (item.dataset.mode) setMode(item.dataset.mode);
+  else if (item.dataset.cmd === 'labels') setLabels(!document.getElementById('win').classList.contains('labels'));
+  else if (item.dataset.cmd === 'insp') document.getElementById('inspBtn').click();
+  else hud(`${item.firstChild.textContent.trim()}: a menu command (also in ⌘K).`);
+});
+menubar.addEventListener('mouseover', (e) => {
+  const head = e.target.closest('.m > button');
+  if (head && menubar.querySelector('.m.open') && !head.parentElement.classList.contains('open')) { menubar.querySelectorAll('.m').forEach((x) => x.classList.remove('open')); head.parentElement.classList.add('open'); }
+});
+document.addEventListener('click', (e) => {
+  if (!e.target.closest('.menubar')) menubar.querySelectorAll('.m').forEach((x) => x.classList.remove('open'));
+  if (openPop && !e.target.closest('[data-fam]') && !e.target.closest('.pop')) { openPop = null; renderTools(); }
+});
+document.addEventListener('keydown', (e) => {
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); openPal(); return; }
+  if (e.target.matches('input, select, textarea')) return;
+  if (e.key === 'Escape') { selMark = null; pickTool('select'); return; }
+  const k = e.key.toUpperCase();
+  const hit = Object.entries(TOOLS).find(([, t]) => t.key === k && !e.shiftKey);
+  if (hit && !e.metaKey && !e.ctrlKey) pickTool(hit[0]);
+});
+
+function setLabels(on) {
+  document.getElementById('win').classList.toggle('labels', on);
+  document.getElementById('optIcons').classList.toggle('on', !on);
+  document.getElementById('optLabels').classList.toggle('on', on);
+}
+document.getElementById('optIcons').onclick = () => setLabels(false);
+document.getElementById('optLabels').onclick = () => setLabels(true);
+function setTheme(t) {
+  document.documentElement.dataset.theme = t;
+  document.getElementById('thLight').classList.toggle('on', t === 'light');
+  document.getElementById('thDark').classList.toggle('on', t === 'dark');
+}
+document.getElementById('thLight').onclick = () => setTheme('light');
+document.getElementById('thDark').onclick = () => setTheme('dark');
+const dark = document.documentElement.dataset.theme === 'dark' || (!document.documentElement.dataset.theme && matchMedia('(prefers-color-scheme: dark)').matches);
+document.getElementById(dark ? 'thDark' : 'thLight').classList.add('on');
+
+renderTools(); renderSheet(); renderThumbs(); renderInspector();
+</script>
+</body>
+</html>

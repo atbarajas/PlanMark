@@ -1,0 +1,44 @@
+{
+  "about": "The PlanMark app icon, the Angular Split P, on a 1024 x 1024 grid (y grows downward). The one shape that src/appicon.js (the logos in the app), mac/appicon.swift (the Dock icon and the .icns) and win/AppIcon.cs (the title bar and taskbar icons, and the .ico) all draw. pieces: the dark stem (with its angled head and pointed lower bar) and the accent-colored bowl, each a list of polygons. smallPieces: the same with wider gaps, for sizes of `small` pixels or less, so the gaps don't blur shut. Tiles: [x, y, width, height], corner radius, and how much the P is scaled about the centre.",
+  "stem": "#1A222D",
+  "tile": "#FFFFFF",
+  "default": "#2463EB",
+  "pieces": {
+    "stem": [
+      [[240, 224], [440, 424], [440, 516], [524, 516], [648, 640], [440, 640], [440, 800], [320, 800], [320, 448], [240, 368]]
+    ],
+    "accent": [
+      [[304, 224], [680, 224], [784, 328], [784, 536], [696, 624], [608, 536], [640, 504], [640, 384], [608, 352], [432, 352]]
+    ]
+  },
+  "smallPieces": {
+    "stem": [
+      [[240, 224], [440, 424], [440, 516], [524, 516], [648, 640], [440, 640], [440, 800], [320, 800], [320, 448], [240, 368]]
+    ],
+    "accent": [
+      [[336, 224], [680, 224], [784, 328], [784, 536], [712, 608], [624, 520], [640, 504], [640, 384], [608, 352], [464, 352]]
+    ]
+  },
+  "small": 24,
+  "mac": {
+    "rect": [100, 100, 824, 824],
+    "radius": 185,
+    "scale": 1,
+    "shadow": {
+      "y": 10,
+      "blur": 28,
+      "alpha": 0.28
+    },
+    "edge": 0.08
+  },
+  "win": {
+    "rect": [16, 16, 992, 992],
+    "radius": 200,
+    "scale": 1.2
+  },
+  "winSmall": {
+    "rect": [0, 0, 1024, 1024],
+    "radius": 192,
+    "scale": 1.26
+  }
+}

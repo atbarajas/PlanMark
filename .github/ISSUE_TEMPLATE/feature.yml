@@ -1,0 +1,15 @@
+name: Feature idea
+description: Something you'd like PlanMark to do.
+title: "[Idea] "
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: "**Everything posted here is public.** Leave out project names, addresses, client names and anything else private. If a drawing is needed, make a small sample PDF instead of sharing a real one. Tip: Help › Suggest a Feature… in PlanMark opens this form for you."
+  - type: textarea
+    id: what
+    attributes:
+      label: What would help?
+      description: What you'd like PlanMark to do, and the job it would help with.
+    validations:
+      required: true

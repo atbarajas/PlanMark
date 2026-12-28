@@ -1,0 +1,7 @@
+PlanMark draws pages with PDFium (on the Mac too, since 0.6.183).
+
+PDFium — Copyright 2014 The PDFium Authors. BSD 3-clause license:
+https://pdfium.googlesource.com/pdfium/+/main/LICENSE
+
+The pdfium.dll builds come from pdfium-binaries by Benoit Blanchon (Apache License 2.0):
+https://github.com/bblanchon/pdfium-binaries

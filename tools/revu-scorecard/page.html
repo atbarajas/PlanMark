@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Bluebeam scorecard</title>
+<meta name="claude:search" content="Scorecard of how well PlanMark opens and saves Bluebeam Revu markups. Each markup has side-by-side pictures of Bluebeam, PlanMark and the saved copy, with pass or fail checks, filters and a list of what to fix. A compatibility report, similar to a visual regression test report.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&family=Spectral:wght@500&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0d0e18);--ink:light-dark(#14110f,#eceaf4);--soft:light-dark(#5b5a60,#a5a4b4);--line:light-dark(#d9d9de,#2c2e40);--blue:light-dark(#1d2bd8,#97a1ff);--field:light-dark(#1d2bd8,#1a2390);--bad:light-dark(#b3123f,#ff8fae);--track:light-dark(#e9e9ee,#23253a)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}html{scroll-padding-top:16px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(28px,4vw,56px) max(5vw,16px)}.in{max-width:1240px;margin:auto}
+h1,h2{font-family:Spectral,Georgia,serif;font-weight:500;line-height:1.08;margin:0;text-wrap:balance}
+h1{font-size:clamp(34px,5vw,52px);max-width:19ch}h2{font-size:clamp(26px,3vw,34px)}h3{font-size:17px;margin:0;line-height:1.35}p{margin:0;max-width:68ch}
+.top{background:var(--field);color:#fff}.top p{margin-top:16px}.top .in{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:40px;align-items:center}
+.checks{display:grid;gap:14px}.checks div{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 12px}.checks i{grid-column:1/-1;height:12px;background:#ffffff33}.checks b{display:block;height:100%;background:#fff}
+.checks span:nth-child(2){font-variant-numeric:tabular-nums;font-weight:600}
+.fix{list-style:none;margin:24px 0 0;padding:0}.fix li{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.5fr) auto;gap:6px 28px;padding:18px 0;border-top:1px solid var(--line)}
+.fix small{color:var(--soft);font-size:14px;display:block}.fix small.loses{color:var(--bad);font-weight:600}
+button,select,input{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:6px;min-height:44px;padding:8px 14px}
+button{cursor:pointer}button:hover{border-color:var(--blue)}:focus-visible{outline:3px solid var(--blue);outline-offset:2px}
+.fix button{color:var(--blue);white-space:nowrap;align-self:start}
+.cats{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:10px 40px;margin-top:22px}.cats div{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 12px;font-size:15px}.cats i{grid-column:1/-1;height:8px;background:var(--track)}.cats b{display:block;height:100%;background:var(--blue)}
+.bar{display:flex;flex-wrap:wrap;gap:10px;margin:22px 0 10px;align-items:center}.bar input{flex:1 1 220px}#n{color:var(--soft);font-size:15px}
+.row{border-top:1px solid var(--line);padding:20px 0}.row header{display:flex;flex-wrap:wrap;gap:4px 14px;align-items:baseline}.row header span{color:var(--soft);font-size:14px}
+.st{font-size:14px!important;font-weight:600;color:var(--blue)!important}.st.fail{color:var(--bad)!important}
+.pics{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:14px;margin:12px 0}.pics figure{margin:0}.pics figcaption{font-size:14px;color:var(--soft);margin-bottom:4px}
+.pics div{background:#fff;border:1px solid #d9d9de;height:170px;display:grid;place-items:center;padding:6px}.pics svg{max-width:100%;max-height:156px;display:block}
+.row ul{margin:0;padding-left:20px;font-size:15px}.how{columns:2 340px;column-gap:48px;margin-top:18px}.how p{break-inside:avoid;margin-bottom:14px}
+@media(max-width:760px){.top .in{grid-template-columns:minmax(0,1fr)}.fix li{grid-template-columns:minmax(0,1fr)}.fix button{justify-self:start}}
+</style></head><body>
+<section class="band top"><div class="in"><div><h1 id="t">Loading the scorecard…</h1><p id="about"></p></div><div class="checks" id="checks"></div></div></section>
+<section class="band"><div class="in"><h2>What to fix, most important first</h2><ol class="fix" id="fix"></ol></div></section>
+<section class="band" style="padding-top:0"><div class="in"><h2>Passing by kind of markup</h2><div class="cats" id="cats"></div></div></section>
+<section class="band" style="padding-top:0" id="all"><div class="in"><h2>Every markup, side by side</h2>
+<div class="bar"><input id="q" type="search" placeholder="Search by name" aria-label="Search by name"><select id="st" aria-label="Result"><option value="fail">Failures</option><option value="untested">Not tested everywhere</option><option value="">All results</option><option value="pass">Passes</option></select><select id="cat" aria-label="Kind"><option value="">All kinds</option></select><button id="clear" hidden></button></div>
+<p id="n" aria-live="polite"></p><div id="list"></div><button id="more" hidden>Show more</button></div></section>
+<section class="band" style="padding-top:0"><div class="in"><h2>How it was checked</h2><div class="how">
+<p><b>Looks the same.</b> PlanMark's screen is compared with the picture Bluebeam saved in the file. Small shifts up to 1.5 points are ignored. The limits are the ones RedColumn uses.</p>
+<p><b>Can be edited.</b> PlanMark turned it into a markup of its own, not a fixed picture.</p>
+<p><b>Same measurement.</b> The length, area or count matches what Bluebeam wrote, within its rounding.</p>
+<p><b>Survives a save.</b> PlanMark saves the file, and the saved markup must still look the same and keep its Bluebeam settings. RedColumn's page has no such check, so this score is stricter.</p>
+<p><b>In the difference picture,</b> pink is what only Bluebeam drew and blue is what only PlanMark drew.</p>
+<p><b>Sheets are blank on purpose.</b> The drawing underneath was removed so that only markups are compared. Two stamp pictures are left out because they name a person.</p>
+<p id="live"></p></div></div></section>
+<script>
+{const $=i=>document.getElementById(i),e=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const label={ref:'Bluebeam',pm:'PlanMark',diff:'Difference',saved:'Saved by PlanMark',revu:'Then edited in Bluebeam',foxit:'Then edited in Foxit'};
+let D,P={},only=null,max=20;
+const bar=(n,a,b)=>`<div><span>${e(n)}</span><span>${a} of ${b}</span><i><b style="width:${b?100*a/b:0}%"></b></i></div>`;
+const pic=(r,i)=>`<figure><figcaption>${label[r.kinds[i]]}</figcaption><div><svg viewBox="0 0 ${r.w} ${r.h}" width="${r.w}" height="${r.h}" role="img" aria-label="${e(r.name)}, ${label[r.kinds[i]]}"><svg width="${r.w}" height="${r.h}" overflow="hidden"><image href="${e(P[r.id])}" x="${-i*r.w}" width="${r.w*r.kinds.length}" height="${r.h}" preserveAspectRatio="none"/></svg></svg></div></figure>`;
+const row=r=>`<article class="row"><header><h3>${e(r.name)}</h3><span class="st ${r.status}">${r.status=='fail'?'Fails':r.status=='untested'?'Not tested everywhere':r.status=='accepted'?'Passes, with an allowed difference':'Passes'}</span><span>${e(r.cat)}</span><span>${e(r.where)}</span>${r.vals?`<span>Bluebeam ${e(r.vals[0])}, PlanMark ${e(r.vals[1])}</span>`:''}</header>${r.kinds.length?`<div class="pics">${r.kinds.map((_,i)=>pic(r,i)).join('')}</div>`:'<p class="pics">Picture left out: it names a person.</p>'}${r.said.length?`<ul>${r.said.map(s=>`<li>${e(s)}</li>`).join('')}</ul>`:''}</article>`;
+const draw=()=>{if(!D)return;const q=$('q').value.toLowerCase(),s=$('st').value,c=$('cat').value;
+ const L=D.rows.filter(r=>(only===null||r.fix.includes(only))&&(!s||(s=='pass'?['pass','accepted'].includes(r.status):s==r.status))&&(!c||r.cat==c)&&(!q||(r.name+' '+r.where).toLowerCase().includes(q)));
+ $('n').textContent=`${L.length} markup${L.length==1?'':'s'}${L.length>max?`, showing the first ${max}`:''}`;$('list').innerHTML=L.slice(0,max).map(row).join('')||'<p>Nothing matches. Try All results.</p>';$('more').hidden=L.length<=max;
+ $('clear').hidden=only===null;if(only!==null)$('clear').textContent=`Only: ${D.fixes[only].title}  ×`};
+fetch('data.json').then(r=>r.json()).then(d=>{D=d;const R=d.rows,ok=k=>R.filter(r=>r[k]).length,m=R.filter(r=>r.value!==null),A=d.apps.map(([k,n])=>({k,n,L:R.filter(r=>r.live[k]!==null)})),good=r=>['pass','accepted'].includes(r.status),un=R.filter(r=>r.status=='untested').length;
+ for(const r of R)r.where=(r.file=='job'?'Job redlines':r.file=='sheet'?'Test sheet':'Drawn in Bluebeam')+', sheet '+r.page;
+ $('t').textContent=`PlanMark gets ${R.filter(good).length} of ${R.length} Bluebeam markups fully right`;$('about').textContent=d.about+(un?` ${un} more pass so far, but were not tested in every app.`:'');
+ $('checks').innerHTML=bar('Looks the same',ok('look'),R.length)+bar('Can be edited',ok('edit'),R.length)+bar('Same measurement',m.filter(r=>r.value).length,m.length)+bar('Survives a save in PlanMark',ok('save'),R.length)+A.filter(a=>a.L.length).map(a=>bar('Then survives an edit in '+a.n,a.L.filter(r=>r.live[a.k]).length,a.L.length)).join('');
+ $('live').innerHTML=A.map(a=>a.L.length?`<b>Edited in ${a.n}.</b> The copy PlanMark saved was opened in ${a.n}, every markup moved, and saved again. ${a.L.length<R.length?`It covers ${a.L.length} of the ${R.length} markups. The others count as not tested, never as passes.`:''}`:`<b>Not tested in ${a.n} yet.</b>`).join(' ');
+ $('fix').innerHTML=d.fixes.map((f,i)=>`<li><div><h3>${e(f.title)}</h3><small class="${f.level.startsWith('Loses')?'loses':''}">${e(f.level)}</small></div><div><p>${e(f.what)}</p><small>${e(f.why)}</small></div><button data-f="${i}">Show ${f.ids.length}</button></li>`).join('');
+ const C=[...new Set(R.map(r=>r.cat))].sort();$('cats').innerHTML=C.map(c=>{const x=R.filter(r=>r.cat==c);return bar(c,x.filter(good).length,x.length)}).join('');
+ $('cat').insertAdjacentHTML('beforeend',C.map(c=>`<option>${e(c)}</option>`).join(''));$('n').textContent='Loading the pictures…';return Promise.all(d.pictures.map(f=>fetch(f).then(r=>r.json()))).then(a=>{P=Object.assign({},...a);draw()})}).catch(()=>{$('t').textContent="The scorecard's data didn't load. Reload the page."});
+for(const i of['q','st','cat'])$(i).addEventListener('input',()=>{max=20;draw()});
+$('more').addEventListener('click',()=>{max+=30;draw()});$('clear').addEventListener('click',()=>{only=null;draw()});
+$('fix').addEventListener('click',v=>{const b=v.target.closest('[data-f]');if(!b)return;only=+b.dataset.f;$('q').value='';$('st').value='';$('cat').value='';max=20;draw();$('all').scrollIntoView()});}
+</script></body></html>

@@ -1,0 +1,2419 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <!-- Only PlanMark's own scripts run (no inline scripts or handlers, nothing from elsewhere), and the
+       page can't send anything out or be framed: text from a file that slipped into the page as HTML
+       couldn't run or phone home. (WebAssembly: PDF.js decodes some images with it.) -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; font-src 'self' blob: data:; connect-src 'self' blob: data:; worker-src 'self' blob:; media-src 'self' blob: data:; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>PlanMark</title>
+  <script src="src/boot.js"></script>
+  <link rel="stylesheet" href="styles.css">
+  <link rel="icon" href="logo.png">
+</head>
+<body>
+  <header class="appbar">
+    <div class="brand"><img src="logo.png" class="logo" alt=""><span>PlanMark</span></div>
+    <div class="abtns">
+      <button id="btnOpen" class="ib" title="Open PDF or image (⌘O)"><svg data-icon="open"></svg></button>
+      <button id="btnSave" class="ib" title="Save (⌘S)"><svg data-icon="save"></svg></button>
+      <button id="btnPrint" class="ib" title="Print (⌘P)"><svg data-icon="print"></svg></button>
+      <button id="btnNewPdf" class="ib" title="New blank PDF (⌘N)"><svg data-icon="newpdf"></svg></button>
+      <span class="vsep"></span>
+      <button id="btnUndo" class="ib" title="Undo (⌘Z)"><svg data-icon="undo"></svg></button>
+      <button id="btnRedo" class="ib" title="Redo (⇧⌘Z)"><svg data-icon="redo"></svg></button>
+    </div>
+    <div id="tabbar" class="tabbar" hidden></div>
+    <span class="spacer"></span>
+    <span id="fileName" class="filename"></span>
+    <button id="btnSecurity" class="ib" hidden title="Password-protected: click for the security settings"><svg data-icon="security"></svg></button>
+    <button id="btnCmd" class="cmdpill" title="Command search: find any tool, command, panel or setting (⌘K)"><svg data-icon="cmd" data-size="sm"></svg><span>Search commands</span><kbd>⌘K</kbd></button>
+    <button id="btnPresent" class="ib" title="Present: full screen, one page at a time (⌘↩)"><svg data-icon="present"></svg></button>
+    <button id="btnSplit" class="ib" title="Show two documents side by side (⌘\)"><svg data-icon="split"></svg></button>
+  </header>
+
+  <div id="tabGhost" class="tabghost" hidden></div>
+  <div id="present" class="present" hidden>
+    <div class="pstage"><canvas></canvas><svg class="hilayer" xmlns="http://www.w3.org/2000/svg"></svg><svg class="overlay" xmlns="http://www.w3.org/2000/svg"></svg></div>
+    <div class="pcover" hidden></div>
+    <div class="pbar">
+      <button data-p="prev" title="Previous page (←)"><svg data-icon="prev"></svg></button>
+      <span class="pnum"></span>
+      <button data-p="next" title="Next page (→ or Space)"><svg data-icon="next"></svg></button>
+      <span class="psep"></span>
+      <button data-p="exit" title="Stop presenting (Esc)">Exit</button>
+    </div>
+  </div>
+
+  <main>
+    <nav class="rail" id="leftRail" aria-label="Left panels">
+      <button data-ltab="pages" class="active" title="Pages"><svg data-icon="pages"></svg><span>Pages</span></button>
+      <button data-ltab="tools" title="Library: your saved tools and stamps"><svg data-icon="toollib"></svg><span>Library</span></button>
+      <button data-ltab="bookmarks" title="Bookmarks"><svg data-icon="bookmark"></svg><span>Marks</span></button>
+      <button data-ltab="symbols" title="Symbols: traffic control, survey and utilities"><svg data-icon="symbols"></svg><span>Symbols</span></button>
+      <button data-ltab="layers" title="Layers"><svg data-icon="layers"></svg><span>Layers</span></button>
+      <button data-ltab="sets" title="Drawing sets"><svg data-icon="sets"></svg><span>Sets</span></button>
+      <button data-ltab="projects" title="Projects in OneDrive (experimental): shared drawings with versions, check-out and everyone's markups"><svg data-icon="project"></svg><span>Projects</span></button>
+      <button data-ltab="recent" title="Recent files (⌥A)"><svg data-icon="history"></svg><span>Recent</span></button>
+      <span class="spacer"></span>
+      <button class="railfold" data-fold="left" title="Fold this side away (click the arrow to bring it back)"><svg viewBox="0 0 10 10" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M6.5 1.5l-3.5 3.5l3.5 3.5"/></svg></button>
+      <button id="btnMarkups" title="Markups List: every markup in a table along the bottom (⌥L)"><svg data-icon="list"></svg><span>Markups</span></button>
+    </nav>
+    <aside id="pagesPanel">
+      <div data-lpanel="pages" class="lpanel">
+        <div class="panel-head">
+          <h2>Pages</h2><span class="spacer"></span>
+          <button id="btnLabels" class="small" data-menu="Page labels…" title="Label pages: from bookmarks, an area on the page, sheet numbers or page numbers">Labels…</button>
+          <button id="btnBlank" class="small" data-menu="Insert blank page" title="Insert blank pages: after or before this page, or at the start or end">+ Page</button>
+          <button id="btnInsertPdf" class="small" data-menu="Insert pages from PDF…" title="Insert pages from another PDF: after or before this page, or at the start or end">+ PDF</button>
+        </div>
+        <label class="sp-find"><svg data-icon="search" data-size="sm"></svg><input id="pgFind" type="search" placeholder="Find a page or sheet" autocomplete="off" spellcheck="false"></label>
+        <div id="thumbs" class="thumbs"></div>
+        <div class="thumbsize" title="Thumbnail size"><span class="tri" data-ts="-1" title="Smaller"></span><input id="thumbSize" type="range" min="60" max="480" step="10" aria-label="Thumbnail size"><span class="tri big" data-ts="1" title="Larger"></span></div>
+      </div>
+      <div data-lpanel="bookmarks" class="lpanel bmp" hidden>
+        <div class="panel-head"><h2>Bookmarks</h2><span class="spacer"></span>
+          <button id="bmAdd" class="small" data-menu="Add bookmark" title="Bookmark this page, after the selected bookmark (⌘B)">+ Add</button>
+          <button id="bmChild" class="small" data-menu="Add child bookmark" title="Bookmark this page inside the selected bookmark, as a child">+ Child</button>
+          <button id="bmAuto" class="small" data-menu="Bookmarks from sheets" title="One bookmark per sheet, from its sheet number and title">From sheets</button></div>
+        <label class="sp-find"><svg data-icon="search" data-size="sm"></svg><input id="bmFind" type="search" placeholder="Find a bookmark" autocomplete="off" spellcheck="false"></label>
+        <ul id="bmList" class="bmlist"></ul>
+        <p class="bmhint">Drag a bookmark onto another to put it inside. Right-click for more.</p>
+        <div class="bmtools">
+          <button id="bmRename" class="small iconbtn" title="Rename (or double-click)"><svg data-icon="pencil" data-size="sm"></svg></button>
+          <button id="bmUp" class="small iconbtn" title="Move up"><svg data-icon="arrow-up" data-size="sm"></svg></button><button id="bmDown" class="small iconbtn" title="Move down"><svg data-icon="arrow-down" data-size="sm"></svg></button>
+          <button id="bmIn" class="small iconbtn" title="Make it a child of the bookmark above (Tab)"><svg data-icon="indent" data-size="sm"></svg></button><button id="bmOut" class="small iconbtn" title="Move out a level (Shift-Tab)"><svg data-icon="outdent" data-size="sm"></svg></button>
+          <button id="bmExpand" class="small iconbtn" title="Expand all bookmarks (show every tier)"><svg data-icon="expand-all" data-size="sm"></svg></button><button id="bmCollapse" class="small iconbtn" title="Collapse all bookmarks (top tier only)"><svg data-icon="collapse-all" data-size="sm"></svg></button>
+          <span class="spacer"></span><button id="bmDel" class="small iconbtn danger" title="Delete"><svg data-icon="x" data-size="sm"></svg></button>
+        </div>
+      </div>
+      <div data-lpanel="recent" class="lpanel recentp" hidden>
+        <div class="panel-head"><h2>Recent files</h2><span class="spacer"></span><button id="rcOpen" class="small" data-menu="Open…" title="Open a PDF or image">Open…</button></div>
+        <input id="rcFilter" type="search" placeholder="Filter by name or folder" autocomplete="off" spellcheck="false">
+        <ul id="rcList" class="list rclist"></ul>
+      </div>
+      <div data-lpanel="layers" class="lpanel layersp" hidden>
+        <div class="panel-head"><h2>Layers</h2><span class="spacer"></span><button id="lyNew" class="small" data-menu="New layer" title="Make a new layer for markups">+ Layer</button></div>
+        <label class="sp-find"><svg data-icon="search" data-size="sm"></svg><input id="lyFind" type="search" placeholder="Find a layer" autocomplete="off" spellcheck="false"></label>
+        <div class="lystate"><select id="lyState" title="Layer states: which layers show. Default is how the PDF has them; save your own (e.g. “Water & sewer only”)"></select><button id="lyReset" class="small iconbtn" title="Reset: show and hide layers as the PDF has them (Default)"><svg data-icon="undo" data-size="sm"></svg></button></div>
+        <label class="lyactive">New markups go on <select id="lyActive"></select></label>
+        <div class="lyhead"><span class="lname">Layer</span><span class="lcol" title="Locked: its markups can't be picked, moved or changed">Lock</span><span class="lcol" title="Printed (untick to leave the layer out when printing)">Print</span><span class="lcol" title="Exported (untick to leave the layer out of exported copies and images)">Export</span></div>
+        <ul id="lyList" class="lylist"></ul>
+        <div class="btns"><button id="lyAllOn" class="small">Show all</button><button id="lyAllOff" class="small">Hide all</button><span class="spacer"></span><button id="lyFlatten" class="small" title="Turn the drawing's own layers (from CAD) into plain drawing: showing layers stay, hidden ones are deleted. Markup layers stay.">Flatten…</button></div>
+        <p class="muted small lyhelp">Click the eye to show or hide a layer, both its drawing and its markups. Click layers to pick them (Shift-click a range, ⌘-click one more): the eye and the buttons then work on all of them. Double-click a layer to put new markups on it. Lock keeps its markups from being changed; untick Print or Export to leave a layer out of printing or exported copies. Layer states save which layers show, to switch between. All of it is saved in the PDF the standard way, so it opens the same in Bluebeam and Acrobat.</p>
+      </div>
+      <div data-lpanel="projects" class="lpanel pjpanel" hidden>
+        <p class="xp-note"><span class="xp">Experimental</span> Not tried in real use yet: try it on a test drawing first, and tell us what happens.</p>
+        <div id="pjPanel"></div>
+      </div>
+      <div data-lpanel="sets" class="lpanel dset" hidden>
+        <div id="dsEmpty">
+          <p class="muted">A drawing set lists every sheet of a project across your PDFs, with each sheet's revision history.</p>
+          <div class="btns"><button id="dsNew" class="small primary">New set…</button><button id="dsOpen" class="small">Open set…</button></div>
+          <div id="dsRecent"></div>
+        </div>
+        <div id="dsBody" hidden>
+          <div class="ds-head">
+            <b id="dsName"></b><span id="dsCount" class="muted small"></span><span class="spacer"></span>
+            <button id="dsPrev" class="small iconbtn" title="Previous sheet"><svg data-icon="chevron-left" data-size="sm"></svg></button><button id="dsNext" class="small iconbtn" title="Next sheet"><svg data-icon="chevron-right" data-size="sm"></svg></button>
+            <button id="dsMore" class="small iconbtn" title="More"><svg data-icon="dots" data-size="sm"></svg></button>
+          </div>
+          <div class="ds-actions">
+            <button id="dsAdd" class="small primary" title="Add new sheets, or new revisions of existing sheets"><svg data-icon="plus" data-size="sm"></svg>Add drawings…</button>
+            <span class="spacer"></span>
+            <button id="dsRegions" class="small iconbtn" title="Title block: show PlanMark where the sheet number, title and revision are"><svg data-icon="titleblock" data-size="sm"></svg></button>
+            <button id="dsSortCats" class="small iconbtn" title="Categories: put whole groups of sheets (L-, PD-, E-…) into categories at once"><svg data-icon="categories" data-size="sm"></svg></button>
+            <button id="dsOptions" class="small iconbtn" title="Set options: sorting, category rules and tags"><svg data-icon="settings" data-size="sm"></svg></button>
+          </div>
+          <input id="dsFilter" type="search" placeholder="Filter sheets…">
+          <div class="ds-view">
+            <label><span>Group</span><select id="dsGroup"><option value="category">Category</option><option value="none">None</option></select></label>
+            <label><span>Sort</span><select id="dsSort"><option value="number">Number</option><option value="title">Title</option><option value="custom">Your order</option></select></label>
+            <span class="ds-viewbtns">
+              <button id="dsCollapseAll" class="small iconbtn" title="Collapse all groups"><svg data-icon="collapseall" data-size="sm"></svg></button><button id="dsExpandAll" class="small iconbtn" title="Expand all groups"><svg data-icon="expandall" data-size="sm"></svg></button>
+              <button id="dsDisplay" class="small" title="List or thumbnails, and what each sheet shows">View</button>
+            </span>
+          </div>
+          <ul id="dsList" class="dslist"></ul>
+          <p class="muted small">Click a sheet to open it. ▸ shows its revisions. Double-click to rename. Drag to reorder or onto a category; right-click for more.</p>
+        </div>
+      </div>
+      <div data-lpanel="symbols" class="lpanel symbols" hidden>
+        <div class="panel-head"><h2>Symbols</h2></div>
+        <div class="sym-top">
+          <label class="sp-find"><svg data-icon="search" data-size="sm"></svg><input id="symSearch" type="search" placeholder="Find a symbol" autocomplete="off" spellcheck="false"></label>
+          <label>Size <select id="symSize"></select></label>
+          <select id="symCat"><option value="">All symbols</option></select>
+        </div>
+        <div id="symList" class="sym-list"></div>
+        <p id="symFoot" class="muted small sym-foot"></p>
+      </div>
+      <div data-lpanel="tools" class="lpanel" hidden>
+        <div class="panel-head"><h2>Library</h2></div>
+        <label class="sp-find"><svg data-icon="search" data-size="sm"></svg><input id="tlFind" type="search" placeholder="Find a tool or stamp" autocomplete="off" spellcheck="false"></label>
+        <div id="chest" class="chest"></div>
+        <div class="chest-actions">
+          <button id="btnNewStamp" class="small">New text stamp…</button>
+          <button id="btnNewForm" class="small" title="A stamp with header lines styled each their own way, tick boxes for the action taken, and fields">New review stamp…</button>
+          <button id="btnImportStamp" class="small" title="Use a PDF, PNG or JPG as a stamp">Import stamp…</button>
+          <button id="btnBatchStamp" class="small primary">Batch stamp…</button>
+          <span class="chest-more">
+            <button id="btnNewSet" class="small">+ Set</button>
+            <button id="btnImportSet" class="small" title="Import a tool set: one shared from PlanMark (.planmarktools), or a Bluebeam Revu tool set (.btx)">Import set…</button>
+          </span>
+        </div>
+      </div>
+    </aside>
+
+    <div class="stage">
+      <div class="markbar" id="markbar">
+        <div class="cats" id="cats" role="tablist"></div>
+        <div class="mrow">
+          <div id="tools" class="tools" role="toolbar"></div>
+          <div id="styleBtnGrp" class="rgrp stylebtngrp" hidden><div class="rg-body"><button id="styleBtn" class="rb big" title="Color, line width, line style and fill for the markup or tool (also in Details)"><span class="stchip"></span><span>Style</span></button></div><div class="rg-cap">Style</div></div>
+          <div id="styleGrp" class="stylegrp">
+          <div class="sp-head"><span id="spTitle">Style</span><button id="spClose" class="sp-x" title="Close (the Style button brings it back; Details has the same settings)">×</button></div>
+          <div id="styleBar" class="stylebar">
+            <div class="sgroup" data-k="color" data-label="Color">
+              <div id="swatches" class="swatches" hidden></div>
+              <input type="color" id="sColor" hidden><button type="button" class="pcolor" id="sColorBtn" data-for="sColor" title="Color"></button>
+            </div>
+            <label class="sgroup" data-k="opacity" data-label="Opacity" title="How strong the highlight is (saved as its Opacity, which Bluebeam and Foxit show too)"><span class="pl">Opacity</span> <select id="sHlOpacity"></select></label>
+            <label class="sgroup" data-k="width" data-label="Line width" title="Line weight"><span class="pl">Line</span> <input id="sWidth" class="wtype" list="sWidthList" inputmode="decimal" autocomplete="off" spellcheck="false" title="Line width in points: type one or pick"><datalist id="sWidthList"></datalist><span class="wunit">pt</span></label>
+            <div class="srow">
+              <label class="sgroup" data-k="lineStyle" data-label="Line style" title="Line type"><select id="sLineStyle"></select><select id="sLineScale" title="Size of the line type's pattern and letters" hidden></select></label>
+              <label class="sgroup" data-k="blend" data-label="Highlight" title="Highlight: see-through like a highlighter, so the drawing under the shape or line stays readable"><input type="checkbox" id="sBlend"> <span class="slbl">Highlight</span></label>
+            </div>
+            <div class="sgroup" data-k="ends" data-label="Ends" title="Line ends"><select id="sStart" title="Start of line"></select><select id="sEnd" title="End of line"></select><select id="sEndSize" title="End size: arrowheads, ticks and dots, times the usual size for the line width"></select></div>
+            <label class="sgroup" data-k="leaderEnd" data-label="Arrows" title="Arrowheads"><span class="pl">Arrows</span> <select id="sLeaderEnd"></select><select id="sLeadSize" title="Arrowhead size, times the usual size for the line width"></select></label>
+            <div class="sgroup" data-k="fill" data-label="Fill">
+              <button type="button" class="sfold" id="sFillFold" title="Fill: color, opacity and pattern"></button>
+              <div class="sfb">
+              <input type="checkbox" id="sFill" hidden><span class="pl" id="sFillLbl">Fill</span>
+              <input type="color" id="sFillColor" hidden><button type="button" class="pcolor" id="sFillBtn" data-for="sFillColor" title="Fill color"></button>
+              <label class="sopac"><span class="pl">Opacity</span><select id="sOpacity" title="Fill opacity"></select></label>
+              <select id="sPattern" title="Fill pattern: solid, or a hatch"></select>
+              </div>
+            </div>
+            <div class="sgroup" data-k="cloudFill" data-label="Cloud fill" title="Fill inside the clouds (the note box has its own fill)">
+              <button type="button" class="sfold" id="sCloudFold" title="Cloud fill: color, opacity, pattern and Highlight"></button>
+              <div class="sfb">
+              <input type="checkbox" id="sCloudFill" hidden><span class="pl">Cloud fill</span>
+              <input type="color" id="sCloudFillColor" hidden><button type="button" class="pcolor" id="sCloudBtn" data-for="sCloudFillColor" title="Cloud fill color"></button>
+              <label class="sopac"><span class="pl">Opacity</span><select id="sCloudOpacity" title="Cloud fill opacity"></select></label>
+              <select id="sCloudPattern" title="Cloud fill pattern: solid, or a hatch"></select>
+              <label title="Highlight: the cloud fill is see-through like a highlighter, so the drawing under it stays readable"><input type="checkbox" id="sCloudBlend"> Highlight</label>
+              </div>
+            </div>
+            <label class="sgroup" data-k="noBox" data-label="Box border" title="Box border: untick to hide the border around the text box only; leaders, arrows and clouds keep their line"><input type="checkbox" id="sNoBox"> <span class="slbl">Box border</span></label>
+            <label class="sgroup" data-k="boxShape" data-label="Shape" title="Outline shape: a rectangle, or a circle, triangle, hexagon… for CAD-style tags and bubbles"><span class="pl">Shape</span> <select id="sBoxShape"></select></label>
+            <label class="sgroup" data-k="pad" data-label="Padding" title="Room between the text and the box's edge"><span class="pl">Padding</span> <select id="sPad"></select></label>
+            <span class="sbreak" hidden></span>
+            <label class="sgroup" data-k="font" data-label="Font" title="Font: Helvetica, Times or Courier (the fonts Bluebeam, Foxit and every PDF viewer show the same)"><span class="pl">Font</span> <select id="sFace"></select></label>
+            <label class="sgroup" data-k="fontSize" data-label="Text size" title="Text size"><span class="pl">Text</span> <select id="sFont"></select></label>
+            <label class="sgroup" data-k="textColor" data-label="Text color" title="Text color"><span class="pl">A</span> <input type="color" id="sTextColor" hidden><button type="button" class="pcolor" id="sTextBtn" data-for="sTextColor" title="Text color"></button></label>
+            <div class="sgroup salign stextstyle" data-k="textStyle" data-label="Text style" title="Text style">
+              <button type="button" data-ts="bold" title="Bold (⌘B)"><svg data-icon="bold" data-size="sm"></svg></button>
+              <button type="button" data-ts="italic" title="Italic (⌘I)"><svg data-icon="italic" data-size="sm"></svg></button>
+              <button type="button" data-ts="underline" title="Underline (⌘U)"><svg data-icon="underline" data-size="sm"></svg></button>
+            </div>
+            <div class="sgroup salign" data-k="textAlign" data-label="Align" title="Text alignment">
+              <button type="button" class="sfold" id="sAlignFold" title="Text alignment: across and up/down in the box"></button>
+              <div class="sfb">
+              <button type="button" data-ta="left" title="Align left"><svg data-icon="align-left" data-size="sm"></svg></button>
+              <button type="button" data-ta="center" title="Center"><svg data-icon="align-center" data-size="sm"></svg></button>
+              <button type="button" data-ta="right" title="Align right"><svg data-icon="align-right" data-size="sm"></svg></button>
+              <span class="ssep"></span>
+              <button type="button" data-va="top" title="Text at the top of the box"><svg data-icon="valign-top" data-size="sm"></svg></button>
+              <button type="button" data-va="middle" title="Text in the middle of the box (drag a corner to make the box taller)"><svg data-icon="valign-middle" data-size="sm"></svg></button>
+              <button type="button" data-va="bottom" title="Text at the bottom of the box"><svg data-icon="valign-bottom" data-size="sm"></svg></button>
+              </div>
+            </div>
+            <label class="sgroup" data-k="size" data-label="Marker size" title="Marker size"><span class="pl">Marker</span> <select id="sSize"></select></label>
+          </div>
+          <div class="rg-cap">Style</div>
+          </div>
+        </div>
+        <div id="modeBar" class="modebar" hidden></div>
+      </div>
+    <div class="canvaswrap">
+    <div class="panes" id="panes">
+      <div class="pcol" id="pcol1">
+      <div class="ptabs" id="ptabs1" data-pane="0" hidden></div>
+      <div id="viewer" class="viewer pane focused" tabindex="-1">
+        <div id="pages" class="pages"></div>
+        <div id="empty" class="empty">
+          <div id="homeP" class="home-p" aria-hidden="true"></div>
+          <div class="home">
+            <div class="home-main">
+              <img src="logo.png" class="logo-big" alt="">
+              <h1>Plan<span class="hm">Mark</span></h1>
+              <p>Open a PDF or image (PNG, JPEG) or drop one here, or start with a blank sheet.</p>
+              <div class="ht-btns"><button id="btnOpen2" class="primary">Open PDF…</button>
+              <button id="btnNew2">New blank PDF…</button></div>
+              <section id="homeTip" class="home-tip" aria-label="Did you know?" hidden>
+                <div class="ht-head"><span>Did you know?</span><span class="sp"></span><button type="button" id="htPrev" title="Previous tip" aria-label="Previous tip">‹</button><span id="htCount"></span><button type="button" id="htNext" title="Next tip" aria-label="Next tip">›</button><button type="button" id="htClose" title="Don't show tips (Preferences › General brings them back)" aria-label="Don't show tips">✕</button></div>
+                <h2 id="htTitle"></h2>
+                <p id="htText"></p>
+                <div class="ht-acts"><button type="button" id="htShow" class="primary">Show me</button></div>
+              </section>
+              <div id="recentList" class="recents" hidden></div>
+            </div>
+            <div class="home-side"><!-- ("Did you know?" moves up here when there's room: fitHomeNow in main.js) -->
+            <aside id="homeNews" class="home-news" aria-label="What's new" hidden>
+              <h3>What's new</h3>
+              <div id="hnBody" class="hn-body"></div>
+              <button type="button" id="hnAll" class="hn-all">All of What's New…</button>
+            </aside>
+            </div>
+          </div>
+        </div>
+      </div>
+      </div>
+      <div class="pcol" id="pcol2" hidden>
+      <div class="ptabs" id="ptabs2" data-pane="1"></div>
+      <div id="viewer2" class="viewer pane" tabindex="-1">
+        <div class="empty pane-empty">
+          <div>
+            <p>Drag a tab here from the other side,<br>or open another PDF on this side.</p>
+            <button class="primary" id="btnOpenPane2">Open PDF…</button>
+          </div>
+        </div>
+      </div>
+      </div>
+    </div>
+      <canvas id="rulerTop" class="ruler" hidden></canvas>
+      <canvas id="rulerLeft" class="ruler" hidden></canvas>
+      <div id="rulerCorner" class="ruler corner" hidden></div>
+
+      <div class="fpill" id="redactBar" hidden>
+        <span id="rdCount"></span>
+        <button id="rdPreview" class="ib" title="Preview: show the marks as they'll look once applied"><svg data-icon="eye"></svg></button>
+        <button id="rdApply" class="primary">Apply…</button>
+        <button id="rdClear" title="Remove all redaction marks (nothing is redacted)">Clear</button>
+      </div>
+      <div class="fpill" id="ssRevBar" hidden>
+        <span id="srText"></span>
+        <button id="srPrev" class="ib" title="Previous match (←)"><svg data-icon="chevron-left"></svg></button>
+        <button id="srNext" class="ib" title="Next match (→)"><svg data-icon="chevron-right"></svg></button>
+        <button id="srYes" class="yes" title="It's one: count it (Enter or Y)">✓ Keep</button>
+        <button id="srNo" class="no" title="Not one: leave it out (Delete or N)">✗ Not it</button>
+        <span id="srTally" class="muted"></span>
+        <button id="srRest" title="Count every match you haven't checked yet, and finish">Keep the rest</button>
+        <button id="srDone" class="primary" title="Count the ones you kept (Esc)">Done</button>
+        <button id="srCancel" class="ib" title="Stop, and count nothing"><svg data-icon="x"></svg></button>
+      </div>
+      <div class="fpill" id="updBar" role="status" hidden>
+        <span id="ubText"></span><span class="ubsep" aria-hidden="true">·</span><button type="button" id="ubOpen">What's new</button>
+        <button type="button" id="ubClose" class="ib" title="Hide" aria-label="Hide"><svg data-icon="x"></svg></button>
+      </div>
+      <div class="fpill" id="oldRevBar" hidden>
+        <span id="orText"></span>
+        <button id="orCurrent" class="primary">Open current</button>
+        <button id="orCompare" title="Overlay this revision on the current one">Compare</button>
+      </div>
+      <div class="fpill" id="diskBar" hidden>
+        <span id="dkText"></span>
+        <button id="dkReload" class="primary">Reload</button>
+        <button id="dkKeep" title="Keep working on your version (saving will ask before replacing theirs)">Keep mine</button>
+      </div>
+      <div class="fpill" id="liveBar" hidden>
+        <span id="lvBarText"></span>
+        <button id="lvBarJoin" class="primary">Join</button>
+        <button id="lvBarNo">Not now</button>
+      </div>
+      <div id="countBar" class="countbar" hidden title="Clicks add to the count with this name, on any page or sheet; type a new name to start another count"><span id="countLbl">Counting</span> <input id="countName" list="countNames" placeholder="Name (e.g. Fire hydrant)" autocomplete="off" spellcheck="false"><datalist id="countNames"></datalist><button type="button" id="countPick" class="small iconbtn" title="Names already used in this file"></button></div>
+      <div id="fillBar" class="countbar" hidden title="Openings up to this wide (a driveway, a doorway) are closed straight across before filling. A space narrower than this counts as closed too. Empty: only outlines that are closed, or all but closed, are filled."><label for="fillGap">Close gaps up to</label> <input id="fillGap" placeholder="none, or 4', 1.2 m" autocomplete="off" spellcheck="false"></div>
+      <button id="hintInfo" class="hintinfo" title="Directions for the current tool" aria-expanded="false" hidden>i</button>
+      <div id="hint" class="hintchip" role="status"></div>
+    </div>
+      <div class="viewbar" id="viewbar">
+        <div class="vbgroup" id="scaleGrp">
+          <span id="undoGrp"><button id="vbUndo" class="ib" title="Undo (⌘Z)"><svg data-icon="undo"></svg></button><button id="vbRedo" class="ib" title="Redo (⇧⌘Z)"><svg data-icon="redo"></svg></button><span class="vsep"></span></span>
+          <button id="pgScale" class="pgscale" hidden>No scale</button>
+          <span class="vsep pgscale-sep"></span>
+          <span id="snapBar" class="snapbar" role="group" aria-label="Snapping" title="Right-click for Drawing &amp; snapping settings">
+            <button type="button" class="sbt" data-sb="pdf" aria-pressed="false" title="Snap to PDF: points catch the drawing's linework (ends, corners, intersections, midpoints, lines) while you draw or measure (⇧⌘F8). Hold ⌘ to place a point freely.">Snap PDF</button>
+            <button type="button" class="sbt" data-sb="mk" aria-pressed="false" title="Snap to Markups: points catch other markups' ends, corners and centers (⇧⌘F7)">Snap Markup</button>
+            <button type="button" class="sbt" data-sb="ortho" aria-pressed="false" title="Ortho: lines go only across and up/down while you draw (F8)">Ortho</button>
+            <button type="button" class="sbt" data-sb="polar" aria-pressed="false" title="Polar tracking: the next point locks onto set angles, with a dashed guide (F10)">Polar</button>
+            <button type="button" class="sbt" data-sb="track" aria-pressed="false" title="Tracking: rest on a snap point to pick it up, then line up with it (across, up/down, or at the polar angles)">Track</button>
+          </span>
+          <span class="vsep snapbar-sep"></span>
+          <span id="hover" class="muted"></span>
+        </div>
+        <div class="vbgroup" id="pagePill">
+          <button id="btnBack" class="ib back" title="Back to where you were before the link (⌥⌘←)" hidden><svg data-icon="back"></svg></button>
+          <button id="pgFirst" class="ib" title="First page (Home)"><svg data-icon="page-first"></svg></button>
+          <button id="pgPrev" class="ib" title="Previous page (Page Up)"><svg data-icon="chevron-left"></svg></button>
+          <input id="pgNum" class="pgnum" title="Go to page" autocomplete="off">
+          <span id="pgCount" class="muted">/ 0</span>
+          <button id="pgNext" class="ib" title="Next page (Page Down)"><svg data-icon="chevron-right"></svg></button>
+          <button id="pgLast" class="ib" title="Last page (End)"><svg data-icon="page-last"></svg></button>
+        </div>
+        <div class="vbgroup" id="zoomPill">
+          <button type="button" id="aiChip" class="aichip" hidden></button>
+          <button type="button" id="xlChip" class="aichip" hidden></button>
+          <button id="viewMode" class="viewmode" title="Page display: one sheet at a time, or every page one after another">Single page</button>
+          <span class="vsep"></span>
+          <button id="zoomOut" class="ib" title="Zoom out (⌘−)"><svg data-icon="zoom-out"></svg></button>
+          <span id="zoomLabel">100%</span>
+          <button id="zoomIn" class="ib" title="Zoom in (⌘+)"><svg data-icon="zoom-in"></svg></button>
+          <span class="vsep"></span>
+          <button id="zoomPage" class="ib" title="Fit the whole sheet (⌘9)"><svg data-icon="fit-page"></svg></button>
+          <button id="zoomFit" class="ib" title="Fit width (⌘0)"><svg data-icon="fit-width"></svg></button>
+          <span class="vsep"></span>
+          <button id="btnRulers" class="ib" title="Rulers (⌘R)"><svg data-icon="rulers"></svg></button>
+          <button id="btnSnap" class="ib" title="Snap: to the drawing's linework (⇧⌘F8) and to other markups' points (⇧⌘F7) while you draw. Right-click to choose. Hold ⌘ to place a point freely."><svg data-icon="snap"></svg></button>
+        </div>
+      </div>
+    </div>
+
+    <div id="ctxMenu" class="ctxmenu" hidden></div>
+    <div id="sketchBox" class="sketchbox" hidden></div>
+    <div id="selMenu" class="selmenu" hidden>
+      <button data-k="highlight" title="Highlight"><i class="sw"></i>Highlight</button>
+      <button data-k="underline" title="Underline"><u>U</u> Underline</button>
+      <button data-k="strikeout" title="Strikethrough"><s>S</s> Strike</button>
+      <button data-k="replace" title="Strike through and give the new wording">Replace…</button>
+      <button data-k="redact" title="Mark for redaction (removed for good when you apply)">Redact</button>
+      <button data-k="copy" title="Copy the text">Copy</button>
+    </div>
+    <aside id="sidebar">
+      <section data-panel="props">
+        <div id="inspStyle" class="insp-style" hidden><h4 id="inspTitle">Style</h4></div>
+        <div id="props" class="props"></div>
+      </section>
+      <section data-panel="markups" hidden>
+        <label class="me">Your name <input id="meName" placeholder="Shown as the author of your markups"></label>
+        <div class="filters">
+          <select id="fType"></select>
+          <select id="fPage"><option value="all">All pages</option><option value="current">This page</option></select>
+          <select id="fStatus"></select>
+          <select id="fAuthor"></select>
+          <select id="fLayer"></select>
+          <input id="fSearch" type="search" placeholder="Search…">
+        </div>
+        <ul id="mkList" class="list"></ul>
+        <div id="mkTotBar" class="totby"><label>Totals by <select id="fTotBy"></select></label><label>then <select id="fTotBy2"></select></label></div>
+        <div id="mkTotals" class="totals"></div>
+        <div class="btns"><button id="btnTable" title="The Markups List: every markup in a table at the bottom of the window">Markups List</button><button id="btnSummary2" class="primary" title="Summary report (PDF or CSV)">Summary…</button><button id="btnCsv">Export CSV…</button><button id="btnFlatten">Flatten…</button><button id="btnUnflatten">Unflatten…</button></div>
+        <p id="flatNote" class="muted small"></p>
+      </section>
+      <section data-panel="scales" hidden>
+        <div class="panel-head sp-head"><h2>Scales</h2><span class="spacer"></span></div>
+        <h3>Page scales</h3>
+        <ul id="psList" class="list"></ul>
+        <div class="msbox">
+          <label class="field" title="What the scale below belongs to: the page (everything outside viewports) or one of this page's viewports">For <select id="msWhich"></select></label>
+          <label class="field">Scale <select id="msScale"></select></label>
+          <label class="field" id="msPagesRow" title="Which pages a new scale goes on">Pages <select id="msPages"><option value="this">This page</option><option value="all">All pages</option><option value="range">Pages…</option></select></label>
+          <label class="field" id="msRangeRow" hidden>Range <input id="msRange" placeholder="e.g. 1-5, 8" autocomplete="off"></label>
+          <label class="field">Units <select id="msDisplay"></select></label>
+          <div class="btns">
+            <button id="msCal" title="Drag along a dimension you know, then type its real length">Calibrate…</button>
+            <button id="msBar" title="Drag along the sheet's scale bar; PlanMark reads its numbers">Scale bar…</button>
+            <button id="msMore" title="Custom scale, separate vertical scale, viewport name">More…</button>
+          </div>
+          <div class="btns">
+            <button id="msNewVp" title="Draw a box around a part of the sheet at another scale (⌥⇧S)">New viewport</button>
+            <label class="check"><input type="checkbox" id="msShowVp" checked> Show viewports</label>
+          </div>
+        </div>
+        <h3 id="vpHead">Viewports</h3>
+        <ul id="vpList" class="list"></ul>
+        <h3>Saved scales</h3>
+        <ul id="savedList" class="list"></ul>
+        <p class="muted small">Custom and calibrated scales are saved here automatically and appear in the scale picker.</p>
+      </section>
+      <section data-panel="search" hidden>
+        <div class="sfixed" id="sFixed">
+        <div class="searchrow">
+          <input id="sQuery" type="search" placeholder="Find text (⌘F)" autocomplete="off" spellcheck="false">
+          <button id="sGo" class="primary">Search</button>
+        </div>
+        <select id="sScope" class="sscopesel" title="Where to search"><option value="doc">This PDF</option></select>
+        <div id="sFolderRow" class="sfolder" hidden><input id="sFolder" readonly placeholder="Choose a folder" title=""><button type="button" id="sFolderPick" title="Choose the folder to search">…</button></div>
+        <div class="ssec" id="sOptsSec">
+          <button type="button" class="ssh" data-ssec="opts"><svg data-icon="chevron-down" data-size="sm"></svg><span>Options</span></button>
+          <div class="ssb searchopts">
+            <label title="Also the folders inside the folder"><input type="checkbox" id="sSub"> Include subfolders</label>
+            <label><input type="checkbox" id="sPages" checked> Search page text</label>
+            <label title="PDFs whose file name has the words"><input type="checkbox" id="sNames"> Search file names</label>
+            <label title="The PDF's title, author, subject and keywords"><input type="checkbox" id="sProps"> Search file properties</label>
+            <label title="What's typed in form fields, and their names"><input type="checkbox" id="sFields" checked> Search form fields</label>
+            <label title="Markups' text, comments, subjects and labels"><input type="checkbox" id="sMarks" checked> Search markups</label>
+            <label><input type="checkbox" id="sCase"> Match case</label>
+            <label><input type="checkbox" id="sWord"> Whole words only</label>
+          </div>
+        </div>
+        <div class="ssec" id="sResSec">
+          <button type="button" class="ssh" data-ssec="res"><svg data-icon="chevron-down" data-size="sm"></svg><span>Results</span><span id="sCount" class="muted small"></span></button>
+          <div class="ssb searchnav">
+            <span class="spacer"></span>
+            <button id="sPrev" class="small iconbtn" title="Previous match (⇧Enter, ⇧⌘G)"><svg data-icon="chevron-left" data-size="sm"></svg></button>
+            <button id="sNext" class="small iconbtn" title="Next match (Enter, ⌘G)"><svg data-icon="chevron-right" data-size="sm"></svg></button>
+          </div>
+        </div>
+        <div class="sact" id="sActRow" hidden>
+          <div class="sact-top"><label class="sall" title="Check or clear every match (Shift-click a match's box to check a run of them)"><input type="checkbox" id="sAll"> <span id="sChk">None checked</span></label><span class="spacer"></span><button type="button" id="sClear" class="small iconbtn" title="Clear the search results"><svg data-icon="trash" data-size="sm"></svg></button></div>
+          <div class="sact-btns" title="What to do with the checked matches on this PDF's pages">
+            <button type="button" id="sHl" class="small primary" data-mk="highlight" title="Highlight the checked matches (standard Highlight markups, as Bluebeam and Foxit make)"><svg data-icon="highlight" data-size="sm"></svg> Highlight</button>
+            <button type="button" class="small iconbtn" data-mk="underline" title="Underline the checked matches"><svg data-icon="underline" data-size="sm"></svg></button>
+            <button type="button" class="small iconbtn" data-mk="squiggly" title="Squiggly-underline the checked matches"><svg data-icon="squiggly" data-size="sm"></svg></button>
+            <button type="button" class="small iconbtn" data-mk="strikeout" title="Strike through the checked matches"><svg data-icon="strikeout" data-size="sm"></svg></button>
+            <button type="button" id="sRedact" class="small iconbtn" data-mk="redact" title="Mark the checked matches for redaction (nothing is removed until you apply)"><svg data-icon="redact" data-size="sm"></svg></button>
+            <button type="button" class="small iconbtn" data-mk="count" title="Count the checked matches: a count marker on each one, named after what you searched for"><svg data-icon="count" data-size="sm"></svg></button>
+            <button type="button" class="small iconbtn" data-mk="link" title="Make the checked matches links (to a page, a sheet of the set, or a web address)"><svg data-icon="link" data-size="sm"></svg></button>
+          </div>
+          <details class="slook" id="sLook"><summary title="How the Highlight, Underline, Strikethrough and Replace markups made here look (remembered)">Markup look <span id="sLookSum" class="muted small"></span></summary>
+            <div class="slook-grid">
+              <span>Color</span><span id="sLookColorWrap"></span>
+              <span title="Highlights only">Opacity</span><select id="sLookOp" title="Highlights only"><option value="">Tool's own</option><option value="100">100%</option><option value="75">75%</option><option value="50">50%</option><option value="35">35%</option><option value="25">25%</option></select>
+              <span>Subject</span><input id="sLookSubj" type="text" placeholder="Tool's own (Highlight…)" autocomplete="off">
+              <span>Comment</span><input id="sLookCmt" type="text" placeholder="None" autocomplete="off">
+              <span>Layer</span><select id="sLookLayer"></select>
+            </div>
+          </details>
+          <div class="srepl"><input id="sRepl" type="text" placeholder="Replace with…" autocomplete="off" spellcheck="false"><button type="button" id="sReplGo" class="small" title="Markups: their text is changed. Page text: a Replace Text markup is added (crossed out, with the new words), as Bluebeam and Foxit show it">Replace</button></div>
+        </div>
+        </div>
+        <ul id="sList" class="list results" tabindex="-1" title="↑ ↓ to step through the matches"></ul>
+        <h3>Scanned drawings (OCR)</h3>
+        <p id="ocrNote" class="muted small"></p>
+        <div class="btns"><button id="btnOcr">Recognize text (OCR)…</button></div>
+      </section>
+      <section data-panel="stitch" hidden>
+        <p class="xp-note"><span class="xp">Experimental</span> Not tried in real use yet: check the joins before you rely on them, and tell us what happens.</p>
+        <div id="stPanel" class="stpanel"></div>
+      </section>
+      <section data-panel="flags" hidden>
+        <div class="panel-head sp-head"><h2>Flags</h2><span class="spacer"></span><button id="fpAdd" class="small" title="Pick the Flag tool, then click where the flag goes"><svg data-icon="plus" data-size="sm"></svg> Add flag</button></div>
+        <label class="sp-find"><svg data-icon="search" data-size="sm"></svg><input id="fpFind" type="search" placeholder="Find a flag" autocomplete="off" spellcheck="false"></label>
+        <div class="fpbar">
+          <button id="fpPrev" class="small" title="The flag before the selected one"><svg data-icon="chevron-left" data-size="sm"></svg> Previous</button>
+          <button id="fpNext" class="small" title="The next flag">Next <svg data-icon="chevron-right" data-size="sm"></svg></button>
+        </div>
+        <ul id="fpList" class="list fplist"></ul>
+      </section>
+      <section data-panel="fields" hidden>
+        <div class="panel-head sp-head"><h2>Form fields</h2><span class="spacer"></span></div>
+        <div class="fl-tools" id="flTools"></div>
+        <p id="flSummary" class="muted small"></p>
+        <label class="sp-find"><svg data-icon="search" data-size="sm"></svg><input id="flFind" type="search" placeholder="Find a field" autocomplete="off" spellcheck="false"></label>
+        <div id="flTree" class="ftree"></div>
+      </section>
+      <section data-panel="links" hidden>
+        <div class="panel-head sp-head"><h2>Links</h2><span class="spacer"></span></div>
+        <label class="sp-find"><svg data-icon="search" data-size="sm"></svg><input id="lkFind" type="search" placeholder="Find a link" autocomplete="off" spellcheck="false"></label>
+        <p id="lkSummary" class="muted small"></p>
+        <div id="lkTree" class="ftree"></div>
+      </section>
+      <section data-panel="sigs" hidden>
+        <div class="panel-head sp-head"><h2>Signatures</h2><span class="spacer"></span></div>
+        <h4 class="mshead">My signatures</h4>
+        <p class="muted small">Click one, then click the drawing where it goes. Kept on this computer.</p>
+        <div id="msCards" class="mscards"></div>
+        <label class="msreason">Reason <input id="msReason" list="sgReasons" placeholder="optional, e.g. Approved for construction"></label>
+        <h4 class="mshead">Signed in this document</h4>
+        <p id="msSummary" class="muted small"></p>
+        <ul id="msPlaced" class="list sglist"></ul>
+        <h4 class="mshead">Digital signatures</h4>
+        <p id="sgSummary" class="muted small"></p>
+        <p id="sgLockNote" class="small" hidden></p>
+        <div class="btns"><button id="btnSign" class="primary" title="Draw where the signature goes, then pick your digital ID">Sign…</button><button id="btnDocTs" title="Add a document time stamp: proof from a time stamp server that the PDF was exactly like this now (no digital ID needed)">Time stamp…</button></div>
+        <ul id="sgList" class="list sglist"></ul>
+      </section>
+      <section data-panel="compare" hidden>
+        <div class="panel-head sp-head"><h2>Compare</h2><span class="spacer"></span></div>
+        <p class="muted small">Lay a previous revision over the current page.
+          <span class="lg red">Red</span> = only in the previous revision (removed),
+          <span class="lg green">green</span> = only in this one (added), black = unchanged.</p>
+        <div class="btns"><button id="cmpOpen">Choose previous revision…</button></div>
+        <div id="cmpBody" hidden>
+          <p id="cmpFile" class="muted small"></p>
+          <label>Page <span id="cmpCur"></span> vs previous page <select id="cmpPage"></select></label>
+          <label><span><input type="checkbox" id="cmpShow" checked> Show overlay</span></label>
+          <label>View <select id="cmpMode">
+            <option value="overlay">Overlay (red / green)</option>
+            <option value="previous">Previous revision only</option>
+            <option value="current">Current only</option>
+          </select></label>
+          <label>Opacity <input type="range" id="cmpOpacity" min="10" max="100" step="5" value="100"></label>
+          <div class="btns">
+            <button id="cmpAlign" title="Click two matching points on each revision">Align…</button>
+            <button id="cmpReset">Reset alignment</button>
+          </div>
+          <p id="cmpAlignNote" class="muted small"></p>
+          <div class="btns">
+            <button id="cmpFind" class="primary">Find changes</button>
+            <button id="cmpCloud" disabled>Cloud all changes</button>
+            <button id="cmpCopy" disabled title="A plain list of this page's changes (what the words say now and said before), for a transmittal or revision log">Copy change list</button>
+          </div>
+          <ul id="cmpList" class="list"></ul>
+          <div class="btns"><button id="cmpClose">Close comparison</button></div>
+        </div>
+      </section>
+    </aside>
+    <nav class="rail right" id="rightRail" aria-label="Right panels">
+      <button data-tab="props" class="active" title="Details of the selection"><svg data-icon="details"></svg><span>Details</span></button>
+      <button data-tab="scales" title="Scales and viewports"><svg data-icon="scales"></svg><span>Scales</span></button>
+      <button data-tab="compare" title="Compare revisions"><svg data-icon="compare"></svg><span>Compare</span></button>
+      <button data-tab="fields" title="Form fields: every field, by page"><svg data-icon="fields"></svg><span>Fields</span></button>
+      <button data-tab="links" title="Hyperlinks: every link, by page"><svg data-icon="link"></svg><span>Links</span></button>
+      <button data-tab="sigs" title="Signatures: your handwritten ones, and digital signatures"><svg data-icon="sign"></svg><span>Signatures</span></button>
+      <button data-tab="search" title="Search text (⌘F)"><svg data-icon="search"></svg><span>Search</span></button>
+      <button data-tab="flags" title="Flags: every flag, in page order"><svg data-icon="flag"></svg><span>Flags</span></button>
+      <button data-tab="stitch" title="Stitching (experimental): regions and match lines on the sheets, joined into one drawing"><svg data-icon="stitch"></svg><span>Stitch</span></button>
+      <span class="spacer"></span>
+      <button class="railfold" data-fold="right" title="Fold this side away (click the arrow to bring it back)"><svg viewBox="0 0 10 10" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3.5 1.5l3.5 3.5l-3.5 3.5"/></svg></button>
+    </nav>
+  </main>
+  <!-- The Markups List: across the whole bottom of the window, under both side bars. -->
+  <div id="mtEdge" class="mtedge" title="Click to open the Markups List, or drag it up to the height you want"><span></span></div>
+  <div id="mkTable" class="mtable" hidden>
+    <div id="mtGrip" class="mtgrip" title="Drag to resize · click to close the Markups list"></div>
+    <div class="mtbar">
+      <b>Markups List</b><span id="mtCount" class="muted small"></span>
+      <input id="mlSearch" type="search" placeholder="Search markups" class="mlsearch">
+      <button id="mlFilterBtn" class="small" title="Filter each column (click again to clear the filters)">⏷ Filter</button>
+      <label class="small muted">Sort by <select id="mlSort"></select></label>
+      <button id="mlSortDir" class="small iconbtn" title="Ascending / descending"><svg data-icon="arrow-up" data-size="sm"></svg></button>
+      <label class="small muted" id="mlSort2Lbl" title="A second sort within the first (Shift-click a heading); it groups too">then <select id="mlSort2"></select></label>
+      <button id="mlSortDir2" class="small iconbtn" title="Ascending / descending"><svg data-icon="arrow-up" data-size="sm"></svg></button>
+      <label class="small muted" title="Sorting by a column like Subject, Page or Layer groups the markups under a heading for each value, with its totals"><input type="checkbox" id="mlGroups"> Groups</label>
+      <span id="mtTotals" class="mttotals small" title="Totals of the markups shown (or of the selected ones)"></span>
+      <span class="spacer"></span>
+      <button id="mtColumns" class="small" title="Custom columns (right-click a heading to show or hide columns)">Columns…</button>
+      <button id="mtSummary" class="small primary" title="Summary report (PDF or CSV)">Summary…</button>
+      <button id="mtClose" class="ib" title="Close the Markups List"><svg data-icon="x"></svg></button>
+    </div>
+    <div class="mtscroll"><table class="mt"><colgroup id="mtCols"></colgroup><thead id="mtHead"></thead><tbody id="mtBody"></tbody><tfoot id="mtFoot"></tfoot></table></div>
+  </div>
+
+  <div id="settingsPop" class="popover" hidden>
+    <h3>Settings</h3>
+    <label class="check"><input type="checkbox" id="showVp" checked> Show viewports</label>
+    <label class="check" title="Snap to endpoints, intersections, midpoints and lines in the drawing (⇧⌘F8). Hold ⌘ to place a point freely."><input type="checkbox" id="snapOn" checked> Snap to PDF (⇧⌘F8)</label>
+    <label class="check" title="Snap to the points of other markups: ends, corners, centers"><input type="checkbox" id="snapMk" checked> Snap to markups</label>
+    <label class="field" title="Ribbon: tabs of captioned groups, with Home, View and Format tabs. Mac: one row of tools (related ones share a ▾ button), style in the Inspector, commands in the menus and ⌘K.">Toolbar <select id="barSel"><option value="ribbon">Ribbon</option><option value="mac">Mac</option><option value="bars">Toolbars</option></select></label>
+    <label class="check" title="Names under the tool icons (Mac toolbar)"><input type="checkbox" id="toolLabels"> Tool names</label>
+    <label class="field" title="Where a markup's style settings (color, line, fill, text) show: floating right under the markup you click (with the ribbon: only when you click its Style button), or in a strip right under the toolbar (also when a drawing tool is picked). Right-click any toolbar to switch.">Style settings <select id="styleBarSel"><option value="float">Float under the markup (ribbon: Style button)</option><option value="top">Under the toolbar</option></select></label>
+    <label class="field" title="How close the pointer has to be to pick a markup, and how big the handles you drag are. Larger is easier to hit, as with a bigger pick box in CAD.">Pick box <select id="pickSel"><option value="normal">Normal</option><option value="large">Large</option><option value="xlarge">Extra large</option></select></label>
+    <label class="field" title="How much one click of a mouse wheel zooms (a trackpad zooms smoothly). Small steps make it easy to stop at the right size; the Zoom tool (Z) zooms to a box you drag.">Wheel zoom step <select id="wheelSel"><option value="fine">Small</option><option value="normal">Medium</option><option value="fast">Large</option></select></label>
+    <label class="field" title="The ribbon's buttons with their names under or beside them, or icons only (narrower; point at a button for its name)">Ribbon buttons <select id="ribbonSel"><option value="names">Icons and names</option><option value="icons">Icons only</option></select></label>
+    <label class="field" title="The bars of panel buttons down the sides of the window: with names, icons only (narrower), or hidden (open panels from the View menu, the ⌥ keys or ⌘K)">Side bars <select id="railsSel"><option value="names">Icons and names</option><option value="icons">Icons only</option><option value="hidden">Hidden</option></select></label>
+    <label class="field" title="Modern: white, rounded, airy. Classic: gray, flat and square, like most Windows programs.">Style <select id="styleSel"><option value="modern">Modern</option><option value="classic">Classic</option></select></label>
+    <label class="field">Theme <select id="themeSel"><option value="auto">Match system</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
+    <label class="field">Accent color <select id="accentSel"></select></label>
+    <label class="field" title="Polished: two-tone buttons (a soft fill inside each symbol), ribbon group names on top, and Details in cards. Plain: one-color outline buttons and the earlier Details.">Look <select id="artSel"><option value="twotone">Polished</option><option value="plain">Plain</option></select></label>
+    <label class="field" title="Boxed: tabs, a label on the left and a boxed control on the right. Compact: one thin row per setting, like a property grid. Cards: roomier sections with large numbers.">Details <select id="detailsSel"><option value="boxed">Boxed</option><option value="compact">Compact</option><option value="cards">Cards</option></select></label>
+    <label class="field" title="Compact: the style pop-up in one or two slim rows, fills folded into a button. Labeled: a labeled row for each setting.">Style pop-up <select id="stylePopSel"><option value="compact">Compact</option><option value="labeled">Labeled</option></select></label>
+    <label class="field">Buttons <select id="cornersSel"><option value="rounded">Rounded</option><option value="square">Square</option></select></label>
+    <label class="field" title="The background around the pages">Page background <select id="canvasSel"><option value="slate">Dark slate</option><option value="light">Light gray</option></select></label>
+    <div class="field xh-row" title="The pointer while you draw and measure: a small crosshair, one sized as you like, or lines across the whole view (as in AutoCAD)">
+      <span>Crosshair</span><span class="xh-ctl"><select id="xhQuick"><option value="system">Small</option><option value="cross">Crosshair</option><option value="full">Full screen</option></select><button type="button" id="xhOpen" class="small" title="Crosshair options: size, color, thickness, center box">…</button></span>
+    </div>
+    <button type="button" id="prefsOpen" class="pf-open" title="Every setting, by category (⌘,)">Preferences…</button>
+    <div class="setup-io" title="Let Claude read your drawings and do takeoff in PlanMark">
+      <span>AI apps</span><button type="button" id="aiOpen">Connect AI apps…</button>
+    </div>
+    <div class="setup-io" title="Your setup in one file: default styles, Library (with stamps), line types, assemblies, saved scales, crop presets, header &amp; footer, snapping, look and toolbars. Not your name or signatures.">
+      <span>Setup</span><button type="button" id="setupExport">Export…</button><button type="button" id="setupImport">Import…</button>
+    </div>
+  </div>
+
+  <dialog id="prefsDlg" class="prefs" aria-label="Preferences">
+    <form method="dialog">
+      <div class="pf-head">Preferences <span class="pf-crumb" id="pfCrumb"></span><span class="spacer"></span><span class="pf-dirty" id="pfDirty" hidden>● Not saved yet</span></div>
+      <div class="pf-body">
+        <nav class="pf-nav" id="pfNav">
+          <label class="pf-find"><svg data-icon="search" data-size="sm"></svg><input type="search" id="pfFind" placeholder="Find a setting" autocomplete="off" spellcheck="false"></label>
+          <button type="button" data-p="general"><svg data-icon="settings" data-size="sm"></svg>General<span class="pf-n"></span></button>
+          <button type="button" data-p="look"><svg data-icon="eye" data-size="sm"></svg>Appearance<span class="pf-n"></span></button>
+          <button type="button" data-p="toolbars"><svg data-icon="list" data-size="sm"></svg>Toolbars &amp; panels<span class="pf-n"></span></button>
+          <button type="button" data-p="draw"><svg data-icon="snap" data-size="sm"></svg>Drawing &amp; snapping<span class="pf-n"></span></button>
+          <button type="button" data-p="nav"><svg data-icon="zoombox" data-size="sm"></svg>Mouse &amp; zoom<span class="pf-n"></span></button>
+          <button type="button" data-p="units"><svg data-icon="measure" data-size="sm"></svg>Measure &amp; units<span class="pf-n"></span></button>
+          <hr>
+          <button type="button" data-p="account"><svg data-icon="lock" data-size="sm"></svg>Account<span class="pf-n"></span></button>
+          <button type="button" data-p="ai"><svg data-icon="info" data-size="sm"></svg>AI apps<span class="pf-n"></span></button>
+          <button type="button" data-p="updates" id="pfUpdatesBtn"><svg data-icon="history" data-size="sm"></svg>Updates<span class="pf-n"></span></button>
+        </nav>
+        <div class="pf-panes" id="pfPanes">
+          <section data-pane="general" hidden><h3>General</h3><p class="pf-lead">You, and how PlanMark starts.</p>
+            <div class="pf-grp"><div class="pf-gt">You</div>
+              <div class="pf-row"><div class="pf-l">Your name</div><div class="pf-c"><input id="pfName" placeholder="Your name"></div><div class="pf-d">Shown as the author of your markups, and to the others in a live session.</div></div></div>
+          </section>
+          <section data-pane="look" hidden><h3>Appearance</h3><p class="pf-lead">Colors and the look of PlanMark.</p>
+            <div class="pf-grp" id="pfColors"><div class="pf-gt">Colors</div></div>
+            <div class="pf-grp" id="pfStyle"><div class="pf-gt">Style</div></div>
+            <div class="pf-grp" id="pfSheets"><div class="pf-gt">On the sheets<span class="pf-tag">moved here</span></div></div>
+          </section>
+          <section data-pane="toolbars" hidden><h3>Toolbars &amp; panels</h3><p class="pf-lead">What's across the top of the window and down its sides.</p>
+            <div class="pf-grp" id="pfBar"><div class="pf-gt">Top of the window</div></div>
+            <div class="pf-grp" id="pfRails"><div class="pf-gt">Sides of the window</div></div>
+          </section>
+          <section data-pane="draw" hidden><h3>Drawing &amp; snapping</h3><p class="pf-lead">Snapping, angles and the pointer: all here now (no separate Snap settings or Crosshair windows).</p>
+            <div class="pf-grp" id="pfSnapTo"><div class="pf-gt">Snap to</div></div>
+            <div class="pf-grp" id="pfAngles"><div class="pf-gt">Angles</div></div>
+            <div class="pf-grp" id="pfPointer"><div class="pf-gt">Pointer<span class="pf-tag">moved here</span></div></div>
+          </section>
+          <section data-pane="nav" hidden><h3>Mouse &amp; zoom</h3><p class="pf-lead">The mouse wheel, trackpad and zoom.</p>
+            <div class="pf-grp" id="pfWheel"><div class="pf-gt">Mouse wheel</div></div>
+          </section>
+          <section data-pane="units" hidden><h3>Measure &amp; units</h3><p class="pf-lead">Scales, line types and units.</p>
+            <div class="pf-grp"><div class="pf-gt">Scales and line types</div>
+              <div class="pf-row"><div class="pf-l">Scales</div><div class="pf-c"><button type="button" id="pfScales">Scales panel</button></div><div class="pf-d">Page scales, viewports and saved scales.</div></div>
+              <div class="pf-row"><div class="pf-l">Line types</div><div class="pf-c"><button type="button" id="pfLineTypes">Line types…</button></div><div class="pf-d">Water, sewer, gas… and your own.</div></div>
+              <div class="pf-row"><div class="pf-l">Hatch patterns</div><div class="pf-c"><button type="button" id="pfHatches">Hatch patterns…</button></div><div class="pf-d">Your own hatches, and Bluebeam Revu hatch sets (.bhx).</div></div></div>
+          </section>
+          <section data-pane="account" hidden><h3>Account</h3><p class="pf-lead">Your Microsoft 365 sign-in, for live sessions in OneDrive.</p>
+            <div class="pf-grp"><div class="pf-gt">Microsoft 365 (OneDrive)</div>
+              <p class="small" id="pfMsState">Not signed in.</p>
+              <div class="field"><span>Live sessions and Projects in OneDrive use your work sign-in. It opens in your web browser.</span>
+                <span class="pf-btns"><button type="button" id="pfMsSignIn">Sign in…</button> <button type="button" id="pfMsSignOut" hidden>Sign out</button></span></div>
+              <label class="check" title="Also signs you out of Microsoft in your web browser"><input type="checkbox" id="pfMsEverywhere"> Sign out of Microsoft in the browser too</label></div>
+            <div class="pf-grp"><div class="pf-gt">Access</div>
+              <label class="field" title="PlanMark asks for more only when something needs it">Ask for <select id="pfMsLevel"></select></label>
+              <details class="pf-more"><summary>What each level allows</summary><div id="pfMsLevels"></div></details></div>
+            <div class="pf-grp"><div class="pf-gt">Your company's PlanMark registration</div>
+              <label class="field">Application (client) ID <input id="pfMsClient" placeholder="00000000-0000-0000-0000-000000000000" spellcheck="false" autocomplete="off"></label>
+              <label class="field">Directory (tenant) ID <input id="pfMsTenant" placeholder="00000000-0000-0000-0000-000000000000" spellcheck="false" autocomplete="off"></label>
+              <p class="muted small">Your company's copy of PlanMark may come with these filled in. If not, your Microsoft 365 administrator can register PlanMark for your organization in Microsoft Entra and enter its two IDs here (they're not passwords). Clear either field to go back to the one your copy came with.</p></div>
+          </section>
+          <section data-pane="ai" hidden><h3>AI apps</h3><p class="pf-lead">Claude and other AI apps working in PlanMark.</p>
+            <div class="pf-grp" id="pfAi"><div class="pf-gt">AI apps</div></div>
+          </section>
+          <section data-pane="updates" hidden><h3>Updates</h3><p class="pf-lead">New versions of PlanMark.</p>
+            <div class="pf-grp"><div class="pf-gt">Where PlanMark looks for new versions</div>
+              <div class="pf-row"><div class="pf-l">Folder</div><div class="pf-c"><button type="button" id="pfCheckUpd">Check for Updates…</button></div><div class="pf-d"><span class="pf-path" id="pfUpdFolder">—</span> PlanMark also checks a few seconds after it opens, and once a day while it stays open. Check now (its answer lets you change the folder).</div></div></div>
+          </section>
+          <p class="pf-none" id="pfNone" hidden></p>
+        </div>
+      </div>
+      <menu class="pf-foot"><span id="pfSetup" class="pf-setup"></span><span class="spacer"></span>
+        <button type="button" class="link" id="pfResetPage" title="This page's settings back to how PlanMark comes">Reset this page</button>
+        <button type="button" class="link" id="pfResetAll" title="Every setting here back to how PlanMark comes">Reset all…</button>
+        <span class="pf-msg muted small" id="pfMsg"></span>
+        <button type="button" id="pfCancel" title="Put back what was changed since Preferences opened (Esc)">Cancel</button>
+        <button type="button" id="pfSave" class="primary" title="Keep these settings and close">Save</button></menu>
+    </form>
+  </dialog>
+
+  <div id="famPop" class="fampop" hidden></div>
+  <div id="palette" class="palette" hidden>
+    <div class="pal-box" role="dialog" aria-label="Command search">
+      <input id="palInput" type="search" placeholder="Search tools, commands, panels and settings… or type a page or sheet number" autocomplete="off" spellcheck="false">
+      <div id="palList" class="pal-list"></div>
+      <div class="pal-foot"><span><kbd>↑</kbd><kbd>↓</kbd> choose</span><span><kbd>Return</kbd> run</span><span><kbd>Esc</kbd> close</span></div>
+    </div>
+  </div>
+
+
+  <textarea id="teInput" class="te-inline" autocomplete="off" spellcheck="false" rows="1" hidden></textarea>
+  <div id="tfmt" class="tfmt" hidden title="Format the note you're typing in">
+    <button type="button" class="tfbump" data-bump="-1" title="Smaller (⌘⇧<)">A−</button>
+    <select id="tfFace" title="Font: Helvetica, Times or Courier"></select>
+    <select id="tfSize" title="Text size"></select>
+    <button type="button" class="tfbump" data-bump="1" title="Bigger (⌘⇧>)">A+</button>
+    <span class="tfsep"></span>
+    <button type="button" data-tf="bold" title="Bold (⌘B): the selected words, or the whole note"><svg data-icon="bold" data-size="sm"></svg></button>
+    <button type="button" data-tf="italic" title="Italic (⌘I): the selected words, or the whole note"><svg data-icon="italic" data-size="sm"></svg></button>
+    <button type="button" data-tf="underline" title="Underline (⌘U): the selected words, or the whole note"><svg data-icon="underline" data-size="sm"></svg></button>
+    <span class="tfsep"></span>
+    <input type="color" id="tfColor" title="Text color">
+    <span class="tfsep"></span>
+    <button type="button" data-tfa="left" title="Align left"><svg data-icon="align-left" data-size="sm"></svg></button>
+    <button type="button" data-tfa="center" title="Center"><svg data-icon="align-center" data-size="sm"></svg></button>
+    <button type="button" data-tfa="right" title="Align right"><svg data-icon="align-right" data-size="sm"></svg></button>
+  </div>
+  <div id="textEditor" class="texteditor" hidden>
+    <div class="te-row">
+      <select id="teFont" title="Font for the new text"></select>
+      <input type="color" id="teColor" title="Text color">
+    </div>
+    <div class="te-row">
+      <label id="teReflowWrap" class="small" title="Rewrap the lines to the paragraph's width as you type (line breaks you type stay)" hidden><input type="checkbox" id="teReflow"> Reflow</label>
+      <span id="teNote" class="muted small"></span>
+      <span class="spacer"></span>
+      <button id="teCancel" title="Esc">Cancel</button>
+      <button id="teApply" class="primary" title="Enter, or click elsewhere">Apply</button>
+    </div>
+  </div>
+  </div>
+
+  <input type="file" id="fileInput" accept="application/pdf,.pdf,image/png,image/jpeg,image/tiff,.png,.jpg,.jpeg,.tif,.tiff" multiple hidden>
+  <input type="file" id="insertInput" accept="application/pdf,.pdf,image/png,image/jpeg,image/tiff,.png,.jpg,.jpeg,.tif,.tiff" hidden>
+  <input type="file" id="cmpInput" accept="application/pdf,.pdf" hidden>
+  <input type="file" id="stampInput" accept="application/pdf,.pdf,image/png,image/jpeg,.png,.jpg,.jpeg" hidden>
+  <input type="file" id="baxInput" accept=".bax,.fdf,.xml" hidden>
+  <input type="file" id="respInput" accept=".xlsx,.csv" hidden>
+  <input type="file" id="setInput" accept=".planmarktools,application/json,.json,.btx" multiple hidden>
+  <input type="file" id="blxInput" accept=".blx,.lin" multiple hidden>
+  <input type="file" id="bhxInput" accept=".bhx" multiple hidden>
+  <input type="file" id="setupInput" accept=".planmarksetup,application/json,.json" hidden>
+  <div id="busy" class="busy" hidden><div class="spinner"></div><span id="busyText">Working…</span><button id="busyCancel" hidden>Cancel</button></div>
+
+  <dialog id="xhDlg" class="xhdlg">
+    <form method="dialog">
+      <h3>Crosshair</h3>
+      <label class="field">Style <select id="xhStyle"><option value="system">Small (system)</option><option value="cross">Crosshair</option><option value="full">Full screen</option></select></label>
+      <label class="field xh-size">Size <select id="xhSize"><option value="3">Tiny</option><option value="6">Small</option><option value="12">Medium</option><option value="25">Large</option><option value="50">Half the view</option><option value="100">To the edges</option></select> <span id="xhSizeV" class="muted" hidden></span></label>
+      <label class="field">Color <select id="xhColor"><option value="auto">Automatic</option><option value="accent">Accent color</option><option value="#000000">Black</option><option value="#e03131">Red</option><option value="#1c7ed6">Blue</option><option value="#2f9e44">Green</option><option value="#f08c00">Orange</option><option value="#ae3ec9">Magenta</option></select></label>
+      <label class="field">Thickness <select id="xhWidth"><option value="1">Thin</option><option value="1.5">Medium</option><option value="2">Thick</option></select></label>
+      <label class="check"><input type="checkbox" id="xhBox"> Box at the center</label>
+      <label class="field xh-boxsize">Box size <select id="xhBoxSize"><option value="6">Small</option><option value="10">Medium</option><option value="16">Large</option><option value="24">Extra large</option></select> <span id="xhBoxSizeV" class="muted" hidden></span></label>
+      <label class="check" title="Show it with the Select tool too, over empty parts of the page"><input type="checkbox" id="xhSelect"> Also with the Select tool</label>
+      <p class="muted small">Full screen runs the lines across the whole view, as in AutoCAD. Size is how far Crosshair reaches (100% = the edges). Automatic color shows on white paper and the dark background alike.</p>
+      <div class="actions"><button type="button" id="xhReset">Default</button><span class="spacer"></span><button value="ok" class="primary">Done</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="newDlg">
+    <form method="dialog">
+      <h3>New blank PDF</h3>
+      <label>Page size <select id="npSize"></select></label>
+      <div id="npCustom" class="row" hidden>
+        <span>Width</span><input id="npW" type="number" min="0.01" step="any" style="width:80px">
+        <span>×</span><span>Height</span><input id="npH" type="number" min="0.01" step="any" style="width:80px">
+        <select id="npUnit"><option value="in">in</option><option value="ft">ft</option><option value="mm">mm</option><option value="cm">cm</option></select>
+        <span class="hint">up to 200 × 200 in</span>
+      </div>
+      <label id="npOrientRow">Orientation <select id="npOrient"><option value="portrait">Portrait</option><option value="landscape">Landscape</option></select></label>
+      <label>Pages <input id="npPages" type="number" min="1" max="200" style="width:80px"></label>
+      <p class="hint">Opens in a new tab, ready to mark up, measure, or add pages and stamps. Save asks where to keep it.</p>
+      <menu><span class="spacer"></span><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary">Create</button></menu>
+    </form>
+  </dialog>
+
+  <dialog id="insDlg">
+    <form method="dialog">
+      <h3>Add pages</h3>
+      <p class="hint">This page is <span id="ipCur"></span>.</p>
+      <label>Page size <select id="ipSize"></select></label>
+      <div id="ipCustom" class="row" hidden>
+        <span>Width</span><input id="ipW" type="number" min="0.01" step="any" style="width:80px">
+        <span>×</span><span>Height</span><input id="ipH" type="number" min="0.01" step="any" style="width:80px">
+        <select id="ipUnit"><option value="in">in</option><option value="ft">ft</option><option value="mm">mm</option><option value="cm">cm</option></select>
+        <span class="hint">up to 200 × 200 in</span>
+      </div>
+      <label id="ipOrientRow">Orientation <select id="ipOrient"><option value="portrait">Portrait</option><option value="landscape">Landscape</option></select></label>
+      <label>How many <input id="ipCount" type="number" min="1" max="200" style="width:80px"></label>
+      <label>Where <select id="ipWhere"><option value="after">After this page</option><option value="before">Before this page</option><option value="start">At the start</option><option value="end">At the end</option></select></label>
+      <menu><span class="spacer"></span><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary">Add</button></menu>
+    </form>
+  </dialog>
+
+  <dialog id="insPdfDlg">
+    <form method="dialog">
+      <h3>Insert pages from a PDF</h3>
+      <div class="radios">
+        <label><input type="radio" name="ipdWhere" value="after" checked> After <span id="ipdCur"></span></label>
+        <label><input type="radio" name="ipdWhere" value="before"> Before <span id="ipdCur2"></span></label>
+        <label><input type="radio" name="ipdWhere" value="start"> At the start</label>
+        <label><input type="radio" name="ipdWhere" value="end"> At the end</label>
+      </div>
+      <div id="ipdSrcRow" class="radios">
+        <h4 class="sub">From</h4>
+        <label><input type="radio" name="ipdSrc" value="file" checked> A file (PDF or image)</label>
+        <label><input type="radio" name="ipdSrc" value="open"> A PDF that's open <select id="ipdOpen"></select></label>
+      </div>
+      <div class="radios">
+        <h4 class="sub">Which pages</h4>
+        <label><input type="radio" name="ipdPages" value="all" checked> All of them</label>
+        <label><input type="radio" name="ipdPages" value="range"> Pages <input id="ipdRange" placeholder="e.g. 1-3, 7" autocomplete="off" size="12"></label>
+      </div>
+      <p class="hint" id="ipdHint">Next, pick the PDF (or image) to insert.</p>
+      <menu><span class="spacer"></span><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary" id="ipdOk">Choose file…</button></menu>
+    </form>
+  </dialog>
+
+  <dialog id="slipDlg" class="wide">
+    <form method="dialog">
+      <h3>Slip Sheet</h3>
+      <p class="hint">Put new revisions of sheets in place of the old ones in this PDF, as in Bluebeam's Slip Sheet. The markups on each old sheet are copied onto its new one.</p>
+      <div class="row"><b>New revisions:</b> <span id="slFiles" class="hint">none yet</span><span class="spacer"></span>
+        <button type="button" id="slAdd">Add PDFs…</button> <button type="button" id="slClear">Clear</button></div>
+      <input type="file" id="slipInput" accept="application/pdf,.pdf" multiple hidden>
+      <div class="radios row">
+        <span>Match pages by</span>
+        <label title="The page label, or the sheet number read off the title block (A-101 matches A101)"><input type="radio" name="slMatch" value="sheet" checked> Sheet number</label>
+        <label title="The new pages replace pages 1, 2, 3… of this PDF in order"><input type="radio" name="slMatch" value="order"> Page order</label>
+      </div>
+      <div class="tablewrap"><table class="datable">
+        <thead><tr><th>File</th><th>Page</th><th>Sheet no.</th><th>Goes in place of</th></tr></thead>
+        <tbody id="slRows"></tbody>
+      </table></div>
+      <p id="slSummary" class="hint"></p>
+      <div class="radios">
+        <label><input type="radio" name="slMode" value="keep" checked> Put each new page in front of its old one: the old page stays behind it, stamped “SUPERSEDED”</label>
+        <label><input type="radio" name="slMode" value="replace"> Replace the old pages with the new ones (the old pages are taken out)</label>
+        <label><input type="checkbox" id="slCarry" checked> Copy markups (and scales) from the old pages to the new ones</label>
+        <label class="indent" title="If the drawing sits in a different spot on the new sheet (or was plotted a bit bigger or smaller), the markups move with it"><input type="checkbox" id="slAlign" checked> Line them up with the drawing if it moved on the new sheet</label>
+      </div>
+      <menu><span class="spacer"></span><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary" id="slOk">Slip Sheet</button></menu>
+    </form>
+  </dialog>
+
+  <dialog id="rszDlg" class="wide">
+    <form method="dialog">
+      <h3>Page size</h3>
+      <p class="hint">This page is <span id="rzCur"></span>.</p>
+      <div class="radios">
+        <label><input type="radio" name="rzPages" value="current" checked> This page</label>
+        <label><input type="radio" name="rzPages" value="all"> All pages (<span id="rzCount"></span>)</label>
+        <label><input type="radio" name="rzPages" value="range"> Pages <input id="rzRange" placeholder="e.g. 1-3, 5" style="width:120px"></label>
+      </div>
+      <label>Page size <select id="rzSize"></select></label>
+      <div id="rzCustom" class="row" hidden>
+        <span>Width</span><input id="rzW" type="number" min="0.01" step="any" style="width:80px">
+        <span>×</span><span>Height</span><input id="rzH" type="number" min="0.01" step="any" style="width:80px">
+        <select id="rzUnit"><option value="in">in</option><option value="ft">ft</option><option value="mm">mm</option><option value="cm">cm</option></select>
+        <span class="hint">up to 200 × 200 in</span>
+      </div>
+      <label id="rzOrientRow">Orientation <select id="rzOrient"><option value="portrait">Portrait</option><option value="landscape">Landscape</option></select></label>
+      <div class="radios">
+        <label><input type="radio" name="rzMode" value="scale" checked> <span><b>Scale the drawing to fit</b>: everything gets bigger or smaller to fill the new sheet. Markups and viewport scales follow, so measurements stay correct.</span></label>
+        <label><input type="radio" name="rzMode" value="canvas"> <span><b>Keep the drawing's size</b>: the sheet grows (adding margin) or shrinks (cropping) around it.</span></label>
+      </div>
+      <div id="rzAnchorRow" class="row" hidden>
+        <span>Keep the drawing at the</span>
+        <div class="posgrid anchorgrid" title="Where the drawing stays on the sheet">
+          <input type="radio" name="rzAnchor" value="0,1" title="Top left"><input type="radio" name="rzAnchor" value="0.5,1" title="Top"><input type="radio" name="rzAnchor" value="1,1" title="Top right">
+          <input type="radio" name="rzAnchor" value="0,0.5" title="Left"><input type="radio" name="rzAnchor" value="0.5,0.5" title="Centre" checked><input type="radio" name="rzAnchor" value="1,0.5" title="Right">
+          <input type="radio" name="rzAnchor" value="0,0" title="Bottom left"><input type="radio" name="rzAnchor" value="0.5,0" title="Bottom"><input type="radio" name="rzAnchor" value="1,0" title="Bottom right">
+        </div>
+      </div>
+      <menu><span class="spacer"></span><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary">Resize</button></menu>
+    </form>
+  </dialog>
+
+  <dialog id="hfDlg" class="wide">
+    <form method="dialog">
+      <h3>Header &amp; footer</h3>
+      <p class="hint">Written into the page, like a title block note. Fill-ins: <code>{page}</code> page number, <code>{pages}</code> page count, <code>{sheet}</code> sheet label (C-101…), <code>{date}</code>, <code>{file}</code> file name, <code>{user}</code> your name, <code>{bates}</code> Bates number. Applying again replaces what's there.</p>
+      <div class="hfgrid">
+        <span></span><b>Left</b><b>Center</b><b>Right</b>
+        <b>Header</b><input id="hf_hl"><input id="hf_hc"><input id="hf_hr">
+        <b>Footer</b><input id="hf_fl"><input id="hf_fc"><input id="hf_fr">
+      </div>
+      <div class="row">
+        <label>Font <select id="hfFont" style="max-width:240px"><option value="helvetica">Helvetica</option><option value="helvetica-bold">Helvetica Bold</option><option value="times">Times</option><option value="courier">Courier</option></select></label>
+        <label>Size <input id="hfSize" type="number" min="4" max="72" step="0.5" style="width:64px"> pt</label>
+        <label>Color <input id="hfColor" type="color"></label>
+      </div>
+      <div class="row">
+        <label>Top margin <input id="hfTop" type="number" min="0" step="0.05" style="width:64px"> in</label>
+        <label>Bottom <input id="hfBottom" type="number" min="0" step="0.05" style="width:64px"> in</label>
+        <label>Sides <input id="hfSide" type="number" min="0" step="0.05" style="width:64px"> in</label>
+        <label>First page number <input id="hfStart" type="number" step="1" style="width:64px"></label>
+      </div>
+      <fieldset class="bates" id="hfBates"><legend>Bates numbers</legend>
+        <p class="hint">One running number on every page, carried on from file to file (ABC000001, ABC000002…). Put <code>{bates}</code> in a spot above, or use Add.</p>
+        <div class="row">
+          <label>Prefix <input id="hfBPrefix" style="width:90px" placeholder="e.g. ABC"></label>
+          <label>Start at <input id="hfBStart" type="number" min="0" step="1" style="width:90px"></label>
+          <label>Digits <input id="hfBDigits" type="number" min="1" max="12" step="1" style="width:56px"></label>
+          <label>Suffix <input id="hfBSuffix" style="width:70px"></label>
+        </div>
+        <div class="row">
+          <label>Spot <select id="hfBSlot"><option value="hl">Header left</option><option value="hc">Header center</option><option value="hr">Header right</option><option value="fl">Footer left</option><option value="fc">Footer center</option><option value="fr">Footer right</option></select></label>
+          <button type="button" id="hfBAdd">Add Bates number</button>
+          <button type="button" id="hfBNext" hidden></button>
+        </div>
+        <p class="muted small" id="hfBShow"></p>
+      </fieldset>
+      <div class="radios">
+        <label><input type="radio" name="hfPages" value="all" checked> All pages (<span id="hfCount"></span>)</label>
+        <label><input type="radio" name="hfPages" value="current"> This page</label>
+        <label><input type="radio" name="hfPages" value="range"> Pages <input id="hfRange" placeholder="e.g. 1-3, 5" style="width:120px"></label>
+      </div>
+      <menu><button value="remove" formnovalidate>Remove from these pages</button><span class="spacer"></span><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary">Apply</button></menu>
+    </form>
+  </dialog>
+
+  <dialog id="redactDlg">
+    <form method="dialog">
+      <h3>Apply redactions</h3>
+      <p id="rdSummary"></p>
+      <p class="hint">Everything under the boxes is <b>removed from the file</b>: text, linework and image pixels, plus markups, comments and form fields over them, the page thumbnails and any hidden copy of the text. Then the boxes are filled in. You can undo until you close the file, but once saved the original content can't be recovered. Use <b>Save As</b> to keep the unredacted original under another name.</p>
+      <label>Text on the boxes <input id="rdText" placeholder="optional, e.g. REDACTED" style="width:200px"></label>
+      <label>Also delete PlanMark markups that touch the boxes <input type="checkbox" id="rdMarkups" checked></label>
+      <menu><span class="spacer"></span><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="danger">Redact permanently</button></menu>
+    </form>
+  </dialog>
+
+  <dialog id="conflictDlg">
+    <form method="dialog">
+      <h3>This file changed since you opened it</h3>
+      <p id="cfText"></p>
+      <p class="hint">Saving over it would replace those changes with yours. To keep both, save yours as a copy, then use <b>Compare</b> to see what differs.</p>
+      <menu><button value="overwrite" class="danger">Replace their version</button><span class="spacer"></span><button value="cancel" formnovalidate>Cancel</button><button value="copy" class="primary">Save a copy…</button></menu>
+    </form>
+  </dialog>
+
+  <dialog id="recoverDlg">
+    <form method="dialog">
+      <h3>Recover unsaved work?</h3>
+      <p class="hint">PlanMark didn't close normally last time. It kept copies of these documents with the changes you hadn't saved:</p>
+      <ul id="rcList" class="rclist"></ul>
+      <p class="hint">Reopened documents show as edited: save them to keep the changes. If you choose Not now, PlanMark asks again next time.</p>
+      <menu><button value="delete" class="danger">Delete the copies</button><span class="spacer"></span><button value="later" formnovalidate>Not now</button><button value="ok" class="primary">Reopen them</button></menu>
+    </form>
+  </dialog>
+
+  <dialog id="versionsDlg">
+    <form method="dialog">
+      <h3>Previous versions</h3>
+      <p class="hint">Each time you save over a file, PlanMark first keeps a copy of it: the last five, plus the first one of each day for two weeks. They're on this Mac only (OneDrive also keeps its own version history online).</p>
+      <div id="vsList" class="vslist"></div>
+      <menu><span class="spacer"></span><button value="cancel" class="primary">Close</button></menu>
+    </form>
+  </dialog>
+
+  <dialog id="bfDlg" class="batchfolder">
+    <form method="dialog">
+      <h3>Batch: a whole folder</h3>
+      <div class="row"><button type="button" id="bfPick">Choose folder…</button><span id="bfPath" class="muted">No folder chosen</span></div>
+      <label class="check"><input type="checkbox" id="bfDeep"> Include subfolders</label>
+      <div id="bfFiles" class="bffiles"></div>
+      <fieldset><legend>Do this to each PDF (in this order)</legend>
+        <label class="check"><input type="checkbox" id="bfHF"> Header &amp; footer, with your last settings <span class="muted small">(set them in Insert › Header/footer)</span></label>
+        <label class="check"><input type="checkbox" id="bfBates"> Bates numbers, running on from file to file in the order listed</label>
+        <div class="bfsub" id="bfBatesOpts">
+          <label>Prefix <input id="bfBPrefix" style="width:90px" placeholder="e.g. ABC"></label>
+          <label>Start at <input id="bfBStart" type="number" min="0" step="1" style="width:90px"></label>
+          <label>Digits <input id="bfBDigits" type="number" min="1" max="12" step="1" style="width:56px"></label>
+          <label>Suffix <input id="bfBSuffix" style="width:70px"></label>
+          <label>Spot <select id="bfBSlot"><option value="hl">Header left</option><option value="hc">Header center</option><option value="hr">Header right</option><option value="fl">Footer left</option><option value="fc">Footer center</option><option value="fr">Footer right</option></select></label>
+          <button type="button" id="bfBNext" hidden></button>
+          <span class="muted small" id="bfBShow"></span>
+        </div>
+        <label class="check"><input type="checkbox" id="bfWM"> Watermark</label>
+        <div class="bfsub" id="bfWMopts">
+          <label>Text <input id="bfWMText" value="PRELIMINARY - NOT FOR CONSTRUCTION"></label>
+          <label>Color <input type="color" id="bfWMColor" value="#d0021b"></label>
+          <label>Strength <input type="range" id="bfWMOp" min="10" max="60" value="25"></label>
+          <label class="check"><input type="checkbox" id="bfWMOutline"> Outlined letters</label>
+        </div>
+        <label class="check"><input type="checkbox" id="bfFlat"> Flatten markups (they become part of the page)</label>
+        <label class="check"><input type="checkbox" id="bfOcr"> Recognize text (OCR) on pages that have none</label>
+        <label class="check"><input type="checkbox" id="bfReduce"> Reduce file size</label>
+      </fieldset>
+      <fieldset class="radios"><legend>Save</legend>
+        <label><input type="radio" name="bfOut" value="copy" checked> Copies, in a folder inside it named <input id="bfOutName" value="PlanMark output" style="width:150px"></label>
+        <label><input type="radio" name="bfOut" value="replace"> Replace the originals (a backup of each is kept)</label>
+      </fieldset>
+      <menu><span class="spacer"></span><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary" id="bfGo">Run</button></menu>
+    </form>
+  </dialog>
+  <dialog id="tsDlg" class="truescale">
+    <form method="dialog">
+      <h3>True-scale symbol</h3>
+      <p class="muted small">Drawn at its real size from the scale of the viewport you place it in.</p>
+      <label>Kind <select id="tsKind"></select></label>
+      <label>Preset <select id="tsPreset"></select></label>
+      <div id="tsFields"></div>
+      <menu><span class="spacer"></span><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary">Place it</button></menu>
+    </form>
+  </dialog>
+  <dialog id="ssDlg" class="symsearch">
+    <form method="dialog">
+      <h3>Symbol search</h3>
+      <div class="ssrow">
+        <canvas id="ssPrev" width="96" height="96" title="The symbol to look for"></canvas>
+        <div class="ssfields">
+          <label>Name <input id="ssName" placeholder="e.g. Fire hydrant"></label>
+          <label>Marker color <input type="color" id="ssColor"></label>
+        </div>
+      </div>
+      <fieldset class="radios"><legend>Search</legend>
+        <label><input type="radio" name="ssScope" value="page" checked> This page</label>
+        <label><input type="radio" name="ssScope" value="all"> Every page <span id="ssAllN" class="muted"></span></label>
+        <label><input type="radio" name="ssScope" value="range"> Pages <input id="ssRange" placeholder="e.g. 3-8" style="width:90px"></label>
+      </fieldset>
+      <label class="check"><input type="checkbox" id="ssTurn" checked> Also turned (90°, 180°, 270°)</label>
+      <label class="check"><input type="checkbox" id="ssMirror"> Also mirror images</label>
+      <label class="check"><input type="checkbox" id="ssReview" checked> Check each match before it counts</label>
+      <label>How alike <input type="range" id="ssMin" min="60" max="95" step="1" value="80"> <span id="ssMinV">80%</span></label>
+      <p class="muted small">Lower finds more (and more look-alikes that aren't). Pages are searched at the same size as this one, so it works best on sheets at the same scale. Checking each match takes you to them one by one: Enter keeps it, Delete leaves it out.</p>
+      <menu><span class="spacer"></span><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary">Find and count</button></menu>
+    </form>
+  </dialog>
+  <dialog id="ltDlg" class="linetypes">
+    <form method="dialog">
+      <h3>Line types</h3>
+      <div class="ltbody">
+        <div class="ltside">
+          <div class="row"><button type="button" id="ltNew">New</button><button type="button" id="ltCopy">Copy to change it</button></div>
+          <div class="row"><button type="button" id="ltImport" title="Bring in line styles: a Bluebeam Revu line style set (.blx) or an AutoCAD line type file (.lin)">Import line styles…</button></div>
+          <div id="ltList"></div>
+        </div>
+        <div class="ltedit">
+          <label>Name <input id="ltName"></label>
+          <div id="ltPreview" class="ltpreview"></div>
+          <p id="ltNote" class="muted">A built-in line type. Copy it to make your own version.</p>
+          <p class="muted">The pieces repeat along the line, in this order. Lengths are on the paper; the line type's size (next to the line type in the style bar) scales them all.</p>
+          <div id="ltPieces"></div>
+          <div class="row"><select id="ltAdd"><option value="">Add a piece…</option><option value="dash">Line</option><option value="gap">Space</option><option value="text">Letters</option><option value="cross">x</option><option value="tick">Tick</option><option value="dot">Dot</option><option value="zigzag">Zigzag</option></select>
+          <span class="spacer"></span><button type="button" id="ltDelete" class="danger">Delete</button></div>
+        </div>
+      </div>
+      <menu><span class="spacer"></span><button value="close" formnovalidate>Done</button><button value="use" class="primary">Use this line type</button></menu>
+    </form>
+  </dialog>
+
+  <dialog id="htDlg" class="linetypes hatches">
+    <form method="dialog">
+      <h3>Hatch patterns</h3>
+      <div class="ltbody">
+        <div class="ltside">
+          <div class="row"><button type="button" id="htNew">New</button><button type="button" id="htCopy">Copy to change it</button></div>
+          <div class="row"><button type="button" id="htImport" title="Bring in a Bluebeam Revu hatch set (.bhx)">Import .bhx…</button><button type="button" id="htExport" title="Save your hatch patterns as a Bluebeam Revu hatch set (.bhx), to load in Revu (Hatch Patterns › Import)">Export .bhx…</button></div>
+          <div id="htList"></div>
+        </div>
+        <div class="ltedit">
+          <label>Name <input id="htName"></label>
+          <div id="htPreview" class="ltpreview"></div>
+          <p id="htNote" class="muted">A built-in hatch. Copy it to make your own version.</p>
+          <div class="htwork">
+            <div class="httile">
+              <div id="htTile"></div>
+              <div class="row" id="htTools">
+                <label><input type="radio" name="htMode" value="line" checked> Line</label>
+                <label><input type="radio" name="htMode" value="dot"> Dot</label>
+                <label><input type="radio" name="htMode" value="large"> Big dot</label>
+                <label><input type="radio" name="htMode" value="erase"> Erase</label>
+              </div>
+            </div>
+            <div class="htset">
+              <p class="muted small">One tile, repeated across the shape. Drag in the tile to draw a line, click to place a dot. Points snap to the grid; lines at the edges carry on into the next tile.</p>
+              <label>Grid <select id="htGrid"><option value="2">2 × 2</option><option value="4">4 × 4</option><option value="6">6 × 6</option><option value="8" selected>8 × 8</option><option value="12">12 × 12</option><option value="16">16 × 16</option></select></label>
+              <label>Tile size <input type="number" id="htSize" min="1" max="288" step="0.5" style="width:70px"> pt</label>
+              <label>Tile height <input type="number" id="htTall" min="5" max="2000" step="5" style="width:70px"> % of its width</label>
+              <label>Line width <input type="number" id="htWidth" min="0.05" max="36" step="0.05" style="width:70px"> pt</label>
+              <p class="muted small">Sizes are on the paper (72 pt = 1 inch). A big dot is twice the line width across, a dot the line width.</p>
+              <div class="row"><button type="button" id="htClear">Clear the tile</button><span class="spacer"></span><button type="button" id="htDelete" class="danger">Delete</button></div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <menu><span class="spacer"></span><button value="close" formnovalidate>Done</button><button value="use" class="primary">Use this hatch</button></menu>
+    </form>
+  </dialog>
+
+  <dialog id="cropDlg">
+    <form method="dialog">
+      <h3>Crop</h3>
+      <p class="hint">Keeps only the area you drew (a box, or an outline: the page is trimmed to the box around it and the drawing outside the outline is hidden). Nothing is deleted: Insert › Uncrop brings the rest back.</p>
+      <div class="radios">
+        <label><input type="radio" name="crPages" value="current" checked> This page (<span id="crThis"></span>)</label>
+        <label><input type="radio" name="crPages" value="all"> All pages (same area)</label>
+        <label><input type="radio" name="crPages" value="range"> Pages <input id="crRange" placeholder="e.g. 1-3, 5" style="width:120px"></label>
+      </div>
+      <label><input type="checkbox" id="crSave"> Save as a preset (the box around it) named <input id="crName" placeholder="e.g. Title block off" style="width:170px"></label>
+      <menu><span class="spacer"></span><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary">Crop</button></menu>
+    </form>
+  </dialog>
+
+  <dialog id="cropPresetDlg">
+    <form method="dialog">
+      <h3>Crop with a preset</h3>
+      <p class="hint">A preset trims the same distance from each edge of the sheet, so it fits other sheets and sets. Scales and measurements aren't changed. Make one by ticking “Save as a preset” after dragging a box with the Crop tool.</p>
+      <label>Preset <select id="cpName"></select></label>
+      <p class="muted" id="cpInfo"></p>
+      <div class="radios">
+        <label><input type="radio" name="cpPages" value="current" checked> This page (<span id="cpThis"></span>)</label>
+        <label><input type="radio" name="cpPages" value="all"> All pages</label>
+        <label><input type="radio" name="cpPages" value="range"> Pages <input id="cpRange" placeholder="e.g. 1-3, 5" style="width:120px"></label>
+      </div>
+      <menu><button type="button" id="cpRename">Rename</button><button type="button" id="cpDelete">Delete preset</button><span class="spacer"></span><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary">Crop</button></menu>
+    </form>
+  </dialog>
+
+  <dialog id="reduceDlg">
+    <form method="dialog">
+      <h3>Reduce file size</h3>
+      <label>Images <select id="rdDpi">
+        <option value="0">Leave images as they are</option>
+        <option value="300">300 dpi (print quality)</option>
+        <option value="200">200 dpi</option>
+        <option value="150" selected>150 dpi (good on screen)</option>
+        <option value="100">100 dpi (smallest)</option>
+      </select></label>
+      <label>Image quality <select id="rdQuality">
+        <option value="0.85">High</option>
+        <option value="0.75" selected>Medium</option>
+        <option value="0.6">Low</option>
+      </select></label>
+      <label class="check"><input type="checkbox" id="rdBw"> Turn black-and-white scans into 1-bit images (lossy: faint gray or small color marks may be lost, so check the result)</label>
+      <label>Result <select id="rdWhere">
+        <option value="here" selected>Open it here to check, then Save</option>
+        <option value="copy">Save a smaller copy (this file stays as it is)</option>
+      </select></label>
+      <p class="hint">Linework and text stay sharp. Only photos, aerials and scans bigger than they need to be are scaled down. The black-and-white box (unticked each time) stores scans of black lines on white paper the way Bluebeam and Acrobat store scans: sharp and much smaller, but anything faint can drop out. Scans that are clearly in color or gray are skipped. PlanMark also compresses what wasn't, keeps repeated fonts and images once, and removes unused leftovers. Markups, layers and measurements stay as they are.</p>
+      <p id="rdSize" class="hint"></p>
+      <menu><span class="spacer"></span><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary">Reduce</button></menu>
+    </form>
+  </dialog>
+
+  <dialog id="printDlg" class="prdlg">
+    <form method="dialog">
+      <h3>Print <span class="hint" id="prDocName"></span></h3>
+      <div class="prwrap">
+        <div class="prprev">
+          <div class="prpaper" id="prPaperBox"><canvas id="prCanvas"></canvas></div>
+          <div class="prnav">
+            <button type="button" id="prFirst" title="First sheet">⏮</button><button type="button" id="prPrev" title="Previous sheet">◀</button>
+            <span id="prSheetNo">1 of 1</span>
+            <button type="button" id="prNextSheet" title="Next sheet">▶</button><button type="button" id="prLast" title="Last sheet">⏭</button>
+          </div>
+          <p class="hint" id="prInfo"></p>
+        </div>
+        <div class="prset">
+          <fieldset><legend>Printer</legend>
+            <label>Name <select id="prPrinter"></select></label>
+            <label>Paper <select id="prPaper"></select></label>
+            <label>Copies <span class="prinl"><input id="prCopies" type="number" min="1" max="999" value="1" inputmode="numeric"><label class="prchk"><input type="checkbox" id="prCollate" checked> Collate</label><label class="prchk"><input type="checkbox" id="prReverse"> Reverse</label></span></label>
+          </fieldset>
+          <fieldset><legend>Pages</legend>
+            <div class="radios prradios">
+              <label><input type="radio" name="prPages" value="all" checked><span>All (<span id="prCount"></span>)</span></label>
+              <label><input type="radio" name="prPages" value="current"><span>Current: <span id="prCur"></span></span></label>
+              <label><input type="radio" name="prPages" value="view"> Current view</label>
+              <label><input type="radio" name="prPages" value="range"> Pages <input id="prRange" placeholder="e.g. 1-3, 5" style="width:110px"></label>
+            </div>
+            <label>Print <select id="prMarkups"><option value="with">Drawing and markups</option><option value="without">Drawing only</option><option value="only">Markups only</option></select></label>
+          </fieldset>
+          <fieldset><legend>Layout</legend>
+            <label>Orientation <select id="prOrient"><option value="auto">Auto (turn to suit each sheet)</option><option value="portrait">Portrait</option><option value="landscape">Landscape</option></select></label>
+            <label>Handling <select id="prMode"><option value="scale">Scale</option><option value="tile">Tile large pages</option><option value="nup">Several pages per sheet</option></select></label>
+            <label id="prScaleRow">Size <span class="prinl"><select id="prScale"><option value="fit">Fit to margins</option><option value="shrink">Shrink oversized only</option><option value="actual">Actual size (100%, to scale)</option><option value="custom">Custom</option></select><input id="prPercent" inputmode="decimal" value="100" title="Percent of actual size"><span id="prPctSign">%</span></span></label>
+            <label id="prTileRow">Tiles <span class="prinl"><input id="prTilePct" inputmode="decimal" value="100" title="Percent of actual size">% <select id="prOverlap" title="How much each tile repeats of the next, to tape them together"><option value="0">No overlap</option><option value="9">⅛ in overlap</option><option value="18">¼ in overlap</option><option value="36">½ in overlap</option><option value="72">1 in overlap</option></select></span></label>
+            <label id="prNupRow">Per sheet <span class="prinl"><select id="prNup"><option value="2">2</option><option value="4">4</option><option value="6">6</option><option value="8">8</option><option value="9">9</option><option value="16">16</option></select><select id="prNupOrder"><option value="across">Across, then down</option><option value="down">Down, then across</option></select></span></label>
+            <div class="prchecks">
+              <label class="prchk"><input type="checkbox" id="prCenter" checked> Centre on the paper</label>
+              <label class="prchk"><input type="checkbox" id="prGray"> Print in grayscale</label>
+              <label class="prchk" id="prLabelRow"><input type="checkbox" id="prLabels" checked> Label each tile</label>
+            </div>
+          </fieldset>
+          <details id="prMore"><summary>Margins and more</summary>
+            <div class="prmargins">Margins (in)
+              <span>Left <input id="prML" inputmode="decimal"></span><span>Right <input id="prMR" inputmode="decimal"></span>
+              <span>Top <input id="prMT" inputmode="decimal"></span><span>Bottom <input id="prMB" inputmode="decimal"></span>
+              <button type="button" id="prMReset" title="The smallest margins this printer's paper allows">Printer's smallest</button>
+            </div>
+            <label>Or send to <select id="prDest">
+              <option value="printer">The printer above</option>
+              <option value="end">Existing PDF: add to the end (full size)</option>
+              <option value="start">Existing PDF: add to the start (full size)</option>
+              <option value="replace">Existing PDF: replace its pages (full size)</option>
+            </select></label>
+          </details>
+        </div>
+      </div>
+      <p id="prSize" class="hint"></p>
+      <menu><button type="button" id="prSystem" title="Lay out the sheets as above, then pick the printer and options in the system's print window">Use system print window…</button><button value="pdf" id="prSavePdf" title="Save the sheets, laid out as shown, as a PDF">Save as PDF…</button><span class="spacer"></span><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary" id="prGo">Print</button></menu>
+    </form>
+  </dialog>
+
+  <dialog id="saveAsDlg">
+    <form method="dialog">
+      <h3>Save As</h3>
+      <label>Format <select id="saFormat">
+        <optgroup label="PDF">
+          <option value="pdf">PDF, markups stay editable</option>
+          <option value="flat">PDF, markups flattened into the drawing (a copy)</option>
+          <option value="clean">PDF, drawing only, no markups (a copy)</option>
+          <option value="pdfa">PDF/A archive copy, for records (a copy)</option>
+        </optgroup>
+        <optgroup label="Images (a copy)">
+          <option value="png">PNG image, one per page</option>
+          <option value="jpg">JPEG image, one per page</option>
+          <option value="tiff" id="saTiff">TIFF, one multi-page file</option>
+        </optgroup>
+        <optgroup label="Data">
+          <option value="csv">CSV markups list (Excel)</option>
+          <option value="summary">Markup summary report…</option>
+        </optgroup>
+      </select></label>
+      <p id="saHint" class="hint"></p>
+      <div id="saPageOpts">
+        <div class="radios">
+          <label><input type="radio" name="saPages" value="all" checked> All pages (<span id="saCount"></span>)</label>
+          <label><input type="radio" name="saPages" value="current"> Current: <span id="saCur"></span></label>
+          <label><input type="radio" name="saPages" value="range"> Pages <input id="saRange" placeholder="e.g. 1-3, 5" style="width:120px"></label>
+        </div>
+        <label id="saMarkRow">Markups <select id="saMarkups"><option value="with">With markups</option><option value="without">Drawing only</option></select></label>
+        <label id="saDpiRow">Resolution <select id="saDpi"><option value="72">72 dpi (screen)</option><option value="150">150 dpi</option><option value="200">200 dpi</option><option value="300">300 dpi (print)</option></select></label>
+        <p id="saPx" class="hint"></p>
+      </div>
+      <menu><span class="spacer"></span><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary" id="saOk">Save…</button></menu>
+    </form>
+  </dialog>
+
+  <dialog id="signDlg">
+    <form method="dialog">
+      <h3>Sign</h3>
+      <label>Digital ID <select id="sgId"></select></label>
+      <div class="btns"><button type="button" id="sgNewId" class="small">New digital ID…</button><button type="button" id="sgImportId" class="small">Add an ID file (.p12, .pfx)…</button></div>
+      <p id="sgIdInfo" class="hint"></p>
+      <label>Reason <input id="sgReason" list="sgReasons" placeholder="optional"></label>
+      <datalist id="sgReasons">
+        <option value="I am the author of this document"></option>
+        <option value="I approve this document"></option>
+        <option value="I have reviewed this document"></option>
+        <option value="Issued for construction"></option>
+        <option value="Record drawing"></option>
+      </datalist>
+      <label>Location <input id="sgLocation" placeholder="optional, e.g. city or office"></label>
+      <label>Contact <input id="sgContact" placeholder="optional, e.g. phone or email"></label>
+      <label>Format <select id="sgFormat">
+        <option value="pades">PAdES (recommended: Acrobat, Bluebeam, Foxit)</option>
+        <option value="pkcs7">PKCS #7 (for older PDF apps)</option>
+      </select></label>
+      <label>Time stamp <select id="sgTsa" class="tsasel"></select></label>
+      <label id="sgTsaUrlRow" class="tsaurl" hidden>Server address <input id="sgTsaUrl" placeholder="http://… (from your company or certificate authority)"></label>
+      <p id="sgTsaInfo" class="hint"></p>
+      <label>After signing <select id="sgLock">
+        <option value="none">Leave it editable (others can mark up and sign)</option>
+        <option value="lock">Lock the document (no more changes)</option>
+        <optgroup label="Certify (first signature only)" id="sgCertify">
+          <option value="certify1">Certify: no changes allowed</option>
+          <option value="certify2">Certify: allow form fill-in and signing</option>
+          <option value="certify3">Certify: allow form fill-in, signing and markups</option>
+        </optgroup>
+      </select></label>
+      <p id="sgLockInfo" class="hint"></p>
+      <div class="row sgshow"><span class="muted small">Show:</span>
+        <label class="check"><input type="checkbox" id="sgShowName" checked> Name</label>
+        <label class="check"><input type="checkbox" id="sgShowDate" checked> Date</label>
+        <label class="check"><input type="checkbox" id="sgShowReason" checked> Reason</label>
+        <label class="check"><input type="checkbox" id="sgShowLocation"> Location</label>
+      </div>
+      <label class="check" id="sgInvisibleRow"><input type="checkbox" id="sgInvisible"> Don't show the signature on the page (invisible)</label>
+      <div id="sgBatch">
+        <label>Sign <select id="sgScope"></select></label>
+        <label>Seal <select id="sgSeal"><option value="">None</option></select></label>
+        <label id="sgSealSizeRow">Seal size <select id="sgSealSize"><option value="1.5">1½ in</option><option value="1.75" selected>1¾ in</option><option value="2">2 in</option><option value="2.5">2½ in</option></select>
+          <select id="sgSealPages"><option value="sig">on the signed page</option><option value="all">on every page</option></select></label>
+        <p id="sgBatchInfo" class="hint"></p>
+      </div>
+      <label>Image <select id="sgImage"><option value="">None</option><option value="saved" id="sgImageSaved" hidden></option><option value="pick">Choose a PNG or JPEG… (seal or handwritten signature)</option></select></label>
+      <canvas id="sgPreview" class="sgpreview" width="360" height="108"></canvas>
+      <p class="hint">Signing saves the file. Later changes are added after the signature, so it stays valid and anyone can see what was signed.</p>
+      <menu><span class="spacer"></span><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary" id="sgOk">Sign</button></menu>
+    </form>
+  </dialog>
+  <input type="file" id="photoInput" accept="image/*,.heic,.heif,.jpg,.jpeg,.png" multiple hidden>
+  <input type="file" id="sgImageInput" accept="image/png,image/jpeg,.png,.jpg,.jpeg" hidden>
+
+  <dialog id="docTsDlg">
+    <form method="dialog">
+      <h3>Document time stamp</h3>
+      <p class="hint">A time stamp server (a certificate authority) signs a note saying this PDF was exactly as it is now. No digital ID is needed. Acrobat, Bluebeam and Foxit show it with the signatures. It saves the file.</p>
+      <label>Time stamp server <select id="dtTsa" class="tsasel"></select></label>
+      <label id="dtTsaUrlRow" class="tsaurl" hidden>Server address <input id="dtTsaUrl" placeholder="http://… (from your company or certificate authority)"></label>
+      <menu><span class="spacer"></span><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary">Time stamp</button></menu>
+    </form>
+  </dialog>
+
+  <dialog id="mySigDlg">
+    <form method="dialog">
+      <h3>New signature</h3>
+      <div class="row mskind"><label class="check"><input type="radio" name="msKind" value="signature" checked> Signature</label><label class="check"><input type="radio" name="msKind" value="initials"> Initials</label></div>
+      <div class="tabs msmodes" role="tablist"><button type="button" data-m="draw" class="active">Draw</button><button type="button" data-m="type">Type</button><button type="button" data-m="image">Image</button></div>
+      <div class="mspad"><canvas id="msPad" width="1120" height="400"></canvas><span id="msPadHint">Sign here with your mouse, trackpad or pen</span><span class="msline"></span></div>
+      <div class="row msopts">
+        <span id="msColors" class="mscolors"></span>
+        <button type="button" id="msClear" class="small">Clear</button>
+        <input id="msTyped" placeholder="Your name" hidden>
+        <select id="msFont" hidden></select>
+        <button type="button" id="msPick" class="small" hidden>Choose image…</button>
+        <label class="check" id="msKnockRow" hidden><input type="checkbox" id="msKnock" checked> Remove white background</label>
+      </div>
+      <label>Name <input id="msName" placeholder="e.g. My signature"></label>
+      <menu><span class="spacer"></span><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary" id="msSave">Save</button></menu>
+    </form>
+  </dialog>
+  <input type="file" id="msImageInput" accept="image/png,image/jpeg,.png,.jpg,.jpeg" hidden>
+
+  <dialog id="newIdDlg">
+    <form method="dialog">
+      <h3>New digital ID</h3>
+      <label>Name <input id="niName" required></label>
+      <label>Email <input id="niEmail" type="email" placeholder="optional"></label>
+      <label>Organization <input id="niOrg" placeholder="optional, e.g. your company"></label>
+      <label>Valid for <select id="niYears"><option value="1">1 year</option><option value="3">3 years</option><option value="5" selected>5 years</option><option value="10">10 years</option></select></label>
+      <p class="hint">Makes a self-signed digital ID and keeps it in your Mac's Keychain (login keychain), protected like your passwords. Signatures made with it show as valid, but as "identity not verified" until the reader chooses to trust it. For signatures that are recognized everywhere, buy an ID from a certificate authority (e.g. IdenTrust or GlobalSign) and use “Add an ID file”.</p>
+      <menu><span class="spacer"></span><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary">Create</button></menu>
+    </form>
+  </dialog>
+
+  <dialog id="cadDlg">
+    <form method="dialog">
+      <h3 id="cadTitle"></h3>
+      <label><span id="cadLabel"></span> <input id="cadValue" style="width:140px"></label>
+      <label id="cadRow2" hidden><span id="cadLabel2"></span> <input id="cadValue2" style="width:90px"></label>
+      <label class="check" id="cadCheckRow" hidden><input type="checkbox" id="cadCheck"> <span id="cadCheckText"></span></label>
+      <p class="hint" id="cadHint"></p>
+      <menu><span class="spacer"></span><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary">OK</button></menu>
+    </form>
+  </dialog>
+
+  <dialog id="pwDlg">
+    <form method="dialog">
+      <h3 id="pwTitle">Password</h3>
+      <p id="pwMsg" class="hint"></p>
+      <input type="password" id="pwInput" autocomplete="off" spellcheck="false" style="width:100%">
+      <menu><span class="spacer"></span><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary">OK</button></menu>
+    </form>
+  </dialog>
+
+  <dialog id="securityDlg">
+    <form method="dialog">
+      <h3>Security</h3>
+      <p class="hint">Saved with AES 256-bit encryption, which Acrobat, Bluebeam Revu and Foxit all open. The passwords can't be recovered if they're forgotten.</p>
+      <label class="check"><input type="checkbox" id="secOpenOn"> Require a password to open the PDF</label>
+      <div id="secOpenBox">
+        <label>Open password <input type="password" id="secOpenPw" autocomplete="new-password" spellcheck="false"></label>
+        <label>Type it again <input type="password" id="secOpenPw2" autocomplete="new-password" spellcheck="false"></label>
+      </div>
+      <label class="check"><input type="checkbox" id="secPermOn"> Restrict printing and changes (permissions password)</label>
+      <div id="secPermBox">
+        <label>Permissions password <input type="password" id="secOwnerPw" autocomplete="new-password" spellcheck="false"></label>
+        <label>Type it again <input type="password" id="secOwnerPw2" autocomplete="new-password" spellcheck="false"></label>
+        <label>Printing allowed <select id="secPrint">
+          <option value="none">None</option>
+          <option value="low">Low resolution</option>
+          <option value="high">High resolution</option>
+        </select></label>
+        <label>Changes allowed <select id="secChanges">
+          <option value="none">None</option>
+          <option value="pages">Adding, deleting and turning pages</option>
+          <option value="forms">Forms and signing</option>
+          <option value="comments">Markups, forms and signing</option>
+          <option value="any">Any except taking pages out</option>
+        </select></label>
+        <label class="check"><input type="checkbox" id="secCopy"> Allow copying text and pictures</label>
+      </div>
+      <p id="secNote" class="hint"></p>
+      <menu><button value="remove" id="secRemove" formnovalidate>Remove security</button><span class="spacer"></span><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary">OK</button></menu>
+    </form>
+  </dialog>
+
+  <dialog id="readScalesDlg" class="wide">
+    <form method="dialog">
+      <h3>Read scales from the sheets</h3>
+      <p class="hint">The scale written on each sheet (in the title block, or the one used most). A sheet printed half size (an 11×17 of a 22×34 or 24×36 set) measures at twice its written scale: pick <b>Half size</b> for those, or use the button. Untick pages to leave them as they are. <b>Drawing check</b> measures each sheet's scale bars and dimensions at the scale that will be set; views titled at another scale get their own viewports.</p>
+      <div class="tablewrap"><table class="datable">
+        <thead><tr><th></th><th>Sheet</th><th>Paper</th><th>Scale written</th><th>Printed</th><th>Will set</th><th>Drawing check</th><th>Now</th></tr></thead>
+        <tbody id="rsRows"></tbody>
+      </table></div>
+      <p id="rsSummary" class="hint"></p>
+      <div class="row"><button type="button" id="rsHalfAll">All 11×17 sheets are half size</button><button type="button" id="rsFullAll">All as written</button></div>
+      <menu><span class="spacer"></span><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary">Set scales</button></menu>
+    </form>
+  </dialog>
+
+  <dialog id="recolorDlg">
+    <form method="dialog">
+      <h3>Recolor the drawing</h3>
+      <p class="hint">Every line, fill and letter of the drawing becomes this color, so your markups stand out over it. White stays white; pictures keep their colors. It changes the PDF itself (⌘Z undoes it).</p>
+      <label>Color <input type="color" id="rcColor" value="#868e96"></label>
+      <div class="radios">
+        <label><input type="radio" name="rcPages" value="current" checked> This page</label>
+        <label><input type="radio" name="rcPages" value="all"> All pages</label>
+        <label><input type="radio" name="rcPages" value="range"> Pages <input id="rcRange" placeholder="e.g. 2-5" style="width:100px"></label>
+      </div>
+      <menu><span class="spacer"></span><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary">Recolor</button></menu>
+    </form>
+  </dialog>
+
+  <dialog id="snapDlg">
+    <form method="dialog">
+      <h3>Snap settings</h3>
+      <p class="hint">What a point snaps to while you draw or measure. Hold ⌘ to place a point freely; S turns Snap to PDF on and off.</p>
+      <label class="check"><input type="checkbox" data-snapkind="Endpoint"> Endpoints (ends and corners of lines)</label>
+      <label class="check"><input type="checkbox" data-snapkind="Intersection"> Intersections</label>
+      <label class="check"><input type="checkbox" data-snapkind="Midpoint"> Midpoints</label>
+      <label class="check"><input type="checkbox" data-snapkind="On line"> Anywhere on a line</label>
+      <label class="check"><input type="checkbox" data-snapkind="Center"> Centers (of circles and arcs, and of closed shapes)</label>
+      <label class="check"><input type="checkbox" data-snapkind="Quadrant"> Quadrants (the top, bottom, left and right of circles)</label>
+      <label class="check"><input type="checkbox" data-snapkind="Perpendicular"> Perpendicular (square to a line, from where you started)</label>
+      <label class="check"><input type="checkbox" data-snapkind="Tangent"> Tangent (just touching a circle, from where you started)</label>
+      <label title="F10 turns it on and off">Polar tracking <select id="snapPolar"><option value="0">Off</option><option value="15">Every 15°</option><option value="30">Every 30°</option><option value="45">Every 45°</option><option value="90">Every 90°</option></select></label>
+      <label class="check"><input type="checkbox" id="snapTrack"> Tracking: rest on a snap point to pick it up, then line up with it (across and up/down, or at the polar angles)</label>
+      <label class="check"><input type="checkbox" id="snapMove"> Snap markups while they're dragged (the corner, end or middle nearest where you took hold catches the drawing)</label>
+      <label class="check" id="snapPullRow"><input type="checkbox" id="snapPull"> Pull the pointer onto snap points (it jumps onto the point as it's caught)</label>
+      <p class="hint">Polar tracking (F10): drawing a line, the next point locks onto those angles when the pointer is close, with a dashed guide and its length and angle. With Tracking on, lines from the points picked up follow the same angles.</p>
+      <label>Snap distance <select id="snapDist"><option value="6">Short</option><option value="10">Normal</option><option value="16">Long</option></select></label>
+      <menu><span class="spacer"></span><button value="ok" class="primary">Done</button></menu>
+    </form>
+  </dialog>
+
+  <dialog id="keysDlg" class="wide">
+    <form method="dialog">
+      <h3>Keyboard shortcuts</h3>
+      <p class="hint">These are the usual keys of construction PDF apps. Letters pick markup tools, ⇧ + a letter a few more, and ⌥⇧ + a letter the measuring tools (not while typing in a box). ⌘K finds any command by name.</p>
+      <div id="keysList" class="keys-list"></div>
+      <menu><span class="spacer"></span><button value="ok" class="primary">Done</button></menu>
+    </form>
+  </dialog>
+
+  <dialog id="legendDlg">
+    <form method="dialog">
+      <h3>Build Legend</h3>
+      <p class="hint">Tick the Subjects to list. Every markup with a ticked Subject is counted, new ones too. Afterwards, right-click a markup › Legends to add or remove its Subject.</p>
+      <label>Counts <select id="lgdScope"><option value="page">This page</option><option value="all">Every page</option></select></label>
+      <div class="lgd-bar"><span id="lgdCount" class="muted small"></span><span class="spacer"></span><button type="button" id="lgdAll" class="small">Select all</button><button type="button" id="lgdNone" class="small">None</button></div>
+      <div id="lgdList" class="lgd-list"></div>
+      <menu><span class="spacer"></span><button value="cancel" formnovalidate>Cancel</button><button value="ok" id="lgdOk" class="primary">Build legend</button></menu>
+    </form>
+  </dialog>
+
+  <dialog id="multDlg">
+    <form method="dialog">
+      <h3>Multiply</h3>
+      <p class="hint">Makes a grid of copies of the selected markup(s), to the right and down. The originals are the top-left of the grid.</p>
+      <div class="row"><label>Rows <input id="mlRows" type="number" min="1" max="100"></label><label>Columns <input id="mlCols" type="number" min="1" max="100"></label></div>
+      <label>Across, every <input id="mlX"></label>
+      <label>Down, every <input id="mlY"></label>
+      <p id="mlUnits" class="hint"></p>
+      <menu><span class="spacer"></span><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary">Make copies</button></menu>
+    </form>
+  </dialog>
+
+  <dialog id="replDlg">
+    <form method="dialog">
+      <h3>Replace text</h3>
+      <p class="hint">Replace</p>
+      <p id="rpOld" class="rp-old"></p>
+      <label class="col">With <textarea id="rpNew" rows="3" placeholder="The new wording"></textarea></label>
+      <menu><span class="spacer"></span><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary">OK</button></menu>
+    </form>
+  </dialog>
+
+  <dialog id="colsDlg" class="wide">
+    <form method="dialog">
+      <h3>Markup columns</h3>
+      <p class="hint">Custom columns hold your own information on each markup, such as a cost code, unit cost, due date, or "Verified". Formulas use other columns in braces: <code>{Measurement} * {Unit cost}</code> (also <code>{Count}</code>, <code>{Page}</code>). Columns are saved in the PDF and remembered for your next documents.</p>
+      <div class="tablewrap short"><table class="datable"><thead><tr><th title="Show in the table">Show</th><th>Name</th><th>Type</th><th>Options</th><th></th></tr></thead><tbody id="cdRows"></tbody></table></div>
+      <div class="btns"><button type="button" id="cdAdd" class="small">+ Add column</button></div>
+      <h4 class="sub">Built-in columns shown in the table</h4>
+      <div id="cdBuiltins" class="checkgrid"></div>
+      <menu><span class="spacer"></span><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary">Save</button></menu>
+    </form>
+  </dialog>
+
+  <dialog id="summaryDlg" class="wide">
+    <form method="dialog">
+      <h3>Summary report</h3>
+      <label>Title <input id="smTitle"></label>
+      <label>Markups <select id="smWhich"></select></label>
+      <label>Format <select id="smFormat"><option value="pdf">PDF report</option><option value="csv">CSV (Excel)</option></select></label>
+      <label>Group by <select id="smGroup"></select></label>
+      <div class="radios">
+        <label><input type="checkbox" id="smTotals" checked> Totals (per group and overall)</label>
+        <label id="smSnapRow"><input type="checkbox" id="smSnaps" checked> A snapshot of each markup</label>
+      </div>
+      <h4 class="sub">Columns</h4>
+      <div id="smCols" class="checkgrid"></div>
+      <menu><span class="spacer"></span><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary">Create report</button></menu>
+    </form>
+  </dialog>
+
+  <dialog id="linkDlg">
+    <form method="dialog">
+      <h3>Link to…</h3>
+      <div class="radios">
+        <label><input type="radio" name="lkKind" value="page" checked> A page in this PDF <select id="lkPage"></select></label>
+        <label id="lkSheetRow"><input type="radio" name="lkKind" value="sheet"> A sheet in the drawing set <select id="lkSheet"></select></label>
+        <label><input type="radio" name="lkKind" value="url"> A web address <input id="lkUrl" placeholder="https://…"></label>
+      </div>
+      <menu><span class="spacer"></span><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary">OK</button></menu>
+    </form>
+  </dialog>
+
+  <dialog id="labelsDlg">
+    <form method="dialog">
+      <h3>Label Pages</h3>
+      <p class="hint">Labels name the pages (usually by sheet number). They show in the page box and thumbnails, you can type one to jump to it, and they're saved in the PDF for Bluebeam and Acrobat.</p>
+      <div class="plsrc">
+        <div class="plhead">Take each page's label from:</div>
+        <label><input type="radio" name="plFrom" value="bookmarks"> Bookmarks</label>
+        <label><input type="radio" name="plFrom" value="area"> An area on the page <button type="button" id="plArea" class="small">Select…</button> <span id="plAreaNote" class="muted"></span></label>
+        <label><input type="radio" name="plFrom" value="sheets"> Sheet numbers read off the sheets</label>
+        <label><input type="radio" name="plFrom" value="numbers"> Page numbers
+          <select id="plStyle"><option value="1">1, 2, 3</option><option value="i">i, ii, iii</option><option value="I">I, II, III</option><option value="a">a, b, c</option><option value="A">A, B, C</option></select>
+          starting at <input id="plStart" type="number" min="1" value="1" style="width:5em"></label>
+        <label><input type="radio" name="plFrom" value="type"> Type them in the list below</label>
+        <p id="plFromHint" class="hint"></p>
+      </div>
+      <div class="plrange">
+        <div class="plhead">Page range</div>
+        <label>Pages: <select id="plPages"><option value="all">All pages</option><option value="current">Current page</option><option value="selected">Selected pages</option><option value="range">Pages…</option></select></label>
+        <input id="plRange" placeholder="e.g. 1-5, 8" style="width:10em" hidden> <span id="plCount" class="muted"></span>
+      </div>
+      <details id="plMore"><summary>More options</summary>
+        <label>Prefix <input id="plPrefix" style="width:8em" placeholder="e.g. C-"></label>
+        <label>Suffix <input id="plSuffix" style="width:8em"></label>
+        <label><input type="checkbox" id="plKeep" checked> Keep a page's current label when nothing is found for it</label>
+      </details>
+      <div class="tablewrap short"><table class="datable"><thead><tr><th>Page</th><th>Label</th></tr></thead><tbody id="plRows"></tbody></table></div>
+      <menu><button type="button" id="plClear" class="small">Clear all labels</button><span class="spacer"></span><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary">OK</button></menu>
+    </form>
+  </dialog>
+
+  <dialog id="batchLinkDlg">
+    <form method="dialog">
+      <h3>Batch link</h3>
+      <p class="hint">Finds sheet references in the drawing text of many PDFs (e.g. “SEE C-102”, “5/C-501”) and links each one to its sheet, in whichever file it's in. Sheet numbers come from page labels, the drawing set's title block regions, or the sheets themselves.</p>
+      <div class="radios">
+        <label><input type="radio" name="blFiles" value="set"> Every PDF in the open drawing set <span id="blSetN"></span></label>
+        <label><input type="radio" name="blFiles" value="tabs"> All open PDFs <span id="blTabsN"></span></label>
+      </div>
+      <div class="radios">
+        <label><input type="radio" name="blMode" value="link" checked> Add links</label>
+        <label><input type="radio" name="blMode" value="remove"> Remove links made by Auto-link or Batch link</label>
+      </div>
+      <div class="radios">
+        <label><input type="checkbox" id="blReplace" checked> Replace links from an earlier run</label>
+        <label><input type="checkbox" id="blSave" checked> Save each file when done (files that weren't open are closed again)</label>
+      </div>
+      <div id="blLook"></div>
+      <menu><span class="spacer"></span><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary">Run</button></menu>
+    </form>
+  </dialog>
+
+  <dialog id="autoLinkDlg">
+    <form method="dialog">
+      <h3>Auto-link sheet references</h3>
+      <p class="hint">Finds sheet numbers in the drawing text (e.g. “SEE C-102”, detail tags like “5/C-501”) and links each one to its sheet. Sheet numbers come from page labels, the drawing set's title block regions, or the sheets themselves.</p>
+      <label>Pages <select id="alScope"><option value="all">All pages</option><option value="page">This page only</option></select></label>
+      <div class="radios">
+        <label id="alSetRow"><input type="checkbox" id="alSet" checked> Also link to sheets in other PDFs of the open drawing set</label>
+        <label><input type="checkbox" id="alReplace" checked> Replace links made by an earlier Auto-link</label>
+      </div>
+      <div id="alLook"></div>
+      <menu><span class="spacer"></span><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary">Link sheets</button></menu>
+    </form>
+  </dialog>
+
+  <dialog id="setScaleDlg">
+    <form method="dialog">
+      <h3>Set scale</h3>
+      <p class="hint" id="ssWhat"></p>
+      <div class="sogrid">
+        <span id="ssScaleLabel">Scale</span><select id="ssPreset"></select>
+        <span>Lengths in</span><select id="ssDisplay"></select>
+      </div>
+      <div id="ssCustom" class="row" hidden>
+        <input id="ssPaper" value="1" size="4"> <select id="ssPaperU"><option value="in">in</option><option value="mm">mm</option></select>
+        <span>on paper =</span>
+        <input id="ssReal" value="20" size="5"> <select id="ssRealU"><option value="ft">ft</option><option value="in">in</option><option value="m">m</option><option value="mm">mm</option></select>
+        <span>real</span>
+      </div>
+      <label class="check"><input type="checkbox" id="ssSepY"> Separate vertical (Y) scale, e.g. profiles with vertical exaggeration</label>
+      <div id="ssYRow" hidden>
+        <div class="sogrid"><span>Vertical (Y) scale</span><select id="ssPresetY"></select></div>
+        <div id="ssCustomY" class="row" hidden>
+          <input id="ssyPaper" value="1" size="4"> <select id="ssyPaperU"><option value="in">in</option><option value="mm">mm</option></select>
+          <span>on paper =</span>
+          <input id="ssyReal" value="2" size="5"> <select id="ssyRealU"><option value="ft">ft</option><option value="in">in</option><option value="m">m</option><option value="mm">mm</option></select>
+          <span>real</span>
+        </div>
+      </div>
+      <label class="check"><input type="checkbox" id="ssOwn"> Where a sheet has its scale written on it (title block), use that one instead</label>
+      <label class="check"><input type="checkbox" id="ssReplace" checked> Also change sheets that already have a scale</label>
+      <p class="hint">Each sheet's PDF is changed and saved. Check one dimension afterwards to be sure.</p>
+      <menu><span class="spacer"></span><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary">Set scale</button></menu>
+    </form>
+  </dialog>
+  <dialog id="whatsNewDlg" class="wide whatsnew">
+    <form method="dialog">
+      <div class="wnbar" id="wnBar"><span class="wnctl" id="wnCtl"></span><span class="wntitle">What's New</span></div>
+      <div id="whatsNewBody"></div>
+      <menu><span class="spacer"></span><button value="ok" class="primary">Got it</button></menu>
+    </form>
+  </dialog>
+  <button type="button" id="wnMini" class="wnmini" hidden title="Show What's New again">What's New</button>
+  <dialog id="drawRepDlg" class="wide">
+    <form method="dialog">
+      <h3>Drawing report</h3>
+      <p class="hint">How long PlanMark's last drawings took, and what drew them. Copy it into a message to whoever is helping with a slow sheet.</p>
+      <textarea id="drawRepText" readonly spellcheck="false" style="width:100%;height:320px;font:11px ui-monospace,Menlo,monospace;white-space:pre"></textarea>
+      <menu><button type="button" id="drawRepCopy" class="primary">Copy</button><button type="button" id="drawRepBench" title="Time how this computer draws the page on screen: the whole sheet at a few sizes with each drawing engine, a deep zoom, the markups and scrolling. Takes up to a minute on a busy sheet; nothing on the page changes.">Run Benchmark</button><span class="spacer"></span><button value="ok">Close</button></menu>
+    </form>
+  </dialog>
+  <dialog id="feedbackDlg" class="wide">
+    <form method="dialog">
+      <h3 id="fbHead">Report a bug</h3>
+      <p class="hint" id="fbLead"></p>
+      <label class="fb-l">Title<input id="fbSubject" type="text" maxlength="120" autocomplete="off" style="width:100%"></label>
+      <label class="fb-l"><span id="fbBodyLabel">What happened?</span><textarea id="fbBody" rows="7" style="width:100%"></textarea></label>
+      <label class="check" id="fbReportRow"><input type="checkbox" id="fbReport"> Include the drawing report (what PlanMark drew lately and how long it took: for slow or wrong drawing)</label>
+      <label class="fb-l" id="fbReportBox" hidden><span>Drawing report, as it will be sent (the file's name is left out; change or delete anything)</span><textarea id="fbReportText" rows="8" spellcheck="false" style="width:100%;font:11px ui-monospace,Menlo,monospace;white-space:pre"></textarea></label>
+      <p class="fb-err" id="fbErr" hidden></p>
+      <label class="check" id="fbCutRow" hidden><input type="checkbox" id="fbCutOk"> I've copied it myself: send only what fits</label>
+      <p class="hint fb-shot" id="fbShot"></p>
+      <p class="hint" id="fbWhere"></p>
+      <menu><button value="cancel" formnovalidate>Cancel</button><span class="spacer"></span><button type="button" id="fbEmail" title="For anyone without a GitHub account: opens your mail app">Email it instead</button><button type="button" id="fbGitHub" class="primary">Open on GitHub</button></menu>
+    </form>
+  </dialog>
+  <dialog id="setOptDlg" class="wide">
+    <form method="dialog">
+      <h3>Set options</h3>
+      <div class="sotabs" id="soTabs"><button type="button" data-t="sort" class="on">Sorting</button><button type="button" data-t="cats">Categories</button><button type="button" data-t="tags">Tags</button></div>
+      <div class="sopane" data-p="sort">
+        <div class="sogrid">
+          <span>Group by</span><select id="soGroup"></select>
+          <span>Sort by</span><select id="soSort"></select>
+          <span>Order</span><select id="soDesc"><option value="">A to Z, 1 to 9</option><option value="1">Z to A, 9 to 1</option></select>
+          <span>Show</span><div id="soShow" class="sochecks"></div>
+        </div>
+        <h4 class="sub">New revisions</h4>
+        <div class="radios">
+          <label><input type="checkbox" id="soCarry"> Carry markups (and scales) forward from the previous revision</label>
+          <label class="indent"><input type="checkbox" id="soAlign"> Line them up with the drawing if it moved on the new sheet</label>
+          <label><input type="checkbox" id="soStamp"> Stamp previous revisions “SUPERSEDED”</label>
+          <label><input type="checkbox" id="soReport"> Make a revision report of what changed</label>
+          <label><input type="radio" name="soPlace" value="own"> Keep new revisions as their own files (the set points to the new file)</label>
+          <label><input type="radio" name="soPlace" value="merge"> Put each new revision in front of the old sheet, in the same PDF</label>
+        </div>
+        <p class="hint">These are where Add drawings starts; you can still change them there each time.</p>
+      </div>
+      <div class="sopane" data-p="cats" hidden>
+        <label class="check"><input type="checkbox" id="soAuto"> Put new sheets in categories by their sheet numbers, using the list below</label>
+        <div class="sotpl"><span>Template</span><select id="soTpl"></select><button type="button" id="soTplSave" class="small">Save as template…</button><button type="button" id="soTplDefault" class="small" title="New sets start with this list (and sort new sheets by it)">Use for new sets</button><button type="button" id="soTplDel" class="small">Delete template</button></div>
+        <div class="tablewrap"><table class="datable sorules"><thead><tr><th>Category</th><th>Sheet numbers starting with</th><th></th></tr></thead><tbody id="soRules"></tbody></table></div>
+        <button type="button" id="soRuleAdd" class="small">+ Add category</button>
+        <p id="soDup" class="hint warn" hidden></p>
+        <p class="hint">The letters a sheet number starts with; several with commas (D, DP). A dash (L-) takes only numbers with a dash after the letters, so L-1 can be Layout while L1.0 is Landscape. The closest match wins; C doesn't take CD-1. The arrows set the order the categories show in the Drawing Set panel.</p>
+        <label class="check"><input type="checkbox" id="soApplyNow"> When I click OK, also put the sheets already in the set into these categories (sheets no rule matches stay where they are)</label>
+      </div>
+      <div class="sopane" data-p="tags" hidden>
+        <p class="hint">Your own fields on each sheet, like Phase, Area or Status. Type them in (right-click a sheet › Sheet details…, or pick several › Set tag), or read them from a box on the title block. Group, sort, show and filter the set by them.</p>
+        <div class="tablewrap"><table class="datable"><thead><tr><th>Tag</th><th>Type</th><th>From the title block</th><th></th></tr></thead><tbody id="soTags"></tbody></table></div>
+        <button type="button" id="soTagAdd" class="small">+ Add tag</button>
+        <h4 class="sub">Filled in from the sheet number</h4>
+        <label class="check"><input type="checkbox" id="soAutoDisc"> Discipline (C-101 → Civil, E-2 → Electrical)</label>
+        <label class="check"><input type="checkbox" id="soAutoType"> Sheet type, from the digit after the letters (A-101 → Plans, A-501 → Details)</label>
+      </div>
+      <menu><span class="spacer"></span><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary">OK</button></menu>
+    </form>
+  </dialog>
+  <dialog id="sheetDlg">
+    <form method="dialog">
+      <h3>Sheet details</h3>
+      <div class="sogrid">
+        <span>Sheet number</span><input id="shNum" autocomplete="off" spellcheck="false">
+        <span>Title</span><input id="shTitle" autocomplete="off">
+        <span>Category</span><select id="shCat"></select>
+      </div>
+      <div id="shTags" class="sogrid"></div>
+      <menu><span class="spacer"></span><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary">OK</button></menu>
+    </form>
+  </dialog>
+  <dialog id="sortCatDlg" class="wide">
+    <form method="dialog">
+      <h3>Sort sheets into categories</h3>
+      <p class="hint">Sheets are grouped by the letters in front of their numbers. Pick a category for a group (or make a new one at the bottom of the list) and every sheet in it moves there, in sheet-number order. Groups left at “Leave as is” don't move.</p>
+      <label class="check"><input type="checkbox" id="scOnlyNew"> Only sheets that aren't in a category yet</label>
+      <div class="tablewrap"><table class="datable">
+        <thead><tr><th>Starts with</th><th>Sheets</th><th>Now in</th><th>Move to category</th></tr></thead>
+        <tbody id="scRows"></tbody>
+      </table></div>
+      <menu><span class="spacer"></span><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary">Move sheets</button></menu>
+    </form>
+  </dialog>
+  <dialog id="addDlg" class="wide">
+    <form method="dialog">
+      <h3>Add drawings to the set</h3>
+      <p class="hint">Each page is matched to a sheet by its sheet number. Check the numbers, pick a different sheet if needed, and untick pages to skip.</p>
+      <div class="dacat"><label>Category <select id="daCatAll"></select></label>
+        <button type="button" id="daCatApply" title="Put every ticked page in this category">Set for ticked pages</button>
+        <button type="button" id="daCatAuto" title="C = Civil, E = Electrical, L = Landscape…: from the letters in front of each sheet number">From sheet numbers</button>
+      </div>
+      <div class="tablewrap"><table class="datable">
+        <thead><tr><th></th><th>File</th><th>Sheet no.</th><th>Title</th><th>Category</th><th>Adds to</th><th>Rev</th></tr></thead>
+        <tbody id="daRows"></tbody>
+      </table></div>
+      <p id="daSummary" class="hint"></p>
+      <div id="daOld" class="radios">
+        <div class="hint">New revisions of existing sheets</div>
+        <label><input type="radio" name="daPlace" id="daOwn" value="own" checked> Keep them as their own files (the set points to the new file)</label>
+        <label><input type="radio" name="daPlace" id="daMerge" value="merge"> Put each one in front of the old sheet, in the same PDF (the old page stays behind it)</label>
+        <label><input type="checkbox" id="daCarry" checked> Carry markups (and scales) forward from the previous revision</label>
+        <label class="indent" title="If the drawing sits in a different spot on the new sheet (or was plotted a bit bigger or smaller), the markups move with it"><input type="checkbox" id="daAlign" checked> Line them up with the drawing if it moved on the new sheet</label>
+        <label><input type="checkbox" id="daStamp" checked> Stamp previous revisions “SUPERSEDED”</label>
+        <label title="A PDF next to the set: each revised sheet with its changes boxed, and the carried markups that sit on a change"><input type="checkbox" id="daReport" checked> Make a revision report of what changed (opens when done)</label>
+      </div>
+      <label>Issue date <input type="date" id="daDate"></label>
+      <menu><span class="spacer"></span><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary">Add</button></menu>
+    </form>
+  </dialog>
+
+  <dialog id="scaleDlg">
+    <form method="dialog">
+      <h3 id="scaleTitle">Viewport scale</h3>
+      <label>Name <input id="vpName" autocomplete="off"></label>
+      <label id="vpPagesRow" hidden>For <select id="vpPages"><option value="this">This page</option><option value="selected">Selected pages</option><option value="all">All pages</option><option value="range">Pages…</option></select> <input id="vpRange" placeholder="e.g. 1-5, 8" size="12" autocomplete="off" hidden></label>
+      <label><span id="vpScaleLabel">Scale</span> <select id="vpPreset"></select></label>
+      <div id="vpCustom" class="row" hidden>
+        <input id="cPaper" value="1" size="4"> <select id="cPaperU"><option value="in">in</option><option value="mm">mm</option></select>
+        <span>on paper =</span>
+        <input id="cReal" value="10" size="5"> <select id="cRealU"><option value="ft">ft</option><option value="in">in</option><option value="m">m</option><option value="mm">mm</option></select>
+        <span>real</span>
+      </div>
+      <div class="radios"><label><input type="checkbox" id="vpSepY"> Separate vertical (Y) scale, e.g. profiles with vertical exaggeration</label></div>
+      <div id="vpYRow" hidden>
+        <label>Vertical (Y) scale <select id="vpPresetY"></select></label>
+        <div id="vpCustomY" class="row" hidden>
+          <input id="cyPaper" value="1" size="4"> <select id="cyPaperU"><option value="in">in</option><option value="mm">mm</option></select>
+          <span>on paper =</span>
+          <input id="cyReal" value="2" size="5"> <select id="cyRealU"><option value="ft">ft</option><option value="in">in</option><option value="m">m</option><option value="mm">mm</option></select>
+          <span>real</span>
+        </div>
+      </div>
+      <label>Show lengths as <select id="vpDisplay"></select></label>
+      <p class="hint">Presets assume the sheet is printed at full size. If the PDF was scaled down, use Calibrate.</p>
+      <menu>
+        <button value="calibrate">Calibrate from a known dimension…</button>
+        <button value="scalebar" title="Drag along the sheet's graphic scale bar; PlanMark reads its numbers (also on scans)">Use the scale bar…</button>
+        <span class="spacer"></span>
+        <button value="cancel" formnovalidate>Cancel</button>
+        <button value="ok" class="primary">OK</button>
+      </menu>
+    </form>
+  </dialog>
+
+  <dialog id="xlDlg">
+    <form method="dialog">
+      <h3>Excel link (takeoff)</h3>
+      <p class="hint">Your measurements (lengths, areas, volumes, counts) in an Excel workbook that stays linked to this PDF. When markups change here, the workbook is updated (once Excel has closed it). When you save it in Excel, changes to its yellow columns (Subject, Label, Depth, Layer, Status, Assigned to, Comment and your own markup columns) come back onto the markups. Quantities come from the drawing. Your own sheets, and columns to the right of PlanMark's, are kept.</p>
+      <p id="xlState"></p>
+      <menu>
+        <button type="button" id="xlNew">Link to a new workbook…</button>
+        <button type="button" id="xlExisting" title="A workbook made earlier with Link to a new workbook (on this computer or another)">Link to an existing one…</button>
+        <button type="button" id="xlNow" title="Read the workbook now, then write PlanMark's latest into it">Update now</button>
+        <button type="button" id="xlShow">Show the file</button>
+        <button type="button" id="xlUnlink" title="Stop updating the workbook (it stays as it is)">Unlink</button>
+        <span class="spacer"></span><button value="cancel" formnovalidate class="primary">Done</button>
+      </menu>
+    </form>
+  </dialog>
+
+  <dialog id="flatDlg">
+    <form method="dialog">
+      <h3>Flatten markups</h3>
+      <p class="hint">Flattening draws markups into the page itself, so they can't be moved or edited and look the same in every PDF viewer.</p>
+      <div class="radios">
+        <label><input type="radio" name="fScope" value="sel"> Selected markup(s) <span id="flatSelN"></span></label>
+        <label><input type="radio" name="fScope" value="list"> Markups shown in the Markups list <span id="flatListN" class="muted"></span></label>
+        <label><input type="radio" name="fScope" value="page" checked> All markups on this page <span id="flatPageN" class="muted"></span></label>
+        <label><input type="radio" name="fScope" value="all"> All markups in the document <span id="flatAllN" class="muted"></span></label>
+      </div>
+      <div class="radios"><label><input type="checkbox" id="flatKeep" checked> Allow unflattening later (in PlanMark and Bluebeam)</label></div>
+      <menu><span class="spacer"></span><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary">Flatten</button></menu>
+    </form>
+  </dialog>
+
+  <dialog id="unflatDlg">
+    <form method="dialog">
+      <h3>Unflatten markups</h3>
+      <p class="hint">Turns flattened markups back into editable markups: those flattened in PlanMark or Bluebeam with unflattening allowed.</p>
+      <div class="radios">
+        <label><input type="radio" name="uScope" value="page" checked> This page <span id="unflatPageN" class="muted"></span></label>
+        <label><input type="radio" name="uScope" value="all"> All pages <span id="unflatAllN" class="muted"></span></label>
+      </div>
+      <menu><span class="spacer"></span><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary">Unflatten</button></menu>
+    </form>
+  </dialog>
+
+  <dialog id="ocrDlg">
+    <form method="dialog">
+      <h3>Recognize text (OCR)</h3>
+      <p class="hint">Reads the text on scanned sheets with Apple's on-device text recognition and adds it to the PDF as an invisible, searchable layer. Nothing leaves your Mac.</p>
+      <div class="radios">
+        <label><input type="radio" name="oScope" value="page" checked> This page</label>
+        <label><input type="radio" name="oScope" value="empty"> Pages without searchable text <span id="ocrEmptyN" class="muted"></span></label>
+        <label><input type="radio" name="oScope" value="all"> All pages <span id="ocrAllN" class="muted"></span></label>
+      </div>
+      <div class="radios"><label><input type="checkbox" id="ocrVertical" checked> Also read vertical text (slower)</label></div>
+      <menu><span class="spacer"></span><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary">Recognize</button></menu>
+    </form>
+  </dialog>
+
+  <dialog id="toolDlg">
+    <form method="dialog">
+      <h3 id="toolDlgTitle">Add to Library</h3>
+      <label>Name <input id="toolName" autocomplete="off"></label>
+      <label>Tool set <select id="toolSet"></select></label>
+      <label id="toolModeRow">Use as <select id="toolMode">
+        <option value="place">Click to place a copy</option>
+        <option value="draw">Drawing tool with this style</option>
+      </select></label>
+      <p id="toolSymNote" class="muted small" hidden></p>
+      <label id="toolSymRow" class="check" hidden><input type="checkbox" id="toolSymSwap" checked> Turn the selected markups into this symbol here too</label>
+      <menu><span class="spacer"></span><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary">Save tool</button></menu>
+    </form>
+  </dialog>
+
+  <dialog id="seqDlg">
+    <form method="dialog">
+      <h3 id="seqTitle">Numbered tool</h3>
+      <div id="seqNew">
+        <label>Name <input id="seqName" autocomplete="off"></label>
+        <label>Tool set <select id="seqSet"></select></label>
+      </div>
+      <div>
+        <label>Style <select id="seqStyle"></select></label>
+        <label>Prefix <input id="seqPre" autocomplete="off" maxlength="20" placeholder="none, or e.g. A"></label>
+        <label>Suffix <input id="seqSuf" autocomplete="off" maxlength="20" placeholder="none"></label>
+        <label>Start at <input id="seqStart" type="number" min="0" step="1" value="1"></label>
+        <label>Go up by <input id="seqInc" type="number" min="1" step="1" value="1"></label>
+        <label>Start again <select id="seqReset"><option value="doc">Never</option><option value="page">On each page</option></select></label>
+      </div>
+      <label class="check"><input type="checkbox" id="seqRe" checked> When one is deleted, number the rest again (no gaps)</label>
+      <p class="muted small">Each click places the next one: <b id="seqShow">1, 2, 3</b>. It saves as a shape and its text box, grouped the way Bluebeam groups them, so Bluebeam and Foxit show the numbers.</p>
+      <menu><span class="spacer"></span><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary" id="seqOk">Save tool</button></menu>
+    </form>
+  </dialog>
+
+  <dialog id="stampDlg">
+    <form method="dialog">
+      <h3>New text stamp</h3>
+      <label>Text <input id="stText" value="APPROVED" autocomplete="off"></label>
+      <label>Second line <input id="stSub" value="{user} · {date}" autocomplete="off"></label>
+      <p class="hint">Fields filled in when you place the stamp: {user} your name or initials, {date}, {time}, {file}, {page}.</p>
+      <label>Color <input type="color" id="stColor" value="#2b8a3e"></label>
+      <label>Tool set <select id="stSet"></select></label>
+      <menu><span class="spacer"></span><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary">Create stamp</button></menu>
+    </form>
+  </dialog>
+
+  <dialog id="sdDlg" class="sddlg">
+    <form method="dialog">
+      <h3 id="sdTitle">New review stamp</h3>
+      <div class="sd-grid">
+        <div class="sd-left">
+          <div id="sdPreview" class="fs-preview sd-preview"></div>
+          <p id="sdWarn" class="hint fs-warn" hidden></p>
+          <p class="hint">Fields filled in when it's placed: {user} your name or initials, {date}, {time}, {file}, {page}.</p>
+        </div>
+        <div class="sd-right">
+          <div class="sd-row">
+            <label class="sd-in">Name <input id="sdName" autocomplete="off" placeholder="e.g. Submittal review"></label>
+            <label class="sd-in">Tool set <select id="sdSet"></select></label>
+          </div>
+          <div class="sd-row">
+            <label class="sd-in">Start from <select id="sdStyle"></select></label>
+            <button type="button" id="sdStyleSave" class="small">Save style…</button>
+            <button type="button" id="sdStyleDel" class="small" title="Delete this saved style" hidden>Delete style</button>
+          </div>
+          <section class="sd-sec">
+            <h4>Header lines</h4>
+            <div id="sdLines"></div>
+            <div class="sd-row">
+              <button type="button" class="small" data-add="line">+ Line</button>
+              <label class="sd-in">Font <select data-k="font"><option value="helv" title="Arimo: the widths of Helvetica and Arial">Sans serif (Helvetica)</option><option value="times" title="Tinos: the widths of Times">Serif (Times)</option><option value="cour" title="Cousine: the widths of Courier">Typewriter (Courier)</option></select></label>
+              <label class="sd-in">Line spacing <input type="number" data-k="spacing" min="0.8" max="3" step="0.05"></label>
+              <label class="sd-in">Under the header <select data-k="sep"><option value="rule">A rule</option><option value="gap">A gap</option><option value="none">Nothing</option></select></label>
+            </div>
+          </section>
+          <section class="sd-sec">
+            <h4>Look</h4>
+            <div class="sd-row">
+              <label class="sd-in">Colour <input type="color" data-k="color"></label>
+              <label class="sd-in">Frame <select data-k="frame"><option value="rounded">Rounded</option><option value="square">Square</option><option value="none">None</option></select></label>
+              <label class="sd-in">Thickness <input type="number" data-k="width" min="0.25" max="8" step="0.25"></label>
+              <label class="sd-in sd-chk"><input type="checkbox" data-k="hasFill"> Fill <input type="color" data-k="fill"></label>
+            </div>
+          </section>
+          <section class="sd-sec">
+            <h4><label class="sd-chk"><input type="checkbox" data-k="hasActs"> Tick boxes for the action taken</label></h4>
+            <div id="sdActsBox">
+              <div id="sdActs"></div>
+              <div class="sd-row">
+                <button type="button" class="small" data-add="act">+ Box</button>
+                <label class="sd-in">Columns <select data-k="cols"><option>1</option><option>2</option><option>3</option></select></label>
+                <label class="sd-in">Size <input type="number" data-k="actSize" min="5" max="24" step="0.5"></label>
+                <label class="sd-in sd-chk"><input type="checkbox" data-k="byColor"> The stamp takes the colour of the box ticked</label>
+              </div>
+            </div>
+          </section>
+          <section class="sd-sec">
+            <h4>Fields</h4>
+            <div id="sdFields"></div>
+            <div class="sd-row">
+              <button type="button" class="small" data-add="field">+ Field</button>
+              <label class="sd-in">Size <input type="number" data-k="fieldSize" min="5" max="24" step="0.5"></label>
+            </div>
+          </section>
+        </div>
+      </div>
+      <menu><span class="spacer"></span><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary" id="sdOk">Create stamp</button></menu>
+    </form>
+  </dialog>
+
+  <dialog id="fsDlg" class="fsdlg">
+    <form method="dialog">
+      <h3 id="fsTitle">Review stamp</h3>
+      <div class="fs-grid">
+        <div class="fs-left"><div id="fsPreview" class="fs-preview"></div><p id="fsWarn" class="hint fs-warn" hidden></p></div>
+        <div class="fs-side">
+          <fieldset id="fsActs"><legend>Action</legend><div id="fsActList"></div></fieldset>
+          <div id="fsFields" class="fs-fields"></div>
+        </div>
+      </div>
+      <menu><span class="spacer"></span><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary" id="fsOk">Place</button></menu>
+    </form>
+  </dialog>
+
+  <dialog id="batchDlg">
+    <form method="dialog">
+      <h3>Batch stamp</h3>
+      <label>Stamp <select id="bStamp"></select></label>
+      <div class="batch-row">
+        <div>
+          <div class="hint">Position on each page</div>
+          <div class="posgrid" id="bPos">
+            <input type="radio" name="bPos" value="tl"><input type="radio" name="bPos" value="tc"><input type="radio" name="bPos" value="tr">
+            <input type="radio" name="bPos" value="ml"><input type="radio" name="bPos" value="mc"><input type="radio" name="bPos" value="mr">
+            <input type="radio" name="bPos" value="bl"><input type="radio" name="bPos" value="bc"><input type="radio" name="bPos" value="br" checked>
+          </div>
+        </div>
+        <div class="batch-fields">
+          <label>Margin (in) <input id="bMargin" type="number" value="0.5" min="0" step="0.125"></label>
+          <label>Size (%) <input id="bScale" type="number" value="100" min="10" max="1000" step="10"></label>
+          <label>Angle <select id="bAngle">
+            <option value="0">Level</option>
+            <option value="45">45° up to the right</option>
+            <option value="90">90° (reads upward)</option>
+            <option value="-45">45° down to the right</option>
+            <option value="diag">Corner to corner, across the page</option>
+            <option value="custom">Other…</option>
+          </select> <input id="bAngleN" type="number" min="-180" max="180" step="5" value="30" hidden style="width:60px"></label>
+          <label>Opacity (%) <input id="bOpacity" type="number" value="100" min="10" max="100" step="5"></label>
+        </div>
+      </div>
+      <div class="radios">
+        <div class="hint">Pages</div>
+        <label><input type="radio" name="bPages" value="all" checked> All pages</label>
+        <label><input type="radio" name="bPages" value="current"> Current page only</label>
+        <label><input type="radio" name="bPages" value="range"> Pages <input id="bRange" placeholder="e.g. 1-3, 7" style="width:120px"></label>
+      </div>
+      <div class="radios">
+        <div class="hint">Files</div>
+        <label><input type="radio" name="bFiles" value="this" checked> This file</label>
+        <label><input type="radio" name="bFiles" value="all"> All open tabs <span id="bTabsN" class="muted"></span></label>
+      </div>
+      <div class="radios">
+        <label><input type="checkbox" id="bFlatten"> Flatten stamps into the pages (can't be moved afterwards)</label>
+        <label><input type="checkbox" id="bSave"> Save each file when done</label>
+      </div>
+      <menu><span class="spacer"></span><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary">Stamp</button></menu>
+    </form>
+  </dialog>
+
+  <dialog id="calDlg">
+    <form method="dialog">
+      <h3 id="calTitle">Calibrate</h3>
+      <p id="calPrompt">How long is the line you just drew, in real life?</p>
+      <label>Length <input id="calLen" placeholder="e.g. 24'-6&quot; or 7.5 m" autocomplete="off"></label>
+      <label>Show lengths as <select id="calDisplay"></select></label>
+      <p id="calErr" class="error" hidden>Couldn't read that length. Try 24'-6", 24.5 ft, or 7.5 m.</p>
+      <menu><span class="spacer"></span><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary">OK</button></menu>
+    </form>
+  </dialog>
+
+  <dialog id="payItemsDlg" class="wide">
+    <form method="dialog">
+      <h3>Pay items</h3>
+      <p id="piWhere" class="muted small"></p>
+      <div class="istable"><table class="pitable">
+        <thead><tr><th>Item</th><th>Description</th><th>Unit</th><th>Unit price</th><th>Contract qty</th><th></th></tr></thead>
+        <tbody id="piBody"></tbody>
+      </table></div>
+      <div class="btns"><button type="button" id="piAdd">Add a pay item</button><button type="button" id="piFile" title="Read the bid schedule from an Excel (.xlsx) or .csv file. Rows with an item number already in the list update it.">Import from a file…</button><button type="button" id="piKept" title="The copies of this PDF's pay data kept on this computer when it was opened or saved: put back what's missing">Kept copies…</button></div>
+      <label>Paste from Excel <textarea id="piPaste" rows="2" placeholder="Copy the bid schedule rows in Excel (Item, Description, Unit, Quantity, Unit price) and paste here"></textarea></label>
+      <p id="piNote" class="muted small"></p>
+      <p class="muted small">Units PlanMark can measure: LF, FT, YD, M, SF, SY, AC, M2, CY, CF, M3, EA. Any markup can take a pay item: a measurement counts what it measures; a cloud, stamp, text box or other markup counts as 1 of an EA or LS item, or the quantity you type in its Details. Items in other units (TON) can be listed with typed quantities.</p>
+      <menu><span class="spacer"></span><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary">Save</button></menu>
+    </form>
+  </dialog>
+  <dialog id="payKeptDlg" class="wide">
+    <form method="dialog">
+      <h3>Kept copies of pay data</h3>
+      <p class="muted small">Each time this PDF is opened or saved on this computer, PlanMark keeps a copy of its pay data: the pay items, and which markup is on which item, in which month. Put back adds what's missing here (pay items not in the list, markups that lost their item, month or quantity); nothing that's here now is changed. Then Save.</p>
+      <div class="istable"><table class="pktable">
+        <thead><tr><th>Kept</th><th>Pay items</th><th>Markups on items</th><th>Missing here</th><th></th></tr></thead>
+        <tbody id="pkBody"></tbody>
+      </table></div>
+      <menu><span class="spacer"></span><button value="cancel" class="primary">Close</button></menu>
+    </form>
+  </dialog>
+  <dialog id="asmDlg" class="wide asmdlg">
+    <form method="dialog">
+      <h3>Assemblies</h3>
+      <p class="muted small">Measure once, get the materials and the cost. Put an assembly on a measurement in Details; Measure › Assembly takeoff adds them all up. Your assemblies are kept on this computer for every PDF, and saved in each PDF that uses them.</p>
+      <div class="asmwrap">
+        <div class="asmside">
+          <ul id="asmList" class="asmlist"></ul>
+          <div class="btns">
+            <button type="button" id="asmNew" class="small">New</button>
+            <select id="asmStarter" class="small" title="Start from a template"><option value="">From a template…</option></select>
+          </div>
+          <div class="btns">
+            <button type="button" id="asmDup" class="small">Duplicate</button>
+            <button type="button" id="asmDel" class="small">Delete</button>
+          </div>
+          <div class="btns">
+            <button type="button" id="asmImport" class="small" title="Add assemblies from a file someone shared">Import…</button>
+            <button type="button" id="asmExport" class="small" title="Save your assemblies to a file to share">Export…</button>
+          </div>
+        </div>
+        <div class="asmedit" id="asmEdit"></div>
+      </div>
+      <menu><span class="spacer"></span><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary">Save</button></menu>
+    </form>
+  </dialog>
+  <input type="file" id="asmInput" accept=".json,.planmarkassemblies,application/json" hidden>
+  <dialog id="asmTakeDlg" class="wide">
+    <form method="dialog">
+      <h3>Assembly takeoff</h3>
+      <div class="isfilters"><label>From <select id="atScope"></select></label></div>
+      <div class="istable"><table class="attable">
+        <thead><tr><th>Material</th><th>Quantity</th><th>With waste</th><th>Order</th><th>Unit</th><th>Unit cost</th><th>Cost</th></tr></thead>
+        <tbody id="atBody"></tbody>
+      </table></div>
+      <p id="atNote" class="muted small"></p>
+      <menu><button type="button" id="atCsv">Export CSV</button><button type="button" id="atXlsx">Export Excel</button><button type="button" id="atPdf">Export PDF</button><span class="spacer"></span><button type="button" id="atToEst" title="Price these assemblies (with overhead and profit) in the Estimate">Price in Estimate…</button><button value="cancel" class="primary">Close</button></menu>
+    </form>
+  </dialog>
+  <dialog id="estDlg" class="wide">
+    <form method="dialog">
+      <h3>Estimate</h3>
+      <div class="estinfo">
+        <label>Project <input id="es_project"></label>
+        <label>Client <input id="es_client"></label>
+        <label>Estimate no. <input id="es_number"></label>
+        <label>Date <input id="es_date" type="date"></label>
+        <label>Prepared by <input id="es_by"></label>
+        <label>Takeoff from <select id="esScope"></select></label>
+      </div>
+      <div class="istable"><table class="esttable">
+        <thead><tr><th>Section</th><th>Item</th><th>Quantity</th><th>Unit</th><th>Rate</th><th>Amount</th><th></th></tr></thead>
+        <tbody id="esBody"></tbody>
+        <tfoot id="esFoot"></tfoot>
+      </table></div>
+      <datalist id="esSections"></datalist>
+      <div class="row esadd">
+        <button type="button" id="esAddTake" class="primary">+ From the takeoff…</button>
+        <button type="button" id="esAddItem">+ Item</button>
+        <button type="button" id="esAddAdj">+ Markup line</button>
+      </div>
+      <div id="esPick" class="estpick" hidden></div>
+      <label class="esnotes">Notes and exclusions (on the quote) <textarea id="es_notes" rows="3" placeholder="e.g. Price good for 30 days. Excludes permits, rock excavation and dewatering."></textarea></label>
+      <p id="esNote" class="muted small"></p>
+      <menu>
+        <button type="button" id="esCompany" title="Your company name, address and logo, for the top of quotes">Company &amp; logo…</button>
+        <label class="muted small">Quote shows <select id="esDetail"><option value="items">every item</option><option value="sections">section totals only</option></select></label>
+        <span class="spacer"></span>
+        <button type="button" id="esPay" title="Won the job? Make these rows the contract's pay items, for monthly pay estimates">Use as pay items…</button>
+        <button type="button" id="esXlsx">Export Excel</button>
+        <button type="button" id="esPdf">Export PDF quote</button>
+        <button value="cancel" class="primary">Close</button>
+      </menu>
+    </form>
+  </dialog>
+  <dialog id="aiDlg">
+    <form method="dialog">
+      <h3>Connect AI apps</h3>
+      <p class="muted small">Let Claude (the desktop app's chats) read your drawings and do takeoff in PlanMark while you watch: look at sheets, find and count symbols or tags, measure, set scales, compare revisions, read review comments and add markups. Its changes show up live and undo with ⌘Z, and the markups it adds wait for your review (Settings › AI apps). Everything runs on this computer; PlanMark doesn't send your drawings anywhere (the AI app sees what it asks to look at). It works in the Claude desktop app's Chat, not in Cowork or on the website.</p>
+      <div id="aiRows" class="airows"></div>
+      <div id="aiOther" class="airows" hidden></div>
+      <p id="aiMsg" class="small"></p>
+      <menu><button type="button" id="aiTest" title="Starts PlanMark's AI link the way the AI apps do, and checks it answers">Test the connection</button><span class="spacer"></span><button value="cancel" class="primary">Done</button></menu>
+    </form>
+  </dialog>
+  <dialog id="custDlg" class="wide">
+    <form method="dialog">
+      <h3>Customize Toolbar</h3>
+      <p class="muted small">On the toolbar now (drag a tool, or ‹ ›, to move it; × to take it off):</p>
+      <div id="cuBar" class="cu-bar"></div>
+      <div class="row cu-row"><button type="button" id="cuSep">+ Divider</button><label class="check"><input type="checkbox" id="cuLabels"> Show tool names</label><span class="spacer"></span><button type="button" id="cuReset">Restore the default set</button></div>
+      <details id="cuBuiltinBox" class="cu-mygroups"><summary class="row"><b>Built-in groups</b><span class="muted small">Text ▾, Shapes ▾…: add, take out or reorder the tools in each list.</span></summary><div id="cuBuiltin"></div></details>
+      <div class="cu-mygroups"><div class="row"><b>My groups</b><span class="spacer"></span><button type="button" id="cuNewGroup">+ New group</button></div><div id="cuGroups"></div></div>
+      <div class="row cu-row"><p id="cuWhere" class="muted small"></p><span class="spacer"></span><button type="button" id="cuToBar" hidden>Toolbar</button></div>
+      <div id="cuAll" class="cu-all"></div>
+      <menu><span class="spacer"></span><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary">Done</button></menu>
+    </form>
+  </dialog>
+  <dialog id="barsDlg" class="wide">
+    <form method="dialog">
+      <h3>Customize Toolbars</h3>
+      <div class="bc-grid">
+        <div class="bc-col">
+          <label class="bc-lab">Categories: <select id="bcCat"></select></label>
+          <span class="bc-lab">Commands:</span>
+          <div id="bcCmds" class="bc-box bc-tall"></div>
+        </div>
+        <div class="bc-mid">
+          <button type="button" id="bcAdd" title="Add the command to the toolbar (or double-click it)">→</button>
+          <button type="button" id="bcSep" title="Add a divider">│</button>
+        </div>
+        <div class="bc-col">
+          <span class="bc-lab">Toolbar:</span>
+          <div class="bc-row2"><div id="bcList" class="bc-box bc-short"></div>
+            <div class="bc-side"><button type="button" id="bcNew" class="bc-plus" title="New toolbar">+</button><button type="button" id="bcRename" title="Rename this toolbar (yours)">⚙</button><button type="button" id="bcDel" class="bc-x" title="Delete this toolbar (yours)">×</button></div></div>
+          <span class="bc-lab">Items: <button type="button" id="bcResetOne" class="bc-link" title="Put this toolbar's buttons back as they came">Restore its buttons</button></span>
+          <div class="bc-row2"><div id="bcItems" class="bc-box bc-short"></div>
+            <div class="bc-side"><button type="button" id="bcUp" title="Move up">▲</button><button type="button" id="bcDown" title="Move down">▼</button><button type="button" id="bcRemove" title="Take off this toolbar">×</button></div></div>
+        </div>
+      </div>
+      <menu><button type="button" id="bcApply">Apply</button><button type="button" id="bcExport" title="Save your toolbars to a file, to use on another computer">Export…</button><button type="button" id="bcImport" title="Use toolbars saved on another computer">Import…</button><label class="check"><input type="checkbox" id="bcNames"> Show button names</label><button type="button" id="bcResetAll">Reset all toolbars</button><span class="spacer"></span><button value="ok" class="primary">OK</button><button value="cancel" formnovalidate>Cancel</button></menu>
+    </form>
+  </dialog>
+  <dialog id="coDlg">
+    <form method="dialog">
+      <h3>Company &amp; logo</h3>
+      <p class="muted small">Shown at the top of PDF quotes. Kept on this computer, for every estimate.</p>
+      <label>Company name <input id="coName" placeholder="e.g. Acme Engineering"></label>
+      <label>Address and contact (one per line) <textarea id="coLines" rows="3"></textarea></label>
+      <div class="cologo"><div id="coLogoPrev"></div><button type="button" id="coLogoPick">Choose logo…</button><button type="button" id="coLogoDel">Remove</button></div>
+      <input type="file" id="coLogoInput" accept="image/png,image/jpeg" hidden>
+      <menu><span class="spacer"></span><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary">Save</button></menu>
+    </form>
+  </dialog>
+  <dialog id="payEstDlg" class="wide">
+    <form method="dialog">
+      <h3>Pay estimate</h3>
+      <div class="isfilters">
+        <label>From <select id="peScope"></select></label>
+        <label>Month <input type="month" id="peMonth"></label>
+      </div>
+      <div class="istable"><table class="petable">
+        <thead><tr><th>Item</th><th>Description</th><th>Unit</th><th>Unit price</th><th>Contract qty</th><th>Takeoff</th><th>This month</th><th>To date</th><th>%</th><th>Amount this month</th><th>Amount to date</th><th></th></tr></thead>
+        <tbody id="peBody"></tbody>
+      </table></div>
+      <p id="peNote" class="muted small"></p>
+      <menu><button type="button" id="peCsv">Export CSV</button><button type="button" id="peXlsx">Export Excel</button><button type="button" id="pePdf">Export PDF</button><span class="spacer"></span><button value="cancel" formnovalidate>Close</button></menu>
+    </form>
+  </dialog>
+  <dialog id="neDlg">
+    <form method="dialog">
+      <h3 id="neTitle">Point 1 of 2</h3>
+      <p class="muted">The real coordinates of the point you clicked, in the same units as the plan (e.g. feet).</p>
+      <label>Northing <input id="neN" autocomplete="off" placeholder="e.g. 2045321.12"></label>
+      <label>Easting <input id="neE" autocomplete="off" placeholder="e.g. 6512004.55"></label>
+      <p id="neErr" class="error" hidden>Enter both numbers, like 2045321.12.</p>
+      <menu><span class="spacer"></span><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary">OK</button></menu>
+    </form>
+  </dialog>
+  <dialog id="alignDlg">
+    <form method="dialog">
+      <h3>Alignment</h3>
+      <p class="muted">Stations increase in the direction you drew the line (tick Reverse if they run the other way).</p>
+      <label>Name <input id="alName" autocomplete="off" placeholder="Centerline"></label>
+      <label>Station at the start <input id="alSta" autocomplete="off" placeholder="e.g. 10+00"></label>
+      <div class="field"><span class="muted small">Don't know the start? Click a station printed on the drawing instead.</span><button type="button" id="alPick" title="Click a point on the line whose station you know (a 12+00 tick, say) and type it: PlanMark works out the start">Pick a known station…</button></div>
+      <p id="alPicked" class="muted small" hidden></p>
+      <label class="check"><input type="checkbox" id="alRev"> Reverse: stations increase toward where I started</label>
+      <p id="alNoScale" class="error" hidden>This line isn't inside a viewport with a scale yet, so no stations can be worked out. Draw a viewport around the plan and set its scale.</p>
+      <p id="alErr" class="error" hidden>Enter a station like 10+00 (or 1000).</p>
+      <menu><span class="spacer"></span><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary">OK</button></menu>
+    </form>
+  </dialog>
+  <dialog id="alKnownDlg">
+    <form method="dialog">
+      <h3>Known station</h3>
+      <p class="muted">The station at the point you clicked, as printed on the drawing.</p>
+      <label>Station <input id="alKnown" autocomplete="off" placeholder="e.g. 12+00"></label>
+      <p id="alKnownErr" class="error" hidden>Enter a station like 12+00 (or 1200).</p>
+      <menu><span class="spacer"></span><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary">OK</button></menu>
+    </form>
+  </dialog>
+  <dialog id="photoDlg" class="wide">
+    <form method="dialog">
+      <div class="phview"><img id="phImg" alt=""></div>
+      <label>Caption <input id="phCaption" placeholder="What it shows" autocomplete="off"></label>
+      <p id="phMeta" class="muted small"></p>
+      <menu><button type="button" id="phPrev">‹</button><span id="phCount" class="muted small"></span><button type="button" id="phNext">›</button>
+        <button type="button" id="phSave">Save a copy…</button><button type="button" id="phDelete" class="danger">Remove</button>
+        <span class="spacer"></span><button value="cancel" formnovalidate>Close</button></menu>
+    </form>
+  </dialog>
+  <dialog id="setPdfDlg">
+    <form method="dialog">
+      <h3 id="spTitle">Export set as one PDF</h3>
+      <p class="muted">Sheets in the order the Sets panel shows.</p>
+      <label>Sheets <select id="spWhich"></select></label>
+      <label>Revisions <select id="spRevs"></select></label>
+      <label>Markups <select id="spMarkups"><option value="with">Drawn into the sheets</option><option value="without">Left out</option></select></label>
+      <div id="spBmRow"><label class="check"><input type="checkbox" id="spBookmarks"> A bookmark for each sheet (grouped like the panel)</label></div>
+      <label class="check"><input type="checkbox" id="spLabels"> Number the pages with the sheet numbers</label>
+      <p id="spDirty" class="error" hidden></p>
+      <menu><span class="spacer"></span><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary" id="spGo">Export…</button></menu>
+    </form>
+  </dialog>
+  <dialog id="issuesDlg" class="wide">
+    <form method="dialog">
+      <h3>Issues</h3>
+      <div class="isfilters">
+        <label>From <select id="isScope"></select></label>
+        <label>Status <select id="isStatus"></select></label>
+        <label>Assigned to <select id="isWho"></select></label>
+        <label class="check"><input type="checkbox" id="isOverdue"> Overdue only</label>
+        <label class="check" title="Also every markup with words on it (text, a comment, replies), not just those with a status, an assignee or a due date: the comment register"><input type="checkbox" id="isAll"> All comments</label>
+        <input id="isSearch" type="search" placeholder="Search…">
+      </div>
+      <div class="istable"><table>
+        <thead><tr><th id="isWhereHead">Sheet</th><th>Subject</th><th>Description</th><th>Status</th><th>Assigned to</th><th>Due</th><th>Author</th></tr></thead>
+        <tbody id="isBody"></tbody>
+      </table></div>
+      <p id="isNote" class="muted small"></p>
+      <menu><button type="button" id="isXlsx" title="A comment register for Excel: one row per comment, with Response, Response by and New status columns to fill in">Export Excel</button><button type="button" id="isImport" title="Read a filled-in comment register back: responses become replies, new statuses are set">Import responses…</button><button type="button" id="isCsv">Export CSV</button><button type="button" id="isPdf">Export PDF</button><button type="button" id="isLetter" title="The comments shown, as a letter (PDF): an RFI, plan check comments or a punch list">Letter…</button><span class="spacer"></span><button value="cancel" formnovalidate>Close</button></menu>
+    </form>
+  </dialog>
+  <dialog id="letterDlg">
+    <form method="dialog">
+      <h3>Letter from comments</h3>
+      <p class="muted small" id="ltCount"></p>
+      <label>Kind <select id="ltKind"><option value="rfi">Request for Information (RFI)</option><option value="comments">Plan check comment letter</option><option value="punch">Punch list</option></select></label>
+      <div class="lt-row"><label>Project <input id="ltProject" autocomplete="off"></label><label>Subject <input id="ltSubject" autocomplete="off"></label></div>
+      <div class="lt-row"><label>To <input id="ltTo" autocomplete="off" placeholder="e.g. ABC Engineering, Attn: Pat Lee"></label><label>From <input id="ltFrom" autocomplete="off"></label></div>
+      <label>Opening <textarea id="ltIntro"></textarea></label>
+      <label>Closing <textarea id="ltClosing"></textarea></label>
+      <label class="check"><input type="checkbox" id="ltDetails" checked> Status, assignee, due date and replies under each comment</label>
+      <p class="muted small">Want it written up? Ask Claude: “draft an RFI from my open comments” (Settings › AI apps).</p>
+      <menu><button type="button" id="ltMake" class="primary">Make PDF</button><span class="spacer"></span><button value="cancel" formnovalidate>Cancel</button></menu>
+    </form>
+  </dialog>
+  <dialog id="aiRevDlg" class="wide">
+    <form method="dialog">
+      <h3>Review AI Markups</h3>
+      <p id="arLead" class="muted small"></p>
+      <div class="isfilters">
+        <label>Show <select id="arShow"><option value="wait">Waiting for review</option><option value="ok">Approved</option></select></label>
+        <label class="check" id="arPickAll"><input type="checkbox" id="arAllChk"> Select all</label>
+      </div>
+      <div class="istable"><table>
+        <thead><tr id="arHead"></tr></thead>
+        <tbody id="arBody"></tbody>
+      </table></div>
+      <menu><button type="button" id="arApprove" class="primary">Approve all</button><button type="button" id="arReject">Reject…</button><span class="spacer"></span><button value="cancel" formnovalidate>Close</button></menu>
+    </form>
+  </dialog>
+  <dialog id="datumDlg">
+    <form method="dialog">
+      <h3>Profile datum</h3>
+      <p>Station and elevation of the point you clicked (in <span id="dtUnit">feet</span>).</p>
+      <label>Station <input id="dtSta" placeholder="e.g. 12+50" autocomplete="off"></label>
+      <label>Elevation <input id="dtElev" placeholder="e.g. 118.50" autocomplete="off"></label>
+      <p id="dtErr" class="error" hidden>Enter a station like 12+50 (or 1250) and an elevation like 118.5.</p>
+      <menu><span class="spacer"></span><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary">OK</button></menu>
+    </form>
+  </dialog>
+  <div id="profTip" hidden></div>
+
+  <dialog id="verDlg">
+    <form method="dialog">
+      <h3 id="verTitle">Verify scale</h3>
+      <p id="verFound"></p>
+      <label>Dimension <input id="verLen" placeholder="e.g. 25'-0&quot;, 150.00' or 3.5 m" autocomplete="off"></label>
+      <p id="verAlt" class="muted"></p>
+      <div id="verOut"></div>
+      <menu><span class="spacer"></span><button value="cancel" formnovalidate>Close</button><button value="exact" id="verExact" hidden></button><button value="std" id="verStd" class="primary" hidden></button></menu>
+    </form>
+  </dialog>
+
+  <dialog id="spellDlg" class="floating" aria-label="Check spelling">
+    <h3>Check spelling</h3>
+    <p id="spkSum" class="muted"></p>
+    <div id="spkBody" hidden>
+      <p id="spkWhere" class="muted small"></p>
+      <p id="spkCtx" class="sp-ctx"></p>
+      <label class="sp-to">Change to <input id="spkTo" autocomplete="off" spellcheck="false"></label>
+      <select id="spkSugg" size="5" aria-label="Suggestions"></select>
+      <div class="btns"><button type="button" id="spkIgnore">Ignore</button><button type="button" id="spkIgnoreAll">Ignore All</button><button type="button" id="spkAdd">Add to Dictionary</button></div>
+    </div>
+    <menu><span class="spacer"></span><button type="button" id="spkClose">Close</button><button type="button" id="spkChangeAll">Change All</button><button type="button" id="spkChange" class="primary">Change</button></menu>
+  </dialog>
+
+  <dialog id="spkWordsDlg">
+    <form method="dialog">
+      <h3>Your dictionary</h3>
+      <p class="hint">Words spell check accepts besides its own, one on each line. Add to Dictionary puts words here. They're kept on this computer, not in your PDFs.</p>
+      <textarea id="spkWords" rows="12" spellcheck="false" style="width:100%"></textarea>
+      <menu><span class="spacer"></span><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary">Save</button></menu>
+    </form>
+  </dialog>
+
+  <dialog id="checkDlg" class="floating">
+    <h3>Check takeoff</h3>
+    <p id="checkSum" class="muted"></p>
+    <div id="checkList"></div>
+    <menu><span class="spacer"></span><button type="button" id="checkAgain">Check again</button><button type="button" id="checkClose" class="primary">Done</button></menu>
+  </dialog>
+
+  <dialog id="liveStartDlg">
+    <form method="dialog">
+      <h3 id="lvTitle"></h3>
+      <p class="hint" id="lvText"></p>
+      <label>Your name <input id="lvName" placeholder="e.g. Riley" style="width:200px"></label>
+      <menu><span class="spacer"></span><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary">OK</button></menu>
+    </form>
+  </dialog>
+  <dialog id="liveDlg" class="floating live">
+    <h3>Live session</h3>
+    <p class="xp-note"><span class="xp">Experimental</span> Sessions through Microsoft sign-in haven't been tried between two people yet: tell us how it goes.</p>
+    <p id="lvState" class="muted small"></p>
+    <ul id="lvWho" class="lvwho"></ul>
+    <div id="lvChat" class="lvchat"></div>
+    <div class="row"><input id="lvMsg" placeholder="Message everyone…" style="flex:1"><button type="button" id="lvSend">Send</button></div>
+    <h4>What's happened</h4>
+    <ul id="lvRecord" class="lvrecord"></ul>
+    <menu><button type="button" id="lvLeave" class="danger">Leave</button><span class="spacer"></span><button type="button" id="lvInvitePeople" hidden>Invite…</button><button type="button" id="lvInvite" hidden>Copy invite link</button><button type="button" id="lvClose" class="primary">Hide</button></menu>
+  </dialog>
+
+  <dialog id="pjCmtDlg" class="pjcmt">
+    <h3 id="pjcTitle">Comments</h3>
+    <div class="pjcbar">
+      <select id="pjcDrawing" title="Which drawings"></select>
+      <select id="pjcStatus" title="Which statuses"></select>
+      <input id="pjcSearch" type="search" placeholder="Search comments">
+      <span class="spacer"></span>
+      <button id="pjcExcel" title="The comments shown, as an Excel sheet">Export to Excel…</button>
+    </div>
+    <div class="pjcwrap"><table class="pjctable"><thead><tr><th>Drawing</th><th>Page</th><th>Type</th><th>Author</th><th>Comment</th><th>Status</th><th>Date</th></tr></thead><tbody id="pjcBody"></tbody></table></div>
+    <p id="pjcNote" class="muted small"></p>
+    <div class="btns"><span class="spacer"></span><button id="pjcClose" class="primary">Close</button></div>
+  </dialog>
+  <dialog id="lvJoinDlg">
+    <form method="dialog">
+      <h3>Join a live session</h3>
+      <p class="hint">Sessions you've been invited to, and ones you started. Pick one to join.</p>
+      <div id="lvjList" class="lvjlist"></div>
+      <label class="field">Or paste a link someone sent <input id="lvjLink" placeholder="https://…sharepoint.com/…" autocomplete="off" spellcheck="false"></label>
+      <menu><span class="spacer"></span><button value="cancel" formnovalidate>Cancel</button><button value="link" class="primary">Join from link</button></menu>
+    </form>
+  </dialog>
+
+  <dialog id="recDlg" class="wide">
+    <form method="dialog">
+      <h3>Session records</h3>
+      <p class="hint">Live sessions on this PDF, newest first. Pick one to see who did what and the chat. They're kept in the “.planmark-session” folder next to the PDF.</p>
+      <div class="tablewrap short"><table class="datable"><thead><tr><th>Started</th><th>Length</th><th>Host</th><th>Who took part</th><th>Changes</th><th>Messages</th></tr></thead><tbody id="recList"></tbody></table></div>
+      <div class="row"><label>Show <select id="recShow"><option value="all">Everything</option><option value="changes">Changes only</option><option value="chat">Chat only</option></select></label><span id="recSum" class="muted small" style="flex:1"></span></div>
+      <div class="tablewrap"><table class="datable"><thead><tr><th>Time</th><th>Who</th><th>What</th></tr></thead><tbody id="recEvents"></tbody></table></div>
+      <menu><button type="button" id="recPdf">Save as PDF</button><span class="spacer"></span><button value="cancel" class="primary">Close</button></menu>
+    </form>
+  </dialog>
+
+  <script type="module" src="src/main.js"></script>
+</body>
+</html>

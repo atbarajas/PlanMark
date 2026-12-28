@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PlanMark start screen mock-up (built in 0.7.8)</title>
+<style>
+/* Mock-up: PlanMark's start screen with "What's new" on the right and a "Did you know?" tip under
+   the Open buttons. Colors are PlanMark's own (light theme, slate canvas). */
+:root {
+  --bg: #e9ebef; --panel: #ffffff; --panel2: #f6f7f9; --ink: #1d232b; --muted: #6b7480; --line: #e0e3e8;
+  --accent: #2463eb; --accent-soft: #e7eefe; --canvas: #3a4452;
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+}
+* { box-sizing: border-box; }
+body { margin: 0; font: 13px/1.45 var(--font); color: var(--ink); background: #c9ced6; }
+.win { width: 1280px; height: 800px; margin: 24px auto; border-radius: 10px; overflow: hidden; box-shadow: 0 20px 60px rgba(0,0,0,.35); display: flex; flex-direction: column; background: var(--bg); }
+
+/* the app bar (simplified) */
+.bar { height: 44px; display: flex; align-items: center; gap: 10px; padding: 0 14px 0 86px; background: var(--panel); border-bottom: 1px solid var(--line); position: relative; }
+.lights { position: absolute; left: 14px; display: flex; gap: 8px; }
+.lights i { width: 12px; height: 12px; border-radius: 50%; display: block; }
+.bar .title { font-weight: 600; }
+.bar .sp { flex: 1; }
+.bar .search { width: 240px; height: 28px; border-radius: 7px; background: var(--panel2); border: 1px solid var(--line); color: var(--muted); display: flex; align-items: center; padding: 0 10px; font-size: 12px; }
+.bar .help { font-size: 12px; color: var(--muted); border: 1px solid var(--line); border-radius: 7px; padding: 4px 10px; }
+
+/* the slate canvas the start screen sits on */
+.canvas { flex: 1; background: var(--canvas); display: flex; justify-content: center; padding: 34px 40px; gap: 26px; overflow: hidden; color: #e9ecef; }
+.left { width: 640px; display: flex; flex-direction: column; gap: 18px; }
+.right { width: 330px; }
+
+.brand { display: flex; align-items: center; gap: 14px; }
+.logo { width: 52px; height: 52px; border-radius: 12px; background: linear-gradient(135deg, #2f6df0, #1b46b8); display: grid; place-items: center; color: #fff; font-weight: 800; font-size: 22px; }
+.brand h1 { margin: 0; font-size: 24px; color: #fff; }
+.brand p { margin: 0; color: #c3cad3; font-size: 13px; }
+
+.opens { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.open { background: rgba(255,255,255,.06); border: 1px solid rgba(255,255,255,.14); border-radius: 10px; padding: 14px 16px; display: flex; gap: 12px; align-items: center; }
+.open.primary { background: rgba(36,99,235,.28); border-color: #5b8cf5; }
+.open svg { width: 26px; height: 26px; flex: none; stroke: #dbe5ff; fill: none; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.open b { display: block; font-size: 15px; color: #fff; }
+.open span { color: #c3cad3; font-size: 12px; }
+.drop { text-align: center; color: #aab4bf; font-size: 12px; margin-top: -6px; }
+
+/* Did you know? */
+.tip { background: var(--panel); color: var(--ink); border-radius: 10px; padding: 14px 18px 16px; box-shadow: 0 4px 14px rgba(0,0,0,.25); }
+.tip .head { display: flex; align-items: center; gap: 8px; font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--accent); }
+.tip .head .sp { flex: 1; }
+.tip .nav { color: var(--muted); font-weight: 500; letter-spacing: 0; text-transform: none; display: flex; gap: 10px; align-items: center; }
+.tip .nav b { font-weight: 400; cursor: pointer; font-size: 14px; }
+.tip h2 { font-size: 17px; margin: 8px 0 4px; }
+.tip p { margin: 0 0 10px; color: #3d4650; }
+.tip ol { margin: 0 0 12px; padding-left: 20px; }
+.tip li { margin: 3px 0; }
+.tip kbd { font: 11px var(--font); background: var(--panel2); border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 0 5px; }
+.tip .acts { display: flex; gap: 10px; align-items: center; }
+.btn { border: 1px solid var(--line); background: var(--panel); border-radius: 7px; padding: 5px 12px; font-size: 13px; }
+.btn.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+.tip .acts .sp { flex: 1; }
+.tip .acts a { color: var(--muted); font-size: 12px; text-decoration: none; }
+
+/* Recent */
+.recent h3, .right h3 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: #aab4bf; margin: 0 0 6px 4px; }
+.row { display: flex; align-items: center; gap: 10px; padding: 6px 8px; border-radius: 6px; }
+.row:hover, .row.hl { background: rgba(255,255,255,.09); }
+.row .pdf { width: 16px; height: 20px; border-radius: 2px; background: #e9ecef; position: relative; flex: none; }
+.row .pdf::after { content: "PDF"; position: absolute; bottom: 2px; left: 0; right: 0; font-size: 5px; font-weight: 800; color: #c92a2a; text-align: center; }
+.row .n { flex: 1; color: #eef1f4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row .f { color: #aab4bf; font-size: 11px; }
+.row .pin { font-size: 11px; color: #ffd43b; }
+
+/* What's new */
+.news { background: rgba(255,255,255,.06); border: 1px solid rgba(255,255,255,.14); border-radius: 10px; padding: 14px 16px; height: 100%; display: flex; flex-direction: column; }
+.news .scroll { overflow: hidden; flex: 1; -webkit-mask-image: linear-gradient(#000 85%, transparent); mask-image: linear-gradient(#000 85%, transparent); }
+.ver { display: flex; justify-content: space-between; align-items: baseline; margin: 2px 0 6px; }
+.ver b { color: #8fb3ff; font-size: 14px; }
+.ver span { color: #aab4bf; font-size: 11px; }
+.news ul { margin: 0 0 14px; padding-left: 16px; color: #e3e7ec; }
+.news li { margin: 4px 0; }
+.news li em { font-style: normal; color: #fff; font-weight: 600; }
+.news .all { color: #8fb3ff; font-size: 12px; text-decoration: none; margin-top: 8px; }
+
+.note { width: 1280px; margin: 0 auto 30px; color: #3d4650; font-size: 13px; }
+.note b { color: var(--ink); }
+</style>
+</head>
+<body>
+<div class="win">
+  <div class="bar">
+    <div class="lights"><i style="background:#ff5f57"></i><i style="background:#febc2e"></i><i style="background:#28c840"></i></div>
+    <span class="title">PlanMark</span>
+    <span class="sp"></span>
+    <span class="search">⌘K  Search tools and settings</span>
+    <span class="help">Help ▾</span>
+  </div>
+
+  <div class="canvas">
+    <div class="left">
+      <div class="brand">
+        <div class="logo">P</div>
+        <div><h1>PlanMark</h1><p>Markup and takeoff for construction drawings</p></div>
+      </div>
+
+      <div class="opens">
+        <div class="open primary">
+          <svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+          <div><b>Open PDF…</b><span>From this computer · ⌘O</span></div>
+        </div>
+        <div class="open">
+          <svg viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M12 11v6M9 14h6"/></svg>
+          <div><b>New blank PDF…</b><span>Blank sheet, any size · ⌘N</span></div>
+        </div>
+      </div>
+      <div class="drop">or drop a PDF or image anywhere on this window</div>
+
+      <div class="tip">
+        <div class="head">💡 Did you know? <span class="sp"></span><span class="nav"><b>‹</b> 3 / 10 <b>›</b> <b title="Don't show tips">✕</b></span></div>
+        <h2>Take back a point while you draw</h2>
+        <p>Drawing a polyline, area, cloud or length point by point? A mis-click doesn't mean starting over.</p>
+        <ol>
+          <li>Press <kbd>⌘Z</kbd> or <kbd>Backspace</kbd>: the last point comes off. Press again for the one before.</li>
+          <li>Keep clicking from there, then double-click or press <kbd>Enter</kbd> to finish.</li>
+          <li>Only the shape you're drawing changes: your earlier markups stay as they are.</li>
+        </ol>
+        <div class="acts"><button class="btn primary">Show me</button><span class="sp"></span><a href="#">All tips</a></div>
+      </div>
+
+      <div class="recent">
+        <h3>Pinned</h3>
+        <div class="row"><i class="pdf"></i><span class="n">Elm Street Plan &amp; Profile.pdf</span><span class="f">Main Street</span><span class="pin">📌</span></div>
+        <h3 style="margin-top:10px">Recent</h3>
+        <div class="row hl"><i class="pdf"></i><span class="n">Project Vicinity Map.pdf</span><span class="f">Safe Routes</span></div>
+        <div class="row"><i class="pdf"></i><span class="n">Oak Lane Striping &amp; Signage.pdf</span><span class="f">Downtown</span></div>
+        <div class="row"><i class="pdf"></i><span class="n">Submittal No. 12 Traffic Control.pdf</span><span class="f">Submittals</span></div>
+      </div>
+    </div>
+
+    <div class="right">
+      <div class="news">
+        <h3>What's new</h3>
+        <div class="scroll">
+          <div class="ver"><b>0.7.8</b><span>Dec 2026</span></div>
+          <ul>
+            <li><em>Stitching</em> sorts out plan-and-profile sheets: plans join plans, profiles join profiles.</li>
+            <li><em>Find this sheet's match lines</em> pairs by station first, and never joins two different stations.</li>
+            <li><em>Zoom:</em> the mouse wheel no longer snaps back to Fit Page.</li>
+            <li><em>Rulers</em> read in paper inches (or the drawing's scale, in Preferences).</li>
+            <li><em>Pages panel</em> lines pages up in even columns.</li>
+            <li><em>Help › Report a Bug</em> and <em>Suggest a Feature</em>.</li>
+            <li><em>Recent files:</em> pinned and moved files open again.</li>
+          </ul>
+          <div class="ver"><b>0.7.7</b><span>Nov 2026</span></div>
+          <ul>
+            <li><em>Projects</em> in OneDrive, and live sessions with your Microsoft work sign-in.</li>
+            <li><em>Stitching sheets</em> together, with match lines.</li>
+            <li>A new <em>Print</em> window.</li>
+            <li><em>Names for lengths, areas and volumes</em>, like counts have.</li>
+            <li>An even <em>mouse-wheel zoom</em>, and quick marks.</li>
+          </ul>
+        </div>
+        <a class="all" href="#">All of What's New →</a>
+      </div>
+    </div>
+  </div>
+</div>
+<div class="note"><b>Mock-up (built in 0.7.8: src/tips.js, the start screen in index.html and main.js).</b> Left: Open and New as two large buttons, a "Did you know?" tip (about 10, text only, with "Show me" to try it, ✕ to hide tips for good), then Pinned and Recent as today. Right: the latest What's New, newest first, from the same notes as the What's New window. In a narrow window the right column moves under the left, and the tip card is the first thing to go.</div>
+</body>
+</html>

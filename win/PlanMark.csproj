@@ -1,0 +1,39 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- PlanMark for Windows: a WinForms window hosting the PlanMark web app in WebView2 (Edge).
+       Build on Windows or a Mac with win/build.sh. -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
+    <SupportedOSPlatformVersion>10.0.17763.0</SupportedOSPlatformVersion>
+    <UseWindowsForms>true</UseWindowsForms>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>PlanMark</AssemblyName>
+    <RootNamespace>PlanMark</RootNamespace>
+    <ApplicationIcon>PlanMark.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <Version>2026.12.19</Version>
+    <!-- the app shows this version exactly as written, leading zeros and all, so no "+commit" on the end -->
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <Product>PlanMark</Product>
+    <Company>PlanMark</Company>
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <InvariantGlobalization>false</InvariantGlobalization>
+    <!-- English-only framework messages: a slightly smaller download. Trimming unused parts of .NET was
+         tried (43 MB instead of 75) but crashed in Windows: WinForms doesn't support it. -->
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+  </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="shim.js" LogicalName="PlanMark.shim.js" />
+    <Compile Remove="pdfium-check/**" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.2903.40" />
+    <PackageReference Include="bblanchon.PDFium.Win32" Version="158.0.8125" />
+    <PackageReference Include="System.Security.Cryptography.Pkcs" Version="9.0.23" />
+  </ItemGroup>
+</Project>

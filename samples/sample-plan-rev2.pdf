@@ -1,0 +1,59 @@
+%PDF-1.7
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1728 1296] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>
+endobj
+4 0 obj
+<< /Length 957 >>
+stream
+q 1 0 0 1 14 -9 cm
+2 w 36 36 1656 1224 re S
+1.5 w 36 120 m 1692 120 l S
+BT /F1 14 Tf 60 70 Td (SAMPLE PROJECT  -  SHEET A-101  -  PLANS AND DETAILS  -  REV 2) Tj ET
+3 w 100 560 720 540 re S
+2 w 496 560 m 496 1100 l S
+2 w 100 830 m 496 830 l S
+1 w 620 860 108 90 re S
+1 w 250 557 54 6 re S
+0.5 w 100 1130 m 820 1130 l S
+BT /F1 9 Tf 440 1135 Td (40'-0") Tj ET
+0.5 w 70 560 m 70 1100 l S
+BT /F1 9 Tf 20 825 Td (30'-0") Tj ET
+BT /F1 14 Tf 100 530 Td (FLOOR PLAN) Tj ET
+BT /F1 10 Tf 100 514 Td (SCALE: 1/4" = 1'-0") Tj ET
+2.5 w 1050 860 360 144 re S
+2 w 1194 1004 72 144 re S
+0.5 w 1050 840 m 1410 840 l S
+BT /F1 9 Tf 1210 826 Td (5'-0") Tj ET
+BT /F1 14 Tf 1050 790 Td (DETAIL A - FOOTING) Tj ET
+BT /F1 10 Tf 1050 774 Td (SCALE: 1" = 1'-0") Tj ET
+1.5 w 920 200 720 360 re S
+2.5 w 1280 350 144 108 re S
+0.5 w 920 580 m 1640 580 l S
+BT /F1 9 Tf 1260 585 Td (200.00') Tj ET
+BT /F1 14 Tf 920 170 Td (SITE PLAN) Tj ET
+BT /F1 10 Tf 920 154 Td (SCALE: 1" = 20') Tj ET
+Q
+endstream
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+xref
+0 6
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000115 00000 n 
+0000000243 00000 n 
+0000001251 00000 n 
+trailer
+<< /Size 6 /Root 1 0 R >>
+startxref
+1348
+%%EOF

@@ -1,0 +1,13 @@
+# Build output (recreate with mac/build.sh)
+dist/
+# macOS clutter
+.DS_Store
+.planmark-support/
+tests/tmp/
+PlanMark Foxit test.pdf
+review/
+# One company's settings for local builds (tools/site-settings.sh)
+site.local.json
+# Made-up PDFs and results for tools/view-bench.js
+bench/
+__pycache__/

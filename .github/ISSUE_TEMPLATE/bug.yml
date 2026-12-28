@@ -1,0 +1,32 @@
+name: Bug report
+description: Something in PlanMark doesn't work as it should.
+title: "[Bug] "
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: "**Everything posted here is public.** Leave out project names, addresses, client names and anything else private. If a drawing is needed, make a small sample PDF instead of sharing a real one. Tip: Help › Report a Bug… or Suggest a Feature… in PlanMark fills in your version and computer for you."
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What went wrong, and what you were doing just before. Steps to make it happen again help most.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: PlanMark version
+      description: PlanMark › About PlanMark (Mac) or Help › About PlanMark (Windows).
+      placeholder: 2026.12.19
+  - type: dropdown
+    id: computer
+    attributes:
+      label: Computer
+      options: [Mac, Windows]
+  - type: textarea
+    id: report
+    attributes:
+      label: Drawing report (for slow or wrong drawing)
+      description: In PlanMark, Command Search › Drawing report › Copy, then paste here.
+      render: text

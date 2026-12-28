@@ -1,0 +1,5 @@
+<?xml version="1.0"?><BluebeamRevuLineStyleSet><Title>Utilities</Title>
+<LineStyle Name="Gas" ScaleWithLineWidth="true"><Line Offset="0"><Component Type="Dash" Width="18"/><Component Type="Space" Width="3"/><Component Type="Text" Text="G"><Font>Arial</Font><Size>6</Size></Component><Component Type="Space" Width="3"/></Line></LineStyle>
+<LineStyle Name="Fence" ScaleWithLineWidth="false"><Line Offset="0"><Component Type="Dash" Width="10"/><Component Type="Vector" Left="2" Right="2" Scale="1" Fill="false"><Point Type="Start" X="-2" Y="-2"/><Point Type="Line" X="2" Y="2"/><Point Type="Start" X="-2" Y="2"/><Point Type="Line" X="2" Y="-2"/></Component></Line></LineStyle>
+<LineStyle Name=""><Line Offset="0"><Component Type="Dash" Width="1"/></Line></LineStyle>
+</BluebeamRevuLineStyleSet>

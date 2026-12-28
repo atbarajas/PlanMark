@@ -1,0 +1,47 @@
+# A test build of the Mac app for each push to main (and on demand: Actions › Mac test build › Run
+# workflow, picking any branch): a disk image to download from the run's page on GitHub
+# (Actions › the run › Artifacts), instead of building it in Terminal. Not a release: it isn't signed
+# for the updater, so PlanMark never offers it as an update, and it keeps the version number in
+# mac/Info.plist (the drawing report's "build" says which commit it is).
+# It isn't signed by Apple either: the first time, macOS asks before opening it (System Settings ›
+# Privacy & Security › Open Anyway, or right-click PlanMark › Open).
+name: Mac test build
+
+on:
+  push:
+    branches: [main] # (not every push to a work branch: Mac build minutes count 10× against the free ones)
+    paths: [index.html, styles.css, 'src/**', 'vendor/**', 'mac/**', '.github/workflows/mac-test-build.yml']
+  workflow_dispatch: # (Run workflow, on the Actions page)
+
+permissions:
+  contents: read # reads the code; nothing is written back
+
+concurrency: # a newer push to the same branch stops the older build (Mac build minutes count 10×)
+  group: mac-test-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-latest # (GitHub's standard Mac; this account refused macos-14)
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Updater timing test
+        run: |
+          xcrun swiftc -parse-as-library -swift-version 5 mac/update.swift mac/tests/update-timing.swift -o "$RUNNER_TEMP/update-timing"
+          "$RUNNER_TEMP/update-timing"
+      - name: Build
+        # (no company settings: in a public repository anyone can download this build)
+        run: mac/build.sh --test-dmg
+      - name: Name
+        id: name
+        run: echo "dmg=$(basename dist/PlanMark-test-build-*.dmg .dmg)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.name.outputs.dmg }}
+          path: dist/PlanMark-test-build-*.dmg
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0 # (a disk image is compressed already)

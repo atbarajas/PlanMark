@@ -1,0 +1,23 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<BluebeamRevuHatchSet Version="1">
+  <Title>789C0BC849CCF34D2CCA5628492D2E51C8482C49CE482D0600561507F7</Title>
+  <Hatch Name="Test brick">
+    <ScaleX>1</ScaleX>
+    <ScaleY>1</ScaleY>
+    <Size>QuarterInch</Size>
+    <LineWidth>1</LineWidth>
+    <Element Type="Line" X1="-0.05" Y1="1" X2="1.05" Y2="1" />
+    <Element Type="Line" X1="0.5" Y1="1" X2="0.5" Y2="0.5" />
+    <Element Type="Line" X1="-0.05" Y1="0.5" X2="1.05" Y2="0.5" />
+    <Element Type="Line" X1="0" Y1="0.5" X2="0" Y2="0" />
+  </Hatch>
+  <Hatch Name="Test gravel">
+    <ScaleX>1</ScaleX>
+    <ScaleY>1</ScaleY>
+    <Size>HalfInch</Size>
+    <LineWidth>1.5</LineWidth>
+    <Element Type="Dot" X="0.2" Y="0.3" Size="Small" />
+    <Element Type="Dot" X="0.7" Y="0.15" Size="Large" />
+    <Element Type="Dot" X="0.45" Y="0.75" Size="Small" />
+  </Hatch>
+</BluebeamRevuHatchSet>

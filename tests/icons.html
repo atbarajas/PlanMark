@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PlanMark icons</title>
+<link rel="stylesheet" href="../styles.css">
+<style>
+  /* The gallery itself; the icons use the app's own styles.css. */
+  html, body { height: auto; overflow: auto; display: block; }
+  body { padding: 20px 24px 40px; font: 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; color: var(--ink); background: var(--bg); }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  .lede { color: var(--muted); margin: 0 0 16px; max-width: 760px; }
+  .bar { display: flex; gap: 8px; align-items: center; margin-bottom: 16px; flex-wrap: wrap; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+  .cell { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+  .cell .name { font: 11px ui-monospace, Menlo, Consolas, monospace; color: var(--muted); overflow-wrap: anywhere; }
+  .sizes { display: flex; align-items: flex-end; gap: 10px; }
+  .states { display: flex; gap: 4px; }
+  .states .ib.on { background: var(--accent-soft); color: var(--accent); }
+</style>
+</head>
+<body>
+<h1>PlanMark interface icons</h1>
+<p class="lede">Every icon in <code>src/icons.js</code>, at each size (12, 16, 20, 24px), then as a toolbar button:
+normal, selected and disabled. Hover and press the buttons to see those states. Switch the theme to check dark mode.</p>
+<div class="bar">
+  <button id="theme">Dark mode</button>
+  <input id="q" placeholder="Filter by name" autocomplete="off">
+  <span id="count" class="muted"></span>
+</div>
+<div class="grid" id="grid"></div>
+<script type="module">
+  import { icon, ICON_NAMES } from '../src/icons.js';
+  const grid = document.getElementById('grid');
+  grid.innerHTML = ICON_NAMES.map((n) => `<div class="cell" data-name="${n}">
+    <div class="sizes">${['xs', 'sm', 'md', 'lg'].map((s) => icon(n, s)).join('')}</div>
+    <div class="states"><button class="ib" title="Normal">${icon(n)}</button><button class="ib on" title="Selected">${icon(n)}</button><button class="ib" disabled title="Disabled">${icon(n)}</button></div>
+    <div class="name">${n}</div></div>`).join('');
+  const count = document.getElementById('count');
+  const show = () => {
+    const q = document.getElementById('q').value.trim().toLowerCase();
+    let n = 0;
+    for (const c of grid.children) { const on = !q || c.dataset.name.includes(q); c.hidden = !on; n += on; }
+    count.textContent = `${n} icons`;
+  };
+  document.getElementById('q').oninput = show;
+  document.getElementById('theme').onclick = (e) => {
+    const dark = document.documentElement.dataset.theme !== 'dark';
+    document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+    e.target.textContent = dark ? 'Light mode' : 'Dark mode';
+  };
+  show();
+</script>
+</body>
+</html>

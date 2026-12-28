@@ -1,0 +1,9 @@
+;; Line types for PlanMark's import check (AutoCAD .lin form, inches)
+*HIDDEN_2,Hidden __ __ __
+A,.25,-.125
+*GAS_MAIN,Gas main ----GAS----GAS----
+A,.5,-.2,["GAS",STANDARD,S=.1,R=0.0,X=-0.1,Y=-.05],-.25
+*FENCE_O,Fence with circles ----0----0----
+A,.25,-.1,[CIRC1,ltypeshp.shx,x=-.1,s=.1],-.1,1
+*CUSTOM_ARROW,Arrow from a shape file
+A,.5,-.1,[ARROW,mine.shx,s=.1],-.1

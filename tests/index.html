@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>PlanMark tests</title>
+  <style>
+    body { font: 13px -apple-system, system-ui, sans-serif; margin: 24px; color: #222; background: #fff; }
+    h1 { font-size: 18px; margin: 0 0 4px; }
+    #summary { margin: 0 0 16px; color: #666; }
+    #summary.fail { color: #c92a2a; font-weight: 600; }
+    #summary.pass { color: #2b8a3e; font-weight: 600; }
+    .t { padding: 3px 0; display: flex; gap: 8px; }
+    .t .s { width: 18px; text-align: center; }
+    .t.ok .s { color: #2b8a3e; }
+    .t.bad .s { color: #c92a2a; }
+    .t .err { color: #c92a2a; white-space: pre-wrap; font-family: ui-monospace, monospace; font-size: 11.5px; }
+    .t .ms { color: #999; font-size: 11px; }
+    h2 { font-size: 13px; margin: 14px 0 4px; color: #555; }
+  </style>
+</head>
+<body>
+  <h1>PlanMark tests</h1>
+  <p id="summary">Running…</p>
+  <div id="out"></div>
+  <script type="module" src="run.js"></script>
+</body>
+</html>

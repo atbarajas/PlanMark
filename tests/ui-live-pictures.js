@@ -1,0 +1,414 @@
+// Live sessions lose no work (owner, 2026-12-28): pictures (stamps, photos) reach everyone and are in
+// the host's saved PDF, and a change still syncing when the host ends is waited for, or its author is
+// told it isn't in the saved PDF. Two browsers stand in for two computers, each with its own copy of
+// the shared folder; a small copier stands in for OneDrive, and can be held one way (slow syncing).
+// Run with `python3 serve.py` going, then: node tests/ui-live-pictures.js. Exits 1 on a failure.
+// (one part alone, so parts can run side by side: node tests/ui-live-pictures.js pictures | waits | ended | older | slow | behind | names | left1 | left2 | reopened | project)
+const { chromium } = require('playwright');
+const fs = require('fs');
+const path = require('path');
+
+const URL = 'http://127.0.0.1:8765/index.html';
+const ROOT = path.resolve(__dirname, '..');
+const WORK = path.join(ROOT, 'tests/tmp', `live-${process.pid}`); // (inside the folder serve.py works in)
+const PART = process.argv[2] || '';
+const DIR = { A: path.join(WORK, 'A'), B: path.join(WORK, 'B') };
+DIR.C = DIR.B; // (a third window, on B's computer)
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const T0 = Date.now();
+let failed = 0;
+const check = (ok, name, info) => { console.log(`${((Date.now() - T0) / 1000).toFixed(0).padStart(3)}s ${ok ? 'ok  ' : 'FAIL'} ${name}${info ? ` (${info})` : ''}`); if (!ok) failed++; };
+
+// ---- the shared folder: the newer file wins, each way unless held ----
+const on = { A: true, B: true }; // on.B: what B writes reaches A
+let hold = null; // a file name not brought over yet
+const walk = (d) => (fs.existsSync(d) ? fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)])) : []);
+function sync() {
+  for (const [from, to] of [['A', 'B'], ['B', 'A']]) {
+    if (!on[from]) continue;
+    for (const f of walk(DIR[from])) {
+      if (/(tmp|saving)$/.test(f) || (hold && path.basename(f).includes(hold))) continue;
+      const g = path.join(DIR[to], path.relative(DIR[from], f));
+      try {
+        const s = fs.statSync(f);
+        const t = fs.existsSync(g) && fs.statSync(g);
+        if (t && s.mtimeMs <= t.mtimeMs + 1) continue;
+        fs.mkdirSync(path.dirname(g), { recursive: true });
+        fs.copyFileSync(f, g);
+        fs.utimesSync(g, s.atime, s.mtime);
+      } catch { /* being written: next time */ }
+    }
+  }
+}
+
+(async () => {
+  for (const d of Object.values(DIR)) { fs.mkdirSync(d, { recursive: true }); fs.copyFileSync(path.join(ROOT, 'samples/sample-plan.pdf'), path.join(d, 'Plan.pdf')); }
+  const syncing = setInterval(sync, 300);
+  const b = await chromium.launch();
+  const page = {};
+  const said = { A: [], B: [], C: [] };
+  let decline = null; // a question to answer Cancel to
+  const start = async (k) => {
+    const c = await b.newContext({ viewport: { width: 1400, height: 900 } });
+    const p = page[k] = await c.newPage();
+    said[k] = [];
+    p.on('pageerror', (e) => { console.log('page error:', k, e.message); failed++; });
+    p.on('dialog', async (d) => { said[k].push(d.message()); if (decline?.test(d.message())) await d.dismiss(); else await d.accept(); });
+    await p.goto(URL);
+    await p.waitForFunction(() => window.planmark && window.planmarkHost);
+    await p.waitForTimeout(700);
+    const later = p.locator('button[value=later]');
+    if (await later.isVisible()) await later.click();
+  };
+  const open = async (k) => {
+    await page[k].evaluate(async ([url, full]) => {
+      const r = await fetch(url, { cache: 'no-store' });
+      await window.planmark.openBytes(new Uint8Array(await r.arrayBuffer()), 'Plan.pdf', { path: full });
+    }, [`/${path.relative(ROOT, DIR[k])}/Plan.pdf`, path.join(DIR[k], 'Plan.pdf')]);
+    await wait(800);
+  };
+  const until = async (fn, ms = 15000) => { for (const t = Date.now(); Date.now() - t < ms; await wait(250)) if (await fn()) return true; return false; };
+  const name = async (k, v) => { await page[k].fill('#lvName', v); await page[k].click('#liveStartDlg button[value=ok]'); };
+  // A picture of random dots (so it doesn't squash small), as a stamp or as a photo on a rectangle.
+  const place = (k, id, { side = 60, photo = false, pendingMs = 0 } = {}) => page[k].evaluate(async ([id, side, photo, pendingMs]) => {
+    const S = await import('/src/stamps.js');
+    const c = document.createElement('canvas'); c.width = c.height = side;
+    const x = c.getContext('2d'); const im = x.createImageData(side, side);
+    for (let i = 0; i < im.data.length; i += 65536) crypto.getRandomValues(im.data.subarray(i, i + 65536));
+    for (let i = 3; i < im.data.length; i += 4) im.data[i] = 255;
+    x.putImageData(im, 0, 0);
+    const blob = await new Promise((r) => c.toBlob(r, photo ? 'image/jpeg' : 'image/png'));
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    const a = S.addAsset({ id: `pic${id}`, kind: photo ? 'photo' : 'png', name: id, bytes });
+    if (pendingMs) { a.bytes = null; a.draft = new TextEncoder().encode('UNTRIMMED'); a.pending = new Promise((r) => setTimeout(() => { a.bytes = bytes; delete a.draft; a.pending = null; r(); }, pendingMs)); }
+    const it = photo ? { id, type: 'rect', page: 0, rect: [100, 100, 200, 200], color: '#ff0000', width: 1, opacity: 1, photos: [{ id: `pic${id}`, name: id }] }
+      : { id, type: 'stamp', kind: 'png', asset: `pic${id}`, name: id, page: 0, rect: [300, 300, 400, 400], opacity: 1, color: '#000000' };
+    window.planmark.addItemForTest(it);
+    return bytes.length;
+  }, [id, side, photo, pendingMs]);
+  const bytesOf = (k, id) => page[k].evaluate(async (id) => (await import('/src/stamps.js')).getAsset(`pic${id}`)?.bytes?.length || 0, id);
+  const has = (k, id) => page[k].evaluate((id) => window.planmark.state.items.some((x) => x.id === id), id);
+  const inSession = (k) => page[k].evaluate(() => !!window.planmark.state.live);
+  const end = async () => { if (!(await page.A.locator('#liveDlg').isVisible())) await page.A.evaluate(() => { window.planmarkHost.command('liveSession'); }); await page.A.click('#lvLeave'); };
+  const begin = async () => {
+    await page.A.evaluate(() => { window.planmarkHost.command('liveSession'); });
+    await name('A', 'Alex');
+    await until(() => inSession('A'));
+    await until(() => fs.existsSync(path.join(DIR.B, 'Plan.pdf.planmark-session/session.json')));
+    await wait(700);
+    await open('B');
+    await page.B.click('#lvBarJoin');
+    await name('B', 'Riley');
+    await until(() => inSession('B'));
+  };
+  // What a fresh PlanMark finds in A's saved PDF.
+  const saved = async (ids) => {
+    const c = await b.newContext();
+    const p = await c.newPage();
+    await p.goto(URL);
+    await p.waitForFunction(() => window.planmark);
+    const r = await p.evaluate(async ([url, ids]) => {
+      const { getAsset } = await import('/src/stamps.js');
+      await window.planmark.openBytes(new Uint8Array(await (await fetch(url, { cache: 'no-store' })).arrayBuffer()), 'Saved.pdf');
+      return ids.map((id) => ({ id, there: window.planmark.state.items.some((x) => x.id === id), bytes: getAsset(`pic${id}`)?.bytes?.length || 0 }));
+    }, [`/${path.relative(ROOT, DIR.A)}/Plan.pdf`, ids]);
+    await c.close();
+    return r;
+  };
+
+  try {
+    const size = {};
+    const both = async () => {
+      for (const k of ['A', 'B', 'C']) { await page[k]?.context().close(); page[k] = null; }
+      on.A = on.B = true;
+      await start('A'); await start('B');
+      await open('A');
+      await begin();
+      check(await until(() => page.A.evaluate(() => window.planmark.state.live?.people.size > 0)) && await inSession('B'), 'two computers in one session');
+    };
+
+    // ---- pictures ----
+    if (!PART || PART === 'pictures') {
+    await both();
+    size.stampB = await place('B', 'stampB');
+    size.photoB = await place('B', 'photoB', { photo: true, side: 200 });
+    size.bigA = await place('A', 'bigA', { side: 1100 }); // (over 3 MB: several files)
+    check(size.bigA > 2.7e6, 'the big picture needs several files', `${size.bigA} bytes`);
+    for (const [k, id] of [['A', 'stampB'], ['A', 'photoB'], ['B', 'bigA']]) check(await until(async () => (await has(k, id)) && (await bytesOf(k, id)) === size[id]), `${id} reaches ${k}, whole`);
+    check(await page.A.evaluate(() => [...document.querySelectorAll('image')].some((x) => /^(blob|data):/.test(x.getAttribute('href') || ''))), 'the picture is drawn on the other computer');
+
+    // A Snapshot still being trimmed: sent once it is, and never its untrimmed copy.
+    size.snapB = await place('B', 'snapB', { pendingMs: 5000 });
+    check(await until(() => has('A', 'snapB')) && (await bytesOf('A', 'snapB')) === 0, 'a Snapshot\'s markup comes first');
+    check(await until(async () => (await bytesOf('A', 'snapB')) === size.snapB), 'then its picture, once trimmed');
+    check(!walk(DIR.A).filter((f) => /pic-/.test(f)).some((f) => fs.readFileSync(f, 'utf8').includes(Buffer.from('UNTRIMMED').toString('base64').slice(0, 11))), 'its untrimmed copy is never written');
+
+    // Someone who comes in later gets them all.
+    await page.B.context().close();
+    await start('B'); await open('B');
+    await page.B.click('#lvBarJoin'); await name('B', 'Riley');
+    check(await until(async () => (await inSession('B')) && (await bytesOf('B', 'bigA')) === size.bigA && (await bytesOf('B', 'stampB')) === size.stampB), 'someone joining later gets every picture');
+
+    await end();
+    check(await until(async () => !(await inSession('A')), 40000), 'the host ends it');
+    for (const x of await saved(['stampB', 'photoB', 'bigA', 'snapB'])) check(x.there && x.bytes === size[x.id], `${x.id} is in the saved PDF with its picture`, `${x.bytes} of ${size[x.id]} bytes`);
+    }
+
+    // ---- ending with a change still on its way ----
+    if (!PART || PART === 'waits') {
+    await both();
+    on.B = false;
+    size.lateB = await place('B', 'lateB');
+    await wait(1500);
+    said.A.length = said.B.length = 0;
+    await end();
+    await until(() => page.A.locator('#busy').isVisible());
+    check(/Riley/.test(await page.A.locator('#busyText').textContent()), 'ending waits for the others', await page.A.locator('#busyText').textContent());
+    await wait(4000);
+    check(await inSession('A'), 'still on while a change is on its way');
+    on.B = true;
+    check(await until(async () => !(await inSession('A')), 30000), 'it ends once the change is in');
+    check(said.A.length === 1, 'the host is asked nothing more', said.A.slice(1).join(' | '));
+    check(await until(() => said.B.length > 0, 30000) && /has your changes/.test(said.B[0]), 'the guest is told the saved PDF has their changes', said.B[0]);
+    const [r] = await saved(['lateB']);
+    check(r.there && r.bytes === size.lateB, 'the late change is in the saved PDF with its picture');
+    }
+
+    // ---- ending without waiting any longer ----
+    if (!PART || PART === 'ended') {
+    await both();
+    on.B = false;
+    await place('B', 'lostB');
+    await wait(1500);
+    said.A.length = said.B.length = 0;
+    decline = /haven't confirmed|hasn't confirmed/;
+    await end();
+    await until(() => page.A.locator('#busyCancel').isVisible());
+    await page.A.click('#busyCancel');
+    check(await until(() => said.A.some((t) => decline.test(t) && /Riley/.test(t))), 'the host is told who hasn\'t confirmed');
+    await wait(500);
+    check(await inSession('A'), 'Cancel: the session is still on');
+    decline = null;
+    await end();
+    await until(() => page.A.locator('#busyCancel').isVisible());
+    await page.A.click('#busyCancel');
+    check(await until(async () => !(await inSession('A')), 30000), 'OK: it ends');
+    check(await until(() => said.B.length > 0, 30000) && /before one of your changes got there/.test(said.B[0]) && !/has your changes/.test(said.B[0]), 'the guest is told their change isn\'t in it', said.B[0]);
+    check((await has('B', 'lostB')) && (await page.B.evaluate(() => window.planmark.state.dirty)), 'and still has it, as an unsaved change');
+    const [r] = await saved(['lostB']);
+    check(!r.there, 'the saved PDF really doesn\'t have it');
+    }
+    // ---- a host on an older PlanMark: its end says nothing about pictures, and it can't have had them ----
+    if (!PART || PART === 'older') {
+    await both();
+    size.oldB = await place('B', 'oldB');
+    check(await until(async () => (await bytesOf('A', 'oldB')) === size.oldB && (await page.B.evaluate(() => !window.planmark.state.live.picOut.size))), 'the picture is sent');
+    await page.A.waitForTimeout(500);
+    on.A = false;
+    said.B.length = 0;
+    await end();
+    await until(() => page.A.locator('#busyCancel').isVisible());
+    on.A = true; await wait(700); on.A = false; // (the question reaches B; the end doesn't yet)
+    check(await until(async () => !(await inSession('A')), 30000), 'the host ends it');
+    for (const f of walk(DIR.A).filter((x) => /planmark-session/.test(x) && !/pic-/.test(x))) {
+      const old = fs.readFileSync(f, 'utf8');
+      const now = /\.jsonl$/.test(f) ? old.split('\n').map((l) => { if (!l) return l; const { got, noPictures, ...o } = JSON.parse(l); return JSON.stringify(o); }).join('\n')
+        : JSON.stringify((({ got, noPictures, ...o }) => o)(JSON.parse(old)));
+      if (now !== old) fs.writeFileSync(f, now);
+    }
+    on.A = true;
+    check(await until(() => said.B.length > 0, 20000) && /saved PDF doesn't have it/.test(said.B[0]), 'the guest is told their picture isn\'t in it', said.B[0]);
+    }
+
+    // ---- a save while an earlier picture is still being read ----
+    if (!PART || PART === 'slow') {
+    await both();
+    let held = 0;
+    await page.A.route('**/__host', async (route) => {
+      const m = route.request().postData() || '';
+      if (/"op":"read"/.test(m) && /pic-/.test(m) && !held++) await wait(6000);
+      await route.continue();
+    });
+    size.slow1 = await place('B', 'slow1');
+    check(await until(async () => held > 0), 'the first picture is slow to read');
+    size.slow2 = await place('B', 'slow2');
+    await until(() => new Set(walk(DIR.A).filter((f) => /pic-/.test(f))).size === 2);
+    check(await page.A.evaluate(() => window.planmark.save()), 'the host saves meanwhile');
+    for (const x of await saved(['slow1', 'slow2'])) check(x.there && x.bytes === size[x.id], `${x.id} is in the saved PDF with its picture`, `${x.bytes} of ${size[x.id]} bytes`);
+    }
+
+    // ---- a guest looking at another PDF when it ends; and one back after leaving too soon ----
+    if (!PART || PART === 'behind') {
+    await both();
+    // B leaves before its picture is all sent (its files taken away), and comes back in the same window.
+    size.backB = await place('B', 'backB');
+    check(await until(async () => (await bytesOf('A', 'backB')) === size.backB), 'a picture from B');
+    await page.B.evaluate(() => { window.planmarkHost.command('liveSession'); });
+    await page.B.click('#lvLeave');
+    await until(async () => !(await inSession('B')));
+    const pics = () => walk(DIR.B).filter((f) => /pic-/.test(f));
+    on.A = false;
+    for (const f of pics()) fs.rmSync(f);
+    await page.B.evaluate(() => { window.planmarkHost.command('liveSession'); });
+    await page.B.waitForTimeout(1000);
+    await page.B.click('#lvBarJoin'); await name('B', 'Riley');
+    check(await until(() => pics().length === 1), 'B back in the same window: its picture is sent again');
+    on.A = true;
+    await wait(1500);
+    // Now B is behind another PDF.
+    await page.B.evaluate(async () => { window.__liveTab = window.planmark.state; await window.planmark.openBytes(new Uint8Array(await (await fetch('/samples/layers-test.pdf')).arrayBuffer()), 'Other.pdf'); });
+    check(!(await inSession('B')), 'B looks at another PDF');
+    size.lastA = await place('A', 'lastA');
+    await wait(500);
+    await end();
+    check(await until(async () => !(await inSession('A')), 40000), 'the host ends it');
+    check(await until(async () => (await bytesOf('B', 'lastA')) === size.lastA, 20000), 'the last picture still reaches B');
+    }
+
+    // ---- two people with one name ----
+    if (!PART || PART === 'names') {
+    await both();
+    await start('C'); await open('C');
+    await page.C.click('#lvBarJoin'); await name('C', 'Riley');
+    check(await until(() => page.A.evaluate(() => window.planmark.state.live.people.size === 2)), 'two people called Riley');
+    await page.C.route('**/__host', (route) => route.abort()); // (one of them cut off, and the other heard from since)
+    const [cut, other] = [await page.C.evaluate(() => window.planmark.state.live.client), await page.B.evaluate(() => window.planmark.state.live.client)];
+    await until(() => page.A.evaluate(([c, o]) => { const p = window.planmark.state.live.people; return p.get(o).heard > p.get(c).heard + 1000; }, [cut, other]), 20000);
+    said.A.length = 0;
+    await end();
+    await wait(9000);
+    check(await inSession('A') && /Riley/.test(await page.A.locator('#busyText').textContent()), 'the host waits for both');
+    await page.A.click('#busyCancel');
+    check(await until(() => said.A.some((t) => /Riley hasn't confirmed/.test(t))), 'and is told about the one not heard from');
+    }
+
+    // ---- left and came back, with the first visit's change still syncing ----
+    if (!PART || /^left/.test(PART)) {
+    const comeBack = async (id) => {
+      await both();
+      await until(() => page.A.evaluate(() => window.planmark.state.live.people.size === 1));
+      hold = await page.B.evaluate(() => window.planmark.state.live.client);
+      size[id] = await place('B', id);
+      await until(() => page.B.evaluate(() => !window.planmark.state.live.outbox.length && !window.planmark.state.live.picOut.size));
+      await page.B.evaluate(() => { window.planmarkHost.command('liveSession'); });
+      await page.B.click('#lvLeave');
+      await until(async () => !(await inSession('B')));
+      await page.B.evaluate(() => { window.planmarkHost.command('liveSession'); });
+      await page.B.waitForTimeout(1000);
+      await page.B.click('#lvBarJoin'); await name('B', 'Riley');
+      await until(() => page.A.evaluate(() => window.planmark.state.live.people.size === 2));
+      said.A.length = said.B.length = 0;
+      await end();
+    };
+    if (PART !== 'left2') {
+    await comeBack('left1');
+    // (longer than the first visit takes to count as over)
+    await wait(35000);
+    check(await inSession('A'), 'the host waits for a change from the first visit, though the second has answered');
+    hold = null;
+    check(await until(async () => !(await inSession('A')), 20000), 'and ends once it is in');
+    const [x] = await saved(['left1']);
+    check(x.there && x.bytes === size.left1, 'it is in the saved PDF');
+    }
+    if (PART !== 'left1') {
+    await comeBack('left2');
+    await until(() => page.A.locator('#busyCancel').isVisible());
+    await page.A.click('#busyCancel');
+    check(await until(async () => !(await inSession('A')), 20000), 'ended without it');
+    check(await until(() => said.B.length > 0, 20000) && /before one of your changes got there/.test(said.B[0]), 'the guest is told, though it was made on the first visit', said.B[0]);
+    hold = null;
+    }
+    }
+
+    // ---- closed PlanMark and came back, with the first visit's picture still syncing ----
+    if (!PART || PART === 'reopened') {
+    await both();
+    hold = 'pic-';
+    size.againB = await place('B', 'againB');
+    check(await until(() => has('A', 'againB')) && (await bytesOf('A', 'againB')) === 0, 'the markup reaches the host before its picture');
+    await until(() => walk(DIR.B).some((f) => /pic-/.test(f)));
+    await page.B.context().close(); await start('B'); await open('B');
+    await page.B.click('#lvBarJoin'); await name('B', 'Riley');
+    check(await until(async () => (await bytesOf('B', 'againB')) === size.againB), 'B back after closing PlanMark, with the picture');
+    await until(() => page.A.evaluate(() => window.planmark.state.live.people.size === 2));
+    said.A.length = said.B.length = 0;
+    await end();
+    await until(() => page.A.locator('#busyCancel').isVisible());
+    await page.A.click('#busyCancel');
+    check(await until(async () => !(await inSession('A')), 20000), 'ended without the picture');
+    check(await until(() => said.B.length > 0, 20000) && /saved PDF doesn't have it/.test(said.B[0]), 'the guest is told their picture isn\'t in it', said.B[0]);
+    hold = null;
+    }
+
+    // ---- a project's drawing (OneDrive in memory: what computer A leaves there, B opens) ----
+    if (!PART || PART === 'project') {
+      for (const k of ['A', 'B']) { await page[k]?.context().close(); await start(k); }
+      const drive = (k, items) => page[k].evaluate(async (items) => {
+        const { fakeGraph } = await import('/tests/fakegraph.js');
+        const { projectIO, createProject, Project } = await import('/src/projects.js');
+        const fg = fakeGraph();
+        const io = projectIO({ graph: fg.graph });
+        let list = [];
+        // (new files must not take the ids of the ones copied in)
+        if (items) for (const _ of items.all) await fg.graph('POST', `/drives/x/items/${fg.approot.id}/children`, { body: { name: 'x', folder: {}, '@microsoft.graph.conflictBehavior': 'rename' } });
+        if (items) { fg.items.clear(); for (const x of items.all) fg.items.set(x.id, { ...x, bytes: Uint8Array.from(atob(x.b64), (c) => c.charCodeAt(0)) }); list = items.list; } else {
+          const { root, folder } = await createProject('Elm St', fg.me, { graph: fg.graph });
+          await new Project(root, { me: fg.me, device: 'mac', io }).addDrawing('Plan.pdf', new Uint8Array(await (await fetch('/samples/sample-plan.pdf')).arrayBuffer()));
+          list = [{ root, name: folder, mine: true, by: '', when: '' }];
+        }
+        window.__pjFake = { me: fg.me, io, graph: fg.graph, items: fg.items, list: () => list };
+        
+      }, items);
+      const openDrawing = async (k) => {
+        if (!(await page[k].locator('#pjPanel').isVisible())) await page[k].evaluate(() => document.querySelector('[data-ltab="projects"]').click());
+        await page[k].click('#pjPanel [data-pi="0"]', { timeout: 8000 });
+        await page[k].click('#pjPanel li[data-fid]', { timeout: 8000 });
+        await page[k].click('#pjPanel [data-a="open"]', { timeout: 8000 });
+        return until(() => inSession(k));
+      };
+      await drive('A');
+      check(await openDrawing('A'), 'a project drawing opens');
+      size.projA = await place('A', 'projA');
+      const there = () => page.A.evaluate(() => [...window.__pjFake.items.values()].filter((x) => /^pic-.*\.jsonl$/.test(x.name)).length);
+      check(await until(async () => (await there()) === 1), 'its picture goes to the project');
+      const items = await page.A.evaluate(async () => {
+        const { toBase64Bytes } = await import('/src/stamps.js');
+        return { all: [...window.__pjFake.items.values()].map((x) => ({ ...x, bytes: null, b64: toBase64Bytes(x.bytes) })), list: window.__pjFake.list() };
+      });
+      await drive('B', items);
+      check(await openDrawing('B'), 'and on another computer');
+      check(await until(async () => (await has('B', 'projA')) && (await bytesOf('B', 'projA')) === size.projA), 'with the picture');
+      // Checking in while a picture hasn't come in: asked first.
+      await page.B.context().close(); await start('B');
+      await drive('B', { ...items, all: items.all.filter((x) => !/^pic-/.test(x.name)) });
+      check(await openDrawing('B') && await until(() => has('B', 'projA')), 'the drawing, its picture not there yet');
+      await page.B.click('#pjPanel [data-a="checkout"]');
+      await page.B.click('#pjPanel [data-a="edit"]', { timeout: 10000 });
+      await until(() => page.B.evaluate(() => !!window.planmark.state.project?.working));
+      said.B.length = 0;
+      decline = /new version would have an empty frame/;
+      await page.B.click('#pjPanel [data-a="checkin"]', { timeout: 10000 });
+      check(await until(() => said.B.some((t) => decline.test(t))), 'Check in says a picture is missing', said.B.join(' | '));
+      const versions = () => page.B.evaluate(() => [...window.__pjFake.items.values()].filter((x) => /\.pdf$/.test(x.name)).length);
+      await wait(1000);
+      check((await versions()) === 1, 'Cancel: nothing is checked in');
+      // The same with a revised PDF from disk, the markups carried onto it.
+      await page.B.evaluate((f) => { window.__devPick = () => [f]; }, path.join(DIR.B, 'Plan.pdf'));
+      said.B.length = 0;
+      await page.B.click('#pjPanel [data-a="replace"]');
+      check(await until(() => page.B.evaluate(() => !!window.planmark.state.project?.working && window.planmark.state.project.pageMap === null && window.planmark.state.items.some((x) => x.id === 'projA'))), 'the revised PDF opens with the markups on it');
+      check((await versions()) === 1, 'and isn\'t checked in yet');
+      await page.B.click('#pjPanel [data-a="checkin"]');
+      check(await until(() => said.B.some((t) => decline.test(t))), 'its Check in says a picture is missing too');
+      await wait(1000);
+      check((await versions()) === 1, 'Cancel: nothing is checked in');
+      decline = null;
+    }
+  } catch (err) { console.log('FAIL', err); failed++; } finally {
+    clearInterval(syncing);
+    await b.close();
+    fs.rmSync(WORK, { recursive: true, force: true });
+  }
+  console.log(failed ? `${failed} failed` : 'all ok');
+  process.exit(failed ? 1 : 0);
+})();

@@ -1,0 +1,48 @@
+%PDF-1.7
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+2 0 obj
+<< /Type /OCG /Name (C-TOPO) >>
+endobj
+3 0 obj
+<< /Type /OCG /Name (C-UTIL) >>
+endobj
+4 0 obj
+<< /Type /OCG /Name (A-ANNO) >>
+endobj
+5 0 obj
+<< /Length 362 >>
+stream
+2 w 36 36 1152 720 re S
+/OC /oc1 BDC 0 0.6 0 RG 1.5 w 100 500 m 300 560 l 500 520 l 700 600 l S 100 450 m 320 500 l 520 470 l 720 540 l S EMC
+/OC /oc2 BDC 0 0 1 RG 3 w 100 300 m 900 300 l S 500 300 m 500 150 l S EMC
+/OC /oc3 BDC BT /F1 18 Tf 120 640 Td (GRADING AND UTILITY PLAN) Tj ET EMC
+BT /F1 12 Tf 60 70 Td (SAMPLE PROJECT - SHEET C-201 - LAYERS TEST) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 7 0 R /MediaBox [0 0 1224 792] /Contents 5 0 R /Resources << /Font << /F1 1 0 R >> /Properties << /oc1 2 0 R /oc2 3 0 R /oc3 4 0 R >> >> >>
+endobj
+7 0 obj
+<< /Type /Pages /Kids [6 0 R] /Count 1 >>
+endobj
+8 0 obj
+<< /Type /Catalog /Pages 7 0 R /OCProperties << /OCGs [2 0 R 3 0 R 4 0 R] /D << /Order [2 0 R 3 0 R 4 0 R] /OFF [4 0 R] >> >> >>
+endobj
+xref
+0 9
+0000000000 65535 f 
+0000000009 00000 n 
+0000000079 00000 n 
+0000000126 00000 n 
+0000000173 00000 n 
+0000000220 00000 n 
+0000000633 00000 n 
+0000000811 00000 n 
+0000000868 00000 n 
+trailer
+<< /Size 9 /Root 8 0 R >>
+startxref
+1012
+%%EOF

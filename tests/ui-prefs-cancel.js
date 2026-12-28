@@ -1,0 +1,41 @@
+// UI check: Preferences shows Cancel as soon as it opens, and Cancel puts back what was changed.
+// Run with serve.py running: node tests/ui-prefs-cancel.js
+const { chromium } = require('playwright');
+const os = require('os');
+const path = require('path');
+(async () => {
+  const browser = await chromium.launch();
+  const page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
+  await page.goto('http://127.0.0.1:8765/index.html');
+  await page.waitForTimeout(800);
+  const fail = [];
+  const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) fail.push(what); };
+  await page.evaluate(() => document.getElementById('prefsOpen').click());
+  await page.waitForTimeout(200);
+  check(await page.isVisible('#pfCancel'), 'Cancel shows when Preferences opens');
+  check((await page.textContent('#pfSave')).trim() === 'Save', 'the other button reads Save');
+  await page.click('#pfNav [data-p="look"]');
+  await page.waitForTimeout(100);
+  const before = await page.$eval('#themeSel', (s) => s.value);
+  const other = before === 'dark' ? 'light' : 'dark';
+  await page.selectOption('#themeSel', other);
+  await page.waitForTimeout(100);
+  check((await page.textContent('#pfSave')).trim() === 'Save', 'after a change it still reads Save');
+  check(await page.isVisible('#pfDirty'), '"Not saved yet" shows');
+  await page.click('#pfCancel');
+  await page.waitForTimeout(100);
+  check(!(await page.$eval('#prefsDlg', (d) => d.open)), 'Cancel closes Preferences');
+  check((await page.$eval('#themeSel', (s) => s.value)) === before, 'Cancel puts the theme back');
+  await page.evaluate(() => document.getElementById('prefsOpen').click());
+  await page.waitForTimeout(200);
+  await page.click('#pfCancel');
+  check(!(await page.$eval('#prefsDlg', (d) => d.open)), 'Cancel with nothing changed just closes');
+  await page.evaluate(() => document.getElementById('prefsOpen').click());
+  await page.waitForTimeout(200);
+  await page.click('#pfNav [data-p="look"]');
+  await page.waitForTimeout(100);
+  await page.screenshot({ path: process.argv[2] || path.join(os.tmpdir(), 'prefs-cancel.png') });
+  await browser.close();
+  console.log(fail.length ? `${fail.length} failed` : 'all passed');
+  process.exit(fail.length ? 1 : 0);
+})();

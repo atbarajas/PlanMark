@@ -1,0 +1,20 @@
+Parts of PlanMark are adapted from redcolumn (https://github.com/ColbyGallagher/redcolumn):
+stitching match lines (src/matchline.js), the .bax writer (src/bax.js), drawing scale checks
+(src/scalecheck.js, src/viewscales.js) and the Microsoft sign-in (mac/msauth.swift, win/MsAuth.cs,
+src/msgraph.js), the layout of a project in OneDrive (src/projects.js), stitching sheets (src/stitch.js,
+src/stitchplan.js), live sessions (src/livedrive.js), tool sets and line styles (src/btx.js), FDF
+markup files (src/fdf.js), hatch patterns (src/hatch.js) and the Revu scorecard's picture comparison
+(tools/revu-scorecard/score.py). Each file says what was changed. redcolumn's NOTICE follows; its licence is
+vendor/LICENSE-redcolumn.txt.
+
+redcolumn
+Copyright 2026 Colby Gallagher and the redcolumn contributors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+It includes third-party software, each under its own licence. See THIRD_PARTY_NOTICES.md.
+
+redcolumn is an independent project. It is not affiliated with, endorsed by or sponsored by
+Bluebeam, Inc. or Nemetschek SE. Bluebeam and Revu are trademarks of Bluebeam, Inc. Adobe and
+Acrobat are trademarks of Adobe Inc. Other names are the trademarks of their owners and are used
+only to describe compatibility.

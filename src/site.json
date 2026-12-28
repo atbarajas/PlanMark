@@ -1,0 +1,8 @@
+{
+  "about": "Settings for one company's copy of PlanMark. This generic copy is replaced at build time by PLANMARK_SITE (a GitHub Actions secret), so a company's IDs and folder names stay out of the code. Every field may be left empty. See docs/release-setup.md.",
+  "msClientId": "",
+  "msTenant": "",
+  "updateFoldersMac": [],
+  "updateFoldersWindows": [],
+  "updateHelpWindows": ""
+}
