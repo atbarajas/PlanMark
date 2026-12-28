@@ -42,6 +42,11 @@ In the repository: **Settings › Environments › New environment**, name it `p
    Scenario: **GitHub Actions deploying Azure resources**.
    Organization: the GitHub account the repository is in. Repository: its name, with the same capitals as on GitHub.
    Entity type: **Environment**. GitHub environment name: `production`. Name: e.g. `planmark-production`. **Add**.
+   For a repository made (or renamed) after July 15, 2026, GitHub signs in with ID numbers after both names, so
+   choose the scenario **Other issuer** instead. Issuer: `https://token.actions.githubusercontent.com`. Subject
+   identifier: `repo:<account>@<account ID>/<repository>@<repository ID>:environment:production`. Audience: as it
+   is. If a release's check job stops with "No matching federated identity record found", its message has the
+   exact subject to add. A new repository needs a new credential, even under the same name.
    (This lets GitHub sign in with no password: Microsoft accepts GitHub's own sign-in token, and only from
    that repository's production environment, which only `main` may use. There is no client secret to
    keep or renew.)
