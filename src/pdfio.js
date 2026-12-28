@@ -846,6 +846,10 @@ function richText(it) {
   // (drawing it a point inside the margin), so the words wrap where PlanMark wraps them.
   // (from the inside of its border, where Bluebeam measures the margin)
   const fit = `margin:${revuMargin(it)}pt; line-height:${Math.round(it.fontSize * lineHeightOf(it) * 100) / 100}pt`;
+  // Words in the middle or at the bottom: Bluebeam goes by the default style (/DS). Foxit moves the
+  // whole box down the page when it finds middle or bottom there, unless the paragraphs say otherwise,
+  // so each says top: Foxit then leaves the box and draws the words at its top. Bluebeam doesn't look at
+  // the paragraphs for this (it does look at the rich text's body, when there's one paragraph).
   const valign = it.vAlign === 'middle' || it.vAlign === 'bottom' ? `text-valign:${it.vAlign}; ` : '';
   const css = [`font-size:${it.fontSize}pt`, `text-align:${it.textAlign || 'left'}`, `color:${hex(it.textColor || it.color)}`, ...fit.split('; '),
     `font-weight:${it.bold ? 'bold' : 'normal'}`, `font-style:${it.italic ? 'italic' : 'normal'}`, `font-family:${fam}`,
@@ -863,7 +867,7 @@ function richText(it) {
   const paras = lines.map((ps, i) => {
     const cr = i < lines.length - 1 ? '&#13;' : '';
     const spans = ps.map((r, k) => { const c = spanCss(r); return `<span${c ? ` style="${c}"` : ''}>${esc(r.t)}${k === ps.length - 1 ? cr : ''}</span>`; }).join('');
-    return `<p dir="ltr">${ps.length ? spans : cr ? `<span>${cr}</span>` : '<br/>'}</p>`;
+    return `<p dir="ltr"${valign ? ' style="text-valign:top"' : ''}>${ps.length ? spans : cr ? `<span>${cr}</span>` : '<br/>'}</p>`;
   }).join('');
   // (APIVersion: Bluebeam drops the margin of a box whose rich text says another app wrote it)
   return {
