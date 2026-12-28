@@ -5,11 +5,16 @@
 export const WHATS_NEW = {
   '2026.12.20': {
     title: 'PlanMark 2026.12.20',
-    intro: 'Live sessions keep going when OneDrive is slow, and PlanMark no longer freezes when a Mac asks for your password.',
+    intro: 'Text boxes keep their shape and place in Bluebeam and Foxit, live sessions keep going when OneDrive is slow, and PlanMark no longer freezes when a Mac asks for your password.',
     groups: [
       { head: 'Microsoft sign-in on a Mac', short: 'what to do if macOS asks for your password.', items: [
-        'If you\'ve signed in to Microsoft in PlanMark, macOS may ask for your Mac password after this update. Check that the box names PlanMark, type your Mac password and choose Always Allow.',
+        'If you\'ve signed in to Microsoft in PlanMark, macOS may ask for your Mac password after this update. Check that the box names PlanMark (it asks about \u201cPlanMark Microsoft sign-in\u201d), type your Mac password and choose Always Allow.',
         'Fixed: PlanMark froze until that box was answered, even when it was hidden behind a window. Now you can keep working, and a hint tells you to look for it.',
+      ] },
+      { head: 'Bluebeam and Foxit', short: 'text boxes keep their shape and place.', items: [
+        'Text boxes and callouts in PlanMark\'s own shapes, such as a diamond, octagon or detail bubble, keep their shape when they\'re moved or edited in Bluebeam or Foxit. There, each one is a group; in PlanMark it\'s still one text box.',
+        'Text boxes, callouts and Cloud+ notes with their words in the middle or at the bottom no longer drop down the page when they\'re moved or edited in Foxit. Foxit may show the words at the top after a move; PlanMark puts them back in place.',
+        'For PDFs you already have, open and save them in this version first.',
       ] },
       { head: 'Live sessions', short: 'one slow moment no longer holds everyone up.', items: [
         'If one of your changes is slow to send, the others\' changes keep coming in. Yours are kept and sent as soon as they can be.',
