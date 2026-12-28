@@ -337,11 +337,13 @@ function sync() {
     await both();
     const info = () => JSON.parse(fs.readFileSync(path.join(DIR.A, 'Plan.pdf.planmark-session/session.json'), 'utf8'));
     const journal = () => walk(DIR.A).filter((f) => /\.jsonl$/.test(f) && !/pic-/.test(f)).map((f) => fs.readFileSync(f, 'utf8')).join('\n');
-    let lands = false; // the write lands all the same, its answer lost
+    let lands = false; // the write lands all the same, its answer lost, and the folder out of reach from then on
+    let gone = false;
     let tried = 0;
     await page.A.route('**/__host', async (route) => {
       const d = route.request().postData() || '';
-      if (/"op":"write"/.test(d) && /session\.json/.test(d) && /\\"ended\\": ?true/.test(d)) { tried++; if (lands) await route.fetch(); await route.abort(); return; }
+      if (gone && /"cmd":"sessionIO"/.test(d)) { await route.abort(); return; }
+      if (/"op":"write"/.test(d) && /session\.json/.test(d) && /\\"ended\\": ?true/.test(d)) { tried++; if (lands) { await route.fetch(); gone = true; } await route.abort(); return; }
       await route.continue();
     });
     decline = /couldn't tell the others/;
@@ -363,6 +365,7 @@ function sync() {
     await until(() => page.A.evaluate(() => window.planmark.state.live.closed?.size > 0));
     on.A = false;
     check(await until(() => said.A.some((t) => decline.test(t)), 60000) && tried === 2, 'its answer lost: the host is asked again');
+    gone = false;
     check(await until(() => !info().ended), 'staying: session.json says it\'s still going on');
     on.A = true;
     await wait(8000);

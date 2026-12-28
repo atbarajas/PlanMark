@@ -22001,7 +22001,13 @@ const LIVE_CLOSING = 60000;  // ms the host waits, when ending, for everyone's l
 const LIVE_PAUSE = 120000;   // ms a guest's markups wait, at most, for the host to finish ending
 const LIVE_STUCK = 20000;    // ms changes can't be sent (or read) before it's said
 const LIVE_PEOPLE = 200;     // people tracked in one session
-const myLiveClients = new Set(); // the client ids this window has used (a host back in the same window)
+// The client ids this computer has used, kept when PlanMark closes (so a host who opens it again is known
+// at once: PlanMark runs once at a time, so an earlier visit from here is over).
+const myLiveClients = new Set(store.get('liveClients', []));
+function rememberMyClient(client) {
+  myLiveClients.add(client);
+  store.set('liveClients', [...myLiveClients].slice(-200));
+}
 let liveEnding = false; // the host's final save (reading failed there: it doesn't end, see leaveLive)
 const liveColors = ['#1c7ed6', '#e8590c', '#2f9e44', '#ae3ec9', '#f08c00', '#0c8599', '#c2255c', '#5f3dc4'];
 let liveTimer = 0;
@@ -22513,11 +22519,11 @@ async function joinLive(info, host = false, client = newClientId()) {
   const tab = active;
   const root = liveRootOf(tab);
   if (!validSessionId(info.id) || !root) return;
-  myLiveClients.add(client);
+  rememberMyClient(client);
   const dir = `${root}/${info.id}`;
   const L = {
     info, host, dir, client, file: `${dir}/${journalName(liveName(), client)}`, seq: 0, clock: new Clock(), revs: new Map(), offsets: new Map(),
-    known: new Map(), people: new Map(), chat: [], record: [], unread: 0, lastHere: 0, joined: Date.now(), outbox: [], seen: new Set(), queue: [], fails: 0, trouble: {}, waitSince: 0, readAt: 0, gone: new Set(),
+    known: new Map(), people: new Map(), chat: [], record: [], unread: 0, lastHere: 0, joined: Date.now(), outbox: [], seen: new Set(), queue: [], fails: 0, trouble: {}, waitSince: 0, readAt: 0, claims: [], gone: new Set(),
     mine: [], // my markup changes: [line number, markup id] (which of them the host had, when it ends)
     picKnown: new Set(), picMine: new Set(), picOut: new Set(), picTooBig: new Set(), picWant: new Map(), picTried: new Map(),
     baked: info.project && info.baked && typeof info.baked === 'object' ? info.baked : null, // (a project drawing: the changes already in its version)
@@ -22593,6 +22599,15 @@ function liveStillHere(tab, L) {
   liveSend(L, [{ k: 'here', page: get(tab, 'currentPage') }]);
 }
 
+// The host carried on (back after closing PlanMark): its new id is the host's from now on.
+function liveNewHost(L, info) {
+  if (info.hostClient === L.info.hostClient) return;
+  for (const p of L.people.values()) p.host = false;
+  L.info = info;
+  const hp = L.people.get(info.hostClient);
+  if (hp) hp.host = true;
+}
+
 // Reads what's new in the others' journals and applies it (to the tab in front; a tab behind keeps
 // it until it's in front). Returns true when the session has ended.
 // force: read now, whatever the OneDrive pacing (the host's read before saving).
@@ -22658,8 +22673,21 @@ async function livePoll(tab, L, catchUp = false, force = false) {
     if (tab !== liveTabOf(L) && !catchUp) return false;
     L.readOk = !readFailed;
     if (L.readOk) L.readAt = Date.now();
+    // Someone else speaking as the host: the host back after closing PlanMark, under a new id. Its lines
+    // count once session.json says so (kept until that can be read).
+    let told = ops;
+    if (!L.host && !catchUp && !L.info.project) {
+      const before = L.claims.splice(0);
+      const claims = [...before, ...ops.filter((o) => o.c !== L.info.hostClient && (o.host || o.closing || o.open || o.k === 'end'))];
+      if (claims.length) {
+        const info = await liveInfo(liveRootOf(tab));
+        if (get(tab, 'live') !== L) return false;
+        if (info?.id === L.info.id) liveNewHost(L, info); else if (!info) L.claims = claims.slice(-50);
+      }
+      told = [...before, ...ops];
+    }
     // The host's end (only the host's), after the rest of what came with it.
-    const end = ops.find((o) => o.k === 'end' && o.c === L.info.hostClient && !L.host);
+    const end = told.find((o) => o.k === 'end' && o.c === L.info.hostClient && !L.host);
     const rest = ops.filter((o) => o !== end);
     if (catchUp && tab !== active) return false;
     if (rest.length) {
@@ -22682,8 +22710,8 @@ async function livePoll(tab, L, catchUp = false, force = false) {
     // The host may also have stayed in it after all (open), and even be ending it again since: what it
     // said last counts, however much of that comes in at once.
     if (!L.host) {
-      const stayed = new Set(ops.filter((o) => o.open && o.c === L.info.hostClient).map((o) => String(o.open).slice(0, 40)));
-      const closing = ops.findLast((o) => o.closing && o.c === L.info.hostClient);
+      const stayed = new Set(told.filter((o) => o.open && o.c === L.info.hostClient).map((o) => String(o.open).slice(0, 40)));
+      const closing = told.findLast((o) => o.closing && o.c === L.info.hostClient);
       const token = closing && String(closing.closing).slice(0, 40);
       if (stayed.has(L.closing)) L.closing = null;
       const waited = L.pause && stayed.has(L.pause.token);
@@ -22707,14 +22735,12 @@ async function livePoll(tab, L, catchUp = false, force = false) {
         if (tab === active) checkLiveOnOpen();
         return true;
       }
-      if (!L.host && info && info.id === L.info.id && info.ended) { liveEnded(tab, L, { u: info.host, stamp: info.stamp, got: info.got, noPictures: info.noPictures }); return true; }
-      if (!L.host && info && info.id === L.info.id && !info.ended && info.hostClient !== L.info.hostClient) {
-        // The host carried on (back after closing PlanMark): its new id is the host's from now on.
-        for (const p of L.people.values()) p.host = false;
-        L.info = info;
-        const hp = L.people.get(info.hostClient);
-        if (hp) hp.host = true;
-      }
+      // Ended, by session.json alone: the host's end line follows it at once. Without one, the host may not
+      // know it was written, and stay (it puts session.json back then). So the line is waited for a while.
+      const over = !L.host && info?.id === L.info.id && info.ended;
+      if (over) L.overSince ||= Date.now(); else if (info) L.overSince = 0;
+      if (over && Date.now() - L.overSince > LIVE_PAUSE) { liveEnded(tab, L, { u: info.host, stamp: info.stamp, got: info.got, noPictures: info.noPictures }); return true; }
+      if (!L.host && info && info.id === L.info.id && !info.ended) liveNewHost(L, info);
       if (L.host && info && info.id === L.info.id && info.hostClient !== L.client) {
         liveStopTab(tab);
         alert(`${info.host} took over hosting the live session on “${get(tab, 'fileName')}”, so you're no longer in it. Your changes reached the session.`);
@@ -22740,8 +22766,7 @@ function liveItemOk(it) {
   } catch { return false; }
 }
 
-// Whether a client id in a session was me on an earlier visit: in this window, or by name (PlanMark
-// closed and opened again).
+// Whether a client id in a session was me on an earlier visit: from this computer, or by name.
 const wasMyVisit = (c, name) => myLiveClients.has(c) || name === liveName();
 
 // A picture a markup from the session needs.
@@ -22967,7 +22992,8 @@ function liveAnswerClosing(tab, L) {
 }
 async function liveAskLast(tab, L) {
   const now = Date.now();
-  const others = [...L.people].filter(([c, p]) => c !== L.client && !p.gone && now - p.heard < 12 * 3600000);
+  const others = [...L.people].filter(([c, p]) => !myLiveClients.has(c) && !p.gone && now - p.heard < 12 * 3600000);
+  // (not my own earlier visits from this computer: they're over, and can't answer)
   // (someone who came back is in under a new id: an earlier visit, silent since then, doesn't count. Two
   // people with one name, both still heard from, both do.)
   const cameBack = (p) => Date.now() - p.heard > LIVE_HERE * 2 && others.some(([, q]) => q !== p && q.name === p.name && q.since > p.heard);
@@ -23034,7 +23060,11 @@ async function liveEndHosted(tab, L, stopIt) {
     root = liveRootOf(tab);
     const had = { got: L.savedGot || {}, noPictures: (L.savedNoPictures || []).slice(0, 500) };
     endLine = { k: 'end', stamp, ...had };
-    try { await liveIO('write', `${root}/session.json`, { text: `${JSON.stringify({ ...L.info, ended: true, endedAt: nowIso(), stamp, ...had }, null, 2)}\n` }); } catch { wrote = false; }
+    try { await liveIO('write', `${root}/session.json`, { text: `${JSON.stringify({ ...L.info, ended: true, endedAt: nowIso(), stamp, ...had }, null, 2)}\n` }); } catch {
+      // (written after all, only the answer lost? Then it has ended.)
+      const now = await liveInfo(root);
+      wrote = !!now?.ended && now.id === L.info.id && now.hostClient === L.client;
+    }
     if (wrote) await liveSend(L, [endLine]);
   } finally { docJobEnd(); }
   if (!wrote) {
@@ -23102,7 +23132,7 @@ async function checkLiveOnOpen() {
   const info = await liveInfo(root);
   if (!info || info.ended) return;
   if (isRemote(root)) state.liveRemote = { root, link: hostedRemote(path)?.link || '' };
-  // The host back after closing PlanMark (or a crash): carries on hosting it. Only this window's own
+  // The host back after closing PlanMark (or a crash): carries on hosting it. Only this computer's own
   // earlier visit, or the same name when the host hasn't been heard from (never two hosts at once).
   const hostActive = await liveHostActive(root, info);
   const mine = myLiveClients.has(String(info.hostClient)) || (!!authorName && info.host === authorName && !hostActive);
@@ -23128,7 +23158,7 @@ function renderLive() {
   if (!L) { if ($('#liveDlg').open) $('#liveDlg').close(); return; }
   if (!$('#liveDlg').open) { renderCats(); return; }
   // (someone gone quiet stays in the list a while, marked so; the host for as long as the session is on)
-  const listed = [...L.people.values()].filter((p) => !p.gone);
+  const listed = [...L.people].filter(([c, p]) => !p.gone && !myLiveClients.has(c)).map(([, p]) => p); // (nor me, on an earlier visit)
   const people = listed.filter((p) => !liveQuiet(L, p) || ((p.host || (L.readAt || Date.now()) - p.heard < 15 * 60000) && !listed.some((q) => q !== p && q.name === p.name && !liveQuiet(L, q))));
   $('#lvWho').innerHTML = `<li><span class="dot" style="background:#495057"></span>You${L.host ? ' (host)' : ''}</li>${people.map((p) => `<li><span class="dot" style="background:${/^#[0-9a-f]{3,8}$/i.test(p.color || '') ? p.color : '#868e96'}"></span>${esc(p.name)}${p.host ? ' (host)' : ''}${p.page != null ? ` <span class="muted">· ${esc(hasLabels() ? pageLabel(p.page) : `p.${p.page + 1}`)}</span>` : ''}${liveQuiet(L, p) ? ` <span class="muted">· not heard from since ${esc(liveClock(p.heard))}</span>` : ''}</li>`).join('')}`;
   $('#lvChat').innerHTML = L.chat.slice(-60).map((m) => `<div class="msg"><b>${esc(m.c === L.client ? 'You' : m.who)}</b> ${esc(m.text)}</div>`).join('') || '<p class="muted small">No messages yet.</p>';
