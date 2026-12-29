@@ -3,7 +3,7 @@
 // told it isn't in the saved PDF. Two browsers stand in for two computers, each with its own copy of
 // the shared folder; a small copier stands in for OneDrive, and can be held one way (slow syncing).
 // Run with `python3 serve.py` going, then: node tests/ui-live-pictures.js. Exits 1 on a failure.
-// (one part alone, so parts can run side by side: node tests/ui-live-pictures.js keys | pictures | waits | ended | older | slow | stuck | pause | stays | elsewhere | behind | names | left1 | left2 | reopened | returned1 | returned2 | project)
+// (one part alone, so parts can run side by side: node tests/ui-live-pictures.js keys | pictures | waits | ended | older | slow | stuck | pause | dropout | stays | elsewhere | behind | names | left1 | left2 | reopened | returned1 | returned2 | project)
 const { chromium } = require('playwright');
 const fs = require('fs');
 const path = require('path');
@@ -312,6 +312,10 @@ function sync() {
     await until(() => page.A.locator('#busyCancel').isVisible());
     await page.A.click('#busyCancel');
     check(await until(async () => !(await paused())), 'the host stays in it after all: the guest carries on');
+    const notice = () => page.B.evaluate(() => (document.querySelector('#liveSaid').hidden ? '' : document.querySelector('#liveSaidText').textContent));
+    check(/didn't end the live session after all/.test(await notice()), 'and is told so', await notice());
+    await page.B.click('#liveSaidOk');
+    check(await notice() === '', 'OK takes the message down');
     check(await inSession('A') && await inSession('B'), 'both still in the session');
     // The host cancels and ends again before the guest has read either: the guest waits, and confirms.
     await end();
@@ -331,7 +335,7 @@ function sync() {
     await page.B.evaluate(() => { document.querySelector('#hint').textContent = ''; });
     holding = false;
     check(await until(() => page.A.evaluate(() => window.planmark.state.live.closed?.size > 0), 12000), 'cancelled and ended again at once: the guest confirms the new one');
-    check(await paused() && !/carry on/.test(await page.B.evaluate(() => document.querySelector('#hint').textContent)), 'and still waits, not told to carry on');
+    check(await paused() && !/carry on/.test(`${await page.B.evaluate(() => document.querySelector('#hint').textContent)} ${await notice()}`), 'and still waits, not told to carry on');
     await page.B.unroute('**/__host');
     await until(() => page.A.locator('#busyCancel').isVisible());
     await page.A.click('#busyCancel');
@@ -344,6 +348,7 @@ function sync() {
     check(!(await paused()), 'Keep working: not stopped again');
     await until(() => page.A.locator('#busyCancel').isVisible());
     await page.A.click('#busyCancel');
+    check(await until(async () => /after all/.test(await notice())), 'then the host stays in it: told while working too');
     await wait(1500);
     decline = null;
     hold = null;
@@ -354,6 +359,32 @@ function sync() {
     }
 
     // ---- the end can't be written, and the host stays: nobody has been told it ended ----
+    // ---- the host drops out part way through ending ----
+    if (!PART || PART === 'dropout') {
+    await both();
+    const says = () => page.B.evaluate(() => (document.querySelector('#busy').hidden ? '' : document.querySelector('#busyText').textContent));
+    const notice = () => page.B.evaluate(() => (document.querySelector('#liveSaid').hidden ? '' : document.querySelector('#liveSaidText').textContent));
+    await page.A.route('**/__host', async (route) => { // (the end can't be written)
+      const d = route.request().postData() || '';
+      if (/"op":"write"/.test(d) && /session\.json/.test(d) && /\\"ended\\": ?true/.test(d)) { await route.abort(); return; }
+      await route.continue();
+    });
+    let answer; // the host's question stays up until answered
+    const asked = new Promise((r) => { answer = r; });
+    page.A.removeAllListeners('dialog');
+    page.A.on('dialog', (d) => { if (/couldn't tell the others/.test(d.message())) answer(d); else d.accept(); });
+    await end();
+    check(await until(async () => /are being saved into the PDF/.test(await says())), 'the guest is told their changes are being saved');
+    const d = await asked;
+    on.A = false; // nothing of the host's gets through
+    check(await until(async () => /nothing has come from them since/.test(await says()), 70000), 'the host not heard from: the guest is told that instead', await says());
+    on.A = true;
+    await d.dismiss();
+    check(await until(async () => await says() === '' && /after all/.test(await notice())), 'the host is back and stays in it: the guest is told, and carries on', await notice());
+    await wait(3000);
+    check(/after all/.test(await notice()), 'the message stays up to be read');
+    }
+
     if (!PART || PART === 'stays') {
     await both();
     const info = () => JSON.parse(fs.readFileSync(path.join(DIR.A, 'Plan.pdf.planmark-session/session.json'), 'utf8'));

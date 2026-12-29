@@ -1836,7 +1836,8 @@ body.maclayout:not(.maclabels) .rail > #tools.vertical .tl { display: none; }
 #slipDlg .tablewrap { min-height: 60px; }
 
 /* Live sessions */
-#liveBar { top: 58px; bottom: auto; left: 50%; transform: translateX(-50%); padding: 4px 6px 4px 12px; gap: 6px; font-size: 12px; width: max-content; }
+#liveBar, #liveSaid { top: 58px; bottom: auto; left: 50%; transform: translateX(-50%); padding: 4px 6px 4px 12px; gap: 6px; font-size: 12px; width: max-content; max-width: min(620px, calc(100% - 32px)); }
+#liveSaid button { flex: none; }
 dialog.live { width: 320px; }
 .lvwho { list-style: none; padding: 0; margin: 6px 0; display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; }
 .lvwho .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 5px; }
