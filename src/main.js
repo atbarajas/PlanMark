@@ -840,7 +840,7 @@ function commit() {
     markDirty();
   }
   pending = null;
-  if (state.live) liveFlush();
+  if (state.live) liveFlush(); else liveOutFlush();
   if (strayWords.length) { // (words that waited for this step to be over: their own steps, after it)
     const split = lastSplit; // (what this step split stays what callers read, not what those steps did)
     putInStrayWords();
@@ -867,7 +867,7 @@ async function restore(from, to) {
   markDirty();
   renderAll();
   seqTilesSoon(); // (also when the last numbered one was undone: back to the start)
-  if (state.live) liveFlush();
+  if (state.live) liveFlush(); else liveOutFlush();
 }
 // (a note being typed in, or a typing box left behind, is finished first: that can be an edit of its
 // own, which starts a new redo list, so the lists are taken only after it)
@@ -22287,12 +22287,34 @@ function livePendingOf(L) {
     if (o.k === 'put') m.set(o.item.id, [o.item.id, 0, ...revOf(o), o.item.modified || 0]);
     else if (o.k === 'del') m.set(o.id, [o.id, 1, ...revOf(o), 0]);
   }
-  return { m: [...m.values()], pics: [...L.picOut] };
+  for (const [id, x] of L.outSaved || []) m.set(id, [id, x.del, x.t, L.client, L.seq + 1, x.mod]);
+  return { m: [...m.values()], pics: [...new Set([...L.picOut, ...(L.outPics || [])])] };
 }
-function livePendingKeep(L) {
+// Changes made after coming out of a session that's still on (another host took over, or I left): noted as
+// they're made, with their time, and kept with the ones above once the PDF is saved with them in it. So
+// going back in sends them too.
+const liveOut = new WeakMap(); // tab → the session it came out of
+function liveOutFlush() {
+  const L = liveOut.get(active);
+  if (!L || L.over) return;
+  const d = diffItems(L.known, state.items);
+  L.known = d.now;
+  L.out ||= new Map();
+  for (const it of d.puts) L.out.set(it.id, { del: 0, t: L.clock.next(), mod: it.modified || 0 });
+  for (const id of d.dels) L.out.set(id, { del: 1, t: L.clock.next(), mod: 0 });
+}
+function liveOutSaved() {
+  const L = liveOut.get(active);
+  if (!L?.out?.size) return;
+  L.outSaved = new Map(L.out);
+  L.outPics = state.items.filter((it) => L.out.has(it.id)).flatMap(picturesOf);
+  L.pendingAs = null;
+  livePendingKeep(L, true);
+}
+function livePendingKeep(L, out = false) {
   if (L.info.project || L.over) return;
   const now = `${L.outbox.length ? L.seq : ''}:${L.outbox.length}:${L.picOut.size}`;
-  if (L.pendingAs === now || (!liveUnsent(L) && !L.pendingAs)) return;
+  if (L.pendingAs === now || (!out && !liveUnsent(L) && !L.pendingAs)) return;
   L.pendingAs = now;
   const { m, pics } = livePendingOf(L);
   const all = pendingAll();
@@ -22394,14 +22416,17 @@ function liveMissingPictures(tab, L) {
 const manyPictures = (n) => (n === 1 ? 'a picture' : `${n} pictures`);
 
 // After any change here (commit, undo, redo): what's new goes to the session.
-function liveFlush() {
+// asMade: as of when each was made, not now (changes from before joining: someone's later one, not here
+// yet, must still win).
+function liveFlush(asMade = false) {
   const L = state.live;
   if (!L) return;
   const old = L.known;
   const d = diffItems(old, state.items);
   if (!d.puts.length && !d.dels.length) return;
   L.known = d.now;
-  liveSend(L, [...d.puts.map((item) => ({ k: 'put', item })), ...d.dels.map((id) => ({ k: 'del', id }))]);
+  const made = (it) => { const t = Date.parse(it.modified || it.created || ''); return asMade && t > 1577836800000 ? { t: Math.min(t, Date.now()) } : {}; };
+  liveSend(L, [...d.puts.map((item) => ({ k: 'put', item, ...made(item) })), ...d.dels.map((id) => ({ k: 'del', id }))]);
   for (const id of d.puts.flatMap(picturesOf)) if (!L.picKnown.has(id) && hasPicture(id)) { L.picKnown.add(id); L.picMine.add(id); L.picOut.add(id); }
   liveSendPictures(L);
   for (const item of d.puts.slice(0, 20)) liveRecord(L, { k: 'put', item, u: liveName(), c: L.client, t: Date.now() }, old.has(item.id) ? JSON.parse(old.get(item.id)) : null, true);
@@ -22641,9 +22666,9 @@ async function liveMayCarryOn(root, info) {
   if (!now) return { why: 'Couldn\'t carry on hosting: the live session\'s files can\'t be read just now. Check your connection (or that OneDrive is running), then try again.', again: true };
   if (now.id !== info.id && !now.ended) return { why: `${now.host} has started a new live session on this PDF since. You can join it from the bar at the top.` };
   if (now.id !== info.id || now.ended || hostingOf(now.id)?.end) return { why: 'This live session has ended, so there\'s nothing to carry on. You can start a new one.' };
-  const mine = myLiveClients.has(now.hostClient);
-  // (under my name from another computer: only when nobody has taken over since, and that one is silent)
-  if (!mine && (now.hostClient !== info.hostClient || await liveHostActive(root, now))) return { why: `${now.host} is hosting this live session now, so you can't carry on hosting it. You can join it from the bar at the top.` };
+  // Only the computer it's hosted from: PlanMark runs once there, so there can't be two hosts. (Nor by the
+  // same name from another one: nothing in a shared folder, or OneDrive, tells two of them who was first.)
+  if (!myLiveClients.has(now.hostClient)) return { why: `${now.host} is hosting this live session now, so you can't carry on hosting it. You can join it from the bar at the top.` };
   return { info: now };
 }
 
@@ -22686,7 +22711,7 @@ async function joinLive(info, host = false, client = newClientId()) {
   // meanwhile is compared with an empty list).
   for (const json of baseline.values()) for (const id of picturesOf(JSON.parse(json))) L.picKnown.add(id);
   for (const id of state.items.flatMap(picturesOf)) if (!hasPicture(id)) L.picWant.set(id, false);
-  const resend = info.project ? null : liveResend(L); // (changes of mine from an earlier visit that never got there)
+  const resend = info.project ? null : liveResend(L, liveOut.get(tab)); // (changes of mine from an earlier visit that never got there)
   busy('Joining the live session…');
   let ended = false;
   try { ended = await livePoll(tab, L, true); } finally { busy(null); }
@@ -22731,7 +22756,9 @@ async function joinLive(info, host = false, client = newClientId()) {
   state.live = L;
   liveSend(L, [{ k: 'join', page: state.currentPage, host, ...(host ? { gen: hostGen(L.info) } : {}) }]);
   liveRecord(L, { k: 'join', u: liveName(), c: client, t: Date.now() }, null, true);
-  liveFlush(); // changes made here before joining
+  resend?.send();
+  liveFlush(true); // changes made here before joining
+  liveOut.delete(tab);
   if (resend) { livePendingKeep(L); resend.done(); } // (kept under this visit from here on, until they're written)
   L.lastHere = Date.now();
   liveStartTimer();
@@ -22745,36 +22772,55 @@ async function joinLive(info, host = false, client = newClientId()) {
 // Changes from this computer's earlier visits that never reached the session (they waited to be written
 // when it left, or was closed) go out on this visit, unless someone has changed the same markup later.
 // Before catching up; returns what's to be done after it, with what the session has of each markup.
-function liveResend(L) {
+// Each goes with the time it was made, not as a new change: a later one of someone else's that hasn't come
+// in here yet wins all the same. came: the session this tab came out of, if it's still open here.
+function liveResend(L, came) {
   const all = pendingAll();
   const kept = Object.hasOwn(all, L.info.id) ? Object.entries(all[L.info.id] || {}) : [];
-  if (!kept.length) return null;
+  const out = came?.info.id === L.info.id && came.out?.size ? came : null;
+  if (!kept.length && !out) return null;
   const last = new Map();
   const pics = new Set();
+  const note = (id, del, t, c, s, mod) => { if (later([t, c, s], last.get(id)?.rev)) last.set(id, { del, mod, rev: [t, c, s] }); };
   for (const [, x] of kept) {
-    for (const [id, del, t, c, s, mod] of x?.m || []) if (later([t, c, s], last.get(id)?.rev)) last.set(id, { del, mod, rev: [t, c, s] });
+    for (const m of x?.m || []) note(...m);
     for (const id of x?.pics || []) pics.add(id);
   }
-  // (only what's still so in this PDF: it may have been closed without saving them)
+  if (out) for (const [id, x] of out.out) note(id, x.del, x.t, out.client, out.seq + 1, x.mod);
+  // Only what's still so in this PDF: it may have been closed without saving them, or have an older state
+  // of a markup. One changed again since goes as it is now, from when that was.
   const here = new Map(state.items.map((it) => [it.id, it]));
+  const stale = (id, x) => (x.del ? here.has(id) : !here.has(id) || !!(x.mod && here.get(id).modified < x.mod));
+  const left = new Set();
   for (const [id, x] of [...last]) {
-    if (x.del ? here.has(id) : !here.has(id) || (x.mod && here.get(id).modified && here.get(id).modified !== x.mod)) last.delete(id);
-    else L.revs.set(id, x.rev); // (an older change to it, read while catching up, doesn't undo it)
+    if (stale(id, x)) { last.delete(id); left.add(id); continue; }
+    const t = !x.del && x.mod !== here.get(id).modified ? Date.parse(here.get(id).modified || '') : 0;
+    if (t > x.rev[0]) x.rev = [Math.min(t, Math.max(x.rev[0], Date.now())), ...x.rev.slice(1)];
+    L.revs.set(id, x.rev); // (an older change to it, read while catching up, doesn't undo it)
   }
+  // (after catching up: what the session has of each, so these aren't sent as new changes)
   const after = (baseline) => {
-    for (const [id, x] of last) {
-      if (L.revs.get(id) !== x.rev) continue; // (changed later by someone)
-      if (x.del) baseline.set(id, '{}'); else baseline.delete(id);
+    for (const [id, x] of [...last]) {
+      if (L.revs.get(id) !== x.rev) { last.delete(id); continue; } // (changed later by someone)
+      if (x.del) baseline.delete(id); else baseline.set(id, JSON.stringify(state.items.find((it) => it.id === id)));
     }
+  };
+  after.send = () => {
+    const now = new Map(state.items.map((it) => [it.id, it]));
+    const ops = [...last].map(([id, x]) => (x.del ? { k: 'del', id, t: x.rev[0] } : { k: 'put', item: JSON.parse(JSON.stringify(now.get(id))), t: x.rev[0] }));
+    liveSend(L, ops);
+    for (const o of ops) if (o.k === 'put') for (const id of picturesOf(o.item)) pics.add(id);
     const used = new Set(state.items.flatMap(picturesOf));
-    for (const id of pics) if (used.has(id) && hasPicture(id)) { L.picKnown.add(id); L.picMine.add(id); L.picOut.add(id); }
+    for (const id of pics) if (used.has(id) && hasPicture(id)) { L.picKnown.add(id); L.picMine.add(id); L.picOut.add(id); } // (what's there already isn't written again)
+    liveSendPictures(L);
   };
   after.done = () => {
+    if (out) { out.out = out.outSaved = out.outPics = null; }
     const now = pendingAll();
     if (!Object.hasOwn(now, L.info.id)) return;
     for (const [c, x] of kept) { // (ones not in this PDF, never saved into it say, stay noted)
       if (c === L.client) continue;
-      const m = (x?.m || []).filter(([id, del, , , , mod]) => !last.has(id) && (del ? here.has(id) : !here.has(id) || !(here.get(id).modified > mod)));
+      const m = (x?.m || []).filter(([id]) => left.has(id));
       const more = (x?.pics || []).filter((id) => !hasPicture(id));
       if (m.length || more.length) now[L.info.id][c] = { ...x, m, pics: more }; else delete now[L.info.id][c];
     }
@@ -22823,6 +22869,10 @@ function liveNewHost(L, info) {
   if (hp) hp.host = true;
   if (waiting) liveNotice(L, `${info.host} is hosting the live session now, and it's still on, so carry on.`);
 }
+
+// Whether someone says they host the session after the host session.json names. (An older PlanMark lets
+// someone of the same name take over, and doesn't say which host it is.)
+const liveNextHost = (L, info) => L.claims.some(({ o }) => o.host && o.c !== info.hostClient && !(o.gen <= hostGen(info)));
 
 // What of the others' changes hasn't come in here, as of the host's end: lines (true: some of their
 // journals' lines), or how many pictures. Only the end says how far each journal goes (null: an older
@@ -22925,7 +22975,7 @@ async function livePoll(tab, L, catchUp = false, force = false) {
         if (info) {
           if (info.id === L.info.id) liveNewHost(L, info);
           // (someone says they host it after this one: its end waits until session.json settles that)
-          const next = !(info.id !== L.info.id || (info.ended && info.hostClient === L.info.hostClient)) && L.claims.some(({ o }) => o.host && Number.isInteger(o.gen) && o.gen > hostGen(L.info) && o.c !== L.info.hostClient);
+          const next = info.id === L.info.id && liveNextHost(L, info);
           const now = L.claims.filter(({ o }) => o.c === L.info.hostClient && !(next && o.k === 'end'));
           told = now.map(({ o }) => o);
           L.claims = L.claims.filter((x) => !now.includes(x) && !former(x.o) && (x.o.c === L.info.hostClient || Date.now() - x.at < 10 * 60000)).slice(-50);
@@ -22978,6 +23028,8 @@ async function livePoll(tab, L, catchUp = false, force = false) {
       L.infoAt = Date.now();
       const info = await liveInfo(liveRootOf(tab));
       if (get(tab, 'live') !== L) return false;
+      // (an earlier session's end, written over this one: in a synced folder it can come through late)
+      if (info && info.id < L.info.id && info.ended && L.host && !L.ending) liveStillOn(L, liveRootOf(tab));
       if (info && info.id !== L.info.id && !info.ended) {
         liveStopTab(tab);
         alert(`${info.host} started a new live session on “${get(tab, 'fileName')}”, so this one stopped${L.host ? ' (you were hosting it: save your PDF before joining theirs)' : ''}. Join theirs from the bar at the top.`);
@@ -22995,7 +23047,7 @@ async function livePoll(tab, L, catchUp = false, force = false) {
           // Ended, by session.json. "committed": the host has ended it for good. Without that it's from an
           // older PlanMark, which writes this first and can still stay in the session if it isn't sure it
           // was written; only its end line settles it, however long that takes.
-          if (info.ended && info.committed) {
+          if (info.ended && info.committed && liveNextHost(L, info)) { /* (theirs may have been written over by the one before: it's put right, or not) */ } else if (info.ended && info.committed) {
             L.endHeld ||= { end: { ...liveEndOf(info), c: info.hostClient, u: info.host }, at: Date.now() };
             if (liveSettleEnd(tab, L)) return true;
           } else if (!info.ended) L.unsureSince = 0;
@@ -23217,6 +23269,7 @@ function liveStopTab(tab) {
     }
   }
   if (tab === active) state.live = null; else tab.live = null;
+  if (L && !L.over && !L.info.project) liveOut.set(tab, L); // (what's changed from here on: liveOutFlush)
   if (!liveTabs().length) { clearInterval(liveTimer); liveTimer = 0; }
   renderCats();
   renderLive();
@@ -23408,8 +23461,16 @@ function liveFinishEnding(id) {
     if (isRemote(rec.root) && rec.level) setRootLevel(rec.root, rec.level);
     const info = await liveInfo(rec.root);
     if (!info) return false;
-    if (info.id !== id || info.hostClient !== end.c) { if (hostingOf(id)?.end) hostingSet(id, null); return true; } // (replaced, or another host's now: theirs to end)
-    if (info.ended && info.committed && (!doubt || Date.now() - (wroteAt || at) > LIVE_HERE)) { hostingSet(id, null); return true; }
+    if (info.id !== id || info.hostClient !== end.c) {
+      if (hostingOf(id)?.end) hostingSet(id, null);
+      if (info.id === id) setTimeout(() => alert(`${info.host} took over hosting the live session on “${info.file || 'the PDF'}” before your ending of it got through, so it's still on. Your PDF is saved.`), 0);
+      return true;
+    } // (replaced, or another host's now: theirs to end)
+    const over = () => { // (changes from here on have no session to go to)
+      for (const s of sessions) { const L = liveOut.get(s); if (L?.info.id === id) L.over = true; }
+      livePendingDrop(id);
+    };
+    if (info.ended && info.committed && (!doubt || Date.now() - (wroteAt || at) > LIVE_HERE)) { over(); hostingSet(id, null); return true; }
     if (!hostingOf(id)) return true; // (a new one is being started there)
     const { ending, ...rest } = info;
     const { c, u, ...what } = end;
@@ -23417,6 +23478,7 @@ function liveFinishEnding(id) {
     const again = (x) => { if (hostingOf(id)) hostingSet(id, { ...rec, end: { ...rec.end, doubt: true, wroteAt: Date.now(), ...x } }); };
     if (!(info.ended && info.committed)) {
       try { await liveIO('write', `${rec.root}/session.json`, { text: `${JSON.stringify({ ...rest, ended: true, committed: true, endedAt: new Date(at).toISOString(), ...what }, null, 2)}\n` }); } catch { again(); return false; }
+      over();
       if (doubt) again(); else hostingSet(id, null);
     }
     return true;
@@ -23481,9 +23543,8 @@ async function checkLiveOnOpen() {
   if (state.fileHandle?.path !== path || state.live) return; // (another document in front since)
   if (isRemote(root)) state.liveRemote = { root, link: hostedRemote(path)?.link || '' };
   // The host back after closing PlanMark (or a crash): carries on hosting it. Only this computer's own
-  // earlier visit, or the same name when the host hasn't been heard from (never two hosts at once).
-  const hostActive = await liveHostActive(root, info);
-  const mine = myLiveClients.has(String(info.hostClient)) || (!!authorName && info.host === authorName && !hostActive);
+  // earlier visit (never two hosts at once: see liveMayCarryOn).
+  const mine = myLiveClients.has(String(info.hostClient));
   $('#lvBarText').textContent = mine ? 'Your live session on this PDF is still on.' : `${info.host} has a live session on this PDF.`;
   $('#lvBarJoin').textContent = mine ? 'Carry on hosting' : 'Join';
   $('#liveBar').hidden = false;
@@ -38075,6 +38136,7 @@ async function openVersions() {
 
 // After a save: clean unless you kept editing while it was being written, and no recovery copy.
 function savedClean(seq) {
+  liveOutSaved();
   const clean = state.editSeq === seq;
   if (clean) discardRecovery(active);
   markDirty(!clean, true);

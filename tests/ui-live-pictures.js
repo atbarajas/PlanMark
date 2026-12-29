@@ -3,7 +3,7 @@
 // told it isn't in the saved PDF. Two browsers stand in for two computers, each with its own copy of
 // the shared folder; a small copier stands in for OneDrive, and can be held one way (slow syncing).
 // Run with `python3 serve.py` going, then: node tests/ui-live-pictures.js. Exits 1 on a failure.
-// (one part alone, so parts can run side by side: node tests/ui-live-pictures.js keys | pictures | waits | ended | older | slow | stuck | pause | dropout | stays | elsewhere | behind | names | left1 | left2 | reopened | returned1 | returned2 | stale | remembered | project)
+// (one part alone, so parts can run side by side: node tests/ui-live-pictures.js keys | pictures | waits | ended | older | slow | stuck | pause | dropout | stays | elsewhere | behind | names | left1 | left2 | reopened | returned1 | returned2 | stale | remembered | twohosts | lateend | resentlate | editedagain | project)
 const { chromium } = require('playwright');
 const fs = require('fs');
 const path = require('path');
@@ -629,6 +629,129 @@ function sync() {
       await end();
       check(await until(async () => !(await inSession('A')) && !(await inSession('B')), 40000), 'it ends for both');
       check(await page.A.evaluate(() => localStorage.getItem('planmark.liveHosting') === '{}'), 'and isn\'t kept once it\'s over');
+    }
+
+    const SESSION = (k) => path.join(DIR[k], 'Plan.pdf.planmark-session');
+    // Sam hosts it now (an older PlanMark lets someone of the same name do that from another computer).
+    const sam = (k) => {
+      const i = JSON.parse(fs.readFileSync(path.join(SESSION(k), 'session.json'), 'utf8'));
+      if (i.hostClient !== 'c0c0c0c0c0') Object.assign(i, { host: 'Sam', hostClient: 'c0c0c0c0c0', hostClients: [...i.hostClients, 'c0c0c0c0c0'], ended: false, committed: undefined, ending: undefined });
+      fs.mkdirSync(path.join(SESSION(k), i.id), { recursive: true });
+      fs.writeFileSync(path.join(SESSION(k), i.id, 'Sam-c0c0c0c0c0.jsonl'), `${JSON.stringify({ t: Date.now(), c: 'c0c0c0c0c0', s: 1, u: 'Sam', k: 'join', host: true })}\n`);
+      return () => fs.writeFileSync(path.join(SESSION(k), 'session.json'), JSON.stringify(i));
+    };
+
+    // ---- the host's computer, and another one under the same name, both open it again, and both click ----
+    if (!PART || PART === 'twohosts') {
+      await both();
+      const kept = await page.A.context().storageState();
+      await page.A.context().close();
+      const quiet = (Date.now() - 600000) / 1000; // (the host not heard from for ten minutes)
+      await wait(700);
+      for (const k of ['A', 'B']) for (const f of walk(SESSION(k)).filter((f) => /Alex-/.test(f))) fs.utimesSync(f, quiet, quiet);
+      await page.B.context().close(); page.B = null;
+      await start('A', kept); await start('C', { cookies: [], origins: [{ origin: new (require('url').URL)(URL).origin, localStorage: [{ name: 'planmark.authorName', value: '"Alex"' }] }] });
+      await open('A'); await open('C');
+      check(/Carry on/.test(await page.A.locator('#lvBarJoin').textContent()), 'the host\'s computer can carry on');
+      check(await page.C.locator('#lvBarJoin').textContent() === 'Join', 'the other one can only join', await page.C.locator('#lvBarJoin').textContent());
+      await Promise.all([page.A.click('#lvBarJoin'), page.C.click('#lvBarJoin')]);
+      if (await page.C.locator('#lvName').isVisible().catch(() => false) || await until(() => page.C.locator('#lvName').isVisible(), 2000)) await name('C', 'Alex');
+      check(await until(async () => (await inSession('A')) && (await inSession('C'))), 'both are in it');
+      const host = (k) => page[k].evaluate(() => !!window.planmark.state.live?.host);
+      check(await host('A') && !(await host('C')), 'one host', `${await host('A')} ${await host('C')}`);
+    }
+
+    // ---- the host ended it offline; by the time that's written, someone else hosts it ----
+    if (!PART || PART === 'lateend') {
+      await both();
+      const writes = /"op":"(write|append|create)"/;
+      const cut = async (route) => { if (writes.test(route.request().postData() || '')) await route.abort(); else await route.continue(); };
+      await page.A.route('**/__host', cut);
+      await end();
+      await until(() => page.A.locator('#busyCancel').isVisible());
+      await page.A.click('#busyCancel');
+      check(await until(async () => !(await inSession('A')), 30000), 'the host ends it, offline');
+      const kept = await page.A.context().storageState();
+      await page.A.context().close();
+      hold = 'session.json'; // (the guest learns nothing from it meanwhile)
+      let asked = false;
+      let go = false;
+      await start('A', kept);
+      await page.A.route('**/__host', async (route) => {
+        if (/"op":"write"/.test(route.request().postData() || '')) { asked = true; while (!go) await wait(50); }
+        await route.continue();
+      });
+      check(await until(() => asked, 12000), 'PlanMark opened again: about to write that it ended');
+      const put = sam('A'); put();
+      check(await until(() => page.B.evaluate(() => [...window.planmark.state.live.people.values()].some((p) => p.name === 'Sam')), 12000), 'someone else hosts it by then');
+      go = true;
+      await until(() => JSON.parse(fs.readFileSync(path.join(SESSION('A'), 'session.json'), 'utf8')).ended, 5000);
+      said.B.length = 0;
+      hold = null;
+      await wait(10000);
+      check(await inSession('B') && !said.B.length, 'the guest stays in it', said.B[0]);
+      put();
+      check(await until(() => page.B.evaluate(() => window.planmark.state.live?.info.hostClient === 'c0c0c0c0c0')), 'and follows the new host once that\'s put right');
+    }
+
+    // ---- the host's changes couldn't be sent, someone else took over, and the host comes back later ----
+    if (!PART || PART === 'resentlate' || PART === 'editedagain') {
+      const add = (k, id) => page[k].evaluate((id) => window.planmark.addItemForTest({ id, type: 'rect', page: 0, rect: [100, 100, 200, 200], color: '#ff0000', width: 1, opacity: 1 }), id);
+      const edit = (k, id, color, dated = true) => page[k].evaluate(([id, color, dated]) => { const S = window.planmark.state; const it = S.items.find((x) => x.id === id); S.items.splice(S.items.indexOf(it), 1); window.planmark.addItemForTest({ ...it, color, ...(dated ? { modified: new Date().toISOString() } : {}) }); }, [id, color, dated]);
+      const color = (k, id) => page[k].evaluate((id) => window.planmark.state.items.find((x) => x.id === id)?.color, id);
+      const gone = async () => { // Sam takes over; the first host is told
+        said.A.length = 0;
+        for (const k of ['A', 'B']) sam(k)();
+        return until(() => said.A.some((t) => /Sam took over/.test(t)), 15000);
+      };
+      const back = async () => {
+        await page.A.evaluate(() => window.planmark.save());
+        const kept = await page.A.context().storageState();
+        await page.A.context().close(); await start('A', kept); await open('A');
+        await page.A.click('#lvBarJoin'); await name('A', 'Alex');
+        return until(() => inSession('A'));
+      };
+      const stop = () => page.A.route('**/__host', async (route) => { if (/"op":"append"/.test(route.request().postData() || '')) await route.abort(); else await route.continue(); });
+      if (!PART || PART === 'resentlate') {
+        await both();
+        await add('A', 'm1');
+        await until(() => has('B', 'm1'));
+        await stop();
+        await edit('A', 'm1', '#aa0000');
+        await wait(1500);
+        on.B = false; // (nothing of the guest's gets here for now)
+        await edit('B', 'm1', '#0000aa');
+        await wait(1500);
+        check(await gone(), 'someone else took over');
+        check(await back() && await color('A', 'm1') === '#aa0000', 'the first host is back, the guest\'s later change not here yet');
+        await add('A', 'm2');
+        check(await until(() => has('B', 'm2')), 'their changes reach the guest');
+        await wait(2500);
+        check(await color('B', 'm1') === '#0000aa', 'the guest\'s later change stays', await color('B', 'm1'));
+        on.B = true;
+        check(await until(async () => await color('A', 'm1') === '#0000aa'), 'and once it\'s here, it wins here too', await color('A', 'm1'));
+      }
+      if (!PART || PART === 'editedagain') {
+        await both();
+        await add('A', 'd1'); await add('A', 'k1');
+        await until(async () => (await has('B', 'd1')) && (await has('B', 'k1')));
+        await stop();
+        await add('A', 'e1'); await add('A', 'e2');
+        await wait(50); await edit('A', 'e1', '#aa0000');
+        await wait(1500);
+        check(await gone(), 'someone else took over');
+        await edit('A', 'e1', '#00aa00'); // changed again before going back in
+        await edit('A', 'e2', '#00aa00', false); // (moved, say: its date stays)
+        await edit('A', 'k1', '#00aa00', false); // one that had been sent
+        await add('A', 'n1');
+        await page.A.evaluate(() => { document.activeElement?.blur(); const S = window.planmark.state; S.sel = { id: 'd1' }; S.multi = null; });
+        await page.A.keyboard.press('Delete');
+        check(await back(), 'PlanMark closed, opened and joined again');
+        check(await until(async () => await color('B', 'e1') === '#00aa00' && await color('B', 'e2') === '#00aa00'), 'the markups changed again get there as they are now', `${await color('B', 'e1')} ${await color('B', 'e2')}`);
+        check(await until(async () => (await has('B', 'n1')) && await color('B', 'k1') === '#00aa00' && !(await has('B', 'd1'))), 'so does everything else done meanwhile');
+        const left = () => page.A.evaluate(() => localStorage.getItem('planmark.livePending'));
+        check(await until(async () => (await left()) === '{}'), 'nothing is left to send', await left());
+      }
     }
 
     // ---- a project's drawing (OneDrive in memory: what computer A leaves there, B opens) ----
