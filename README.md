@@ -13,7 +13,7 @@ PDF Editor, and it opens their markups too.
   If you share a changed version, you share its source code under the same license.
 - **Outside code it includes:** see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 - **Download:** the newest Mac and Windows apps are on the [Releases](https://github.com/atbarajas/PlanMark/releases) page. These copies don't update themselves: check back there for new versions.
-- **Contributing:** see [CONTRIBUTING.md](CONTRIBUTING.md).
+- **Contributing:** anyone can fork PlanMark and send a change: see [CONTRIBUTING.md](CONTRIBUTING.md). AI tools: [AGENTS.md](AGENTS.md).
 - **Bug reports and ideas:** Help › Report a Bug… or Help › Suggest a Feature… in PlanMark, or the
   [Issues](https://github.com/atbarajas/PlanMark/issues) page.
 - **Updates for the people already using PlanMark at work don't change.** The app keeps updating itself
@@ -2573,7 +2573,7 @@ wording you can change).
 - `src/sign.js`: digital signatures: incremental saves, signature fields and appearance, document time stamp fields, reading signatures (the apps sign and check them with the Mac Keychain (`mac/main.swift`) or the Windows certificate store (`win/Signing.cs`))
 - `src/cms.js`: builds PAdES signatures (CMS with the signing certificate attribute); the apps only sign its attributes with the digital ID's key
 - `src/tsa.js`: trusted time stamps (RFC 3161): the request, adding a server's time stamp to a signature, and reading and checking time stamps (the apps send the request and say whether the time stamp authority is trusted)
-- `tests/`: regression tests (`tests/index.html`) and their sample files; `tests/icons.html` shows every icon
+- `tests/`: regression tests (`tests/index.html`) and their sample files (`node tests/suite.js` runs them from the command line); `tests/icons.html` shows every icon
 - `src/measure.js`, `src/units.js`, `src/geometry.js`, `src/fonts.js`: measurement math and helpers
 - `vendor/fonts/`: Arimo, Tinos and Cousine (SIL Open Font License 1.1, `LICENSE-*.txt` beside them), the fonts review stamps are drawn in as outlines (src/stampfonts.js)
 - `vendor/`: PDF.js 4.10 (Apache-2.0) and pdf-lib 1.17 (MIT); `LICENSE-tabler.txt` covers the Tabler Icons 3.24 drawings copied into `src/icons.js` (MIT)

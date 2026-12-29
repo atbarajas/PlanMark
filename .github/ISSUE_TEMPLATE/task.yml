@@ -1,0 +1,29 @@
+name: Task for a contributor
+description: A small piece of work, described well enough for someone else (or their AI tool) to do.
+title: "[Task] "
+body:
+  - type: markdown
+    attributes:
+      value: "**Everything posted here is public.** Leave out project names, addresses, client names and anything else private. Keep it small enough for one pull request. The owner says when it's ready to be picked up. If you'd like to do it, say so here first, so two people don't do the same work."
+  - type: textarea
+    id: what
+    attributes:
+      label: What should change, and why?
+    validations:
+      required: true
+  - type: textarea
+    id: done
+    attributes:
+      label: How do we know it's finished?
+      description: A list of things that must be true, each one something you can check.
+      placeholder: |
+        - [ ] Dragging a … now …
+        - [ ] The saved PDF still shows it in Bluebeam and Foxit
+        - [ ] There's a test for it
+    validations:
+      required: true
+  - type: textarea
+    id: where
+    attributes:
+      label: Where to start
+      description: The files or parts of the app it's about, and what to leave alone. Leave it empty if you don't know.

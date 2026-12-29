@@ -1,0 +1,68 @@
+# Checks every pull request, also from other people's forks: runs the tests, and points out changes to
+# what makes a release. It only reads the code. There are no secrets here, and GitHub gives none to a
+# pull request from a fork.
+#
+# Never change this to pull_request_target, or give it secrets or permission to write: it runs code from
+# people nobody here knows. A pull request can also change this file, so a green check doesn't mean the
+# code is safe. The owner still reads a change before merging it.
+name: Pull request checks
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency: # a newer push to the same pull request stops the older check
+  group: pr-checks-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Run the tests in Chrome
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1' # (Chrome is on GitHub's computers already)
+          PLANMARK_CHANNEL: chrome
+        run: |
+          npm install --silent --no-audit --no-fund --prefix "$RUNNER_TEMP/playwright" playwright@1.63.0
+          NODE_PATH="$RUNNER_TEMP/playwright/node_modules" node tests/suite.js
+
+  release-files:
+    name: Version and release files
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4 # (the pull request merged into main, and what it's merged from)
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Look for changes to them
+        env:
+          FORK: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
+        run: |
+          # Merging a new version number sends out a release, so only the owner changes it.
+          if git diff HEAD^1 HEAD -- mac/Info.plist win/PlanMark.csproj | grep -Eq '^[+-].*(<string>[0-9]+(\.[0-9]+)+</string>|<Version>)'; then
+            if [[ "$FORK" == true ]]; then
+              echo "::error::This changes the version number, and merging it would send out a release. Please leave the version in mac/Info.plist and win/PlanMark.csproj as it is."
+              exit 1
+            fi
+            echo "::notice::This changes the version number: merging it sends out a release."
+          fi
+          # (the project files too: they can run commands while the app is built, in a job that has the company's settings)
+          if ! git diff --quiet HEAD^1 HEAD -- .github tools/sharepoint-release.py tools/sign-update.sh tools/site-settings.sh src/site.json \
+              mac/build.sh mac/Info.plist mac/update.swift win/build.sh win/Install.cs \
+              ':(glob)**/*.csproj' ':(glob)**/*.props' ':(glob)**/*.targets' ':(glob)**/*.sln' ':(glob)**/*.rsp' ':(glob)**/global.json' ':(icase,glob)**/nuget.config'; then
+            echo "::warning::This changes how PlanMark is built, released or updated. Read those files with extra care before merging."
+          fi
+          # AI tools follow these files as instructions, or run what they say.
+          if ! git diff --quiet HEAD^1 HEAD -- ':(glob)**/AGENTS.md' ':(glob)**/CLAUDE*.md' ':(glob)**/GEMINI.md' ':(glob)**/.claude/**' ':(glob)**/.mcp.json' ':(glob)**/.cursor/**' .github/copilot-instructions.md; then
+            echo "::warning::This changes what AI tools are told to do in this repository. Read it yourself, on GitHub, before opening the branch with an AI tool."
+          fi
