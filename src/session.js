@@ -19,8 +19,17 @@
 //   join / leave       came in / went
 //   chat { text }      a chat message
 //   saved { stamp }    the host saved the PDF (its size and time, to tell when it has synced)
-//   end  { stamp, got, noPictures }  the host ended the session; got: { client id: the last of their
-//                      lines in the saved PDF }; noPictures: the pictures it doesn't have
+//   end  { stamp, got, noPictures, upTo }  the host ended the session; got: { client id: the last of
+//                      their lines in the saved PDF }; noPictures: the pictures it doesn't have; upTo:
+//                      the host's own last line before this one
+// The host's lines that say what happens to the session (join, closing, open, end) also carry gen: the
+// how-manyth host it is. They count only from the host session.json names when they're read.
+//
+// session.json: { id, file, host, hostClient, hostClients, started, ended, … }. hostClients: every host's
+// client id, in turn (one that carries on adds its own), so a longer list is a later host. Ending it goes
+// in two steps: "ending" (about to; the host may still stay, so nobody leaves for it), then ended: true
+// with committed: true (over for good) and what the end line says. ended without committed is from an
+// older PlanMark, whose end line has the last word.
 // A markup's pictures aren't in the journals: they're in files of their own (livepics.js).
 // Two changes to one markup: the later (t, then c, then s) wins, whichever arrives first.
 // Anyone who can write to the shared folder can write a journal: every line is checked before use.

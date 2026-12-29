@@ -3,7 +3,7 @@
 // told it isn't in the saved PDF. Two browsers stand in for two computers, each with its own copy of
 // the shared folder; a small copier stands in for OneDrive, and can be held one way (slow syncing).
 // Run with `python3 serve.py` going, then: node tests/ui-live-pictures.js. Exits 1 on a failure.
-// (one part alone, so parts can run side by side: node tests/ui-live-pictures.js keys | pictures | waits | ended | older | slow | stuck | pause | dropout | stays | elsewhere | behind | names | left1 | left2 | reopened | returned1 | returned2 | project)
+// (one part alone, so parts can run side by side: node tests/ui-live-pictures.js keys | pictures | waits | ended | older | slow | stuck | pause | dropout | stays | elsewhere | behind | names | left1 | left2 | reopened | returned1 | returned2 | stale | remembered | project)
 const { chromium } = require('playwright');
 const fs = require('fs');
 const path = require('path');
@@ -12,6 +12,7 @@ const URL = 'http://127.0.0.1:8765/index.html';
 const ROOT = path.resolve(__dirname, '..');
 const WORK = path.join(ROOT, 'tests/tmp', `live-${process.pid}`); // (inside the folder serve.py works in)
 const PART = process.argv[2] || '';
+const ENDING = /\\"ending\\": ?\{|\\"ended\\": ?true/; // the first write of an ending (older versions: "ended" at once)
 const DIR = { A: path.join(WORK, 'A'), B: path.join(WORK, 'B') };
 DIR.C = DIR.B; // (a third window, on B's computer)
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -366,7 +367,7 @@ function sync() {
     const notice = () => page.B.evaluate(() => (document.querySelector('#liveSaid').hidden ? '' : document.querySelector('#liveSaidText').textContent));
     await page.A.route('**/__host', async (route) => { // (the end can't be written)
       const d = route.request().postData() || '';
-      if (/"op":"write"/.test(d) && /session\.json/.test(d) && /\\"ended\\": ?true/.test(d)) { await route.abort(); return; }
+      if (/"op":"write"/.test(d) && /session\.json/.test(d) && ENDING.test(d)) { await route.abort(); return; }
       await route.continue();
     });
     let answer; // the host's question stays up until answered
@@ -395,7 +396,7 @@ function sync() {
     await page.A.route('**/__host', async (route) => {
       const d = route.request().postData() || '';
       if (gone && /"cmd":"sessionIO"/.test(d)) { await route.abort(); return; }
-      if (/"op":"write"/.test(d) && /session\.json/.test(d) && /\\"ended\\": ?true/.test(d)) { tried++; if (lands) { await route.fetch(); gone = true; } await route.abort(); return; }
+      if (/"op":"write"/.test(d) && /session\.json/.test(d) && ENDING.test(d)) { tried++; if (lands) { await route.fetch(); gone = true; } await route.abort(); return; }
       await route.continue();
     });
     decline = /couldn't tell the others/;
@@ -418,7 +419,7 @@ function sync() {
     on.A = false;
     check(await until(() => said.A.some((t) => decline.test(t)), 60000) && tried === 2, 'its answer lost: the host is asked again');
     gone = false;
-    check(await until(() => !info().ended), 'staying: session.json says it\'s still going on');
+    check(await until(() => !info().ended && !info().ending), 'staying: session.json says it\'s still going on');
     on.A = true;
     await wait(8000);
     check(await inSession('A') && await inSession('B'), 'both still in it');
@@ -579,6 +580,55 @@ function sync() {
       hold = null;
       check(await until(async () => !(await inSession('B')), 25000), `session.json arrives after the ${late} line: the guest leaves`, said.B[0]);
       if (late === 'closing') check(!said.A.some((t) => /confirmed/.test(t)) && /has your changes/.test(said.B[0]), 'having confirmed: the host isn\'t asked', said.A.slice(1).join(' | '));
+    }
+
+    // ---- H-02: "Carry on hosting" was shown, and the session changed before it was clicked ----
+    if (!PART || PART === 'stale') {
+      const file = path.join(DIR.A, 'Plan.pdf.planmark-session/session.json');
+      const info = () => JSON.parse(fs.readFileSync(file, 'utf8'));
+      const change = (f) => { const i = info(); f(i); fs.writeFileSync(file, JSON.stringify(i)); };
+      const back = async () => {
+        const kept = await page.A.context().storageState();
+        await page.A.context().close(); await start('A', kept); await open('A');
+        check(/Carry on hosting/.test(await page.A.locator('#lvBarJoin').textContent()), 'the host opens it again and can carry on');
+      };
+      await both();
+      await back();
+      change((i) => { i.hostClients.push('abababab01'); });
+      await page.A.click('#lvBarJoin');
+      check(await until(() => inSession('A')) && info().hostClients.length === 3 && info().hostClients.includes('abababab01'), 'carrying on keeps every host there has been', info().hostClients.join(' '));
+      await back();
+      change((i) => { i.host = 'Sam'; i.hostClient = 'c0c0c0c0c0'; i.hostClients.push('c0c0c0c0c0'); fs.writeFileSync(path.join(path.dirname(file), i.id, 'Sam-c0c0c0c0c0.jsonl'), `${JSON.stringify({ t: Date.now(), c: 'c0c0c0c0c0', s: 1, u: 'Sam', k: 'join', host: true, gen: 4 })}\n`); });
+      await page.A.click('#lvBarJoin');
+      await until(() => said.A.length > 0, 8000);
+      await wait(1000);
+      check(info().hostClient === 'c0c0c0c0c0' && info().hostClients.length === 4 && !(await inSession('A')), 'someone else hosts it by now: not taken from them', `${info().host}, ${said.A[0]}`);
+      check(await until(async () => await page.A.locator('#liveBar').isVisible() && await page.A.locator('#lvBarJoin').textContent() === 'Join'), 'Join is offered instead');
+      change((i) => { i.hostClient = i.hostClients[0]; i.host = 'Alex'; i.hostClients.length = 1; });
+      await back();
+      change((i) => { i.ended = true; });
+      said.A.length = 0;
+      await page.A.click('#lvBarJoin');
+      await until(() => said.A.length > 0, 8000);
+      await wait(1000);
+      check(info().ended && !(await inSession('A')) && /has ended/.test(said.A[0] || ''), 'it has ended by now: not brought back', said.A[0]);
+    }
+
+    // ---- L-02: the host has been in 200 other sessions since ----
+    if (!PART || PART === 'remembered') {
+      await both();
+      const kept = await page.A.context().storageState();
+      const store = kept.origins[0].localStorage;
+      const list = JSON.stringify(Array.from({ length: 200 }, (_, i) => (0xf000000000 + i).toString(16)));
+      const had = store.find((x) => x.name === 'planmark.liveClients');
+      if (had) had.value = list; else store.push({ name: 'planmark.liveClients', value: list });
+      await page.A.context().close(); await start('A', kept); await open('A');
+      check(/Carry on hosting/.test(await page.A.locator('#lvBarJoin').textContent()), 'the host still can carry on', await page.A.locator('#lvBarText').textContent());
+      await page.A.click('#lvBarJoin');
+      check(await until(() => inSession('A')), 'and does');
+      await end();
+      check(await until(async () => !(await inSession('A')) && !(await inSession('B')), 40000), 'it ends for both');
+      check(await page.A.evaluate(() => localStorage.getItem('planmark.liveHosting') === '{}'), 'and isn\'t kept once it\'s over');
     }
 
     // ---- a project's drawing (OneDrive in memory: what computer A leaves there, B opens) ----

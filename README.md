@@ -2290,7 +2290,13 @@ through a folder you already share (a OneDrive or SharePoint folder synced to ea
   still in their copy, to save (Save As) and bring in with **Merge markups**. While the host is ending
   it, the others' markups wait a moment (**Keep working** carries on anyway). A guest can
   **Leave** at any time. If the host closes PlanMark mid-session, opening the PDF again offers
-  *Carry on hosting*.
+  *Carry on hosting* (unless it has ended, or someone else hosts it by then).
+- **If the end can't be written** (the host is offline), the host is asked: stay in the session, and
+  nobody has been told it ended; or end it anyway, and PlanMark keeps trying to tell the others, the next
+  time it's opened too. The host is also told if any of their own changes haven't been sent, and a guest
+  in a OneDrive session is told if their copy is missing anything.
+- **If someone else takes over hosting**, the first host is told, with what hadn't been sent yet.
+  **Join** (the bar at the top) sends it, also after PlanMark was closed, if the PDF was saved.
 - **How it works:** a folder named after the PDF (`Plan.pdf.planmark-session`) sits next to it. Each
   person's PlanMark writes only its own small file in it, a line per change, and reads the others',
   so OneDrive never has two people writing one file (no conflict copies). Pictures are in files of
