@@ -9163,6 +9163,8 @@ addEventListener('pointerdown', (e) => {
   const af = document.activeElement;
   const field = af?.closest?.('.formlayer [data-key]');
   if (field && !field.contains(e.target)) af.blur();
+  // (the same for the live session's chat box, so shortcut keys go to the drawing again)
+  if (af?.id === 'lvMsg' && !e.target.closest?.('#liveDlg')) af.blur();
 }, true);
 onViewers('scroll', () => { if (state.textSel) showSelMenu(); scheduleDetail(); });
 onViewers('contextmenu', (e) => {
@@ -23153,7 +23155,8 @@ async function checkLiveOnOpen() {
 function openLivePanel() {
   if (!state.live) return;
   state.live.unread = 0;
-  if (!$('#liveDlg').open) $('#liveDlg').show();
+  // (opening it puts the cursor in the chat box, where the next shortcut key would be typed)
+  if (!$('#liveDlg').open) { $('#liveDlg').show(); $('#lvMsg').blur(); }
   renderLive();
 }
 function renderLive() {

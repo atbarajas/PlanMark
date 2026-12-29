@@ -3,7 +3,7 @@
 // told it isn't in the saved PDF. Two browsers stand in for two computers, each with its own copy of
 // the shared folder; a small copier stands in for OneDrive, and can be held one way (slow syncing).
 // Run with `python3 serve.py` going, then: node tests/ui-live-pictures.js. Exits 1 on a failure.
-// (one part alone, so parts can run side by side: node tests/ui-live-pictures.js pictures | waits | ended | older | slow | stuck | pause | stays | elsewhere | behind | names | left1 | left2 | reopened | returned1 | returned2 | project)
+// (one part alone, so parts can run side by side: node tests/ui-live-pictures.js keys | pictures | waits | ended | older | slow | stuck | pause | stays | elsewhere | behind | names | left1 | left2 | reopened | returned1 | returned2 | project)
 const { chromium } = require('playwright');
 const fs = require('fs');
 const path = require('path');
@@ -126,6 +126,27 @@ function sync() {
       await begin();
       check(await until(() => page.A.evaluate(() => window.planmark.state.live?.people.size > 0)) && await inSession('B'), 'two computers in one session');
     };
+
+    // ---- keys: shortcut keys go to the drawing, not the chat box, until it's clicked ----
+    if (!PART || PART === 'keys') {
+    await both();
+    const P = page.A;
+    const tool = () => P.evaluate(() => window.planmark.state.tool);
+    const typed = () => P.inputValue('#lvMsg');
+    await P.keyboard.press('r');
+    check(await tool() === 'rect' && await typed() === '', 'R picks the rectangle right after the session starts', `${await tool()}, "${await typed()}"`);
+    await P.keyboard.press('Escape');
+    await P.click('#lvMsg');
+    await P.keyboard.type('over here');
+    check(await typed() === 'over here' && await tool() !== 'rect', 'a clicked chat box takes the typing');
+    await P.keyboard.press('Enter');
+    check(await until(() => page.B.evaluate(() => window.planmark.state.live?.chat.some((m) => m.text === 'over here'))), 'the message reaches the other computer');
+    const at = await P.locator('.page').first().boundingBox();
+    await P.mouse.click(at.x + 60, at.y + 60);
+    await P.keyboard.press('r');
+    check(await tool() === 'rect' && await typed() === '', 'after a click on the page, R picks the rectangle again', `${await tool()}, "${await typed()}"`);
+    await P.keyboard.press('Escape');
+    }
 
     // ---- pictures ----
     if (!PART || PART === 'pictures') {
