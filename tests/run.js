@@ -3709,6 +3709,54 @@ async function redactFixture(content, extra = () => {}) {
 }
 const redactBox = (bytes, rect) => applyRedactions(bytes, new Map([[0, [{ rect, fill: [0, 0, 0] }]]]), { approxWidth: standardWidth });
 
+// A PDF that repeats "secret" in its properties, bookmarks and attachments, as well as on the page.
+const hiddenFixture = () => redactFixture('BT /F1 12 Tf 100 100 Td (secret) Tj ET\nBT /F1 12 Tf 100 300 Td (KEEP) Tj ET', async ({ doc, ctx, pg }) => {
+  doc.setTitle('secret title');
+  doc.setKeywords(['secret']);
+  const S = (t) => PDFString.of(t);
+  const n = (t) => PDFName.of(t);
+  doc.catalog.set(n('Metadata'), ctx.register(ctx.stream('<x:xmpmeta>secret xmp</x:xmpmeta>', { Type: 'Metadata', Subtype: 'XML' })));
+  const root = ctx.nextRef(); const one = ctx.nextRef(); const kid = ctx.nextRef(); const two = ctx.nextRef();
+  ctx.assign(root, ctx.obj({ Type: 'Outlines', First: one, Last: two, Count: 2 }));
+  ctx.assign(one, ctx.obj({ Title: S('secret one'), Parent: root, Next: two, First: kid, Last: kid, Count: -1, Dest: [pg.ref, 'Fit'] }));
+  ctx.assign(kid, ctx.obj({ Title: S('secret kid'), Parent: one, Dest: [pg.ref, 'Fit'] }));
+  ctx.assign(two, ctx.obj({ Title: S('secret two'), Parent: root, Prev: one, Next: one, Dest: [pg.ref, 'Fit'] })); // (damaged: loops back)
+  doc.catalog.set(n('Outlines'), root);
+  doc.catalog.set(n('PageMode'), n('UseOutlines'));
+  await doc.attach(new TextEncoder().encode('secret file'), 'secret.txt', { description: 'secret' });
+  const file = ctx.register(ctx.stream('secret pinned', { Type: 'EmbeddedFile' }));
+  const pin = ctx.register(ctx.obj({ Type: 'Annot', Subtype: 'FileAttachment', Rect: [300, 300, 320, 320], Contents: S('secret pin'), FS: { Type: 'Filespec', F: S('secret.pdf'), EF: { F: file } } }));
+  const pop = ctx.register(ctx.obj({ Type: 'Annot', Subtype: 'Popup', Rect: [330, 300, 390, 390], Parent: pin }));
+  const note = ctx.register(ctx.obj({ Type: 'Annot', Subtype: 'Text', Rect: [10, 10, 30, 30], Contents: S('other note') }));
+  pg.node.set(n('Annots'), ctx.obj([pin, pop, note]));
+});
+const redactWith = (b, opts) => applyRedactions(b, new Map([[0, [{ rect: [90, 90, 160, 120], fill: [0, 0, 0] }]]]), { approxWidth: standardWidth, ...opts });
+
+test('redaction, hidden information too: properties, bookmarks and attachments go; other markups and text stay', async () => {
+  const { bytes, count } = await redactWith(await hiddenFixture(), { hidden: true });
+  const all = await everything(bytes);
+  ok(!/secret/i.test(all), 'nothing says it any more');
+  ok(!all.includes('<736563726574'), 'nor as hex');
+  eq(JSON.stringify(count.hidden), JSON.stringify({ properties: true, bookmarks: 3, attachments: 2 }), 'and says what went');
+  const d = await PDFDocument.load(bytes, { updateMetadata: false });
+  ok(!d.context.trailerInfo.Info && !d.catalog.has(PDFName.of('Outlines')) && !d.catalog.has(PDFName.of('PageMode')), 'no properties or bookmarks');
+  eq(d.getPage(0).node.lookup(PDFName.of('Annots')).size(), 1, 'the other note stays');
+  ok(all.includes('other note'), 'with its words');
+  ok(joined(await pdfText(bytes)).includes('KEEP'), 'and the text away from the box');
+});
+test('redaction without it leaves the properties, bookmarks and attachments as they were', async () => {
+  const { bytes, count } = await redactWith(await hiddenFixture(), {});
+  ok(!count.hidden, 'nothing said to have gone');
+  const d = await PDFDocument.load(bytes, { updateMetadata: false });
+  eq(d.getTitle(), 'secret title');
+  ok(d.catalog.has(PDFName.of('Outlines')) && d.catalog.lookup(PDFName.of('Names')).has(PDFName.of('EmbeddedFiles')), 'bookmarks and attachments kept');
+});
+test('redaction, hidden information too, on a PDF with none', async () => {
+  const b = await redactFixture('BT /F1 12 Tf 100 100 Td (secret) Tj ET', ({ ctx }) => { delete ctx.trailerInfo.Info; });
+  const { count } = await redactWith(b, { hidden: true });
+  eq(count.hidden.bookmarks + count.hidden.attachments, 0);
+});
+
 test('redaction: alternate text named in /Properties, and in tags whose page is inherited or only on their references, goes', async () => {
   const b = await redactFixture('/Span /MC0 BDC BT /F1 12 Tf 100 100 Td (hello) Tj ET EMC', ({ ctx, pg, res, doc }) => {
     res.set(PDFName.of('Properties'), ctx.obj({ MC0: ctx.obj({ ActualText: PDFString.of('PROPSECRET'), MCID: 0 }) }));

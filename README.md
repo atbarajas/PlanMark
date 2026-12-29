@@ -981,8 +981,20 @@ What applying does on each page:
 - **Leftovers:** objects nothing uses any more (the original images, drawings, old copies of
   the page) are swept out of the file.
 
-You can undo while the file is open. Once you save, the original content is gone, so use
-**Save As** first if you need to keep an unredacted copy. If you save with marks that aren't
+Two boxes in the Apply window are ticked to start with, each time:
+- **Also remove hidden information:** the whole PDF's properties (title, author, subject, keywords and
+  other metadata), bookmarks and attached files, since any of them can repeat what you redacted. Untick
+  it to keep the bookmarks, and check those three yourself before you send the PDF. It doesn't look for
+  the redacted words elsewhere: other pages, page labels, layer names, and markups away from the boxes
+  (with their authors) stay, and so do the pay items and estimate saved in the PDF.
+- **Save as a new file:** once the redactions are applied, Save As opens with a name such as
+  `Plan_Redacted.pdf`, so the original stays as it is. (Not offered while other marks are still to be
+  applied, or for a project's drawing.)
+
+You can undo while the file is open. The saved PDF doesn't hold what was removed. If you save over the
+original instead of making a new file, the unredacted version is still on your computer in **File ›
+Previous Versions** (see **Keeping your work safe**), and OneDrive may keep one in its version history.
+Neither is part of the PDF you send. If you save with marks that aren't
 applied yet, PlanMark warns you. The marks are saved as standard redaction annotations, so you
 can apply them later here or in Acrobat.
 

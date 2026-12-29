@@ -1192,8 +1192,9 @@ function overlayOps(job, page, boxes, fontName) {
 }
 
 // byPage: Map(pageIndex → [{ rect, fill }]); fill null erases without drawing a box (Erase
-// Content). opts: { overlayText, approxWidth, keepAnnots (leave markups and form fields alone) }.
-// Returns { bytes, count }.
+// Content). opts: { overlayText, approxWidth, keepAnnots (leave markups and form fields alone), hidden
+// (the document's properties, bookmarks and attached files go too: see removeHidden) }.
+// Returns { bytes, count }; with hidden, count.hidden is { properties, bookmarks, attachments }.
 // background: work in short spells, letting the page respond in between (Snapshot trims this way
 // after it's already on the clipboard, so nothing waits on it).
 export async function applyRedactions(bytes, byPage, opts = {}) {
@@ -1201,7 +1202,7 @@ export async function applyRedactions(bytes, byPage, opts = {}) {
   try { return await redactNow(bytes, byPage, opts, pause); } finally { pause?.close(); }
 }
 
-async function redactNow(bytes, byPage, { overlayText = '', approxWidth, keepAnnots = false, polys = null, kinds = null, sanitize = false, area = null, whole = false } = {}, pause = null) {
+async function redactNow(bytes, byPage, { overlayText = '', approxWidth, keepAnnots = false, polys = null, kinds = null, sanitize = false, area = null, whole = false, hidden = false } = {}, pause = null) {
   const doc = await PDFDocument.load(bytes, { updateMetadata: false });
   const font = overlayText ? await doc.embedFont(StandardFonts.HelveticaBold) : null;
   const total = { glyphs: 0, paths: 0, images: 0, annots: 0 };
@@ -1301,6 +1302,7 @@ async function redactNow(bytes, byPage, { overlayText = '', approxWidth, keepAnn
     total.images += job.count.images;
   }
   cleanDocument(doc, touched);
+  if (hidden) total.hidden = removeHidden(doc);
   sweep(doc);
   return { bytes: await doc.save({ useObjectStreams: false }), count: total };
 }
@@ -1310,6 +1312,92 @@ const qDepth = (b) => {
   for (const tk of tokenize(b)) if (tk.t === 'op') { if (tk.v === 'q') d++; else if (tk.v === 'Q' && d > 0) d--; }
   return d;
 };
+
+// What a PDF carries besides its pages, any of which can repeat what was redacted: its properties
+// (title, author, subject, keywords… and every XMP metadata stream), its bookmarks, and its attached
+// files (the document's own and those pinned to a page). The sweep after this drops what they held.
+// Returns how many of each there were (properties: true or false).
+function removeHidden(doc) {
+  const ctx = doc.context;
+  const count = { properties: false, bookmarks: 0, attachments: 0 };
+  const cat = doc.catalog;
+
+  const info = ctx.lookup(ctx.trailerInfo.Info);
+  if (info instanceof PDFDict && info.keys().length) count.properties = true;
+  delete ctx.trailerInfo.Info;
+
+  // (each entry once: a damaged outline can loop)
+  const seen = new Set();
+  const stack = [cat.lookup(N('Outlines'))?.get?.(N('First'))];
+  while (stack.length) {
+    const ref = stack.pop();
+    const d = ctx.lookup(ref);
+    if (!(d instanceof PDFDict) || seen.has(d)) continue;
+    seen.add(d);
+    stack.push(d.get(N('Next')), d.get(N('First')));
+  }
+  count.bookmarks = seen.size;
+  cat.delete(N('Outlines'));
+  if (['/UseOutlines', '/UseAttachments'].includes(cat.lookup(N('PageMode'))?.toString())) cat.delete(N('PageMode')); // (would open an empty panel)
+
+  const files = new Set();
+  const letGo = (spec) => { // a file's description lets go of the file inside the PDF
+    const ef = spec.lookup(N('EF'));
+    if (!(ef instanceof PDFDict)) return;
+    files.add((ef.get(N('F')) || ef.get(N('UF')) || ef).toString()); // (two entries for one file count once)
+    spec.delete(N('EF'));
+  };
+  // Attachments pinned to a page (with their pop-up notes and replies).
+  for (const page of doc.getPages()) {
+    const annots = page.node.lookup(N('Annots'));
+    if (!(annots instanceof PDFArray)) continue;
+    const gone = new Set();
+    const list = annots.asArray();
+    const is = (v) => v instanceof PDFRef && gone.has(v.toString());
+    let keep = list.filter((ref) => {
+      const an = ctx.lookup(ref);
+      if (!(an instanceof PDFDict) || an.lookup(N('Subtype'))?.toString() !== '/FileAttachment') return true;
+      if (ref instanceof PDFRef) gone.add(ref.toString());
+      const spec = an.lookup(N('FS'));
+      if (spec instanceof PDFDict) letGo(spec);
+      an.delete(N('FS')); an.delete(N('Contents')); // (emptied: a tagged PDF's tags may still point at it)
+      return false;
+    });
+    for (let n = -1; n !== keep.length;) {
+      n = keep.length;
+      keep = keep.filter((ref) => {
+        const an = ctx.lookup(ref);
+        const tied = an instanceof PDFDict && (is(an.get(N('Parent'))) || is(an.get(N('IRT'))));
+        if (tied) { if (ref instanceof PDFRef) gone.add(ref.toString()); an.delete(N('Contents')); an.delete(N('RC')); }
+        return !tied;
+      });
+    }
+    if (keep.length === list.length) continue;
+    if (keep.length) page.node.set(N('Annots'), ctx.obj(keep)); else page.node.delete(N('Annots'));
+  }
+
+  cat.lookupMaybe(N('Names'), PDFDict)?.delete(N('EmbeddedFiles'));
+  cat.delete(N('Collection')); // (a portfolio's list of its files)
+  // Whatever else points at an attached file or a metadata stream lets go of it: these can hang on
+  // pages, pictures and fonts, not just the document.
+  const visited = new Set();
+  const walk = [cat, ...ctx.enumerateIndirectObjects().map(([, o]) => o)];
+  while (walk.length) {
+    const o = walk.pop();
+    if (!o || visited.has(o)) continue;
+    visited.add(o);
+    if (o instanceof PDFArray) { for (const v of o.asArray()) if (v instanceof PDFDict || v instanceof PDFArray) walk.push(v); continue; }
+    const d = o instanceof PDFStream ? o.dict : o;
+    if (!(d instanceof PDFDict)) continue;
+    letGo(d);
+    if (d.lookup(N('AF')) instanceof PDFArray || d.lookup(N('AF')) instanceof PDFDict) d.delete(N('AF'));
+    const meta = d.lookup(N('Metadata'));
+    if (meta instanceof PDFStream) { if (d === cat) count.properties = true; d.delete(N('Metadata')); }
+    for (const [, v] of d.entries()) if (v instanceof PDFDict || v instanceof PDFArray) walk.push(v);
+  }
+  count.attachments = files.size;
+  return count;
+}
 
 // Form fields whose widgets were removed; alternate text in the structure tree for touched pages;
 // XMP metadata that carries a thumbnail.
