@@ -107,12 +107,12 @@ Microsoft has no page for this, so it's two requests in Graph Explorer:
    ```
    Folders are written from the top of a synced OneDrive or SharePoint folder, with `/` between names.
    A release stops if this secret is missing. Only the company's build has these settings: the copy on
-   GitHub's Releases page and the Mac test builds are made without them. For a build on your own Mac, put the same JSON in
-   `site.local.json` in the repository's top folder (it's never committed).
+   GitHub's Releases page and the Mac test builds are made without them. For a build on your own Mac, put the
+   same JSON in `site.local.json` in the repository's top folder (it's never committed).
 
-4. `COMPANY_BUILD_KEY`, in **both** environments with the same value (one job locks with it, another unlocks): a long random password that the release encrypts
-   the company's build with while it passes from one job to the next. On a Mac, `openssl rand -hex 32 | pbcopy`
-   makes one and copies it. Nobody needs to remember it: to change it, put in a new one.
+4. `COMPANY_BUILD_KEY`, in **both** environments with the same value (one job locks with it, another unlocks): a
+   long random password that the release encrypts the company's build with while it passes from one job to the
+   next. On a Mac, `openssl rand -hex 32 | pbcopy` makes one and copies it. Nobody needs to remember it: to change it, put in a new one.
    If a release has stopped partway, don't change it before that release is finished. If it was changed,
    use **Re-run all jobs**, not **Re-run failed jobs**: the build kept from before is locked with the old one.
 
@@ -126,8 +126,9 @@ the version number on, the release starts by itself (**Actions › Release**, ab
 2. **build-public** and **build-company**: the Mac and Windows apps, unsigned, with no key and no sign-in, side by
    side on separate computers. The public copy is checked to have no company settings in it; the company's is
    encrypted before it leaves its job. Both first check the outside code (`tools/check-vendor.sh`).
-3. **release**: checks that it got exactly what the build job made, signs the installers, checks each signature against the key PlanMark trusts, uploads (each
-   installer before its .sig), downloads every file again and checks it, then removes the older version.
+3. **release**: checks that it got exactly what the build job made, signs the installers, checks each signature
+   against the key PlanMark trusts, uploads (each installer before its .sig), downloads every file again and
+   checks it, then removes the older version.
 
 To try again or repair a release: **Actions › Release › Run workflow**, on `main`. It uploads only what
 isn't there and good already.
