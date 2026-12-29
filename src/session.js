@@ -19,9 +19,19 @@
 //   join / leave       came in / went
 //   chat { text }      a chat message
 //   saved { stamp }    the host saved the PDF (its size and time, to tell when it has synced)
-//   end  { stamp, got, noPictures }  the host ended the session; got: { client id: the last of their
-//                      lines in the saved PDF }; noPictures: the pictures it doesn't have
+//   end  { stamp, got, noPictures, upTo }  the host ended the session; got: { client id: the last of
+//                      their lines in the saved PDF }; noPictures: the pictures it doesn't have; upTo:
+//                      the host's own last line before this one
+// The host's lines that say what happens to the session (join, closing, open, end) also carry gen: the
+// how-manyth host it is. They count only from the host session.json names when they're read.
+//
+// session.json: { id, file, host, hostClient, hostClients, started, ended, … }. hostClients: every host's
+// client id, in turn (one that carries on adds its own), so a longer list is a later host. Ending it goes
+// in two steps: "ending" (about to; the host may still stay, so nobody leaves for it), then ended: true
+// with committed: true (over for good) and what the end line says. ended without committed is from an
+// older PlanMark, whose end line has the last word.
 // A markup's pictures aren't in the journals: they're in files of their own (livepics.js).
+// put and del can carry r: [t, c, s], the change's first place in the order, when it's sent again.
 // Two changes to one markup: the later (t, then c, then s) wins, whichever arrives first.
 // Anyone who can write to the shared folder can write a journal: every line is checked before use.
 
@@ -76,7 +86,10 @@ export class Clock {
   next() { this.last = Math.max(Date.now(), this.last + 1); return this.last; }
 }
 
-export const revOf = (o) => [o.t, o.c, o.s];
+// (r: a change sent again on a later visit, under a new client id, keeps its place in the order: everyone
+// must settle on the same one, also those who have it already, or one made at the same moment)
+export const revOf = (o) => o.r || [o.t, o.c, o.s];
+export const sameRev = (a, b) => !!a && !!b && a[0] === b[0] && a[1] === b[1] && a[2] === b[2];
 export function later(a, b) { // is rev a after rev b?
   if (!b) return true;
   for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] > b[i];
@@ -96,6 +109,7 @@ export function validLine(o) {
   if (!(Number.isFinite(o.t) && o.t >= 1577836800000 && o.t <= 4102444800000) || tooFar(o.t)) return false;
   if (typeof o.c !== 'string' || !o.c || o.c.length > 64 || !Number.isInteger(o.s) || o.s < 0) return false;
   if (typeof o.u !== 'string' || o.u.length > 80 || !KINDS.has(o.k)) return false;
+  if (o.r !== undefined && !(Array.isArray(o.r) && o.r.length === 3 && o.r[0] === o.t && typeof o.r[1] === 'string' && o.r[1] && o.r[1].length <= 64 && Number.isInteger(o.r[2]) && o.r[2] >= 0)) return false;
   if (o.k === 'chat' && (typeof o.text !== 'string' || o.text.length > 4000)) return false;
   if (o.k === 'del' && (typeof o.id !== 'string' || !o.id || o.id.length > 200)) return false;
   if (o.k === 'drop' && !(Array.isArray(o.of) && o.of.length <= 5000 && o.of.every((k) => typeof k === 'string' && k.length < 100))) return false;

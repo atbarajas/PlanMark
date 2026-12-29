@@ -3,7 +3,7 @@
 // request without an answer, refuse it, or do it and lose the answer. Two browsers stand in for two
 // computers. Real computers, sign-ins and networks are tried by hand.
 // Run with `python3 serve.py` going, then: node tests/ui-live-onedrive.js. Exits 1 on a failure.
-// (one part alone, so parts can run side by side: node tests/ui-live-onedrive.js changes | hosthung | guesthung | offline | lost | force | vanish | carryon | switch)
+// (one part alone, so parts can run side by side: node tests/ui-live-onedrive.js changes | hosthung | guesthung | offline | lost | force | vanish | carryon | switch | outage | endlater | former | newhost | unsentpic | unsentline | displaced | displacedback | invited | sheets)
 const { chromium } = require('playwright');
 const fs = require('fs');
 const path = require('path');
@@ -59,6 +59,7 @@ const until = async (fn, ms = 15000) => { for (const t = Date.now(); Date.now() 
   const fileOf = (name) => drive.evaluate((name) => [...window.fg.items.values()].filter((x) => x.name === name).map((x) => new TextDecoder().decode(x.bytes)), name);
   const infos = async () => (await fileOf('session.json')).map((t) => JSON.parse(t));
   const ended = async () => (await infos()).some((x) => x.ended);
+  const begun = async () => (await infos()).some((x) => x.ended || x.ending); // (about to end, or ended)
   const endLines = () => drive.evaluate(() => [...window.fg.items.values()].filter((x) => /\.jsonl$/.test(x.name)).flatMap((x) => new TextDecoder().decode(x.bytes).split('\n')).filter((l) => /"k":"end"/.test(l)).length);
 
   const contexts = {};
@@ -111,12 +112,37 @@ const until = async (fn, ms = 15000) => { for (const t = Date.now(); Date.now() 
     return bytes.length;
   }, id);
   const end = async () => { if (!(await page.A.locator('#liveDlg').isVisible())) await cmd('A', 'liveSession'); await page.A.click('#lvLeave'); };
+  // (the guest can't hear that it's ending: not waited for)
+  const endNow = async () => { await end(); await until(() => page.A.locator('#busyCancel').isVisible()); await page.A.click('#busyCancel'); };
   const join = async () => {
     await cmd('B', 'liveJoinLink');
     await page.B.click('#lvjList [data-i="0"]', { timeout: 15000 });
     await name('B', 'Riley');
     return until(() => live('B'));
   };
+  // What others leave in the OneDrive: changes session.json, and adds lines to journals, all in one go.
+  // (f: session.json's text to change, as a function's body with `i`; lines: [[client id, name, line], …])
+  const leave = (f, lines = []) => drive.evaluate(([f, lines]) => {
+    const all = [...window.fg.items.values()];
+    const enc = new TextEncoder(); const dec = new TextDecoder();
+    const now = new Date().toISOString();
+    const root = all.filter((x) => x.name === 'session.json').find((x) => all.some((y) => y.parent === x.parent && y.name === 'drawing.pdf'));
+    const i = JSON.parse(dec.decode(root.bytes));
+    if (f) { new Function('i', f)(i); root.bytes = enc.encode(JSON.stringify(i)); root.modified = now; }
+    const dir = all.find((x) => x.folder && x.parent === root.parent && x.name === i.id);
+    for (const [c, u, line] of lines) {
+      let j = all.find((x) => x.parent === dir.id && x.name === `${u}-${c}.jsonl`);
+      if (!j) { j = { id: `J${c}`, name: `${u}-${c}.jsonl`, parent: dir.id, folder: false, bytes: new Uint8Array(), created: now }; window.fg.items.set(j.id, j); all.push(j); }
+      window.__s = (window.__s || 5000) + 1;
+      j.bytes = enc.encode(`${dec.decode(j.bytes)}${JSON.stringify({ t: Date.now(), c, s: window.__s, u, ...line })}\n`);
+      j.modified = now;
+    }
+  }, [f, lines]);
+  const SAM = 'c0c0c0c0c0'; // someone who takes over hosting
+  const SAMHOSTS = `i.host = 'Sam'; i.hostClient = '${SAM}'; i.hostClients = [...i.hostClients, '${SAM}'];`;
+  const client = (k) => page[k].evaluate(() => window.planmark.state.live.client);
+  // Two minutes and more go by, for one computer.
+  const later = (k, ms = 150000) => page[k].evaluate((ms) => { const d = Date.now; Date.now = () => d.call(Date) + ms; }, ms);
   // A session with both in it.
   const begin = async () => {
     faults = []; decline = null; seen.length = 0;
@@ -157,6 +183,8 @@ const until = async (fn, ms = 15000) => { for (const t = Date.now(); Date.now() 
   };
   const part = async (p, fn) => { if (!PART || PART === p) { await begin(); await fn(); } };
   const JOURNAL = /\.jsonl:\/content$/;
+  // The first write of an ending: "ending" (older versions: "ended" at once).
+  const ENDING = /"ending": \{|"ended": true/;
   const ROOTINFO = /:\/session\.json:\/content$/;
 
   try {
@@ -227,7 +255,7 @@ const until = async (fn, ms = 15000) => { for (const t = Date.now(); Date.now() 
 
     // ---- the end can't be written, or is written and its answer lost; the host stays ----
     await part('lost', async () => {
-      const ending = { who: 'A', method: 'PUT', path: ROOTINFO, body: /"ended": true/ };
+      const ending = { who: 'A', method: 'PUT', path: ROOTINFO, body: ENDING };
       decline = /couldn't tell the others/;
       faults = [{ ...ending, how: 'offline' }];
       await end();
@@ -243,10 +271,10 @@ const until = async (fn, ms = 15000) => { for (const t = Date.now(); Date.now() 
       await end();
       check(await until(() => said.A.some((t) => decline.test(t)), 60000), 'the answer is lost: the host is asked');
       await wait(12000);
-      check(await ended(), 'though OneDrive has it as ended');
-      check(await live('B') && !said.B.length, 'the guest reads that it ended, but not from the host: it waits', said.B[0]);
+      check(await begun(), 'though OneDrive has it');
+      check(await live('B') && !said.B.length, 'the guest reads that, but it hasn\'t ended: it waits', said.B[0]);
       faults = [];
-      check(await until(async () => !(await ended())), 'the host stays: put back');
+      check(await until(async () => !(await begun())), 'the host stays: put back');
       check(await until(async () => !(await covered('B'))), 'the guest carries on');
       await add('A', 'a2'); await add('B', 'b2');
       check(await until(async () => (await both('a2')) && (await both('b2'))), 'changes go both ways again');
@@ -313,6 +341,234 @@ const until = async (fn, ms = 15000) => { for (const t = Date.now(); Date.now() 
       said.A.length = 0;
       await endsWell(['h1', 'during', 'h2', 'g2']);
       check(said.A.length === 1 && Date.now() - t < 40000, 'and the end doesn\'t wait for the host\'s own earlier visit', said.A.slice(1).join(' | '));
+    });
+
+    // ---- H-01: whether the end was written isn't known, the host stays, and is out of reach for long ----
+    await part('outage', async () => {
+      decline = /couldn't tell the others/;
+      faults = [{ who: 'A', method: 'PUT', path: ROOTINFO, body: ENDING, how: 'lost', then: [{ who: 'A', how: 'offline' }] }];
+      await end();
+      check(await until(() => said.A.some((t) => decline.test(t)), 50000), 'the answer is lost: the host is asked, and stays');
+      check(/Nobody has been told it ended/.test(said.A.at(-1)), 'and is promised only what holds', said.A.at(-1));
+      await wait(9000);
+      await later('B');
+      await wait(10000);
+      check(await live('A') && await live('B') && !said.B.some((t) => /ended/.test(t)), 'minutes later the guest is still in it', said.B[0]);
+      faults = [];
+      await add('B', 'b1'); await add('A', 'a1');
+      check(await until(async () => (await both('a1')) && (await both('b1')), 20000), 'the host is back: changes go both ways');
+      check(await until(async () => !(await begun())), 'and nothing says it\'s ending');
+      // An older PlanMark's host: "ended" at once, its end line only once it's sure.
+      await contexts.A.close(); contexts.A = null;
+      const A = (await infos()).at(-1).hostClient;
+      await leave('i.ended = true;');
+      await wait(9000); await later('B'); await wait(9000);
+      check(await live('B') && !said.B.length, 'an older host\'s, not confirmed: the guest stays', said.B[0]);
+      check(await until(() => page.B.evaluate(() => /may have ended the live session/.test(document.querySelector('#liveSaidText').textContent))), 'and is told it may have ended');
+      await leave('', [[A, 'Alex', { k: 'end', got: {} }]]);
+      check(await until(async () => !(await live('B')), 45000), 'its end line comes: ended');
+    });
+
+    // ---- H-01: ended for good while offline, and PlanMark closed: it's told the next time it's opened ----
+    await part('endlater', async () => {
+      await add('B', 'b1'); await until(() => both('b1'));
+      faults = [{ who: 'A', method: 'PUT', how: 'offline' }];
+      await endNow();
+      check(await until(async () => !(await live('A')), 50000) && said.A.some((t) => /couldn't tell the others/.test(t)), 'the host ends it anyway');
+      check(await live('B') && !(await begun()), 'the guest can\'t know yet');
+      await start('A', { fresh: false });
+      faults = [];
+      check(await until(ended, 25000), 'PlanMark opened again: it\'s written that it ended');
+      check(await until(async () => !(await live('B')) && said.B.length > 0, 60000), 'and the guest is told', said.B[0]);
+      await open('A', PDF);
+      await wait(2000);
+      check(!(await page.A.locator('#liveBar').isVisible()), 'the host isn\'t asked to carry on with it');
+    });
+
+    // ---- H-03: lines from the host before this one come in late ----
+    await part('former', async () => {
+      const A = await client('A');
+      await contexts.A.close(); contexts.A = null;
+      await leave(SAMHOSTS, [[A, 'Alex', { k: 'end', got: {} }]]);
+      await wait(9000);
+      check(await live('B') && !said.B.length, 'an earlier host\'s end doesn\'t end its successor\'s session', said.B[0]);
+      await leave('', [[A, 'Alex', { k: 'here', closing: 'aaaa' }]]);
+      await wait(5000);
+      check(!(await covered('B')), 'nor does its "ending" stop the guest');
+      // Someone else takes over, and says so before session.json does.
+      const T = 'd1d1d1d1d1';
+      await leave('', [[T, 'Tess', { k: 'join', host: true, gen: 3 }], [SAM, 'Sam', { k: 'end', got: {} }]]);
+      await wait(9000);
+      check(await live('B') && !said.B.length, 'the next host heard from first: the one before can\'t end it either', said.B[0]);
+      await leave(`i.host = 'Tess'; i.hostClient = '${T}'; i.hostClients.push('${T}');`);
+      check(await until(() => page.B.evaluate((T) => window.planmark.state.live?.info.hostClient === T, T)), 'then session.json says so');
+      await wait(4000);
+      check(await live('B') && !said.B.length, 'and the guest is in it still', said.B[0]);
+      await leave('i.hostClients.length = 1; i.hostClient = i.hostClients[0]; i.host = "Alex";');
+      await wait(9000);
+      check(await page.B.evaluate((T) => window.planmark.state.live?.info.hostClient === T, T), 'an older session.json come back changes nothing');
+      await leave(`i.hostClient = '${T}'; i.host = 'Tess'; i.hostClients.push('${SAM}', '${T}');`, [[T, 'Tess', { k: 'end', gen: 3, got: {} }]]);
+      check(await until(async () => !(await live('B')), 45000), 'the host\'s own end does end it');
+    });
+
+    // ---- L-01: the host was ending it, and someone else hosts it now ----
+    await part('newhost', async () => {
+      const A = await client('A');
+      await contexts.A.close(); contexts.A = null;
+      faults = [{ who: 'B', method: 'PUT', how: 'offline' }]; // (so the guest can't answer)
+      await add('B', 'b1');
+      await leave('', [[A, 'Alex', { k: 'here', closing: 'aaaa' }]]);
+      check(await until(() => covered('B')), 'the host is ending it: the guest waits');
+      await leave(SAMHOSTS, [[SAM, 'Sam', { k: 'join', host: true, gen: 2 }]]);
+      check(await until(async () => !(await covered('B')), 12000), 'someone else hosts it: the wait is over');
+      check(await page.B.evaluate(() => { const L = window.planmark.state.live; return !L.closing && !L.pause && !L.pauseToken; }), 'and nothing is left of the earlier ending');
+      await leave('', [[SAM, 'Sam', { k: 'here', closing: 'bbbb', gen: 2 }]]);
+      check(await until(() => covered('B')), 'the new host\'s own ending is waited for');
+    });
+
+    // ---- M-01: the host's own picture, or change, never got to the others ----
+    await part('unsentpic', async () => {
+      faults = [{ who: 'A', method: 'PUT', path: /\/pic-/, how: 'offline' }];
+      await picture('A', 'hp');
+      check(await until(() => has('B', 'hp')), 'the markup is there, its picture isn\'t');
+      await end();
+      check(await until(() => said.B.length > 0, 60000), 'it ends');
+      check(said.A.some((t) => /a picture couldn't be sent/.test(t) && /Your PDF is saved/.test(t)), 'the host is told the PDF is saved, but the picture wasn\'t sent', said.A.at(-1));
+      check(!/everyone's too/.test(said.B[0]) && /doesn't have everything: a picture/.test(said.B[0]), 'the guest isn\'t told their copy has everything', said.B[0]);
+      check(same(await saved(), ['hp+picture']), 'the saved PDF has it');
+    });
+    await part('unsentline', async () => {
+      faults = [{ who: 'A', method: 'PUT', path: JOURNAL, how: 'offline' }];
+      await add('A', 'h1');
+      decline = /couldn't be sent to the session/;
+      await endNow();
+      check(await until(() => said.A.some((t) => decline.test(t)), 60000), 'a change not sent: the host is told', said.A.at(-1));
+      await wait(1000);
+      check(await live('A') && await live('B') && !(await ended()), 'Cancel: still on');
+      decline = null;
+      await endNow();
+      check(await until(async () => !(await live('A')), 60000), 'OK: it ends');
+      check(await until(() => said.B.length > 0, 60000) && !/everyone's too/.test(said.B[0]) && /doesn't have everything: some of the others' last changes/.test(said.B[0]), 'the guest is told their copy lacks some', said.B[0]);
+    });
+
+    // ---- M-02: someone takes over hosting while the host's own changes haven't been sent ----
+    const takenOver = async () => {
+      await add('A', 'd1'); await add('A', 'e1'); await add('A', 'f1');
+      await until(async () => (await both('d1')) && (await both('e1')) && (await both('f1')));
+      faults = [{ who: 'A', method: 'PUT', how: 'offline' }];
+      await add('A', 'p1'); await picture('A', 'p2'); await edit('A', 'e1', '#00aa00'); await edit('A', 'f1', '#00aa00');
+      await page.A.evaluate(() => { document.activeElement?.blur(); const S = window.planmark.state; S.sel = { id: 'd1' }; S.multi = null; });
+      await page.A.keyboard.press('Delete');
+      await wait(1500);
+      await edit('B', 'f1', '#0000aa'); // (changed later by someone)
+      await wait(1500);
+      said.A.length = 0;
+      await leave(SAMHOSTS, [[SAM, 'Sam', { k: 'join', host: true, gen: 2 }]]);
+      check(await until(() => said.A.some((t) => /Sam took over/.test(t)), 20000), 'someone took over: the host is told');
+      check(!/Your changes reached/.test(said.A[0]) && /5 of your changes and a picture haven't been sent yet/.test(said.A[0]), 'and what wasn\'t sent', said.A[0]);
+      check(await has('A', 'p1') === 1 && await page.A.evaluate(() => window.planmark.state.dirty), 'it\'s still there, as an unsaved change');
+    };
+    const allThere = async () => {
+      check(await until(async () => (await both('p1')) && (await both('p2')) && !(await has('B', 'd1')) && (await color('B', 'e1')) === '#00aa00', 25000), 'everything gets there, once, the deletion too');
+      check(await until(() => page.B.evaluate(async () => !!(await import('/src/stamps.js')).getAsset('picp2')?.bytes?.length)), 'with the picture');
+      await wait(3000);
+      check(await color('A', 'f1') === '#0000aa' && await color('B', 'f1') === '#0000aa' && !(await has('A', 'd1')), 'and what someone changed later stays theirs', `${await color('A', 'f1')} ${await color('B', 'f1')}`);
+    };
+    await part('displaced', async () => {
+      await takenOver();
+      check(await until(() => page.A.locator('#liveBar').isVisible()) && await text('A', '#lvBarJoin') === 'Join', 'Join is offered');
+      await page.A.click('#lvBarJoin'); await name('A', 'Alex');
+      await until(() => live('A'));
+      faults = [];
+      await allThere();
+    });
+    await part('displacedback', async () => {
+      await takenOver();
+      await page.A.evaluate(() => window.planmark.save());
+      await start('A', { fresh: false });
+      faults = [];
+      await leave('', [[SAM, 'Sam', { k: 'here' }]]);
+      await open('A', PDF);
+      check(await until(() => page.A.locator('#liveBar').isVisible()), 'PlanMark closed and opened again: Join is offered');
+      await page.A.click('#lvBarJoin'); await name('A', 'Alex');
+      check(await until(() => live('A')), 'back in it, as a guest');
+      await allThere();
+      const left = () => page.A.evaluate(() => localStorage.getItem('planmark.livePending'));
+      check(await until(async () => (await left()) === '{}'), 'and nothing is left to send', await left());
+    });
+
+    // ---- changed outside the session, then back in from the invitation: with the PDF as it was at the start ----
+    await part('invited', async () => {
+      await leave('i.ended = true; i.committed = true;'); // (that session: over)
+      await contexts.A.close(); contexts.A = null;
+      await start('A'); await start('B');
+      await open('A', PDF);
+      await add('A', 'x1'); await add('A', 'x2');
+      await page.A.evaluate(() => window.planmark.save()); // (in the PDF the session starts from)
+      await cmd('A', 'liveSession'); await name('A', 'Alex');
+      await until(() => live('A'));
+      check(await join() && await until(() => has('B', 'x1')), 'a session on a PDF with markups');
+      await edit('A', 'x1', '#0000aa'); await edit('A', 'x2', '#0000aa');
+      await until(async () => await color('B', 'x1') === '#0000aa' && await color('B', 'x2') === '#0000aa');
+      await cmd('B', 'liveSession'); await page.B.click('#lvLeave');
+      await until(async () => !(await live('B')));
+      await edit('B', 'x1', '#00aa00');
+      const copy = path.join(WORK, 'Mine.pdf');
+      await page.B.evaluate(async (f) => { window.planmark.state.fileHandle = { path: f }; window.planmark.state.fileStamp = null; await window.planmark.save(); }, copy);
+      check(fs.existsSync(copy), 'the guest leaves, changes one more, and saves their copy');
+      await start('B', { fresh: false });
+      check(await join(), 'PlanMark closed, and back in from the invitation');
+      const seen = async () => (await Promise.all(['A', 'B'].flatMap((k) => ['x1', 'x2'].map((id) => color(k, id))))).join(' ');
+      check(await until(async () => await seen() === '#00aa00 #0000aa #00aa00 #0000aa'), 'both have the last change to each', await seen());
+      await wait(4000);
+      check(await seen() === '#00aa00 #0000aa #00aa00 #0000aa', 'and keep it', await seen());
+    });
+
+    // ---- the sheets of my own copy rearranged after leaving: nobody else's markups move, or go ----
+    await part('sheets', async () => {
+      await leave('i.ended = true; i.committed = true;'); // (that session: over)
+      await contexts.A.close(); contexts.A = null;
+      const { PDFDocument } = await import(path.join(ROOT, 'vendor/pdf-lib.esm.min.js'));
+      const three = await PDFDocument.create();
+      for (let i = 0; i < 3; i++) three.addPage([612, 792]).drawText(`Sheet ${i + 1}`, { x: 50, y: 50 });
+      fs.writeFileSync(PDF, await three.save());
+      await start('A'); await start('B');
+      await open('A', PDF);
+      await cmd('A', 'liveSession'); await name('A', 'Alex');
+      await until(() => live('A'));
+      const put = (k, id, page_) => page[k].evaluate(([id, p]) => window.planmark.addItemForTest({ id, type: 'rect', page: p, rect: [100, 100, 200, 200], color: '#ff0000', width: 1, opacity: 1 }), [id, page_]);
+      const where = (k) => page[k].evaluate(() => window.planmark.state.items.map((x) => `${x.id}:${x.page}${x.color === '#ff0000' ? '' : '*'}`).sort().join(' '));
+      for (const i of [0, 1, 2]) await put('A', `p${i}`, i);
+      check(await join() && await until(() => has('B', 'p2')), 'a session on three sheets');
+      await cmd('B', 'liveSession'); await page.B.click('#lvLeave');
+      await until(async () => !(await live('B')));
+      await edit('B', 'p1', '#00aa00');
+      await page.B.evaluate(() => window.planmark.movePageForTest(0, 2)); await wait(1000);
+      check(await where('B') === 'p0:2 p1:0* p2:1', 'the guest changes one, then moves the first sheet last in their copy', await where('B'));
+      await page.B.evaluate(() => window.planmark.deletePagesForTest([1])); await wait(1000);
+      check(await where('B') === 'p0:1 p1:0*', 'and deletes a sheet', await where('B'));
+      await put('B', 'later', 0);
+      const copy = path.join(WORK, 'Mine.pdf');
+      await page.B.evaluate(async (f) => { window.planmark.state.fileHandle = { path: f }; window.planmark.state.fileStamp = null; await window.planmark.save(); }, copy);
+      await wait(500);
+      // The copy opened again, and changed again: still its own.
+      await start('B', { fresh: false });
+      await open('B', copy); await wait(500);
+      await edit('B', 'p0', '#0000aa');
+      await page.B.evaluate(() => window.planmark.save()); await wait(500);
+      await start('B', { fresh: false });
+      check(await join(), 'back in from the invitation');
+      const right = 'p0:0 p1:1* p2:2';
+      check(await until(async () => await where('A') === right && await where('B') === right), 'every markup is on its sheet, with the change made before', `${await where('A')} | ${await where('B')}`);
+      await wait(4000);
+      check(await where('A') === right && await where('B') === right, 'and stays there', `${await where('A')} | ${await where('B')}`);
+      // The same without closing it: that copy can't go back in, the session's own PDF opens beside it.
+      await cmd('B', 'liveSession'); await page.B.click('#lvLeave');
+      await until(async () => !(await live('B')));
+      await page.B.evaluate(() => window.planmark.movePageForTest(0, 2)); await wait(1000);
+      check(await join(), 'back in with the rearranged copy still open');
+      await wait(4000);
+      check(await where('A') === right && await where('B') === right, 'every markup is still on its sheet', `${await where('A')} | ${await where('B')}`);
     });
 
     // ---- another document in front while it's ending: the guest's, and the host's ----

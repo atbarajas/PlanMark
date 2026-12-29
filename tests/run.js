@@ -9471,6 +9471,48 @@ test('live sessions: a deletion of a markup already gone still reaches undo step
   eq(sess.parseJournal(`${JSON.stringify({ t: Date.now(), c: 'a1b2c3d4e5', s: 1, u: 'Pat', k: 'here' })}\nnot json\n`).damaged, 1, 'a damaged line is counted');
 });
 
+test('live sessions: a page\'s print is of its drawing, not its markups, and tells sheets put in another order', async () => {
+  const { drawingPrints, printsDiffer } = await import('../src/drawingprint.js');
+  const { exportPdf } = await import('../src/pdfio.js');
+  const { PDFDocument } = await import('../vendor/pdf-lib.esm.min.js');
+  const doc = await PDFDocument.create();
+  for (let i = 1; i < 4; i++) doc.addPage([612, 792]).drawText(`Sheet ${i}`, { x: 50, y: 50 });
+  const bytes = await doc.save();
+  const was = await drawingPrints(bytes);
+  eq(new Set(was).size, 3, 'each sheet its own');
+  const marked = await exportPdf(bytes, [{ id: 'r', type: 'rect', page: 0, rect: [100, 100, 200, 200], color: '#ff0000', width: 1, opacity: 1 }]);
+  eq(printsDiffer(was, await drawingPrints(marked)), null, 'saved with a markup: the same drawing');
+  eq(printsDiffer(was, await drawingPrints(await exportPdf(marked, []))), null, 'and saved once more');
+  const other = await PDFDocument.create();
+  for (const p of await other.copyPages(await PDFDocument.load(marked), [2, 0, 1])) other.addPage(p);
+  const d = printsDiffer(was, await drawingPrints(await other.save()));
+  ok(d.moved && d.pages.length === 3, 'in another order');
+  const redrawn = await PDFDocument.load(bytes);
+  redrawn.getPage(1).drawText('Revised', { x: 90, y: 90 });
+  const e = printsDiffer(was, await drawingPrints(await redrawn.save()));
+  ok(!e.moved && e.pages.join() === '1', 'one sheet drawn on: that one');
+  // Scanned sheets: the content only says "draw the picture", so the picture counts too.
+  const png = (n) => { const c = document.createElement('canvas'); c.width = c.height = 4; const x = c.getContext('2d'); x.fillStyle = `rgb(${n},0,0)`; x.fillRect(0, 0, 4, 4); return c.toDataURL('image/png'); };
+  const scans = await PDFDocument.create();
+  for (const n of [10, 200]) scans.addPage([200, 200]).drawImage(await scans.embedPng(png(n)), { x: 0, y: 0, width: 200, height: 200 });
+  eq(new Set(await drawingPrints(await scans.save())).size, 2, 'two scanned sheets differ');
+  // A detail is moved without a word of the content changing: where a form is put, the page's turn, its size.
+  const { PDFName } = await import('../vendor/pdf-lib.esm.min.js');
+  const sheet = async (change = () => {}, by = 0) => {
+    const d = await PDFDocument.create();
+    const p = d.addPage([612, 792]);
+    const form = d.context.register(d.context.stream('0 0 50 50 re f', { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, 50, 50], Matrix: [1, 0, 0, 1, by, 0] }));
+    p.node.set(PDFName.of('Resources'), d.context.obj({ XObject: { Detail: form } }));
+    p.node.set(PDFName.of('Contents'), d.context.register(d.context.stream('/Detail Do')));
+    change(p);
+    return d.save();
+  };
+  const plain = await drawingPrints(await sheet());
+  eq(printsDiffer(plain, await drawingPrints(await exportPdf(await sheet(), []))), null, 'saved here: the same');
+  ok(printsDiffer(plain, await drawingPrints(await sheet(undefined, 150))), 'a detail put 150 points to the right');
+  ok(printsDiffer(plain, await drawingPrints(await sheet((p) => p.setCropBox(50, 50, 400, 400)))), 'a sheet cropped');
+});
+
 test('live sessions (review): lines checked, ids from journal names, clock follows only so far, records counted once', () => {
   const now = Date.now();
   const line = (o) => ({ t: now - 1000, c: 'a1b2c3d4e5', s: 1, u: 'Pat', k: 'here', ...o });
@@ -9482,6 +9524,17 @@ test('live sessions (review): lines checked, ids from journal names, clock follo
   ok(!sess.validLine(line({ k: 'chat', text: 'x'.repeat(5000) })), 'a chat message far too long');
   let deep = { id: 'd', type: 'rect' }; let cur = deep; for (let i = 0; i < 30; i++) { cur.x = {}; cur = cur.x; }
   ok(!sess.validLine(line({ k: 'put', item: deep })), 'a markup nested far too deep');
+  // A change sent again (r) keeps its place in the order, whichever way round they come in.
+  const put = (o, w) => line({ k: 'put', item: { id: 'm', type: 'rect', page: 0, w }, ...o });
+  const t = now - 1000;
+  ok(sess.validLine(put({ c: 'again', r: [t, 'first', 4] }, 1)), 'a change sent again');
+  for (const r of [null, [t], [t + 1, 'first', 4], [t, 5, 4], [t, '', 4], [t, 'x'.repeat(65), 4], [t, 'first', -1], [t, 'first', 1.5]]) ok(!sess.validLine(put({ r }, 1)), `not a place in the order: ${JSON.stringify(r)}`);
+  const first = put({ c: 'first', s: 4 }, 1); const again = put({ c: 'zz', s: 9, r: [t, 'first', 4] }, 1); const other = put({ c: 'other', s: 1 }, 2);
+  for (const ops of [[first, other, again], [again, first, other], [other, again]]) {
+    const items = []; const revs = new Map();
+    for (const op of ops) sess.applyOps(items, [op], revs);
+    eq(items[0].w, 2, 'the same one wins for everyone');
+  }
   // A journal's client id, its conflict copies too; none from other names.
   eq(sess.journalClient('Pat-a1b2c3d4e5.jsonl'), 'a1b2c3d4e5');
   eq(sess.journalClient('Pat-a1b2c3d4e5 (1).jsonl'), 'a1b2c3d4e5');
@@ -10249,6 +10302,7 @@ test('live sessions in OneDrive: paths, journals in parts, whole lines, listing,
     '/me/drive/special/approot?$select=id,parentReference': { id: 'APP', parentReference: { driveId: 'b!Me' } },
     '/drives/b!Me/items/APP/children?$top=200&$select=id,name,folder,lastModifiedDateTime': { value: [
       { id: 'S1', name: 'C-101 (live session 2026-12-01 09.00)', folder: {}, lastModifiedDateTime: '2026-12-01T09:00:00Z' },
+      { id: 'S1b', name: 'C-101 (live session 2026-12-01 09.00) 1', folder: {}, lastModifiedDateTime: '2026-12-01T08:00:00Z' }, // (a second one in the same minute)
       { id: 'X', name: 'notes.txt', lastModifiedDateTime: '2026-12-01T10:00:00Z' },
       { id: 'F', name: 'Some folder', folder: {}, lastModifiedDateTime: '2026-12-01T10:00:00Z' },
     ] },
@@ -10261,7 +10315,7 @@ test('live sessions in OneDrive: paths, journals in parts, whole lines, listing,
   const paths = [];
   const found = await findSessions({ known: [{ root: 'od:b!Ann:S3', name: 'Old one', by: 'Ann', when: '2026-11-30T10:00:00Z' }], graph: async (m, p) => { paths.push(p); if (!(p in answers)) throw new Error(`unexpected ${p}`); return answers[p]; } });
   ok(!paths.some((p) => /sharedWithMe/.test(p)), 'not the retired "shared with me" list');
-  eq(found.map((x) => `${x.mine ? 'mine' : x.by}:${x.root}`).join(' | '), 'Riley:od:b!Riley:S2 | mine:od:b!Me:S1 | Ann:od:b!Ann:S3', 'mine, found by search (once each), and joined before; newest first');
+  eq(found.map((x) => `${x.mine ? 'mine' : x.by}:${x.root}`).join(' | '), 'Riley:od:b!Riley:S2 | mine:od:b!Me:S1 | mine:od:b!Me:S1b | Ann:od:b!Ann:S3', 'mine, found by search (once each), and joined before; newest first');
   // Inviting by email: one request with each address, write access, sign-in required.
   const bodies = [];
   const sent = await invitePeople('od:b!Me:S1', ['casey@example.com', ' bad ', 'riley@example.com', 'casey@example.com'], 'Join me', { graph: async (m, p, o) => { bodies.push({ m, p, ...o }); return { value: [{ id: 'p1' }] }; } });
