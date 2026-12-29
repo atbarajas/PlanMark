@@ -28,7 +28,7 @@ import {
 import { splitCounts, countTotals, countIndex, countPass, countPassEnd, setCountShown, viewportAt, viewportFor, measureInfo, SLOPE_KINDS, TYPE_NAMES, setRotationLookup, withRotations, realLength, profileAt, formatStation, parseStation, profileUnit, stationOf, pointAtStation, formatStaOff, coordTransform, formatNE, netArea, setUnitPrefs } from './measure.js';
 import {
   cloudNames, cloudNameOff, cloudNameAdded, measureEnds, setMeasureEnds,
-  primitives, primPoints, textFont, setDefaultLooks, stampFrame, dimPlace, draftPoints, turnPoint, LINE_TYPES, LEGEND_GROUPS, setLegendGroupNamer, lineTypeById, textBoxGeometry, textBoxLeaders, turnedTextBox, BOX_SHAPES, textBoxHeightShare, padOf, textRuns, setTextRuns, legendLayout, legendAllRows, legendRows, legendSubjectsOf, newLegendScope, subjectOf, legendKey, legendCountable, setLegendColumnSource, legendExtraColumns, legendColumnKeys, LEGEND_BASE_COLS, setRedactPreview, setCountLabelsOff, isTextBox, RECT_TYPES, CLOSED_TYPES, PAD, LH, lineHeightOf, LINE_STYLES, NO_BORDER_TYPES, LINE_ENDS, replaceNotePrims, FILL_PATTERNS, symbolPieces, symbolFromPieces,
+  primitives, primPoints, textFont, setDefaultLooks, stampFrame, dimPlace, draftPoints, turnPoint, LINE_TYPES, LEGEND_GROUPS, setLegendGroupNamer, lineTypeById, textBoxGeometry, textBoxLeaders, turnedTextBox, BOX_SHAPES, textBoxHeightShare, padOf, textRuns, setTextRuns, legendLayout, legendAllRows, legendRows, legendSubjectsOf, newLegendScope, subjectOf, legendKey, legendCountable, setLegendColumnSource, legendExtraColumns, legendColumnKeys, LEGEND_BASE_COLS, setRedactPreview, setCountLabelsOff, isTextBox, RECT_TYPES, CLOSED_TYPES, PAD, LH, lineHeightOf, LINE_STYLES, NO_BORDER_TYPES, LINE_ENDS, replaceNotePrims, primsTouch, FILL_PATTERNS, symbolPieces, symbolFromPieces,
 } from './shapes.js';
 import { primsToSvg, pushSharpView, popSharpView } from './render-svg.js';
 import { formLayout, formStampPrims, formNaturalRect, reviewStampItem, STAMP_STYLES, lineDefaults, REVIEW_ACTIONS, formAsks, formFaces } from './formstamp.js';
@@ -14782,6 +14782,30 @@ $('#rdClear').onclick = () => {
 };
 $('#rdApply').onclick = () => applyRedactionMarks();
 
+// The markups the boxes (page → [{ rect }]) touch: a line that crosses one, not one that only has it
+// somewhere within its reach. Also those just around a box with notes of their own, which may repeat
+// what's redacted: they stay, and are pointed out.
+function markupsAtBoxes(byPage) {
+  const touched = new Set();
+  const noted = new Set();
+  for (const it of state.items) {
+    if (it.type === 'viewport' || it.type === 'redact' || !byPage.has(it.page)) continue;
+    const boxes = byPage.get(it.page).map((b) => b.rect);
+    const rot = state.pages[it.page]?.rotate || 0;
+    const P = primitives(it, { rot, items: state.items });
+    const solid = (pts) => ({ k: 'path', cmds: pts.map((p, i) => [i ? 'L' : 'M', p]), fill: '#000000' });
+    // (a text box, stamp or picture as a whole; the text a highlight or underline is on, which it
+    // keeps a copy of)
+    const all = [...P, ...(it.quads || []).map(solid),
+      ...(it.rect && !['rect', 'ellipse'].includes(it.type) ? [solid(rectCorners(it.rect).map((p) => turnPoint(it, p)))] : [])];
+    if (primsTouch(all, boxes)) { touched.add(it.id); continue; }
+    if (!(it.comment || it.replies?.length || it.text || it.photos?.length)) continue;
+    const b = itemBox(it);
+    if (b && boxes.some((r) => b[0] < r[2] && b[2] > r[0] && b[1] < r[3] && b[3] > r[1])) noted.add(it.id);
+  }
+  return { touched, noted };
+}
+
 async function applyRedactionMarks(only = null) {
   const marks = state.items.filter((it) => it.type === 'redact' && (!only || only.includes(it.id)));
   if (!marks.length) return;
@@ -14797,6 +14821,10 @@ async function applyRedactionMarks(only = null) {
   $('#rdCopy').checked = offerCopy;
   $('#rdCopyRow').hidden = !offerCopy;
   $('#rdCopyName').textContent = copyName;
+  const boxes = new Map();
+  for (const m of marks) for (const q of m.quads) boxes.set(m.page, [...(boxes.get(m.page) || []), { rect: bbox(q) }]);
+  const n = markupsAtBoxes(boxes).touched.size;
+  $('#rdTouched').textContent = n ? ` (${n})` : ' (none do)';
   if ((await showDialog($('#redactDlg'))) !== 'ok') return;
   // A signed PDF is saved by adding the changes after the signed version, which stays in the file
   // whole: what's redacted could be read back from it. Redacting for real means writing it anew.
@@ -14820,27 +14848,28 @@ async function applyRedactionMarks(only = null) {
   const ids = new Set(marks.map((m) => m.id));
   let result = null;
   const tab = active;
+  let near = null;
+  let deleted = 0;
   const done = await pageOp('Redacting…', async (bytes) => {
+    near = markupsAtBoxes(byPage);
+    deleted = alsoMarkups ? near.touched.size : 0;
     result = await applyRedactions(bytes, byPage, { overlayText, approxWidth: standardWidth, hidden });
     return {
       bytes: result.bytes,
-      remap: (items) => items.filter((it) => {
-        if (ids.has(it.id)) return false;
-        if (!alsoMarkups || it.type === 'viewport' || it.type === 'redact' || !byPage.has(it.page)) return true;
-        const b = itemBox(it);
-        return !b || !byPage.get(it.page).some(({ rect: r }) => b[0] < r[2] && b[2] > r[0] && b[1] < r[3] && b[3] > r[1]);
-      }),
+      remap: (items) => items.filter((it) => !ids.has(it.id) && !(alsoMarkups && near.touched.has(it.id))),
       // (the bookmarks PlanMark holds would be written back with the next save)
       ...(hidden ? { after: () => { state.bookmarks = []; state.outlineDirty = false; } } : {}),
     };
   });
   if (done && result) {
     const c = result.count;
-    const bits = [c.glyphs && plural(c.glyphs, 'character'), c.paths && plural(c.paths, 'drawing path'), c.images && plural(c.images, 'image'), c.annots && plural(c.annots, 'annotation')].filter(Boolean);
+    const bits = [c.glyphs && plural(c.glyphs, 'character'), c.paths && plural(c.paths, 'drawing path'), c.images && plural(c.images, 'image'), c.annots && plural(c.annots, 'annotation'), deleted && plural(deleted, 'PlanMark markup')].filter(Boolean);
     const what = bits.length ? bits.join(', ') : 'nothing but the area itself (it was empty)';
     const h = c.hidden;
     const also = h ? [h.properties && 'the document properties', h.bookmarks && plural(h.bookmarks, 'bookmark'), h.attachments && plural(h.attachments, 'attachment')].filter(Boolean) : [];
-    const said = `Redacted: removed ${what}${also.length ? `, and ${also.join(', ')}` : ''}.`;
+    const left = near.noted.size + (alsoMarkups ? 0 : near.touched.size);
+    const kept = left ? ` ${plural(left, 'markup')} at or around the boxes ${left === 1 ? 'was' : 'were'} kept: check that ${left === 1 ? 'it doesn\'t' : 'they don\'t'} show or say what you redacted.` : '';
+    const said = `Redacted: removed ${what}${also.length ? `, and ${also.join(', ')}` : ''}.${kept}`;
     if (offerCopy) { state.saveAsName = copyName; state.saveAsFor = state.baseBytes; } // (Save As suggests it, as long as this is what's open)
     $('#hint').textContent = `${said} Save to make it permanent.`;
     if (!asCopy || active !== tab) return;

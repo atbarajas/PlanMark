@@ -2377,6 +2377,67 @@ export function primPoints(prims, ink = false) {
   return pts;
 }
 
+// Whether any of what's drawn (primitives) lies in one of the boxes ([x1, y1, x2, y2]): its lines, at
+// their full weight, what's inside a fill, and the whole box of any words or picture. Not the empty
+// middle of an outline, nor the empty space beside a slanted line. A kind it doesn't know counts by
+// the box around it.
+export function primsTouch(prims, boxes) {
+  const polys = []; // { pts, w }: lines, w to each side
+  const solids = []; // lists of rings, filled
+  for (const p of prims) {
+    if (p.k !== 'path') {
+      const q = primPoints([p]);
+      for (let i = 0; i + 3 < q.length; i += 4) solids.push([q.slice(i, i + 4)]);
+      continue;
+    }
+    const rings = [];
+    let at = null;
+    for (const [op, ...q] of p.cmds) {
+      if (op === 'M') { at = [q[0]]; rings.push(at); } else if (!at) continue;
+      else if (op === 'L') at.push(q[0]);
+      else if (op === 'Z') at.push(at[0]);
+      else if (op === 'C') {
+        const a = at[at.length - 1];
+        for (let k = 1; k <= 24; k++) {
+          const t = k / 24; const u = 1 - t;
+          at.push([0, 1].map((i) => u * u * u * a[i] + 3 * u * u * t * q[0][i] + 3 * u * t * t * q[1][i] + t * t * t * q[2][i]));
+        }
+      } else at.push(...q);
+    }
+    for (const pts of rings) polys.push({ pts, w: (p.stroke ? (p.width || 0) / 2 : 0) + 0.5 });
+    if ((p.fill && p.fill !== 'none') || p.hitFill) solids.push(rings); // (hitFill: a hatch, drawn as its own lines)
+  }
+  for (const rings of solids) for (const pts of rings) polys.push({ pts: [...pts, pts[0]], w: 0 });
+  return boxes.some((b) => {
+    for (const { pts, w } of polys) {
+      const r = [b[0] - w, b[1] - w, b[2] + w, b[3] + w];
+      for (let i = 0; i < pts.length; i++) if (segInBox(pts[Math.max(0, i - 1)], pts[i], r)) return true;
+    }
+    // No edge in the box: it's all inside the fill, or all outside it (or in a hole).
+    const c = [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2];
+    return solids.some((rings) => rings.filter((pts) => inRing(c, pts)).length % 2 === 1);
+  });
+}
+function segInBox(a, b, r) {
+  let t0 = 0;
+  let t1 = 1;
+  for (const i of [0, 1]) {
+    const d = b[i] - a[i];
+    if (Math.abs(d) < 1e-9) { if (a[i] < r[i] || a[i] > r[i + 2]) return false; continue; }
+    const [n, f] = [(r[i] - a[i]) / d, (r[i + 2] - a[i]) / d];
+    t0 = Math.max(t0, Math.min(n, f));
+    t1 = Math.min(t1, Math.max(n, f));
+  }
+  return t0 <= t1;
+}
+function inRing(p, P) {
+  let inside = false;
+  for (let i = 0, j = P.length - 1; i < P.length; j = i++) {
+    if ((P[i][1] > p[1]) !== (P[j][1] > p[1]) && p[0] < ((P[j][0] - P[i][0]) * (p[1] - P[i][1])) / (P[j][1] - P[i][1]) + P[i][0]) inside = !inside;
+  }
+  return inside;
+}
+
 // Replace Text's note: the replacement text in a small box above the end of the struck-out text.
 // Drawn on screen when the markup is hovered or selected (or always, if it.showNote).
 export function replaceNotePrims(it) {
