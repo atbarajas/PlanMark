@@ -37,6 +37,7 @@ import { layoutSheets, imposePdf, PAPERS } from './printlayout.js';
 import { pageDimensions, dimensionsNear, verifyResult, checkTakeoff, nearestStandard, scaleNotes, sheetScaleGuess, scaleBars, vectorSegments, dimensionReadings, dimensionScale, checkScale } from './scalecheck.js';
 import { proposeViews } from './viewscales.js';
 import { applyRedactions } from './redact.js';
+import { gentlePace, PaceStopped } from './gentle.js';
 import { encryptPdf, checkOwnerPassword, newSecurity, permissionBits, permissionChoices } from './crypt.js';
 import { imageToPdf, isImageFile, IMAGE_EXT } from './imagepdf.js';
 import { readSignatures, prepareSignature, prepareDocTimestamp, fillSignature, appendChanges, signedVersion, STAMPED_BYTES } from './sign.js';
@@ -37450,12 +37451,23 @@ const layerOpts = (d = state) => ({
   formValues: Object.keys(d.formValues).length ? d.formValues : undefined,
   getFont: HOST ? fontFile : null, // installed fonts picked for fields made in PlanMark
 });
-const buildPdf = async (d = state) => exportPdf(await settleTaking(d), d.items.filter((it) => !(isTextBox(it) && it.type !== 'cloudplus' && !it.text && !it.leaders.length)), { getAsset, ...layerOpts(d) });
+const itemsToWrite = (d) => d.items.filter((it) => !(isTextBox(it) && it.type !== 'cloudplus' && !it.text && !it.leaders.length));
+const buildPdf = async (d = state) => exportPdf(await settleTaking(d), itemsToWrite(d), { getAsset, ...layerOpts(d) });
+// The same a little at a time (gentle.js), so PlanMark can be worked in while it's made. Changes can come
+// meanwhile, so it's made from the document's markups and lists as they are now, copied.
+async function buildPdfGently(d, pace) {
+  const base = await settleTaking(d);
+  const { getFont, looks, columnValue, ...lists } = layerOpts(d);
+  let now = { items: itemsToWrite(d), lists };
+  try { now = structuredClone(now); } catch (err) { console.warn('Recovery copy made from the live markups', err); }
+  return exportPdf(base, now.items, { getAsset, ...now.lists, getFont, looks, columnValue, pace });
+}
 // The bytes that go to disk: protected PDFs are encrypted again with their own settings.
-const fileBytes = async (d = state) => {
-  const bytes = await buildPdf(d);
+// (pace: made a little at a time)
+const fileBytes = async (d = state, pace = null) => {
+  const bytes = await (pace ? buildPdfGently(d, pace) : buildPdf(d));
   // signed: add the changes after the signatures; (what pay data went in comes along: see payBuiltOk)
-  const out = d.diskBytes ? await appendChanges(d.diskBytes, bytes, cryptPw(d.crypt)) : d.crypt ? await encryptPdf(bytes, d.crypt) : bytes;
+  const out = d.diskBytes ? await appendChanges(d.diskBytes, bytes, cryptPw(d.crypt)) : d.crypt ? await encryptPdf(bytes, d.crypt, pace) : bytes;
   if (out !== bytes && bytes.payWritten) out.payWritten = bytes.payWritten;
   return out;
 };
@@ -37585,9 +37597,15 @@ async function autosaveTick() {
     if (now - d.lastEditAt < pause && now - (s.autoAt || 0) < Math.max(AUTOSAVE_MAX, pause)) continue;
     autosaving = true;
     const seq = d.editSeq;
+    // Made a little at a time, and given up once it isn't wanted: saved or closed meanwhile, another tab
+    // showing (see below). Smaller steps still while something is being drawn, dragged or zoomed.
+    const pace = gentlePace({
+      keepGoing: () => sessions.includes(s) && (d === state) === (active === s) && (s === active ? state : s).dirty,
+      slice: () => (drag || pending || !viewStill() ? 3 : 8),
+    });
     try {
       const meta = { name: d.fileName, path: d.fileHandle?.path || null, stamp: d.fileStamp || null, savedAt: Date.now() };
-      const bytes = await fileBytes(d);
+      const bytes = await fileBytes(d, pace);
       // Another tab came up while this one was being built (its document is now in `state`): the copy
       // may be a mix of the two, so it waits for the next round. Closed or saved meanwhile: no copy.
       const stillDirty = () => sessions.includes(s) && (s === active ? state : s).dirty && (s === active ? state : s).autoSeq !== (s === active ? state : s).editSeq;
@@ -37605,9 +37623,11 @@ async function autosaveTick() {
       (s === active ? state : s).autoSeq = seq;
       s.autoAt = Date.now();
     } catch (err) {
+      if (err instanceof PaceStopped) return; // (the next round looks again)
       if (!HOST && /fetch|Failed|405|404|Unknown command/i.test(String(err.message || err))) autosaveOff = true; // plain browser: no recovery folder
       else console.warn('Autosave failed', err);
     } finally {
+      pace.done();
       autosaving = false;
     }
     return; // one document per tick
