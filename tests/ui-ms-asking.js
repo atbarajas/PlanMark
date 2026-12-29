@@ -48,6 +48,21 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
   check(said.length === 1 && /needs your Microsoft/.test(said[0]), 'answered: goes on once', `${said.length} dialogs`);
   check(!/password box/.test(await hint()), 'and the hint is gone');
 
+  // Another PDF comes to the front before the answer: nothing starts there, and the click is over.
+  const openPdf = (n) => p.evaluate(async (n) => { await window.planmark.openBytes(new Uint8Array(await (await fetch('/samples/sample-plan.pdf')).arrayBuffer()), n); }, n);
+  await openPdf('One.pdf');
+  for (const c of ['liveJoinLink', 'liveSession']) {
+    said.length = 0;
+    await p.evaluate(() => { window.__asked = 0; });
+    await cmd(c);
+    await p.waitForTimeout(300);
+    await openPdf(`${c}.pdf`);
+    await p.evaluate(() => window.__answer({ signedIn: true, name: 'Riley', email: 'riley@example.com', level: 0 }));
+    await p.waitForTimeout(500);
+    check(!said.length && !(await p.locator('dialog[open]').count()), `${c}, then another PDF: nothing starts on it`, said.join(' | '));
+    check(!/password box/.test(await hint()), 'and no hint is left');
+  }
+
   await cmd('settings');
   await p.locator('#prefsDlg [data-pane-btn="account"], #prefsDlg button:has-text("Account")').first().click();
   await p.waitForTimeout(1900);
@@ -55,6 +70,15 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
   await p.evaluate(() => window.__answer({ signedIn: true, name: 'Riley', email: 'riley@example.com', level: 0 }));
   await p.waitForTimeout(300);
   check(/Signed in as Riley/.test(await p.locator('#pfMsState').textContent()), 'and then who is signed in');
+
+  // The password box refused: not signed in, said as it is.
+  await p.locator('#prefsDlg').evaluate((d) => d.close());
+  await cmd('settings');
+  await p.locator('#prefsDlg [data-pane-btn="account"], #prefsDlg button:has-text("Account")').first().click();
+  await p.waitForTimeout(200);
+  await p.evaluate(() => window.__answer({ signedIn: false }));
+  await p.waitForTimeout(300);
+  check(!/Signed in as|password box/.test(await p.locator('#pfMsState').textContent()), 'refused: not signed in', await p.locator('#pfMsState').textContent());
 
   await b.close();
   console.log(failed ? `${failed} failed` : 'all passed');
