@@ -67,13 +67,17 @@ const fileText = (f) => hexText(String(f).replace(/\\/g, '/'));
 // pdf-lib writes every object it read, used or not: the looks of markups deleted here, old copies of
 // stored photos and stamps, fonts embedded again. Left in, a file grows with each save and still
 // holds what was deleted. Everything nothing refers to any more goes before saving.
-function sweepUnused(doc) {
+function sweepUnused(doc) { for (const _ of sweeping(doc)) { /* in one go */ } }
+// (stops now and then, for work done a little at a time: gentle.js)
+function* sweeping(doc) {
   const ctx = doc.context;
   const seen = new Set();
   const stack = [];
   const t = ctx.trailerInfo;
   for (const k of ['Root', 'Info', 'Encrypt', 'ID']) { const v = t[k] || t[k.toLowerCase()]; if (v) stack.push(v); }
+  let k = 0;
   while (stack.length) {
+    if (++k % 200 === 0) yield;
     const o = stack.pop();
     if (!o) continue;
     if (o instanceof PDFRef) {
@@ -85,10 +89,11 @@ function sweepUnused(doc) {
     else if (o instanceof PDFArray) for (const v of o.asArray()) stack.push(v);
     else if (o instanceof PDFStream) stack.push(o.dict);
   }
-  if (!seen.size) return 0; // no catalog found: leave everything
-  let n = 0;
-  for (const [ref] of ctx.enumerateIndirectObjects()) if (!seen.has(ref.toString())) { ctx.delete(ref); n++; }
-  return n;
+  if (!seen.size) return; // no catalog found: leave everything
+  for (const [ref] of ctx.enumerateIndirectObjects()) {
+    if (++k % 200 === 0) yield;
+    if (!seen.has(ref.toString())) ctx.delete(ref);
+  }
 }
 
 // pdf-lib redraws changed form fields in Helvetica, which can't show every character (č, ł, Greek,
@@ -2705,8 +2710,9 @@ function storeAssets(doc, res, items = [], getAsset = null, { prunePhotos = fals
   }
 }
 
-export async function exportPdf(baseBytes, items, { getAsset, layers, layerStates, removeLayers, renameLayers, outline, pageLabels, columns, columnValue, listView, payItems, payColumn, estimate, assemblies, stitch, formValues, getFont, looks = null } = {}) {
-  const doc = await PDFDocument.load(baseBytes, { updateMetadata: false, parseSpeed: ParseSpeeds.Fastest });
+export async function exportPdf(baseBytes, items, { getAsset, layers, layerStates, removeLayers, renameLayers, outline, pageLabels, columns, columnValue, listView, payItems, payColumn, estimate, assemblies, stitch, formValues, getFont, looks = null, pace = null } = {}) {
+  // (pace: made a little at a time, so the screen keeps moving: gentle.js)
+  const doc = await PDFDocument.load(baseBytes, { updateMetadata: false, parseSpeed: pace ? pace.speed : ParseSpeeds.Fastest });
   const ctx = doc.context;
   setExportShown(ctx, layers, doc); // (read before the layers are changed below)
   const res = await makeRes(doc, items, getAsset, null);
@@ -2766,10 +2772,10 @@ export async function exportPdf(baseBytes, items, { getAsset, layers, layerState
   // pdf-lib copies an embedded page's objects in at once but only points at them when it writes the
   // page out, so the sweep would otherwise take them for unused and the save would fail.
   await doc.flush();
-  sweepUnused(doc);
+  if (pace) { for (const _ of sweeping(doc)) await pace.rest(); } else sweepUnused(doc);
   // (what pay data went in, for the check before it's written: see payBuiltOk in main.js)
   const paid = { list: !!doc.catalog.get(PDFName.of('PMPayItems')), tags: toWrite.filter((it) => it.payItem != null && it.payItem !== '').length };
-  const saved = await saveWithForm(doc);
+  const saved = await saveWithForm(doc, pace ? { objectsPerTick: pace.speed } : {});
   saved.payWritten = paid;
   return saved;
 }

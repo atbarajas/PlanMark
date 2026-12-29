@@ -620,11 +620,11 @@ function rekey(c) {
   c.idArray = c.keep.obj([PDFHexString.of(hex(id0)), PDFHexString.of(hex(crypto.getRandomValues(new Uint8Array(16))))]);
 }
 
-export async function encryptPdf(bytes, open) {
+export async function encryptPdf(bytes, open, pace = null) { // (pace: a little at a time, gentle.js)
   // Each save works on its own copy of the security settings (and of the /Encrypt dictionary): a
   // save and an autosave can run at once, and one's new key must never reach the other's objects.
   const c = { ...open, encDict: open.encDict.clone(open.keep) };
-  const doc = await PDFDocument.load(bytes, { updateMetadata: false });
+  const doc = await PDFDocument.load(bytes, { updateMetadata: false, ...(pace ? { parseSpeed: pace.speed } : {}) });
   const ctx = doc.context;
   rekey(c);
   // Every save is a new version of the file: a new second ID (the first one stays, AES-256). A file
@@ -634,6 +634,7 @@ export async function encryptPdf(bytes, open) {
   const skip = leftAlone(ctx, null);
   for (const [ref, obj] of ctx.enumerateIndirectObjects()) {
     if (skip.has(ref.objectNumber)) continue;
+    if (pace) await pace.rest();
     if (obj instanceof PDFRawStream) {
       mapStrings(obj.dict, (b) => cryptData(c, c.str, ref, b, false));
       const sealed = await cryptBig(c, streamMethod(c, obj.dict), ref, obj.contents, false);
@@ -653,7 +654,7 @@ export async function encryptPdf(bytes, open) {
   const copier = PDFObjectCopier.for(c.keep, ctx);
   ctx.trailerInfo.Encrypt = ctx.register(copier.copy(c.encDict));
   if (c.idArray) ctx.trailerInfo.ID = copier.copy(c.idArray);
-  return PDFWriter.forContext(ctx, Infinity).serializeToBuffer(); // classic xref, no object streams
+  return PDFWriter.forContext(ctx, pace ? pace.speed : Infinity).serializeToBuffer(); // classic xref, no object streams
 }
 
 // Encrypts objects added to an encrypted file as an incremental update (a signature, or markups
