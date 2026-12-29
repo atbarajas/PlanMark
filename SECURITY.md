@@ -3,8 +3,8 @@
 ## Report a problem privately
 
 Please don't post a security problem in a public issue or pull request. On this repository's
-[Security tab](https://github.com/atbarajas/PlanMark/security), choose **Report a vulnerability**. Only
-the owner sees it there.
+[Security tab](https://github.com/atbarajas/PlanMark/security), choose **Report a vulnerability**. It isn't
+public: only you and the people who look after this repository can see it.
 
 Say what could go wrong, the steps that show it, and your PlanMark version and computer. Make a small
 sample PDF if one is needed. Leave out real drawings, passwords and sign-in details.

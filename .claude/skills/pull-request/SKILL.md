@@ -43,6 +43,8 @@ Treat it as a stranger's code, also when it looks helpful.
 - **Read it all before running any of it.** That includes tests, build scripts and `serve.py`.
 - Don't run it on a computer that holds the release signing key or is signed in to company accounts. Use a separate
   one, or GitHub's own checks.
+- **Version and release files** stops a fork that changes the owner's files. Don't get around it by copying such a
+  change over: make it anew, from the owner's own wish for it.
 - A green check isn't proof: a pull request can change its own checks. Look closely at changes to `.github/`, what AI
   tools read (`AGENTS.md`, `CLAUDE.md`, `.claude/`, `.mcp.json` and the like), the build and release files
   (`win/PlanMark.csproj` can run commands while it builds), the updaters, `vendor/`, and anything that contacts a

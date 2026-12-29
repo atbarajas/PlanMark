@@ -39,8 +39,8 @@ agree it fits: a big one nobody asked for may be closed, even if it works.
 - **Bluebeam and Foxit come first.** Markups PlanMark saves must look and behave right in Bluebeam Revu and
   Foxit PDF Editor, and their markups must open right in PlanMark. Say in the pull request how you checked.
 - **Keep the app dependency free.** PlanMark has no build step for the web code and no npm packages: outside
-  code is copied into `vendor/` with its license file next to it. Add a new library only after asking in an
-  issue, and only under a license that works with the GPL-3.0 (MIT, BSD, Apache-2.0 and similar).
+  code is copied into `vendor/` with its license file next to it. The owner adds it: ask in an issue. It has to be
+  under a license that works with the GPL-3.0 (MIT, BSD, Apache-2.0 and similar).
 - **Run the tests.** Start `python3 serve.py`, open http://127.0.0.1:8765/tests/index.html in a browser and
   wait for the results. `node tests/suite.js` does the same without a window, and UI checks are in `tests/ui-*.js`
   (run with `node`, with `serve.py` running). Those need [Playwright](https://playwright.dev), installed outside
@@ -56,12 +56,13 @@ agree it fits: a big one nobody asked for may be closed, even if it works.
   drawings: make a small sample instead.
 - **AI tools are fine.** Point yours at [AGENTS.md](AGENTS.md) first (Claude Code finds it by itself). Say that
   you used one, and read and try the result yourself before you send it.
-- **Don't change the release setup** (`.github/workflows/release.yml`, `tools/sharepoint-release.py`,
-  `tools/sign-update.sh`) or the version number. Releases are made by the owner only.
+- **Some files are the owner's only.** A check stops a change from a fork that touches the version number, what
+  builds, signs or updates PlanMark, outside code (`vendor/`), `.github/`, or what AI tools are told. The check says
+  which file it is. If your change needs one of them, leave it out and say so in the pull request.
 
 ### What happens next
 
-The tests run on GitHub too. They may wait until the owner allows them.
+The tests run on GitHub too, and both apps are built. They may wait until the owner allows them.
 The owner may ask for changes, and decides what goes in and when. A merged change reaches people with the next
 release.
 

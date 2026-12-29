@@ -7,9 +7,11 @@
 set -euo pipefail
 web="$1"
 src="${PLANMARK_SITE:-}"
+# (on GitHub only the secret counts: a site.local.json there was committed by mistake, or slipped in)
+if [[ -n "${GITHUB_ACTIONS:-}" && -e site.local.json ]]; then echo "::error::site.local.json must never be committed."; exit 1; fi
 if [[ -z "$src" && -f site.local.json ]]; then src="$(cat site.local.json)"; fi
 [[ -n "$src" ]] || { echo "Generic build: no company settings (PLANMARK_SITE or site.local.json)."; exit 0; }
-printf '%s' "$src" | python3 -c '
+printf '%s' "$src" | python3 -I -c '
 import json, sys
 s = json.load(sys.stdin)
 assert isinstance(s, dict), "PLANMARK_SITE must be one JSON object"
