@@ -71,9 +71,9 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
       await p.close();
     },
     during: async () => {
-      const { p, draw, copies } = await open(250000);
+      const { p, draw, copies } = await open(400000);
       await draw(0);
-      await p.waitForTimeout(6500); // (5 s after the change the copy is started)
+      await p.waitForTimeout(6500); // (5 s after the change the copy is started; the PDF is big enough that it takes seconds)
       check(await p.evaluate(() => window.__copies.length) === 0, 'the first copy is still being made');
       await draw(100); await draw(200);
       check(await items(p) === 3, 'markups can be drawn meanwhile');
@@ -83,7 +83,7 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
       await p.close();
     },
     saved: async () => {
-      const { p, draw } = await open(250000);
+      const { p, draw } = await open(400000);
       await draw(0);
       await p.waitForTimeout(6500);
       check(await p.evaluate(() => window.__copies.length) === 0, 'the copy is still being made');
