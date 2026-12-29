@@ -22,6 +22,16 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
     ['First line of the note', 'second line of the note', 'third line of the note'].forEach((s, i) => t(s, 460, 420 + i * 15));
     t('A new paragraph here', 460, 482);
     t('SIDEWAYS', 40, 560, 14, { rotate: degrees(90) });
+    // One word in two pieces (its first letter in another font), upright and along a slanted street.
+    const f2 = await d.embedFont(StandardFonts.TimesRoman);
+    const pieces = (x, y, deg, first, rest) => {
+      const w = f2.widthOfTextAtSize(first, 14); const a = (deg * Math.PI) / 180;
+      pg.drawText(first, { x, y: H - y, size: 14, font: f2, rotate: degrees(deg) });
+      t(rest, x + w * Math.cos(a), y - w * Math.sin(a), 14, { rotate: degrees(deg) });
+    };
+    pieces(250, 250, 90, 'I', 'DENTIFIER'); t('OTHER', 250, 100, 14, { rotate: degrees(90) }); t('ASIDE', 275, 250, 14, { rotate: degrees(90) });
+    pieces(420, 250, 30, 'S', 'TREET');
+    pieces(420, 540, 180, 'U', 'PSIDE'); pieces(200, 160, 270, 'D', 'OWNWARD');
     const root = d.context.nextRef();
     const refs = Array.from({ length: marks }, () => d.context.nextRef());
     d.context.assign(root, d.context.obj({ Type: 'Outlines', First: refs[0], Last: refs[marks - 1], Count: marks }));
@@ -163,6 +173,20 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
   check(m.length === 1 && m[0][0] < 34 && m[0][1] < 500 && m[0][1] > 475, 'along sideways text and past its end: that text', JSON.stringify(m));
   m = await drag([35, 552], [35, 500]);
   check(m.length === 1 && m[0][3] - m[0][1] > 40 && m[0][0] < 34, 'along sideways text: that text', JSON.stringify(m));
+  m = await drag([246, 249], [246, 168]);
+  check(m.length === 2 && Math.max(...m.map((r) => r[3])) >= 247 && Math.min(...m.map((r) => r[1])) < 175 && m.every((r) => r[2] < 262), 'along a sideways word stored in two pieces: all of it', JSON.stringify(m));
+  m = await drag([246, 172], [246, 249]);
+  check(m.length === 2, 'and from its other end', JSON.stringify(m));
+  m = await drag([242, 249], [250, 80]);
+  check(m.length === 1 && near(m[0], [242, 80, 250, 249]), 'on to other text further up: the box', JSON.stringify(m));
+  m = await drag([248, 247], [272, 200]);
+  check(m.length === 1 && near(m[0], [248, 200, 272, 247]), 'across to the text beside it: the box', JSON.stringify(m));
+  m = await drag([421, 245], [465, 220]);
+  check(m.length === 2, 'along a slanted street name in two pieces: both', JSON.stringify(m));
+  m = await drag([416, 545], [362, 545]);
+  check(m.length === 2 && Math.max(...m.map((r) => r[2])) >= 418 && Math.min(...m.map((r) => r[0])) < 372, 'along an upside-down word in two pieces: both', JSON.stringify(m));
+  m = await drag([204, 163], [204, 235]);
+  check(m.length === 2, 'and one that runs down the page', JSON.stringify(m));
   await b.close();
   console.log(failed ? `${failed} FAILED` : 'all passed');
   process.exit(failed ? 1 : 0);

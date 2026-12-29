@@ -19602,6 +19602,24 @@ function flowPos(pv, flow, pt, only = -1) { // (only: in this run)
   return { k: best.k, c, d: best.d, h: r.h };
 }
 
+// The runs that carry on a slanted or upright run's own line, in order: a word can be stored in
+// pieces (a letter in another font). Up to a wide gap, as for the pieces of a level line.
+function slantedLine(flow, run) {
+  const L = Math.hypot(run.b[0] - run.a[0], run.b[1] - run.a[1]) || 1;
+  const u = [(run.b[0] - run.a[0]) / L, (run.b[1] - run.a[1]) / L];
+  const along = (p) => (p[0] - run.a[0]) * u[0] + (p[1] - run.a[1]) * u[1];
+  const across = (p) => Math.abs((p[0] - run.a[0]) * u[1] - (p[1] - run.a[1]) * u[0]);
+  const all = flow.map((r) => ({ ...r, line: 0, from: along(r.a), to: along(r.b) }))
+    .filter((r) => r.to > r.from && across(r.a) < Math.min(r.h, run.h) / 2 && across(r.b) < Math.min(r.h, run.h) / 2)
+    .sort((p, q) => p.from - q.from);
+  const joined = (p, q) => q.from - p.to <= Math.max(Math.max(p.h, q.h) * 1.6, 6);
+  let i = all.findIndex((r) => r.it === run.it);
+  let j = i;
+  while (i > 0 && joined(all[i - 1], all[i])) i--;
+  while (j < all.length - 1 && joined(all[j], all[j + 1])) j++;
+  return all.slice(i, j + 1);
+}
+
 // What a drag with the Redact tool marks: the text from `from` to `to` (PDF space), as a flowRange, or
 // null for the box itself. On a drawing the words lie all over the sheet, so only a drag that keeps to
 // the text counts as selecting it: along a line, or down one paragraph or column.
@@ -19616,19 +19634,34 @@ function redactRange(pv, flow, from, to) {
     const L = Math.hypot(r.b[0] - r.a[0], r.b[1] - r.a[1]) || 1;
     return Math.max(0, Math.abs((v[0] - m[0]) * (r.b[1] - r.a[1]) - (v[1] - m[1]) * (r.b[0] - r.a[0])) / L - r.h / 2);
   };
-  const turned = (r) => Math.abs(r.b[1] - r.a[1]) > Math.abs(r.b[0] - r.a[0]);
+  const slanted = (r) => Math.abs(r.b[1] - r.a[1]) > 0.1 * (r.b[0] - r.a[0]); // (up the page, along a street, upside down…)
   const start = on(from);
   const p = flowPos(pv, flow, from, start);
   if (!p) return null;
   const a = flow[p.k];
-  const sideways = start >= 0 && turned(a); // (its line runs up the page: only along that one)
-  const q = flowPos(pv, flow, to, sideways ? p.k : on(to));
+  const end = on(to);
+  if (start >= 0 && slanted(a)) { // the reading order is for level text: this goes along its own line
+    const line = slantedLine(flow, a);
+    if (end >= 0 && !line.some((r) => r.it === flow[end].it)) return null; // on to other text
+    const k0 = line.findIndex((r) => r.it === a.it);
+    const [x, y] = view(to);
+    const past = (r) => { // how far before or after the run, along it
+      const L = Math.hypot(r.b[0] - r.a[0], r.b[1] - r.a[1]) || 1;
+      const t = ((x - r.a[0]) * (r.b[0] - r.a[0]) + (y - r.a[1]) * (r.b[1] - r.a[1])) / L;
+      return Math.max(0, -t, t - L);
+    };
+    const k1 = line.reduce((best, r, k) => (past(r) < past(line[best]) ? k : best), 0);
+    if (off(line[k1], to) > line[k1].h / 2) return null;
+    const range = flowRange(line, flowPos(pv, line, from, k0), flowPos(pv, line, to, k1));
+    return range.quads.length ? range : null;
+  }
+  const q = flowPos(pv, flow, to, end);
   const b = flow[q.k];
-  if (!sideways && (turned(a) || turned(b))) return null;
+  if (slanted(a) || slanted(b)) return null;
   if (off(b, to) > b.h / 2) return null; // ended away from the text
   const [, y0] = view(from);
   const [x1, y1] = view(to);
-  const level = sideways || (a.line === b.line && Math.abs(y0 - y1) < a.h);
+  const level = a.line === b.line && Math.abs(y0 - y1) < a.h;
   if (start < 0 && (!level || p.d > p.h * 1.5 || off(a, from) > a.h / 2)) return null; // started beside the text: only along that line
   if (!level && (x1 < b.block.x0 - 3 * b.h || x1 > b.block.x1 + 3 * b.h)) return null; // off to the side of its paragraph
   // Down a paragraph or a column: each block it goes through is under the last, in line with the first.
