@@ -19646,11 +19646,15 @@ function redactRange(pv, flow, from, to) {
     range = redactLevel(pv, flow, from, to, start, end, (r) => tilt(r) > 0.1);
     if (!range) { // slanted text the drag began beside, or level text a little off level, in pieces
       const v = pv.base.convertToViewportPoint(from[0], from[1]);
+      const w = pv.base.convertToViewportPoint(to[0], to[1]);
       let best = start >= 0 ? { r: flow[start], d: 0 } : null;
       if (!best) for (const r of flow) {
         const f = runFrame(r);
-        const d = beyond(f, v);
-        if (tilt(r) > 0.01 && d <= r.h * 1.5 && Math.abs(f.across(v)) <= r.h && (!best || d < best.d)) best = { r, d };
+        const gap = beyond(f, v);
+        if (tilt(r) <= 0.01 || gap > r.h * 1.5 || Math.abs(f.across(v)) > r.h) continue;
+        // Of labels close together, the one whose line the drag keeps to, start and end.
+        const d = gap + 3 * (Math.abs(f.across(v)) + Math.abs(f.across(w)));
+        if (!best || d < best.d) best = { r, d };
       }
       if (best && tilt(best.r) > 0.01) range = redactAlong(pv, flow, from, to, best.r, end, false);
     }

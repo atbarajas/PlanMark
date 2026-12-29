@@ -33,6 +33,10 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
     pieces(420, 250, 30, 'S', 'TREET');
     t('LABEL', 700, 300, 14, { rotate: degrees(90) }); t('I', 700, 248, 14, { rotate: degrees(45) }); // another label, at an angle, just past its end
     t('RIVER ROAD', 60, 200, 14, { rotate: degrees(11) }); // a street name, a little off level
+    // Two utility labels side by side, 13 apart, the upper one starting further left and running longer.
+    const s11 = Math.sin((11 * Math.PI) / 180); const c11 = Math.cos((11 * Math.PI) / 180);
+    t('WATER', 100, 400, 12, { rotate: degrees(11) });
+    t('SANITARY SEWER', 100 - 13 * s11 - 6 * c11, 400 - 13 * c11 + 6 * s11, 12, { rotate: degrees(11) });
     pieces(560, 200, 11, 'H', 'ILL ROAD'); pieces(560, 150, 4, 'L', 'AKE ROAD');
     pieces(420, 540, 180, 'U', 'PSIDE'); pieces(200, 160, 270, 'D', 'OWNWARD');
     const root = d.context.nextRef();
@@ -198,6 +202,12 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
   check(m.length === 1 && m[0][0] <= 60 && m[0][2] >= 145 && m[0][3] >= 198, 'and from its far end', JSON.stringify(m));
   m = await drag([52, 165], [165, 208]);
   check(m.length === 1 && near(m[0], [52, 165, 165, 208], 2), 'a box drawn around it: the box', JSON.stringify(m));
+  for (const [y, what] of [[0, 'on its middle'], [-3, 'a little high'], [3, 'a little low']]) {
+    m = await drag([95, 397 + y], [148, 387 + y]);
+    check(m.length === 1 && m[0][2] < 150 && m[0][3] >= 398, `along the shorter of two slanted labels close together, ${what}: that one`, JSON.stringify(m));
+  }
+  m = await drag([88, 386], [195, 365]);
+  check(m.length === 1 && m[0][2] > 185 && m[0][3] < 392, 'along the longer: that one', JSON.stringify(m));
   m = await drag([555, 197], [635, 180]);
   check(m.length === 2, 'beside a slanted name in two pieces: both', JSON.stringify(m));
   m = await drag([555, 146], [640, 140]);
