@@ -971,7 +971,7 @@ async function openBytesNow(bytes, name, handle, opts = {}) {
     closeCompare();
     await loadDoc(res.bytes, false);
     lap('loaded');
-    readNav(state.pdf);
+    readNav();
     $('#empty').hidden = true;
     setTool('select');
     markDirty(false);
@@ -13657,6 +13657,8 @@ async function runPageOpNow(label, fn, focusPage, need) {
   state.draft = null;
   busy(label);
   try {
+    // (Its pages move the bookmarks and labels along. Another tab in front by then: not that one's pages.)
+    if (!await navReady()) { $('#hint').textContent = 'Not done: another PDF came to the front first. Try again.'; return; }
     const base = await settledBase();
     begin();
     const r = await fn(base);
@@ -18010,6 +18012,7 @@ onViewers('pointerdown', (e) => {
     const d = drag;
     textFlow(pv).then((flow) => {
       if (drag !== d) return;
+      if (tool === 'redact') { if (!e.altKey) d.flow = flow; return; } // (it goes by the whole drag: redactRange)
       const pos = flowPos(pv, flow, raw);
       // Pressing on (or right next to) text selects text; pressing on empty paper draws a box.
       // ⌥-drag always draws a box, even starting on text.
@@ -18329,7 +18332,11 @@ onViewers('pointermove', (e) => {
       break;
     case 'hlDrag':
       if (!state.draft) break;
-      if (drag.anchor) {
+      if (state.tool === 'redact') {
+        const to = pdfPt(pv, e);
+        const text = drag.flow && redactRange(pv, drag.flow, drag.start, to);
+        state.draft = { id: 'draft', type: text ? 'hlflow' : 'hlbox', page: pv.index, rect: normRect(drag.start, to), ...text };
+      } else if (drag.anchor) {
         const pos = flowPos(pv, drag.flow, pdfPt(pv, e));
         const { quads, text } = flowRange(drag.flow, drag.anchor, pos);
         state.draft = { id: 'draft', type: 'hlflow', page: pv.index, rect: state.draft.rect, quads, text };
@@ -19514,7 +19521,7 @@ async function textFlow(pv) {
     const b = vp.convertToViewportPoint(br[0], br[1]);
     const t = vp.convertToViewportPoint(tl[0], tl[1]);
     const h = Math.max(1, Math.hypot(t[0] - a[0], t[1] - a[1]));
-    return { it, a, b, h, cy: (a[1] + t[1]) / 2, x0: Math.min(a[0], b[0]), x1: Math.max(a[0], b[0]) };
+    return { it, a, b, m: [(b[0] + t[0]) / 2, (b[1] + t[1]) / 2], h, cy: (a[1] + t[1]) / 2, x0: Math.min(a[0], b[0]), x1: Math.max(a[0], b[0]) };
   });
   runs.sort((p, q) => p.cy - q.cy);
   const lines = [];
@@ -19565,16 +19572,17 @@ async function textFlow(pv) {
   }
   const order = [];
   let li = 0;
-  for (const b of ordered) for (const sg of b.segs) { for (const r of sg.runs) { r.line = li; order.push(r); } li++; }
+  for (const b of ordered) for (const sg of b.segs) { for (const r of sg.runs) { r.line = li; r.block = b; order.push(r); } li++; }
   pv.flow = order;
   return order;
 }
 
 // Where a point (PDF space) falls in the text: { k: index in reading order, c: character offset, d: distance }.
-function flowPos(pv, flow, pt) {
+function flowPos(pv, flow, pt, only = -1) { // (only: in this run)
   const [x, y] = pv.base.convertToViewportPoint(pt[0], pt[1]);
   let best = null;
   for (let k = 0; k < flow.length; k++) {
+    if (only >= 0 && k !== only) continue;
     const r = flow[k];
     const dy = Math.max(0, Math.abs(y - r.cy) - r.h / 2);
     const xmin = Math.min(r.a[0], r.b[0]);
@@ -19592,6 +19600,107 @@ function flowPos(pv, flow, pt) {
   let c = 0;
   for (let i = 0; i <= s.length; i++) if (Math.abs(widthFrac(s, i) - t) < Math.abs(widthFrac(s, c) - t)) c = i;
   return { k: best.k, c, d: best.d, h: r.h };
+}
+
+// A run's own frame, as displayed: how far along it a point is from its start (0 to .len is on it),
+// and how far across from the middle of its line. (Text on a drawing runs in every direction.)
+function runFrame(r) {
+  const len = Math.hypot(r.b[0] - r.a[0], r.b[1] - r.a[1]) || 1;
+  const u = [(r.b[0] - r.a[0]) / len, (r.b[1] - r.a[1]) / len];
+  const rel = (p) => [p[0] - r.a[0], p[1] - r.a[1]];
+  const side = (p) => { const [x, y] = rel(p); return x * u[1] - y * u[0]; };
+  const mid = side(r.m) || r.h / 2;
+  return { len, u, along: (p) => { const [x, y] = rel(p); return x * u[0] + y * u[1]; }, across: (p) => side(p) - mid };
+}
+const beyond = (f, p) => { const t = f.along(p); return Math.max(0, -t, t - f.len); }; // past either end of a run
+
+// The runs that carry on a run's own line, in order, whichever way it runs: a word can be stored in
+// pieces (a letter in another font). Same direction, and up to a wide gap, as for a level line.
+function ownLine(flow, run) {
+  const f = runFrame(run);
+  const all = flow.map((r) => ({ ...r, line: 0, from: f.along(r.a), to: f.along(r.b) })).filter((r) => {
+    if (r.it === run.it) return true;
+    const g = runFrame(r);
+    const near = Math.min(r.h, run.h) / 2;
+    return g.u[0] * f.u[0] + g.u[1] * f.u[1] > 0.997 // (within about 4°)
+      && Math.abs(f.across(r.a) - f.across(run.a)) < near && Math.abs(f.across(r.b) - f.across(run.a)) < near;
+  }).sort((p, q) => p.from - q.from);
+  const joined = (p, q) => q.from - p.to <= Math.max(Math.max(p.h, q.h) * 1.6, 6);
+  let i = all.findIndex((r) => r.it === run.it);
+  let j = i;
+  while (i > 0 && joined(all[i - 1], all[i])) i--;
+  while (j < all.length - 1 && joined(all[j], all[j + 1])) j++;
+  return all.slice(i, j + 1);
+}
+
+// What a drag with the Redact tool marks: the text from `from` to `to` (PDF space), as a flowRange, or
+// null for the box itself. On a drawing the words lie all over the sheet, so only a drag that keeps to
+// the text counts as selecting it: along a line, or down one paragraph or column.
+function redactRange(pv, flow, from, to) {
+  const tilt = (r) => { const { u } = runFrame(r); return u[0] < 0 ? 1 : Math.abs(u[1]); }; // (0: level)
+  const start = flow.findIndex((r) => inQuad(from, r.it.quad));
+  const end = flow.findIndex((r) => inQuad(to, r.it.quad));
+  let range = null;
+  if (start >= 0 && tilt(flow[start]) > 0.1) range = redactAlong(pv, flow, from, to, flow[start], end, true);
+  else {
+    range = redactLevel(pv, flow, from, to, start, end, (r) => tilt(r) > 0.1);
+    if (!range) { // slanted text the drag began beside, or level text a little off level, in pieces
+      const v = pv.base.convertToViewportPoint(from[0], from[1]);
+      const w = pv.base.convertToViewportPoint(to[0], to[1]);
+      let best = start >= 0 ? { r: flow[start], d: 0 } : null;
+      if (!best) for (const r of flow) {
+        const f = runFrame(r);
+        const gap = beyond(f, v);
+        if (tilt(r) <= 0.01 || gap > r.h * 1.5 || Math.abs(f.across(v)) > r.h) continue;
+        // Of labels close together, the one whose line the drag keeps to, start and end.
+        const d = gap + 3 * (Math.abs(f.across(v)) + Math.abs(f.across(w)));
+        if (!best || d < best.d) best = { r, d };
+      }
+      if (best && tilt(best.r) > 0.01) range = redactAlong(pv, flow, from, to, best.r, end, false);
+    }
+  }
+  return range?.quads.length ? range : null; // (no whole character: the box)
+}
+
+// Along the line of the run a drag began on (or beside: then only straight along it).
+function redactAlong(pv, flow, from, to, run, end, on) {
+  const view = (pt) => pv.base.convertToViewportPoint(pt[0], pt[1]);
+  const line = ownLine(flow, run);
+  if (end >= 0 && !line.some((r) => r.it === flow[end].it)) return null; // on to other text
+  const [v, w] = [view(from), view(to)];
+  const f = runFrame(run);
+  if (!on && Math.abs(f.across(v) - f.across(w)) >= run.h) return null;
+  const nearest = (p) => line.reduce((best, r, k) => (beyond(runFrame(r), p) < beyond(runFrame(line[best]), p) ? k : best), 0);
+  const k1 = nearest(w);
+  if (Math.abs(runFrame(line[k1]).across(w)) > line[k1].h) return null; // ended away from the text
+  const k0 = on ? line.findIndex((r) => r.it === run.it) : nearest(v);
+  return flowRange(line, flowPos(pv, line, from, k0), flowPos(pv, line, to, k1));
+}
+
+// Level text, in reading order.
+function redactLevel(pv, flow, from, to, start, end, slanted) {
+  const view = (pt) => pv.base.convertToViewportPoint(pt[0], pt[1]);
+  const p = flowPos(pv, flow, from, start);
+  const q = flowPos(pv, flow, to, end);
+  if (!p || !q) return null;
+  const a = flow[p.k];
+  const b = flow[q.k];
+  if (slanted(a) || slanted(b)) return null;
+  const [v, w] = [view(from), view(to)];
+  if (Math.abs(runFrame(b).across(w)) > b.h) return null; // ended away from the text
+  const level = a.line === b.line && Math.abs(v[1] - w[1]) < a.h;
+  if (start < 0 && (!level || p.d > p.h * 1.5 || Math.abs(runFrame(a).across(v)) > a.h)) return null; // started beside the text: only along that line
+  if (!level && (w[0] < b.block.x0 - 3 * b.h || w[0] > b.block.x1 + 3 * b.h)) return null; // off to the side of its paragraph
+  // Down a paragraph or a column: each block it goes through is under the last, in line with the first.
+  const [i, j] = p.k <= q.k ? [p.k, q.k] : [q.k, p.k];
+  const top = Math.min(a.cy, b.cy);
+  const bottom = Math.max(a.cy, b.cy);
+  for (let k = i; k <= j; k++) {
+    const r = flow[k];
+    if (r.cy < top - r.h || r.cy > bottom + r.h) return null;
+    if (r.block !== a.block && Math.min(r.block.x1, a.block.x1) <= Math.max(r.block.x0, a.block.x0)) return null;
+  }
+  return flowRange(flow, p, q);
 }
 
 // The quads and text from position p to q (either order).
@@ -29248,8 +29357,51 @@ async function saveExport(bytes, name, ext, mime) {
 const pageLabel = (i) => state.pageLabels?.[i] || String(i + 1);
 const hasLabels = () => !!state.pageLabels?.some((l, i) => l && l !== String(i + 1));
 
-// The file's own bookmarks and labels, read when it opens.
-async function readNav(pdf) {
+// The file's own bookmarks and labels, read after it opens (a big set can take a while). Until they're
+// in, whatever changes them waits (navReady): an edit made to the empty list would be lost when they
+// arrive, or replace the file's own when saved.
+const navReads = new Map(); // tab → its reading, while it's going on
+function readNav() {
+  const s = active;
+  const job = readNavOf(s).catch((err) => console.error(err)).finally(() => { if (navReads.get(s) === job) navReads.delete(s); });
+  navReads.set(s, job);
+  return job;
+}
+// Resolves to true once the tab in front has them; false if another tab came forward meanwhile.
+async function navReady() {
+  const s = active;
+  if (navReads.has(s)) {
+    $('#hint').textContent = 'One moment: reading this PDF\'s bookmarks and page labels…';
+    await navReads.get(s);
+    if (active === s) $('#hint').textContent = '';
+  }
+  return active === s;
+}
+async function readNavOf(s) {
+  const pdfNow = () => (sessions.includes(s) ? get(s, 'pdf') : null);
+  let read = null;
+  while (!read) {
+    const pdf = pdfNow();
+    if (!pdf) return; // closed
+    // (The page reader's copy is replaced when the drawing is rebuilt, e.g. other apps' markups taken
+    // over, and the old one may never answer: read again, from the new one.)
+    let timer;
+    const replaced = new Promise((r) => { timer = setInterval(() => { if (pdfNow() !== pdf) r(null); }, 200); });
+    read = await Promise.race([navOf(pdf), replaced]);
+    clearInterval(timer);
+    if (pdfNow() !== pdf) read = null;
+  }
+  Object.assign(s === active ? state : s, read);
+  // Undo steps saved meanwhile (markups) go back to a list that has them too.
+  const steps = s === active ? [...undoStack, ...redoStack, ...(pending ? [pending] : [])] : [...s.undo, ...s.redo];
+  for (const e of steps) if (e.nav) { const n = JSON.parse(e.nav); n[0] = read.bookmarks; n[1] = read.pageLabels; e.nav = JSON.stringify(n); }
+  if (s !== active) return; // (shown when it's back in front)
+  renderAll();
+  updatePageNav();
+  renderThumbs();
+  renderBookmarks(); // (its panel may be open already, showing none)
+}
+async function navOf(pdf) {
   let labels = null;
   try { labels = await pdf.getPageLabels(); } catch { /* none */ }
   const walk = async (nodes) => {
@@ -29269,15 +29421,12 @@ async function readNav(pdf) {
     return out;
   };
   let tree = [];
-  try { tree = await walk(await pdf.getOutline()); } catch { /* none */ }
-  if (pdf !== state.pdf) return;
-  state.bookmarks = tree;
-  state.pageLabels = labels;
-  state.outlineDirty = false;
-  state.labelsDirty = false;
-  renderAll();
-  updatePageNav();
-  renderThumbs();
+  try {
+    const outline = await pdf.getOutline();
+    if (window.__navGate) await window.__navGate(); // (tests: hold the reading here, see tests/ui-redact-drag.js)
+    tree = await walk(outline);
+  } catch { /* none */ }
+  return { bookmarks: tree, pageLabels: labels };
 }
 
 // After a page edit: move bookmarks and labels along with their pages (or drop them with a page).
@@ -29387,6 +29536,7 @@ $('#bmList').ondblclick = (e) => { if (e.target.closest('li[data-bm]') && !e.tar
 async function addBookmark(asChild = false) {
   if (!state.pdf) return;
   const i = state.currentPage;
+  if (!await navReady()) return;
   const info = await sheetInfo(i);
   const guess = [info.number, info.title].filter(Boolean).join(' ') || (hasLabels() ? pageLabel(i) : `Page ${i + 1}`);
   const title = (prompt(asChild ? 'Child bookmark title (it goes inside the selected bookmark):' : 'Bookmark title:', guess) || '').trim();
@@ -29549,7 +29699,7 @@ $('#bmList').addEventListener('drop', (e) => {
 });
 $('#bmList').addEventListener('dragend', () => { bmDrag = null; bmClearDrop(); $('#bmList').querySelector('.dragging')?.classList.remove('dragging'); });
 $('#bmAuto').onclick = async () => {
-  if (!state.pdf) return;
+  if (!state.pdf || !await navReady()) return;
   if (state.bookmarks?.length && !confirm('Replace the current bookmarks with one per sheet, named from its sheet number and title?')) return;
   busy('Reading sheet numbers…');
   try {
@@ -29616,7 +29766,7 @@ function parsePageRange(text, n) {
 }
 let labelsReopen = null; // the dialog's state while an area is being drawn on the page
 async function openLabels(resume = null) {
-  if (!state.pdf) return;
+  if (!state.pdf || !await navReady()) return;
   const n = state.pages.length;
   const opts = resume?.opts || { from: 'bookmarks', style: '1', start: 1, prefix: '', suffix: '', keep: true, pages: pageSel.size > 1 ? 'selected' : 'all', range: '', area: null, ...store.get('labelOpts', {}) };
   if (!resume && opts.pages === 'selected' && pageSel.size < 2) opts.pages = 'all';
