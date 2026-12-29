@@ -5344,7 +5344,7 @@ function ribbonTab(id) {
         rbGroup('Zoom', [rT('zoombox', true), rA('zoom-in', 'Zoom in', 'Zoom in (⌘+)', () => zoomBy(1.25)), rA('zoom-out', 'Zoom out', 'Zoom out (⌘−)', () => zoomBy(1 / 1.25)), rA('resize', 'Fit width', 'Fit the page\'s width to the window', () => fitWidth()), rA('page', 'Fit page', 'Fit the whole page in the window', () => fitPage())], 2),
         rbGroup('Pages', [rA('page', 'Single page', 'One sheet at a time', () => setViewMode('single'), { on: single }), rA('pages', 'Continuous', 'Every page, one after another', () => setViewMode('continuous'), { on: !single })]),
         rbGroup('Window', [
-          rA('split', 'Split view', 'Two documents (or two places in one) side by side (⌘\\)', () => setSplit(!split), { on: split }),
+          rA('split', 'Split view', 'Two documents at once, side by side or one above the other, as last used (⌘\\)', () => setSplit(!split), { on: split }),
           rA('link', 'Sync split view', 'Both sides pan and zoom together', () => setSync(!syncViews), { on: syncViews, off: !split }),
           rA('rulers', 'Rulers', 'Rulers along the page (⌘R)', () => setRulers(!store.get('rulers', false)), { on: !!store.get('rulers', false) }),
         ]),
@@ -34649,6 +34649,7 @@ const panes = [
 ];
 let curPane = panes[0];
 let split = false;
+let splitDir = store.get('splitDir', 'side') === 'stack' ? 'stack' : 'side'; // two sides next to each other, or one above the other
 let syncViews = store.get('syncViews', true);
 
 const get = (s, k) => (s === active ? state[k] : s[k]);
@@ -34981,7 +34982,7 @@ function tabMenu(e) {
     { act: 'reopen', label: 'Reopen Closed Tab', off: !HOST || !closedTabs.length },
     ...(s ? ['-', { act: 'reveal', label: REVEAL_LABEL, off: !HOST || !path }, { act: 'copyPath', label: 'Copy File Path', off: !path }] : []),
     ...(s && (split && k != null || HOST) ? ['-'] : []),
-    ...(s && split && k != null ? [{ act: 'move', label: k === 0 ? 'Move to right side' : 'Move to left side' }] : []),
+    ...(s && split && k != null ? [{ act: 'move', label: splitDir === 'stack' ? (k === 0 ? 'Move to bottom side' : 'Move to top side') : (k === 0 ? 'Move to right side' : 'Move to left side') }] : []),
     ...(s && HOST ? [{ act: 'window', label: 'Move to new window' }] : []),
   ], (act) => {
     if (act === 'close') closeTab(s, { remember: true });
@@ -35196,16 +35197,25 @@ function runInPane(pane, fn, quiet = false) {
   } finally { paneVisit--; }
 }
 
-function setSplit(on) {
-  if (on === split) return;
+// dir: 'side' (next to each other) or 'stack' (one above the other); left out, the way used last.
+function setSplit(on, dir = splitDir) {
+  if (on === split && (!on || dir === splitDir)) return;
   if (docLocked()) return;
+  if (on && dir !== splitDir) {
+    splitDir = dir;
+    store.set('splitDir', dir);
+    if (split) { // already split: the two sides only change places on screen
+      quiesce();
+      showSplit();
+      fitSides();
+      return;
+    }
+  }
   menuChecksSoon();
   quiesce();
   parkActive();
   split = on;
-  $('#panes').classList.toggle('split', on);
-  $('#pcol2').hidden = !on;
-  $('#btnSplit').classList.toggle('active', on);
+  showSplit();
   if (on) {
     // Right side: the documents that were on it last time, else the next open one, else empty.
     active.pane = 0;
@@ -35226,7 +35236,31 @@ function setSplit(on) {
   }
   activate(active);
   afterSwitch();
-  // Each pane is now a different width: refit so whole sheets show (sync carries it across).
+  fitSides();
+}
+
+// The split as it is now: the panes, the top bar's button and the ones in the bottom bar.
+function showSplit() {
+  $('#panes').classList.toggle('split', split);
+  $('#panes').classList.toggle('stack', split && splitDir === 'stack');
+  $('#pcol2').hidden = !split;
+  $('#btnSplit').classList.toggle('active', split);
+  const now = split ? splitDir : 'one';
+  for (const b of document.querySelectorAll('#splitGrp [data-split]')) {
+    b.classList.toggle('active', b.dataset.split === now);
+    b.setAttribute('aria-pressed', String(b.dataset.split === now));
+  }
+  const sync = $('#splitSync');
+  sync.disabled = !split;
+  sync.classList.toggle('active', split && syncViews);
+  sync.setAttribute('aria-pressed', String(split && syncViews));
+  sync.title = !split ? 'Sync split view: both sides zoom, pan and change page together (split the view first)'
+    : syncViews ? 'Sync is on: zoom, pan and page move together on both sides. Click to turn it off.'
+      : 'Sync is off: each side zooms and pans on its own. Click to turn it on.';
+}
+
+function fitSides() {
+  // Each pane is now a different size: refit so whole sheets show (sync carries it across).
   if (state.pdf) fitPage();
   runInPane(otherPane(), () => { applyViewMode(); renderOverlays(); renderVisiblePages(); });
   if (!syncViews || !split) runInPane(otherPane(), () => { if (state.pages.length) { state.zoom = pageZoom(); layout(); renderOverlays(); centerView(); renderVisiblePages(); } });
@@ -35278,6 +35312,13 @@ function syncOtherPane() {
 }
 
 $('#btnSplit').onclick = () => setSplit(!split);
+// The bottom bar's: one view, side by side, one above the other (as in Bluebeam's Navigation Bar), and Sync.
+$('#splitGrp').onclick = (e) => {
+  const b = e.target.closest('button');
+  if (b?.id === 'splitSync') setSync(!syncViews);
+  else if (b) setSplit(b.dataset.split !== 'one', b.dataset.split === 'one' ? splitDir : b.dataset.split);
+};
+showSplit();
 $('#btnUndo').onclick = () => undo();
 $('#btnRedo').onclick = () => redo();
 $('#vbUndo').onclick = () => undo(); // Windows: at the left of the bottom bar (the top bar is the title bar there)
@@ -36154,6 +36195,7 @@ function setSync(on) {
   menuChecksSoon();
   syncViews = on;
   store.set('syncViews', on);
+  showSplit();
   renderTabs();
   syncOtherPane();
 }
@@ -40002,6 +40044,8 @@ function hostCmds() {
     split: () => setSplit(!split),
     setPageScale: () => editPageScale(),
     unsplit: () => setSplit(false),
+    splitSide: () => setSplit(true, 'side'),
+    splitStack: () => setSplit(true, 'stack'),
     actualSize: () => setZoom(1),
     bringForward: () => arrangeSel('forward'),
     bringFront: () => arrangeSel('front'),
@@ -40445,7 +40489,7 @@ const MENU_COMMANDS = [
   ['rulers', 'Rulers (show / hide)', '⌘R'], ['split', 'Split View', '⌘2'], ['toggleSync', 'Sync Split View (on / off)'], ['toggleRibbon', 'Ribbon toolbar (on / off)'], ['present', 'Present (full screen)', '⌘↩'], ['fadeDrawing', 'Fade Drawing (on / off)'], ['thinLines', 'Thin Lines (on / off)'], ['countLabels', 'Count Labels (show / hide)'], ['checkTakeoff', 'Check Takeoff'], ['takeMeasurements', 'Make measurements from other apps editable'], ['presentStart', 'Present from First Page', '⇧⌘↩'], ['singlePage', 'Single Page view', '⌘4'], ['continuous', 'Continuous view', '⌘5'],
   ['nextPage', 'Next Page', '⌘→'], ['prevPage', 'Previous Page', '⌘←'], ['goBack', 'Back (previous view)', '⌥←'], ['bookmarks', 'Bookmarks', '⌥B'], ['addBookmark', 'Add Bookmark', '⌘B'],
   ['markupsTable', 'Markups Table', '⌥L'], ['goToPage', 'Go to Page', '⌘L'], ['headerFooter', 'Headers & Footers'], ['batesNumbers', 'Bates Numbering'], ['uncrop', 'Uncrop Pages'], ['reduceSize', 'Reduce File Size'], ['security', 'Security (Passwords and Permissions)'], ['mergeMarkups', 'Merge Markups from Copies'], ['importBax', 'Import Markups (.bax or .fdf file)'], ['exportFdf', 'Export Markups (.fdf file)'], ['assemblies', 'Assemblies (takeoff recipes)'], ['assemblyTakeoff', 'Assembly Takeoff (materials and cost)'], ['estimate', 'Estimate (priced bid)'], ['issues', 'Issues'], ['exportSet', 'Export Set as One PDF'], ['payItems', 'Pay Items'], ['payEstimate', 'Pay Estimate'], ['cropPreset', 'Crop with a Preset'], ['legend', 'Place a Legend'], ['batchLink', 'Batch Link'], ['shortcuts', 'Keyboard Shortcuts', '⌘/'], ['nextSheet', 'Next Sheet in Set', '⌥⌘]'], ['prevSheet', 'Previous Sheet in Set', '⌥⌘['],
-  ['setPageScale', 'Page Scale (this page, all pages or a range)'], ['actualSize', 'Actual Size (100%)', '⌘8'], ['unsplit', 'Unsplit', '⇧⌘2'],
+  ['setPageScale', 'Page Scale (this page, all pages or a range)'], ['actualSize', 'Actual Size (100%)', '⌘8'], ['unsplit', 'Unsplit', '⇧⌘2'], ['splitSide', 'Split View: side by side'], ['splitStack', 'Split View: one above the other'],
   ['bringFront', 'Bring to Front', '⇧⌘J'], ['bringForward', 'Bring Forward', '⌘J'], ['sendBackward', 'Send Backward', '⌘['], ['sendBack', 'Send to Back', '⇧⌘['],
   ['alignLeft', 'Align Left', '⌥⌘L'], ['alignCenter', 'Align Center', '⌥⌘E'], ['alignRight', 'Align Right', '⌥⌘R'],
   ['alignTop', 'Align Top', '⌥⌘T'], ['alignMiddle', 'Align Middle', '⌥⌘M'], ['alignBottom', 'Align Bottom', '⌥⌘B'],

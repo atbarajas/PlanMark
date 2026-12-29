@@ -30,7 +30,7 @@
     <button id="btnSecurity" class="ib" hidden title="Password-protected: click for the security settings"><svg data-icon="security"></svg></button>
     <button id="btnCmd" class="cmdpill" title="Command search: find any tool, command, panel or setting (⌘K)"><svg data-icon="cmd" data-size="sm"></svg><span>Search commands</span><kbd>⌘K</kbd></button>
     <button id="btnPresent" class="ib" title="Present: full screen, one page at a time (⌘↩)"><svg data-icon="present"></svg></button>
-    <button id="btnSplit" class="ib" title="Show two documents side by side (⌘\)"><svg data-icon="split"></svg></button>
+    <button id="btnSplit" class="ib" title="Split view: show two documents at once (⌘\). The buttons in the bottom bar pick side by side or one above the other."><svg data-icon="split"></svg></button>
   </header>
 
   <div id="tabGhost" class="tabghost" hidden></div>
@@ -359,6 +359,13 @@
         <div class="vbgroup" id="zoomPill">
           <button type="button" id="aiChip" class="aichip" hidden></button>
           <button type="button" id="xlChip" class="aichip" hidden></button>
+          <span id="splitGrp" class="splitgrp" role="group" aria-label="Split view">
+            <button type="button" class="ib" data-split="one" title="One view: no split (⇧⌘2)" aria-label="One view"><svg data-icon="split-none"></svg></button>
+            <button type="button" class="ib" data-split="side" title="Split side by side: two documents next to each other" aria-label="Split side by side"><svg data-icon="split"></svg></button>
+            <button type="button" class="ib" data-split="stack" title="Split top and bottom: two documents, one above the other" aria-label="Split top and bottom"><svg data-icon="split-stack"></svg></button>
+            <button type="button" class="ib" id="splitSync" aria-label="Sync split view"><svg data-icon="link"></svg></button>
+            <span class="vsep"></span>
+          </span>
           <button id="viewMode" class="viewmode" title="Page display: one sheet at a time, or every page one after another">Single page</button>
           <span class="vsep"></span>
           <button id="zoomOut" class="ib" title="Zoom out (⌘−)"><svg data-icon="zoom-out"></svg></button>

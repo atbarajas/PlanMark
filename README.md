@@ -1483,13 +1483,16 @@ Every open PDF gets its own tab above the drawing.
 
 ## Side by side
 
-**Split** in the top bar (⌘\\, or View > Split View in the Mac app) shows two documents side by side.
+**Split** in the top bar (⌘\\, or View > Split View in the Mac app) shows two documents at once.
+- **Buttons in the bottom bar**, left of Single page / Continuous: one view, side by side, one above
+  the other, and Sync. Split in the top bar and the keys use whichever way was used last, which is
+  remembered. (In a narrow window these step out of the way; Split stays in the top bar.)
 - **Each side has its own tabs.** Click a tab in a side's row to switch documents on that side;
   ⌃Tab / ⌃⇧Tab cycle through the active side's tabs. **+** in a row opens a PDF on that side.
   Click a side to work in it: the accented tab marks the active side, and the toolbar, sidebar and
   thumbnails follow it.
 - **Moving a tab to the other side:** drag it onto the other side's tab row (or onto its pages), or
-  right-click it › Move to right / left side. Dropping it between tabs puts it there.
+  right-click it › Move to right / left side (bottom / top when one is above the other). Dropping it between tabs puts it there.
 - **Sync on / off:** the **Sync** button at the right end of the left tab row (or View › Sync Split
   View, which shows a check mark while Sync is on). When it's on, zooming, panning and changing sheets on one side does the same on the other,
   which is handy for flipping between two revisions of a sheet. Turn it off to move each side on its
@@ -1841,7 +1844,7 @@ The interface follows Drawboard PDF: the drawing gets the space, and everything 
 - **Undo / Redo** sit in the top bar, beside Open, Save, Print and New.
 - **The bar along the bottom of the drawing:** the page's scale on the left (click it to change it;
   inside a viewport, the viewport's scale shows beside it), the page arrows and number in the
-  middle, and Single page / Continuous, zoom, Fit page, Fit width, Rulers and Snap on the right.
+  middle, and the split view buttons, Single page / Continuous, zoom, Fit page, Fit width, Rulers and Snap on the right.
   In a narrow window the less-used buttons step out of the way.
 - **Tool instructions and messages** show in a small note over the bottom-left corner of the
   drawing, only when there is something to say: what to click next while a tool is active, or a
