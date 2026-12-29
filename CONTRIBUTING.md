@@ -48,7 +48,8 @@ agree it fits: a big one nobody asked for may be closed, even if it works.
 - **Send only what you may share.** Your own work, or code under a license that works with the GPL-3.0, saying
   where it's from. Nothing copied or decompiled from Bluebeam, Foxit, Adobe or other closed programs, and no real
   drawings: make a small sample instead.
-- **AI tools are fine.** Say that you used one, and read and try the result yourself before you send it.
+- **AI tools are fine.** Point yours at [AGENTS.md](AGENTS.md) first (Claude Code finds it by itself). Say that
+  you used one, and read and try the result yourself before you send it.
 - **Don't change the release setup** (`.github/workflows/release.yml`, `tools/sharepoint-release.py`,
   `tools/sign-update.sh`) or the version number. Releases are made by the owner only.
 

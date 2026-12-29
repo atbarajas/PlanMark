@@ -13,7 +13,7 @@ PDF Editor, and it opens their markups too.
   If you share a changed version, you share its source code under the same license.
 - **Outside code it includes:** see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 - **Download:** the newest Mac and Windows apps are on the [Releases](https://github.com/atbarajas/PlanMark/releases) page. These copies don't update themselves: check back there for new versions.
-- **Contributing:** anyone can fork PlanMark and send a change: see [CONTRIBUTING.md](CONTRIBUTING.md).
+- **Contributing:** anyone can fork PlanMark and send a change: see [CONTRIBUTING.md](CONTRIBUTING.md). AI tools: [AGENTS.md](AGENTS.md).
 - **Bug reports and ideas:** Help › Report a Bug… or Help › Suggest a Feature… in PlanMark, or the
   [Issues](https://github.com/atbarajas/PlanMark/issues) page.
 - **Updates for the people already using PlanMark at work don't change.** The app keeps updating itself
