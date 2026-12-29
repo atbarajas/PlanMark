@@ -39,9 +39,9 @@ fi
 sed -i '' "s#<Version>.*</Version>#<Version>$VERSION</Version>#" win/PlanMark.csproj
 # On GitHub, only the exact packages in win/packages.lock.json (their versions and SHA-512) go in. After changing
 # a package, make that list again with the .NET SDK version in .github/workflows/release.yml:
-#   dotnet restore win/PlanMark.csproj --force-evaluate -p:RestorePackagesWithLockFile=true "-p:RuntimeIdentifiers=win-x64%3Bwin-arm64" -p:PublishSingleFile=true
+#   dotnet restore win/PlanMark.csproj --force-evaluate -p:RestorePackagesWithLockFile=true
 LOCKED=()
-[[ -n "${GITHUB_ACTIONS:-}" ]] && LOCKED=(-p:RestorePackagesWithLockFile=true -p:RestoreLockedMode=true "-p:RuntimeIdentifiers=win-x64%3Bwin-arm64")
+[[ -n "${GITHUB_ACTIONS:-}" ]] && LOCKED=(-p:RestorePackagesWithLockFile=true -p:RestoreLockedMode=true)
 mkdir -p dist/windows
 for arch in "${ARCHES[@]}"; do
   echo "Compiling for Windows ${arch}…"
