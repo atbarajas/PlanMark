@@ -158,6 +158,65 @@ const TRIM = 'a:modify:cadtrim', EXTEND = 'a:modify:cadextend', BREAK = 'a:modif
     check(await p.lit() === 't:select' && !/^Trim/.test(await p.hint()), `${name}: Explode ends Trim`, await p.hint());
     await p.context().close();
   }
+
+  // -- Pasting and duplicating end it: what they add is selected, ready to move --
+  p = await open(b, { toolbar: 'mac', macBarV2: true, macBarV3: true, macBar: ['t:select', TRIM], snap: false, snapMarkups: false });
+  const count = () => p.evaluate(() => document.querySelectorAll('g.item').length);
+  const vb = await p.locator('#viewer').boundingBox();
+  const line = async (x0, y0, x1, y1) => {
+    await p.keyboard.press('l');
+    await p.mouse.move(vb.x + x0, vb.y + y0);
+    await p.mouse.down();
+    await p.mouse.move(vb.x + x1, vb.y + y1, { steps: 6 });
+    await p.mouse.up();
+    await p.esc(); await p.esc();
+  };
+  const trimBy = async () => { // Trim, with the upright line as the boundary
+    const [x, y] = await spotOf(true);
+    await p.click(`#tools [data-ref="${TRIM}"]`);
+    await p.mouse.move(x - 5, y - 5);
+    await p.mouse.move(x, y, { steps: 3 });
+    await p.mouse.down(); await p.mouse.up();
+    await p.waitForTimeout(200);
+  };
+  await line(200, 200, 340, 200);
+  await line(270, 150, 270, 300);
+  // Where a line is on screen now (closing Details moves the sheet): the upright one, or the level one.
+  const spotOf = (up) => p.evaluate((u) => {
+    const r = [...document.querySelectorAll('g.item')].map((x) => (x.querySelector('path, line') || x).getBoundingClientRect()).find((q) => (u ? q.height > 4 * q.width : q.width > 4 * q.height));
+    return u ? [r.x + r.width / 2, r.y + r.height * 0.85] : [r.x + r.width * 0.15, r.y + r.height / 2];
+  }, up);
+  await p.mouse.click(...await spotOf(false));
+  await p.waitForTimeout(200);
+  await p.keyboard.press('Control+c');
+  for (const [what, key] of [['Paste', 'Control+v'], ['Duplicate', 'Control+d']]) {
+    if (what === 'Duplicate') { await p.mouse.click(...await spotOf(false)); await p.waitForTimeout(200); }
+    await trimBy();
+    check(/boundary \(Enter/.test(await p.hint()), `${what}: Trim has its boundary first`, await p.hint());
+    const n = await count();
+    await p.keyboard.press(key);
+    await p.waitForTimeout(400);
+    check(await count() === n + 1 && await p.lit() === 't:select' && !/^Trim/.test(await p.hint()), `${what} ends Trim`, `${n} -> ${await count()}, ${await p.lit()} / ${await p.hint()}`);
+    await p.esc();
+  }
+
+  // -- Split view, kept in step: drawing the other side again leaves the boundary alone --
+  await p.setInputFiles('#fileInput', PDF2);
+  await p.waitForTimeout(2500);
+  await p.locator('#tabbar .tab').first().click();
+  await p.waitForTimeout(500);
+  await p.click('#btnSplit');
+  await p.waitForTimeout(1200);
+  await trimBy();
+  check(/boundary \(Enter/.test(await p.hint()), 'split view: Trim has its boundary', await p.hint());
+  await p.keyboard.down('Control');
+  for (let i = 0; i < 3; i++) { await p.mouse.wheel(0, -120); await p.waitForTimeout(80); }
+  await p.keyboard.up('Control');
+  await p.waitForTimeout(1200);
+  const bounds = () => p.evaluate(() => ['#viewer', '#viewer2'].map((v) => document.querySelectorAll(`${v} .modpv.bound`).length).sort().join());
+  check(!/gone/.test(await p.hint()) && await bounds() === '0,1', 'split view: zooming keeps the boundary, on its own side only', `${await bounds()} / ${await p.hint()}`);
+  await p.context().close();
+
   await b.close();
   console.log(failed ? `${failed} failed` : 'all ok');
   process.exit(failed ? 1 : 0);

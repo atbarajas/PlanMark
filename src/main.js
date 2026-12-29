@@ -14152,6 +14152,9 @@ function select(id, leaderId = null) {
 
 // Tool lock (as in Bluebeam): tools that normally give way to Select after one markup (callouts,
 // Cloud Callout) keep drawing. The padlock in the toolbar, or double-clicking a tool, turns it on.
+// Back to Select for what's about to be selected: a drawing tool or a Modify command would take its clicks.
+function backToSelect() { if (state.tool !== 'select') setTool('select'); else endMod(); }
+
 function setToolLock(on) {
   toolLock = on;
   store.set('toolLock', on);
@@ -21142,7 +21145,7 @@ function endMod() {
   state.mod = null;
   resetTrack();
   hideSnap();
-  viewer.classList.remove('modpick');
+  VIEWERS.forEach((el) => el.classList.remove('modpick')); // (a paste may have started on the other side)
   setHint(state.tool);
   macNoteLast(curRef()); // (a group with Select in it goes back to showing Select)
   syncCurTool();
@@ -21165,7 +21168,7 @@ async function startMod(cmd) {
   if (state.tool !== 'select') setTool('select');
   const sc = scaleNear(page, null);
   const unitNote = sc.label ? `In real units at this page's scale (${sc.label}).` : 'In inches on the sheet (this page has no scale).';
-  const mod = { cmd, step: cmd === 'trim' || cmd === 'extend' ? 'bound' : 'pick', page };
+  const mod = { cmd, step: cmd === 'trim' || cmd === 'extend' ? 'bound' : 'pick', page, doc: active };
   if (cmd === 'offset') {
     const a = await askCad('Offset', 'Distance', store.get('cad.offset', sc.label ? `5'` : '0.25"'), { hint: `${unitNote} Then click a markup, and the side for the copy. Tick the box to click a point the copy goes through instead.`, check: { label: 'Through a point I click', on: false } });
     if (!a) return;
@@ -21246,6 +21249,7 @@ function modPrompt() {
 // The preview: what the click would do, dashed.
 function svgMod(pv) {
   const m = state.mod;
+  if (m && m.doc !== active) return ''; // (split view, the other side being drawn: it isn't that PDF's)
   if (m) liveBoundary(m);
   const bound = bySides(m || {}) && m.boundary.page === pv.index ? m.boundary.pieces : null;
   if (!bound && (!m?.preview || m.preview.page !== pv.index)) return '';
@@ -24914,7 +24918,7 @@ async function pickForeign(pv, ref, e) {
 async function pickForeignRow(page, ref) {
   const f = foreignAt(page, ref);
   if (!f) return;
-  if (state.tool !== 'select') setTool('select');
+  backToSelect();
   if (single() && page !== state.currentPage) goToPage(page);
   if (f.convertible) {
     const made = await convertForeign(page, ref);
@@ -25394,7 +25398,8 @@ function pasteClip(mode = 'pointer', src = clip) {
   }
   // What's pasted comes in selected, ready to move or resize: back to Select (a drawing tool such as
   // Snapshot would otherwise start a new box when the picture is clicked).
-  if (state.tool !== 'select') setTool('select');
+  backToSelect();
+  stopFormatPainter();
   begin();
   const made = src.items.map((o) => {
     const it = moveItem(o, (p) => [p[0] + dx, p[1] + dy], page);
@@ -25431,7 +25436,7 @@ async function startCopyBase() {
   endMod();
   stopFormatPainter();
   if (state.tool !== 'select') setTool('select');
-  state.mod = { cmd: 'copybase', step: 'base', page: items[0].page, ids: items.map((x) => x.id) };
+  state.mod = { cmd: 'copybase', step: 'base', page: items[0].page, doc: active, ids: items.map((x) => x.id) };
   viewer.classList.add('modpick');
   syncCurTool();
   modPrompt();
@@ -25561,7 +25566,7 @@ function startPasteBase(src) {
   stopFormatPainter();
   if (state.tool !== 'select') setTool('select');
   const page = lastPointer && state.pages[lastPointer.page] ? lastPointer.page : state.currentPage;
-  state.mod = { cmd: 'pastebase', step: 'at', page, clip: src, real: false };
+  state.mod = { cmd: 'pastebase', step: 'at', page, doc: active, clip: src, real: false };
   viewer.classList.add('modpick');
   if (lastPointer?.page === page) {
     state.mod.lastPt = lastPointer.pt;
@@ -25575,6 +25580,7 @@ function startPasteBase(src) {
 
 // Pasting follows the pointer onto whichever page it's over.
 function pasteOnPage(m, pv) {
+  m.doc = active; // (split view: it may have crossed to the other side's PDF)
   if (m.page === pv.index) return;
   const old = state.pages[m.page];
   m.page = pv.index;
@@ -26009,7 +26015,7 @@ function makeSsCounts(name, color, byPage, total, stopped, here) {
 // Enter or Y keeps one, Delete or N leaves it out, ← → step, Esc finishes.
 function startSsReview(rv) {
   state.ssRev = { ...rv, i: 0 };
-  if (state.tool !== 'select') setTool('select');
+  backToSelect();
   ssRevGo(0);
 }
 const ssRevCounts = (R) => R.list.reduce((a, m) => { a[m.st]++; return a; }, { pending: 0, yes: 0, no: 0 });
@@ -26146,7 +26152,7 @@ function dropPlacing(pv, e) {
   movePlacing(pv, e);
   const P = state.placing;
   cancelPlacing(false);
-  if (state.tool !== 'select') setTool('select');
+  backToSelect();
   begin();
   const made = P.src.items.map((o) => {
     const it = moveItem(o, (p) => [p[0] + P.dx, p[1] + P.dy], pv.index);
@@ -29018,7 +29024,7 @@ $('#mtBody').onclick = (e) => {
   }
   if (e.shiftKey && !ptRow) { toggleInSelection(it.id); mlAnchor = it.id; renderTable(); return; }
   mlAnchor = it.id;
-  if (state.tool !== 'select') setTool('select');
+  backToSelect();
   select(it.id);
   const pi = e.target.closest('tr[data-pt]')?.dataset.pt;
   const p = pi !== undefined ? it.pts?.[+pi] : null;
@@ -38218,7 +38224,7 @@ $('#msPlaced').addEventListener('click', (e) => {
   const li = e.target.closest('li[data-id]');
   const it = li && find(li.dataset.id);
   if (!it) return;
-  if (state.tool !== 'select') setTool('select');
+  backToSelect();
   setSelection([it.id]);
   flashRect(it.page, it.rect);
 });
