@@ -13676,11 +13676,14 @@ async function runPageOpNow(label, fn, focusPage, need) {
     r.after?.(); // (page labels the edit sets itself, e.g. Slip Sheet)
     if (state.project?.working && state.project.pageMap) state.project.pageMap = projPageMap(state.project.pageMap, r.remap, state.pages.length);
     state.items = r.remap(state.items);
+    const T = liveOut.get(active); // (from here on, as a change to the drawing: a step can end while it loads)
+    if (samePages) liveOutAbsorb(); else if (T) T.hold = true;
     state.stitch = remapStitch(state.stitch, r.remap); // (its regions and match lines move with their pages)
     if (state.sel && !find(state.sel.id)) state.sel = null;
     await loadDoc(r.bytes, true);
     const same = samePages && state.pages.length === nPages;
     drawings.set(state.baseBytes, { sheets: same ? drawingOf(base).sheets : {}, edit: {} });
+    if (T) T.hold = false;
     commit(true);
     if (!same && liveOut.get(active)?.id) setTimeout(() => { $('#hint').textContent = 'This copy\'s pages now differ from the live session\'s, so changes from here on stay in this copy. (Undo the page change to go back.)'; }, 0);
     renderAll();
@@ -22458,7 +22461,8 @@ function drawingOf(bytes) {
 // nothing more is noted, and there's no joining from this copy.
 // tab → { id: the session (null: none known), base: the markups as the session has them, known: as last
 // looked at, out: the changes, clock, client, seq, sheets: the session's (see drawings), apart: a session
-// this file's pages already differed from when it was opened, saved: how it was at the last save }
+// this file's pages already differed from when it was opened, saved: how it was at the last save,
+// hold: its pages are being changed right now }
 const liveOut = new WeakMap();
 function liveTrack(tab, id, base = null, clock = new Clock()) {
   const from = base || itemMap(get(tab, 'items') || []);
@@ -22474,7 +22478,7 @@ function liveOutOpened(tab, bytes) {
   const apart = store.get('liveApart', []);
   if (Array.isArray(apart) && apart.length) T.check = sha256Hex(bytes).then((h) => { T.apart = apart.find((x) => x?.[0] === h)?.[1] || null; }, () => {});
 }
-const liveApart = (tab, T = liveOut.get(tab)) => !!T && ((!!T.id && T.apart === T.id) || drawingOf(get(tab, 'baseBytes')).sheets !== T.sheets);
+const liveApart = (tab, T = liveOut.get(tab)) => !!T && (!!T.hold || (!!T.id && T.apart === T.id) || drawingOf(get(tab, 'baseBytes')).sheets !== T.sheets);
 function liveOutFlush(tab = active) {
   const T = liveOut.get(tab);
   if (!T || get(tab, 'project') || liveApart(tab, T)) return;
