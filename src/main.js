@@ -14786,6 +14786,15 @@ async function applyRedactionMarks(only = null) {
   const pages = [...new Set(marks.map((m) => m.page))].sort((a, b) => a - b);
   $('#rdSummary').textContent = `${plural(marks.length, 'redaction')} on ${pages.length === 1 ? (hasLabels() ? pageLabel(pages[0]) : `page ${pages[0] + 1}`) : `${pages.length} pages`}.`;
   $('#rdText').value = store.get('redactText', '');
+  // Ticked each time: leaving hidden information in, or saving over the original, is a choice made for
+  // this PDF only. Not offered as a new file while other marks are still to apply, or in a project
+  // (its drawings are saved by checking in).
+  const copyName = redactedName(state.fileName);
+  const offerCopy = !state.project && marks.length === state.items.filter((it) => it.type === 'redact').length;
+  $('#rdHidden').checked = true;
+  $('#rdCopy').checked = offerCopy;
+  $('#rdCopyRow').hidden = !offerCopy;
+  $('#rdCopyName').textContent = copyName;
   if ((await showDialog($('#redactDlg'))) !== 'ok') return;
   // A signed PDF is saved by adding the changes after the signed version, which stays in the file
   // whole: what's redacted could be read back from it. Redacting for real means writing it anew.
@@ -14796,6 +14805,8 @@ async function applyRedactionMarks(only = null) {
   const overlayText = $('#rdText').value.trim();
   store.set('redactText', overlayText);
   const alsoMarkups = $('#rdMarkups').checked;
+  const hidden = $('#rdHidden').checked;
+  const asCopy = offerCopy && $('#rdCopy').checked;
   const hexRgb = (c) => { const h = (c || '#000000').replace('#', ''); return [0, 2, 4].map((j) => parseInt(h.slice(j, j + 2), 16) / 255); };
   const byPage = new Map();
   for (const m of marks) {
@@ -14806,8 +14817,9 @@ async function applyRedactionMarks(only = null) {
   }
   const ids = new Set(marks.map((m) => m.id));
   let result = null;
-  await pageOp('Redacting…', async (bytes) => {
-    result = await applyRedactions(bytes, byPage, { overlayText, approxWidth: standardWidth });
+  const tab = active;
+  const done = await pageOp('Redacting…', async (bytes) => {
+    result = await applyRedactions(bytes, byPage, { overlayText, approxWidth: standardWidth, hidden });
     return {
       bytes: result.bytes,
       remap: (items) => items.filter((it) => {
@@ -14816,14 +14828,31 @@ async function applyRedactionMarks(only = null) {
         const b = itemBox(it);
         return !b || !byPage.get(it.page).some(({ rect: r }) => b[0] < r[2] && b[2] > r[0] && b[1] < r[3] && b[3] > r[1]);
       }),
+      // (the bookmarks PlanMark holds would be written back with the next save)
+      ...(hidden ? { after: () => { state.bookmarks = []; state.outlineDirty = false; } } : {}),
     };
   });
-  if (result) {
+  if (done && result) {
     const c = result.count;
     const bits = [c.glyphs && plural(c.glyphs, 'character'), c.paths && plural(c.paths, 'drawing path'), c.images && plural(c.images, 'image'), c.annots && plural(c.annots, 'annotation')].filter(Boolean);
-    $('#hint').textContent = `Redacted: removed ${bits.length ? bits.join(', ') : 'nothing but the area itself (it was empty)'}. Save to make it permanent.`;
+    const what = bits.length ? bits.join(', ') : 'nothing but the area itself (it was empty)';
+    const h = c.hidden;
+    const also = h ? [h.properties && 'the document properties', h.bookmarks && plural(h.bookmarks, 'bookmark'), h.attachments && plural(h.attachments, 'attachment')].filter(Boolean) : [];
+    const said = `Redacted: removed ${what}${also.length ? `, and ${also.join(', ')}` : ''}.`;
+    if (offerCopy) { state.saveAsName = copyName; state.saveAsFor = state.baseBytes; } // (Save As suggests it, as long as this is what's open)
+    $('#hint').textContent = `${said} Save to make it permanent.`;
+    if (!asCopy || active !== tab) return;
+    // (a web browser opens its save window only right after a click)
+    const canAsk = HOST || !window.showSaveFilePicker || navigator.userActivation?.isActive;
+    const saved = canAsk && await save(true);
+    if (active !== tab) return;
+    $('#hint').textContent = saved === 'download' ? `${said} Downloading “${copyName}”: check that it arrived before you close this PDF.`
+      : saved ? `${said} Saved as “${state.fileName}”.`
+      : `${said} Not saved yet: Save As makes a new file, Save replaces the original.`;
   }
 }
+// "Plan.pdf" → "Plan_Redacted.pdf", as Acrobat names it (once: a redacted copy redacted again keeps its name).
+const redactedName = (name) => `${String(name || 'Document').replace(/\.pdf$/i, '').replace(/_Redacted$/i, '')}_Redacted.pdf`;
 
 // Markup legend: the next click on a page places it (top-left corner at the click).
 // opts: { set } to list a Library set's tools (as Bluebeam's "legend from tool set"); { subjects,
@@ -33683,6 +33712,7 @@ const DOC_KEYS = [
   // open, switching tabs left the other PDF's list in front: pay items seemed gone, or the wrong list
   // was saved into a file. That was how the owner's pay data went missing.)
   'payItems', 'payItemsDirty', 'estimate', 'estimateDirty', 'assemblies',
+  'saveAsName', 'saveAsFor', // the name Save As suggests for a redacted PDF, and the PDF it's for
 ];
 const blankDoc = () => ({
   pdf: null, baseBytes: null, readOnly: false, fileName: '', fileHandle: null, pages: [], zoom: 1, items: [],
@@ -33693,6 +33723,7 @@ const blankDoc = () => ({
   crypt: null, fileStamp: null, editSeq: 0, autoSeq: 0, lastEditAt: 0, diskSeen: null, saveDir: null, sigs: [], diskBytes: null,
   viewMode: openViewMode(), fit: null, native: null, ocDefault: null, taking: [], sigLock: null, itemsAtOpen: undefined, takeEdits: null, looks: null,
   payItems: [], payItemsDirty: false, estimate: null, estimateDirty: false, assemblies: [],
+  saveAsName: '', saveAsFor: null,
 });
 const sessions = [];
 let active = null;
@@ -38867,6 +38898,9 @@ async function save(saveAs = false) {
     if (!confirm('PlanMark couldn\'t read the latest changes from the live session just now (OneDrive slow or out of reach). Save without them? They\'ll come in later and go into your next save.')) return false;
   }
   const tab = active; // the document being saved: nothing may switch it away while this runs
+  // (a redacted PDF is offered a name of its own; not once the redaction is undone or the pages change again)
+  const redacted = saveAs && state.saveAsName && state.saveAsFor === state.baseBytes;
+  const suggest = redacted ? state.saveAsName : state.fileName;
   docJobStart('Saving…');
   busy('Saving…');
   try {
@@ -38886,7 +38920,7 @@ async function save(saveAs = false) {
       // The version on disk it may replace: the host checks the file is still that one at the moment
       // it writes (a sync can land in between), and refuses if not.
       const expect = !saveAs && onDisk ? (state.overwriteStamp || state.fileStamp || null) : null;
-      const r = await setHost({ cmd: 'save', data: await toBase64(bytes), name: state.fileName, path: saveAs ? null : state.fileHandle?.path || null, dir: state.fileHandle?.path?.replace(/[\\/][^\\/]*$/, '') || state.saveDir, ...(expect ? { expect } : {}) });
+      const r = await setHost({ cmd: 'save', data: await toBase64(bytes), name: saveAs ? suggest : state.fileName, path: saveAs ? null : state.fileHandle?.path || null, dir: state.fileHandle?.path?.replace(/[\\/][^\\/]*$/, '') || state.saveDir, ...(expect ? { expect } : {}) });
       if (!r) return false;
       const stamp = r.mtime ? { mtime: r.mtime, size: r.size } : await diskStamp(r.path);
       if (active !== tab) {
@@ -38915,7 +38949,7 @@ async function save(saveAs = false) {
     let handle = saveAs ? null : state.fileHandle;
     if (!handle && window.showSaveFilePicker) {
       busy(null);
-      handle = await window.showSaveFilePicker({ suggestedName: state.fileName, types: PDF_TYPES });
+      handle = await window.showSaveFilePicker({ suggestedName: suggest, types: PDF_TYPES });
       busy('Saving…');
     }
     if (handle) {
@@ -38929,10 +38963,12 @@ async function save(saveAs = false) {
     } else {
       const a = document.createElement('a');
       a.href = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
-      a.download = state.fileName.replace(/(\.pdf)?$/i, '.pdf');
+      a.download = suggest.replace(/(\.pdf)?$/i, '.pdf');
       a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 10000);
       // (a download may be cancelled or renamed: the kept copy stays as it was)
+      // Nor can a redacted copy be said to be saved: the PDF stays unsaved here, so closing it still asks.
+      if (redacted) return 'download';
     }
     savedClean(seq);
     return true;
