@@ -3816,6 +3816,63 @@ test('redaction, hidden information too: a tagged PDF keeps nothing of a pinned 
   ok(all.includes('other alt'), 'the other tag keeps its words');
 });
 
+test('redaction, hidden information too: what a font, a color or an app is called doesn\'t hide its metadata, or cost it its data', async () => {
+  const S = (t) => PDFString.of(t);
+  const b = await redactFixture('BT /F1 12 Tf 100 100 Td (hello) Tj ET', ({ doc, ctx }) => {
+    const n = (t) => PDFName.of(t);
+    const xmp = (t) => ctx.register(ctx.stream(`<x:xmpmeta>${t}</x:xmpmeta>`, { Type: 'Metadata', Subtype: 'XML' }));
+    const font = (t) => ctx.register(ctx.obj({ Type: 'Font', Subtype: 'Type1', BaseFont: 'Helvetica', Metadata: xmp(`secret ${t}`) }));
+    const p2 = doc.addPage([400, 400]);
+    const odd = {};
+    for (const k of ['Font', 'XObject', 'Properties', 'PieceInfo', 'CharProcs', 'Resources', 'AP']) odd[k] = font(k);
+    p2.node.set(n('Resources'), ctx.obj({ Font: odd, Properties: { Properties: { Type: 'OCG', Name: S('layer'), Metadata: xmp('secret layer') } } }));
+    p2.node.set(n('Contents'), ctx.register(ctx.stream('BT /Font 12 Tf 100 100 Td (ONE) Tj ET')));
+    const app = (t) => ({ LastModified: S('D:20260101'), Private: { Note: S(t), F: ctx.register(ctx.stream(`${t} stream`)) } });
+    p2.node.set(n('PieceInfo'), ctx.obj({ EF: { ...app('kept one'), F: ctx.register(ctx.stream('kept odd')) }, AF: app('kept two'), Metadata: app('kept three'), Other: app('kept four') }));
+  });
+  const { bytes, count } = await redactWith(b, { hidden: true });
+  const all = await everything(bytes);
+  ok(!/secret/.test(all), `no metadata left: ${/secret \w+/.exec(all)?.[0]}`);
+  for (const t of ['one', 'two', 'three', 'four']) ok(all.includes(`(kept ${t})`) && all.includes(`kept ${t} stream`), `app ${t}'s data stays`);
+  ok(all.includes('kept odd'), 'all of it');
+  eq(count.hidden.attachments, 0, 'nothing called an attachment');
+});
+test('redaction, hidden information too: a removed video\'s settings and buttons don\'t keep its names', async () => {
+  const b = await redactFixture('BT /F1 12 Tf 100 100 Td (hello) Tj ET', ({ doc, ctx, pg }) => {
+    const S = (t) => PDFString.of(t);
+    const spec = (t) => ctx.register(ctx.obj({ Type: 'Filespec', F: S(`${t}.mp4`), EF: { F: ctx.register(ctx.stream(t, { Type: 'EmbeddedFile' })) } }));
+    const video = spec('secret video');
+    const inst = ctx.register(ctx.obj({ Asset: video, Params: { FlashVars: S('secret vars') } }));
+    const conf = ctx.register(ctx.obj({ Type: 'RichMediaConfiguration', Name: S('secret config'), Instances: [inst] }));
+    const rich = ctx.register(ctx.obj({ Type: 'Annot', Subtype: 'RichMedia', Rect: [200, 200, 220, 220], RichMediaSettings: { Activation: { Condition: 'PV', Configuration: conf } }, RichMediaContent: { Assets: { Names: [S('secret asset'), video] }, Configurations: [conf] } }));
+    const play = ctx.register(ctx.obj({ Type: 'Annot', Subtype: 'Link', Rect: [250, 200, 270, 220], A: { S: 'RichMediaExecute', TA: rich, TI: inst, CMD: { C: S('secret command') } } }));
+    pg.node.set(PDFName.of('Annots'), ctx.obj([rich, play]));
+    const clip = (n, D) => ctx.register(ctx.obj({ S: 'MR', N: S(n), C: { S: 'MCD', N: S(n), D } }));
+    doc.catalog.set(PDFName.of('Names'), ctx.obj({ Renditions: { Names: [S('kept clip'), clip('kept clip', { Type: 'Filespec', F: S('elsewhere.mp4') }), S('secret clip'), clip('secret clip', spec('secret clip'))] } }));
+  });
+  const { bytes, count } = await redactWith(b, { hidden: true });
+  const all = await everything(bytes);
+  ok(!/secret/.test(all), `nothing of it left: ${/secret \w+/.exec(all)?.[0]}`);
+  eq(all.split('(kept clip)').length - 1, 3, 'a clip played from elsewhere keeps its names');
+  eq(count.hidden.attachments, 2);
+});
+test('redaction, hidden information too: links into another PDF\'s attachments still work', async () => {
+  const b = await redactFixture('BT /F1 12 Tf 100 100 Td (hello) Tj ET', ({ ctx, pg }) => {
+    const S = (t) => PDFString.of(t);
+    const link = (A) => ctx.register(ctx.obj({ Type: 'Annot', Subtype: 'Link', Rect: [300, 300, 320, 320], A }));
+    pg.node.set(PDFName.of('Annots'), ctx.obj([
+      link({ S: 'GoToE', D: [0, 'Fit'], F: S('external-portfolio.pdf'), T: { R: 'C', N: S('appendix.pdf') } }),
+      link({ S: 'GoToE', D: [0, 'Fit'], F: { Type: 'Filespec', F: S('other-portfolio.pdf') }, T: { R: 'C', N: S('second.pdf') } }),
+      link({ S: 'GoToE', D: [0, 'Fit'], T: { R: 'P', T: { R: 'C', N: S('sibling.pdf') } } }),
+      link({ S: 'GoToE', D: [0, 'Fit'], T: { R: 'C', N: S('mine.pdf') } }),
+    ]));
+  });
+  const all = await everything((await redactWith(b, { hidden: true })).bytes);
+  for (const t of ['external-portfolio.pdf', 'appendix.pdf', 'other-portfolio.pdf', 'second.pdf', 'sibling.pdf']) ok(all.includes(t), `${t} is still linked`);
+  eq(all.split('/GoToE').length - 1, 3, 'three links left as they were');
+  ok(!all.includes('mine.pdf'), 'a link to this PDF\'s own attachment doesn\'t name it');
+});
+
 test('redaction: alternate text named in /Properties, and in tags whose page is inherited or only on their references, goes', async () => {
   const b = await redactFixture('/Span /MC0 BDC BT /F1 12 Tf 100 100 Td (hello) Tj ET EMC', ({ ctx, pg, res, doc }) => {
     res.set(PDFName.of('Properties'), ctx.obj({ MC0: ctx.obj({ ActualText: PDFString.of('PROPSECRET'), MCID: 0 }) }));
