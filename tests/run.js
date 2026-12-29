@@ -9471,6 +9471,33 @@ test('live sessions: a deletion of a markup already gone still reaches undo step
   eq(sess.parseJournal(`${JSON.stringify({ t: Date.now(), c: 'a1b2c3d4e5', s: 1, u: 'Pat', k: 'here' })}\nnot json\n`).damaged, 1, 'a damaged line is counted');
 });
 
+test('live sessions: a page\'s print is of its drawing, not its markups, and tells sheets put in another order', async () => {
+  const { drawingPrints, printsDiffer } = await import('../src/drawingprint.js');
+  const { exportPdf } = await import('../src/pdfio.js');
+  const { PDFDocument } = await import('../vendor/pdf-lib.esm.min.js');
+  const doc = await PDFDocument.create();
+  for (let i = 1; i < 4; i++) doc.addPage([612, 792]).drawText(`Sheet ${i}`, { x: 50, y: 50 });
+  const bytes = await doc.save();
+  const was = await drawingPrints(bytes);
+  eq(new Set(was).size, 3, 'each sheet its own');
+  const marked = await exportPdf(bytes, [{ id: 'r', type: 'rect', page: 0, rect: [100, 100, 200, 200], color: '#ff0000', width: 1, opacity: 1 }]);
+  eq(printsDiffer(was, await drawingPrints(marked)), null, 'saved with a markup: the same drawing');
+  eq(printsDiffer(was, await drawingPrints(await exportPdf(marked, []))), null, 'and saved once more');
+  const other = await PDFDocument.create();
+  for (const p of await other.copyPages(await PDFDocument.load(marked), [2, 0, 1])) other.addPage(p);
+  const d = printsDiffer(was, await drawingPrints(await other.save()));
+  ok(d.moved && d.pages.length === 3, 'in another order');
+  const redrawn = await PDFDocument.load(bytes);
+  redrawn.getPage(1).drawText('Revised', { x: 90, y: 90 });
+  const e = printsDiffer(was, await drawingPrints(await redrawn.save()));
+  ok(!e.moved && e.pages.join() === '1', 'one sheet drawn on: that one');
+  // Scanned sheets: the content only says "draw the picture", so the picture counts too.
+  const png = (n) => { const c = document.createElement('canvas'); c.width = c.height = 4; const x = c.getContext('2d'); x.fillStyle = `rgb(${n},0,0)`; x.fillRect(0, 0, 4, 4); return c.toDataURL('image/png'); };
+  const scans = await PDFDocument.create();
+  for (const n of [10, 200]) scans.addPage([200, 200]).drawImage(await scans.embedPng(png(n)), { x: 0, y: 0, width: 200, height: 200 });
+  eq(new Set(await drawingPrints(await scans.save())).size, 2, 'two scanned sheets differ');
+});
+
 test('live sessions (review): lines checked, ids from journal names, clock follows only so far, records counted once', () => {
   const now = Date.now();
   const line = (o) => ({ t: now - 1000, c: 'a1b2c3d4e5', s: 1, u: 'Pat', k: 'here', ...o });
