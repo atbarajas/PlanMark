@@ -13,6 +13,7 @@ export const WHATS_NEW = {
       { head: 'Live sessions', short: 'a host who comes back can carry on right away.', items: [
         'If the host closes PlanMark during a session and opens the PDF again, they\'re offered Carry on hosting at once.',
         'If OneDrive doesn\'t answer while the host is ending the session, and the host stays in it, the others are no longer sent out.',
+        'If the host goes offline while ending the session, or decides to stay in it, everyone else is told.',
         'Shortcut keys go to the drawing: pressing R picks the rectangle instead of typing an r in the session chat. Click the chat box to type in it.',
       ] },
       { head: 'If your Mac asks for your password', short: 'choose Always Allow.', items: [
