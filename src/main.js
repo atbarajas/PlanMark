@@ -22148,6 +22148,7 @@ function liveWatch(tab, L) {
     if (quiet && !L.toldQuiet) { L.toldQuiet = true; $('#hint').textContent = `Live session: nothing has come from ${host.name}, the host, since ${liveClock(host.heard)}. Your changes still go to the session; check with them before you count on the saved PDF.`; }
     if (!quiet && L.toldQuiet) { L.toldQuiet = false; $('#hint').textContent = `Live session: ${host.name}, the host, is back.`; }
   }
+  if (L.pause && busyOwner === L) $('#busyText').textContent = livePauseText(L);
   renderLive();
 }
 const liveClock = (t) => new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
@@ -22161,14 +22162,38 @@ const liveQuiet = (L, p) => (L.readAt || Date.now()) - p.heard >= LIVE_GONE;
 function livePause(tab, L, token, who) {
   if (tab !== active || L.pause?.token === token || L.pauseSkipped === token) return;
   livePauseEnd(L); // (one for an earlier ending)
-  L.pause = { token, timer: setTimeout(() => livePauseEnd(L), LIVE_PAUSE) };
+  L.pauseToken = token;
+  L.pause = { token, who, timer: setTimeout(() => {
+    livePauseEnd(L);
+    liveNotice(L, `${who} hasn't finished ending the live session, so you can carry on. Changes you make now may miss the saved PDF (you'll be told).`);
+  }, LIVE_PAUSE) };
   document.activeElement?.blur?.();
-  busy(`${who} is ending the live session: your last changes are being saved into the PDF…`, () => {
+  liveNotice(L, null);
+  busy(livePauseText(L), () => {
     L.pauseSkipped = token;
     livePauseEnd(L);
     $('#hint').textContent = `${who} is ending the live session: changes you make now may miss the saved PDF (you'll be told).`;
   }, 'Keep working', L);
 }
+// (the host can drop out part way: it doesn't go on saying they're being saved then)
+function livePauseText(L) {
+  const { who } = L.pause;
+  const host = L.people.get(L.info.hostClient);
+  if (host && !host.gone && liveQuiet(L, host)) return `${who} was ending the live session, but nothing has come from them since ${liveClock(host.heard)} (they may be offline). Your changes aren't lost, and you can keep working.`;
+  return `${who} is ending the live session: your last changes are being saved into the PDF…`;
+}
+// Said in a bar over the drawing, where the hint line is easily missed (null: taken down).
+let liveNoticeOf = null;
+let liveNoticeTimer = 0;
+function liveNotice(L, text) {
+  if (text ? state.live !== L : liveNoticeOf !== L) return;
+  clearTimeout(liveNoticeTimer);
+  liveNoticeOf = text ? L : null;
+  $('#liveSaidText').textContent = text || '';
+  $('#liveSaid').hidden = !text;
+  if (text) liveNoticeTimer = setTimeout(() => liveNotice(L, null), 30000);
+}
+$('#liveSaidOk').onclick = () => { if (liveNoticeOf) liveNotice(liveNoticeOf, null); };
 function livePauseEnd(L) {
   if (!L.pause) return;
   clearTimeout(L.pause.timer);
@@ -22720,12 +22745,16 @@ async function livePoll(tab, L, catchUp = false, force = false) {
       const closing = told.findLast((o) => o.closing && o.c === L.info.hostClient);
       const token = closing && String(closing.closing).slice(0, 40);
       if (stayed.has(L.closing)) L.closing = null;
-      const waited = L.pause && stayed.has(L.pause.token);
-      if (waited) livePauseEnd(L);
+      const calledOff = L.pauseToken && stayed.has(L.pauseToken); // (told to someone who chose to keep working too)
+      if (calledOff) { L.pauseToken = null; if (stayed.has(L.pause?.token)) livePauseEnd(L); }
       if (token && !stayed.has(token)) {
         L.closing = token;
         livePause(tab, L, token, closing.u);
-      } else if (waited && tab === active) $('#hint').textContent = `${L.info.host} is still in the live session after all: carry on.`;
+      } else if (calledOff && tab === active) {
+        $('#hint').textContent = '';
+        L.toldQuiet = false; // (this says it's back)
+        liveNotice(L, `${L.info.host} didn't end the live session after all. It's still on, so carry on.`);
+      }
     }
     if (L.closing) liveAnswerClosing(tab, L);
     if (L.host && L.closeToken) for (const o of ops) if (o.closed === L.closeToken) L.closed.set(o.c, o.has);
@@ -23162,6 +23191,7 @@ function openLivePanel() {
 }
 function renderLive() {
   const L = state.live;
+  if (liveNoticeOf && liveNoticeOf !== L) liveNotice(liveNoticeOf, null); // (another tab's, or over)
   if (!L) { if ($('#liveDlg').open) $('#liveDlg').close(); return; }
   if (!$('#liveDlg').open) { renderCats(); return; }
   // (someone gone quiet stays in the list a while, marked so; the host for as long as the session is on)
