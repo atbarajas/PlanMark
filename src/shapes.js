@@ -2377,6 +2377,110 @@ export function primPoints(prims, ink = false) {
   return pts;
 }
 
+// Whether any of what's drawn (primitives) lies in one of the boxes ([x1, y1, x2, y2]): its lines, at
+// their full weight and not in the gaps between dashes, what's inside a fill, and the whole box of any
+// words or picture. Not the empty middle of an outline, nor the empty space beside a slanted line.
+export function primsTouch(prims, boxes) {
+  const lines = []; // { pts, w, round, closed, dash }: lines, w to each side
+  const solids = []; // lists of rings, filled
+  for (const p of prims) {
+    if (p.k !== 'path') {
+      const q = primPoints([p]);
+      for (let i = 0; i + 3 < q.length; i += 4) solids.push([q.slice(i, i + 4)]);
+      continue;
+    }
+    const rings = [];
+    let at = null;
+    for (const [op, ...q] of p.cmds) {
+      if (op === 'M') { at = [q[0]]; rings.push(at); } else if (!at) continue;
+      else if (op === 'L') at.push(q[0]);
+      else if (op === 'Z') { at.push(at[0]); at.closed = true; } else if (op === 'C') {
+        const a = at[at.length - 1];
+        for (let k = 1; k <= 24; k++) {
+          const t = k / 24; const u = 1 - t;
+          at.push([0, 1].map((i) => u * u * u * a[i] + 3 * u * u * t * q[0][i] + 3 * u * t * t * q[1][i] + t * t * t * q[2][i]));
+        }
+      } else at.push(...q);
+    }
+    const dash = p.stroke && p.dash?.every((n) => n >= 0) && p.dash.some((n) => n > 0) ? p.dash : null;
+    for (const pts of rings) lines.push({ pts: noRepeats(pts), w: p.stroke ? (p.width || 1) / 2 : 0, round: p.cap === 'round', closed: !!pts.closed, dash });
+    if ((p.fill && p.fill !== 'none') || p.hitFill) solids.push(rings); // (hitFill: a hatch, drawn as its own lines)
+  }
+  for (const rings of solids) for (const pts of rings) lines.push({ pts: [...pts, pts[0]], w: 0, slack: 0, closed: true });
+  return boxes.some((b) => {
+    for (const l of lines) {
+      if (strokeInBox(l, b) && (!l.dash || dashesOf(l.pts, l.dash).some((pts) => strokeInBox({ ...l, pts, closed: false }, b)))) return true;
+    }
+    // No edge in the box: it's all inside the fill, or all outside it (or in a hole). Fills go by the
+    // direction their rings run (nonzero), on screen and in the PDF.
+    const c = [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2];
+    return solids.some((rings) => rings.reduce((n, pts) => n + turnsAround(c, pts), 0) !== 0);
+  });
+}
+// A line drawn w to each side (and a hair more: slack), its corners round, its ends round or cut
+// square, against a box.
+function strokeInBox({ pts, w, round, closed, slack = 0.5 }, b) {
+  const r = w + slack;
+  const near = ([x, y], d) => Math.hypot(Math.max(b[0] - x, 0, x - b[2]), Math.max(b[1] - y, 0, y - b[3])) <= d;
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i];
+    if (near(p, round || closed || (i && i < pts.length - 1) ? r : slack)) return true;
+    const q = pts[i + 1];
+    if (!q || Math.min(p[0], q[0]) - r > b[2] || Math.max(p[0], q[0]) + r < b[0] || Math.min(p[1], q[1]) - r > b[3] || Math.max(p[1], q[1]) + r < b[1]) continue;
+    // Apart if some direction parts them: across the page either way, along the line, or across it.
+    const d = Math.hypot(q[0] - p[0], q[1] - p[1]);
+    if (d < 1e-9) continue;
+    const [ux, uy] = [(q[0] - p[0]) / d, (q[1] - p[1]) / d];
+    const c = [(b[0] + b[2]) / 2 - p[0], (b[1] + b[3]) / 2 - p[1]];
+    const [hw, hh] = [(b[2] - b[0]) / 2, (b[3] - b[1]) / 2];
+    const [mx, my] = [(q[0] - p[0]) / 2, (q[1] - p[1]) / 2];
+    const len = d / 2 + slack;
+    if (Math.abs(c[0] - mx) > hw + Math.abs(ux) * len + Math.abs(uy) * r) continue;
+    if (Math.abs(c[1] - my) > hh + Math.abs(uy) * len + Math.abs(ux) * r) continue;
+    if (Math.abs(c[0] * ux + c[1] * uy - d / 2) > len + Math.abs(ux) * hw + Math.abs(uy) * hh) continue;
+    if (Math.abs(c[1] * ux - c[0] * uy) > r + Math.abs(uy) * hw + Math.abs(ux) * hh) continue;
+    return true;
+  }
+  return false;
+}
+// The dashes of a line, each a line of its own.
+function dashesOf(pts, dash) {
+  const D = dash.length % 2 ? [...dash, ...dash] : dash;
+  const out = [];
+  let k = 0;
+  let left = D[0];
+  let cur = [pts[0]];
+  for (let i = 1; i < pts.length; i++) {
+    const [a, b] = [pts[i - 1], pts[i]];
+    const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    let at = 0;
+    while (len - at > left) {
+      at += left;
+      const p = [a[0] + ((b[0] - a[0]) * at) / len, a[1] + ((b[1] - a[1]) * at) / len];
+      if (cur) { cur.push(p); out.push(cur); cur = null; } else cur = [p];
+      k = (k + 1) % D.length;
+      left = D[k];
+    }
+    left -= len - at;
+    if (cur) cur.push(b);
+  }
+  if (cur) out.push(cur);
+  return out.map(noRepeats);
+}
+// Without points given twice in a row: a dash that ends right on a corner stops there, square, and
+// doesn't turn it.
+const noRepeats = (pts) => pts.filter((p, i) => !i || Math.hypot(p[0] - pts[i - 1][0], p[1] - pts[i - 1][1]) > 1e-6);
+// How many times a ring goes around a point (counter-clockwise: positive).
+function turnsAround(p, P) {
+  let n = 0;
+  for (let i = 0, j = P.length - 1; i < P.length; j = i++) {
+    const [a, b] = [P[j], P[i]];
+    if ((a[1] > p[1]) === (b[1] > p[1])) continue;
+    if (p[0] < ((b[0] - a[0]) * (p[1] - a[1])) / (b[1] - a[1]) + a[0]) n += b[1] > a[1] ? 1 : -1;
+  }
+  return n;
+}
+
 // Replace Text's note: the replacement text in a small box above the end of the struck-out text.
 // Drawn on screen when the markup is hovered or selected (or always, if it.showNote).
 export function replaceNotePrims(it) {

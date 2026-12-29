@@ -28,7 +28,7 @@ import {
 import { splitCounts, countTotals, countIndex, countPass, countPassEnd, setCountShown, viewportAt, viewportFor, measureInfo, SLOPE_KINDS, TYPE_NAMES, setRotationLookup, withRotations, realLength, profileAt, formatStation, parseStation, profileUnit, stationOf, pointAtStation, formatStaOff, coordTransform, formatNE, netArea, setUnitPrefs } from './measure.js';
 import {
   cloudNames, cloudNameOff, cloudNameAdded, measureEnds, setMeasureEnds,
-  primitives, primPoints, textFont, setDefaultLooks, stampFrame, dimPlace, draftPoints, turnPoint, LINE_TYPES, LEGEND_GROUPS, setLegendGroupNamer, lineTypeById, textBoxGeometry, textBoxLeaders, turnedTextBox, BOX_SHAPES, textBoxHeightShare, padOf, textRuns, setTextRuns, legendLayout, legendAllRows, legendRows, legendSubjectsOf, newLegendScope, subjectOf, legendKey, legendCountable, setLegendColumnSource, legendExtraColumns, legendColumnKeys, LEGEND_BASE_COLS, setRedactPreview, setCountLabelsOff, isTextBox, RECT_TYPES, CLOSED_TYPES, PAD, LH, lineHeightOf, LINE_STYLES, NO_BORDER_TYPES, LINE_ENDS, replaceNotePrims, FILL_PATTERNS, symbolPieces, symbolFromPieces,
+  primitives, primPoints, textFont, setDefaultLooks, stampFrame, dimPlace, draftPoints, turnPoint, LINE_TYPES, LEGEND_GROUPS, setLegendGroupNamer, lineTypeById, textBoxGeometry, textBoxLeaders, turnedTextBox, BOX_SHAPES, textBoxHeightShare, padOf, textRuns, setTextRuns, legendLayout, legendAllRows, legendRows, legendSubjectsOf, newLegendScope, subjectOf, legendKey, legendCountable, setLegendColumnSource, legendExtraColumns, legendColumnKeys, LEGEND_BASE_COLS, setRedactPreview, setCountLabelsOff, isTextBox, RECT_TYPES, CLOSED_TYPES, PAD, LH, lineHeightOf, LINE_STYLES, NO_BORDER_TYPES, LINE_ENDS, replaceNotePrims, primsTouch, FILL_PATTERNS, symbolPieces, symbolFromPieces,
 } from './shapes.js';
 import { primsToSvg, pushSharpView, popSharpView } from './render-svg.js';
 import { formLayout, formStampPrims, formNaturalRect, reviewStampItem, STAMP_STYLES, lineDefaults, REVIEW_ACTIONS, formAsks, formFaces } from './formstamp.js';
@@ -4445,7 +4445,7 @@ function renderCats() {
   }
   if (CAT_ACTIONS[cat.id]) html += (cat.tools ? sep : '') + tgroup(ACT_GROUPS[cat.id] || cat.name, CAT_ACTIONS[cat.id].map(actBtn).join(''));
   $('#tools').innerHTML = html;
-  $('#tools').querySelectorAll('[data-tool]').forEach((b) => b.classList.toggle('active', b.dataset.tool === (state.tool === 'calibrate' ? 'viewport' : state.tool)));
+  markCurTool('#tools');
 }
 
 // ---- Tools on the side bars (as in Bluebeam): drag any tool from the toolbar (or All tools) onto the
@@ -4453,6 +4453,22 @@ function renderCats() {
 // remove it. Ids: 't:<tool>' for a drawing tool, 'a:<category>:<action>' for a command. ----
 function railEl(side) { return document.getElementById(side === 'left' ? 'leftRail' : 'rightRail'); }
 const railToolsOf = () => { const v = store.get('railTools', null); return { left: Array.isArray(v?.left) ? v.left : [], right: Array.isArray(v?.right) ? v.right : [] }; };
+// The Modify command under way (state.mod) by its button's name.
+const MOD_ACTS = { offset: 'cadoffset', trim: 'cadtrim', extend: 'cadextend', break: 'cadbreak', fillet: 'cadfillet', chamfer: 'cadchamfer', divide: 'caddivide', measurealong: 'cadmeasure', move: 'cadmove', copy: 'cadcopy', rotate: 'cadrotate', scalef: 'cadscalef', stretch: 'cadstretch', lengthen: 'cadlengthen', polar: 'cadpolar', patharray: 'cadpath', mirror: 'cadmirror', scaleto: 'cadscale' };
+// What's in use, as a button's id: the Modify command under way, else the tool. (Copy with Base Point
+// has no such name: its buttons say data-mod. Pasting by a base point has none to light.)
+const curRef = () => { const a = MOD_ACTS[state.mod?.cmd]; return a ? `a:modify:${a}` : state.mod ? `mod:${state.mod.cmd}` : `t:${state.tool === 'calibrate' ? 'viewport' : state.tool}`; };
+// Lights the button of what's in use among these (other commands' buttons are left as they are).
+function markCurTool(where) {
+  const cur = curRef();
+  document.querySelectorAll(where.split(', ').map((w) => `${w} [data-tool], ${w} [data-ref^="a:modify:"], ${w} [data-mod]`).join(', '))
+    .forEach((b) => b.classList.toggle('active', (b.dataset.tool ? `t:${b.dataset.tool}` : b.dataset.mod ? `mod:${b.dataset.mod}` : b.dataset.ref) === cur));
+}
+// A Modify command started or ended: the toolbars and side bars show it (setTool does it for tools).
+function syncCurTool() {
+  if (macOn()) renderMacBar(); else markCurTool('#tools, .tbdock, #tbFloat');
+  renderRailTools();
+}
 const refAction = (id) => { const [, cat, name] = id.split(':'); return CAT_ACTIONS[cat]?.find((a) => a[0] === name); };
 // Also 'p:<panel>' (open a side panel) and 'f:<family>' (a Mac toolbar family button).
 const REF_PANELS = { tools: ['toollib', 'Library', 'Your saved tools and stamps'], symbols: ['symbols', 'Symbols', 'Traffic control, survey and utility symbols'], layers: ['layers', 'Layers', 'Layers panel'], bookmarks: ['bookmark', 'Bookmarks', 'Bookmarks panel'], sets: ['sets', 'Drawing sets', 'Drawing sets panel'] };
@@ -4490,7 +4506,7 @@ function renderRailTools() {
     const btn = (id, i, group = null) => {
       const tool = id.startsWith('t:') ? TOOLS.find((x) => x.id === id.slice(2)) : null;
       const title = tool ? `${tool.name}${tool.key ? ` (${toolKeyText(tool)})` : ''}` : id.startsWith('p:') ? REF_PANELS[id.slice(2)][2] : refAction(id)?.[2] || '';
-      return `<button class="rtool${tool && state.tool === tool.id ? ' active' : ''}" data-ref="${esc(id)}"${group ? ` data-ingroup="${esc(group)}"` : ` data-entry="${esc(i)}"`} title="${esc(title)}">${icon(refIcon(id))}<span>${esc(refName(id))}</span></button>`;
+      return `<button class="rtool${id === curRef() ? ' active' : ''}" data-ref="${esc(id)}"${group ? ` data-ingroup="${esc(group)}"` : ` data-entry="${esc(i)}"`} title="${esc(title)}">${icon(refIcon(id))}<span>${esc(refName(id))}</span></button>`;
     };
     box.innerHTML = list.map((id, i) => (id.startsWith('g:')
       ? `<div class="rgroup" data-entry="${esc(i)}" data-ref="${esc(id)}"><span class="rg-h" title="Right-click to move or remove the group">${esc(MAC_FAMILIES[id.slice(2)].name)}</span>${MAC_FAMILIES[id.slice(2)].items.filter(refExists).map((x) => btn(x, i, id)).join('')}</div>`
@@ -4751,11 +4767,15 @@ const MAC_MODE_CATS = ['forms', 'content', 'insert']; // content: its bar has Bo
 const macBarItems = () => { const v = store.get('macBar', null); return Array.isArray(v) && v.length ? v : MAC_DEFAULT; };
 const macFamLast = (f) => { const v = store.get('macFamLast', {})?.[f]; const items = MAC_FAMILIES[f].items.filter(refExists); return items.includes(v) ? v : items[0]; };
 // The groups a tool belongs to (a tool can be in a built-in group and in one of yours).
-const macFamsOf = (t) => Object.keys(MAC_FAMILIES).filter((f) => MAC_FAMILIES[f].items.includes(`t:${t}`));
+const macFamsOf = (ref) => Object.keys(MAC_FAMILIES).filter((f) => MAC_FAMILIES[f].items.includes(ref));
+// Its groups' buttons show and repeat it from now on.
+function macNoteLast(ref) {
+  const fams = macFamsOf(ref);
+  if (fams.length) { const last = { ...store.get('macFamLast', {}) }; for (const f of fams) last[f] = ref; store.set('macFamLast', last); }
+}
 let macMode = null; // 'forms', 'content' or 'insert' while that bar shows
 function macNoteTool(t) {
-  const fams = macFamsOf(t === 'calibrate' ? 'viewport' : t);
-  if (fams.length) { const last = { ...store.get('macFamLast', {}) }; for (const f of fams) last[f] = `t:${t}`; store.set('macFamLast', last); }
+  macNoteLast(`t:${t === 'calibrate' ? 'viewport' : t}`);
   const c = catOf(t);
   if (MAC_MODE_CATS.includes(c)) macMode = c;
   else if (!['select', 'pan', 'calibrate'].includes(t) && c) macMode = null;
@@ -4768,7 +4788,7 @@ function macItem(id) {
   if (id.startsWith('f:')) {
     const f = id.slice(2);
     const last = macFamLast(f);
-    const on = MAC_FAMILIES[f].items.some((x) => x === `t:${state.tool === 'calibrate' ? 'viewport' : state.tool}`);
+    const on = MAC_FAMILIES[f].items.includes(curRef());
     return `<button class="famb${on ? ' active' : ''}" data-fam="${esc(f)}" title="${esc(`${MAC_FAMILIES[f].name}: ${refName(last)} (click) · ▾ for the others`)}">${icon(refIcon(last))}<span class="tl">${esc(refName(last))}</span>${macCaret}</button>`;
   }
   const a = id.startsWith('a:') ? refAction(id) : null;
@@ -4780,8 +4800,7 @@ function setMacBarSide(side) { store.set('macBarSide', side); applyLook(); rende
 function renderMacBar() {
   $('#cats').innerHTML = '';
   $('#tools').innerHTML = `<div class="macrow">${macBarItems().map(macItem).join('')}</div>`;
-  const cur = state.tool === 'calibrate' ? 'viewport' : state.tool;
-  $('#tools').querySelectorAll('[data-tool]').forEach((b) => b.classList.toggle('active', b.dataset.tool === cur));
+  markCurTool('#tools');
   renderModeBar();
 }
 function renderModeBar() {
@@ -4796,7 +4815,7 @@ function renderModeBar() {
   h += '<span class="sep"></span>' + (CAT_ACTIONS[cat.id] || []).map((a) => `<button class="act" data-ref="a:${cat.id}:${a[0]}" title="${esc(a[2])}">${icon(a[0])}<span class="tl">${esc(a[1])}</span></button>`).join('');
   h += '<span class="spacer"></span><button class="primary" data-mode-done>Done</button>';
   el.innerHTML = h;
-  el.querySelectorAll('[data-tool]').forEach((b) => b.classList.toggle('active', b.dataset.tool === state.tool));
+  markCurTool('#modeBar');
 }
 $('#modeBar').addEventListener('click', (e) => {
   const b = e.target.closest('button');
@@ -4811,7 +4830,7 @@ $('#modeBar').addEventListener('click', (e) => {
 // A family's list, under its button.
 function openFamily(f, btn) {
   const pop = $('#famPop');
-  const cur = `t:${state.tool === 'calibrate' ? 'viewport' : state.tool}`;
+  const cur = curRef();
   pop.innerHTML = MAC_FAMILIES[f].items.filter(refExists).map((id) => {
     const t = id.startsWith('t:') ? TOOLS.find((x) => x.id === id.slice(2)) : null;
     return `<button data-ref="${esc(id)}" class="${esc(id === cur ? 'on' : '')}">${icon(refIcon(id), 'sm')}<span>${esc(refName(id))}${id.startsWith('a:') || id.startsWith('p:') ? '…' : ''}</span>${t?.key ? `<kbd>${esc(comboLabel(toolKeys(t)[0]))}</kbd>` : ''}</button>`;
@@ -5153,7 +5172,7 @@ function rbBtn(x) {
   }
   if (x.toggle) return `<button class="rb ${sz} toggle${x.on ? ' on' : ''}" data-toggle="${esc(x.toggle)}" title="${esc(x.title)}">${ic(x.icon)}<span>${esc(x.label)}</span></button>`;
   const i = ribbonRun.push(x.run) - 1;
-  return `<button class="rb ${sz}${x.on ? ' on' : ''}" data-rb="${esc(i)}"${x.ref ? ` data-ref="${esc(x.ref)}"` : ''} title="${esc(x.title)}"${x.off ? ' disabled' : ''}>${ic(x.icon)}<span>${esc(x.label)}</span></button>`;
+  return `<button class="rb ${sz}${x.on ? ' on' : ''}" data-rb="${esc(i)}"${x.ref ? ` data-ref="${esc(x.ref)}"` : ''}${x.mod ? ` data-mod="${esc(x.mod)}"` : ''} title="${esc(x.title)}"${x.off ? ' disabled' : ''}>${ic(x.icon)}<span>${esc(x.label)}</span></button>`;
 }
 
 // A captioned group: large buttons each take a column; small ones stack `rows` to a column.
@@ -5226,7 +5245,7 @@ function ribbonTab(id) {
         rA('paste', 'Paste', 'Paste at the pointer (⌘V): markups, a snapshot, or a picture copied in another app', ribbonPaste, { big: true }),
         rA('cut', 'Cut', 'Cut the selected markups (⌘X)', () => editMarkups('cut'), { off: !any, id: 'b:cut' }),
         rA('copy', 'Copy', 'Copy the selected markups (⌘C)', () => editMarkups('copy'), { off: !any, id: 'b:copy' }),
-        rA('copybase', 'Copy with base point', 'Copy the selected markups by a point you click (⌥⌘C). Paste (⌘V) then puts that point where you click: on any page or in another PDF', () => startCopyBase(), { off: !any, id: 'b:copybase' }),
+        rA('copybase', 'Copy with base point', 'Copy the selected markups by a point you click (⌥⌘C). Paste (⌘V) then puts that point where you click: on any page or in another PDF', () => startCopyBase(), { off: !any, id: 'b:copybase', mod: 'copybase' }),
         rA('pasteplace', 'Paste in place', 'Paste in the same place, also on another sheet (⇧⌘V)', () => editMarkups('pasteInPlace'), { off: !clip }),
       ]),
       rbGroup('History', [rA('undo', 'Undo', 'Undo (⌘Z)', () => undo(), { off: !undoStack.length }), rA('redo', 'Redo', 'Redo (⇧⌘Z)', () => redo(), { off: !redoStack.length })]),
@@ -5262,7 +5281,7 @@ function ribbonTab(id) {
       rbGroup('Lines', [rCat('modify', 'cadoffset', { big: true }), rCat('modify', 'cadtrim'), rCat('modify', 'cadextend'), rCat('modify', 'cadbreak'), rCat('modify', 'cadjoin', { off: sel.length < 2 }), rCat('modify', 'cadexplode', { off: !any }), rCat('modify', 'cadreverse', { off: !any })]),
       rbGroup('Corners', [rCat('modify', 'cadfillet', { big: true }), rCat('modify', 'cadchamfer', { big: true })]),
       rbGroup('Along a line', [rCat('modify', 'caddivide', { big: true }), rCat('modify', 'cadmeasure', { big: true })]),
-      rbGroup('Move and copy', [rCat('modify', 'cadmove', { big: true, off: !any }), rCat('modify', 'cadcopy', { off: !any }), rA('copybase', 'Copy with base point', 'Copy the selected markups by a point you click (⌥⌘C). Paste (⌘V) then puts that point where you click: on any page or in another PDF', () => startCopyBase(), { off: !any }), rCat('modify', 'cadrotate', { off: !any }), rCat('modify', 'cadmirror', { off: !any }), rCat('modify', 'cadscalef', { off: !any }), rCat('modify', 'cadscale', { off: !any })]),
+      rbGroup('Move and copy', [rCat('modify', 'cadmove', { big: true, off: !any }), rCat('modify', 'cadcopy', { off: !any }), rA('copybase', 'Copy with base point', 'Copy the selected markups by a point you click (⌥⌘C). Paste (⌘V) then puts that point where you click: on any page or in another PDF', () => startCopyBase(), { off: !any, mod: 'copybase' }), rCat('modify', 'cadrotate', { off: !any }), rCat('modify', 'cadmirror', { off: !any }), rCat('modify', 'cadscalef', { off: !any }), rCat('modify', 'cadscale', { off: !any })]),
       rbGroup('Reshape', [rCat('modify', 'cadstretch', { big: true }), rCat('modify', 'cadlengthen', { big: true })]),
       rbGroup('Arrays', [rCat('modify', 'cadgrid', { off: !any }), rCat('modify', 'cadpolar', { off: !any }), rCat('modify', 'cadpath', { off: !any })]),
     ];
@@ -5369,7 +5388,7 @@ function renderRibbon(toggleBtn) {
     + toggleBtn;
   ribbonRun = [];
   $('#tools').innerHTML = [ribbonSelectGroup(), ...ribbonTab(curCat)].join('');
-  $('#tools').querySelectorAll('[data-tool]').forEach((b) => b.classList.toggle('active', b.dataset.tool === (state.tool === 'calibrate' ? 'viewport' : state.tool)));
+  markCurTool('#tools');
   // Any tab: the Style button shows whenever there's something to style (a selected markup, or a
   // drawing tool with settings, like Redact on the Content tab), and goes when there isn't ('empty').
   $('#markbar').classList.remove('nostyle');
@@ -5647,8 +5666,7 @@ function renderBars() {
     el.hidden = false;
     el.classList.toggle('tbempty', !docks[side].some((r) => r.some((id) => cat.byId.has(id))));
   }
-  const cur = state.tool === 'calibrate' ? 'viewport' : state.tool;
-  document.querySelectorAll('.tbdock [data-tool], #tbFloat [data-tool]').forEach((b) => b.classList.toggle('active', b.dataset.tool === cur));
+  markCurTool('.tbdock, #tbFloat');
   document.querySelectorAll('.tbdock [data-fav], #tbFloat [data-fav]').forEach((b) => b.classList.toggle('active', b.dataset.fav === `${state.activeTool?.setId}:${state.activeTool?.toolId}`));
   document.body.classList.toggle('tbnames', !!store.get('barsNames', false));
   document.body.classList.toggle('tblocked', !!store.get('barsLocked', false));
@@ -9030,6 +9048,7 @@ function alignItems(list, how, pv) {
 const STYLE_COMMON = ['color', 'width', 'lineStyle', 'linePattern', 'lineScale', 'lineDash', 'slope', 'fill', 'fillOpacity', 'fillPattern', 'hatchSpec', 'blend', 'opacity', 'font', 'fontSize', 'textColor', 'textAlign', 'vAlign', 'bold', 'italic', 'underline', 'leaderEnd', 'startEnd', 'endEnd', 'endSize', 'endFill', 'cloudFill', 'cloudFillOpacity', 'cloudFillPattern', 'cloudHatchSpec', 'cloudBlend'];
 const styleKeysFor = (type) => [...new Set([...Object.keys(DEFAULT_STYLES[type] || {}), ...STYLE_COMMON])];
 function startFormatPainter(src) {
+  endMod();
   state.painter = Object.fromEntries(styleKeysFor(src.type).filter((k) => src[k] !== undefined).map((k) => [k, clone(src[k])]));
   // (ends filled in the line's own color say nothing: painting them takes off another fill, or none)
   if ('endEnd' in (DEFAULT_STYLES[src.type] || {}) && !src.endFill) state.painter.endFill = null;
@@ -14151,6 +14170,9 @@ function select(id, leaderId = null) {
 
 // Tool lock (as in Bluebeam): tools that normally give way to Select after one markup (callouts,
 // Cloud Callout) keep drawing. The padlock in the toolbar, or double-clicking a tool, turns it on.
+// Back to Select for what's about to be selected: a drawing tool or a Modify command would take its clicks.
+function backToSelect() { if (state.tool !== 'select') setTool('select'); else endMod(); }
+
 function setToolLock(on) {
   toolLock = on;
   store.set('toolLock', on);
@@ -14159,6 +14181,7 @@ function setToolLock(on) {
 }
 
 function setTool(t) {
+  endMod(); // (a Modify command under way would keep taking the clicks)
   // A drawing tool: the page's snap points are read now, so the very first snap is as quick as the rest.
   try { if (t !== 'select' && !NO_SNAP_TOOLS.has(t) && state.snapOn) { const pv = state.pages[state.currentPage]; if (pv?.pdfPage) loadSnap(pv); } } catch { /* still starting up */ }
   resetTrack();
@@ -14800,6 +14823,60 @@ $('#rdClear').onclick = () => {
 };
 $('#rdApply').onclick = () => applyRedactionMarks();
 
+// The markups the boxes (page → [{ rect }]) touch: a line that crosses one, not one that only has it
+// somewhere within its reach. Also those just around a box with words of their own (noted), which may
+// repeat what's redacted: they stay, and are pointed out. And, once the touched ones are gone:
+// `unnamed`, counts whose name would come up again beside their next marker, and `moved`, any other
+// left whose drawing changes and then lies in a box.
+function markupsAtBoxes(byPage) {
+  const touched = new Set();
+  const noted = new Set();
+  const noName = new Set(); // page|name of the counts whose name is redacted
+  const on = state.items.filter((it) => it.type !== 'viewport' && it.type !== 'redact' && byPage.has(it.page));
+  const boxesOf = (it) => byPage.get(it.page).map((b) => b.rect);
+  const nameKey = (it) => `${it.page}|${it.name || 'Count'}`;
+  const drawn = (it, items) => primitives(it, { rot: state.pages[it.page]?.rotate || 0, items });
+  const solid = (pts) => ({ k: 'path', cmds: pts.map((p, i) => [i ? 'L' : 'M', p]), fill: '#000000' });
+  // (a text box, stamp or picture as a whole; the text a highlight or underline is on, which it keeps a
+  // copy of. A stamp's box on the page is the one around it as turned: what it draws says where it is.)
+  const whole = (it, P) => {
+    if (it.type === 'stamp') return P.map((p) => (p.k === 'path' ? { ...p, fill: '#000000' } : p));
+    return [...P, ...(it.quads || []).map(solid),
+      ...(it.rect && !['rect', 'ellipse'].includes(it.type) ? [solid(rectCorners(it.rect).map((p) => turnPoint(it, p)))] : [])];
+  };
+  const touches = (it, items) => primsTouch(whole(it, drawn(it, items)), boxesOf(it));
+  // (count numbers and names worked out once for all, not per marker)
+  const pass = (items, fn) => { countPass(items); try { fn(); } finally { countPassEnd(); } };
+  pass(state.items, () => { for (const it of on) {
+    if (touches(it, state.items)) {
+      touched.add(it.id);
+      if (it.type === 'count' && it.showName && primsTouch(drawn(it, state.items).filter((p) => p.k === 'text' && p.lines[0]?.s === (it.name || 'Count')), boxesOf(it))) noName.add(nameKey(it));
+      continue;
+    }
+    if (!ownWords(it)) continue;
+    const b = itemBox(it);
+    if (b && boxesOf(it).some((r) => b[0] < r[2] && b[2] > r[0] && b[1] < r[3] && b[3] > r[1])) noted.add(it.id);
+  } });
+  const moved = new Set();
+  const unnamed = new Set();
+  if (touched.size) {
+    const left = on.filter((it) => !touched.has(it.id));
+    const rest = state.items.filter((it) => !touched.has(it.id));
+    pass(rest, () => { for (const it of left) if (it.type === 'count' && it.showName && touches(it, rest)) noName.add(nameKey(it)); });
+    for (const it of left) if (it.type === 'count' && it.showName && noName.has(nameKey(it))) unnamed.add(it.id);
+    const then = rest.map((it) => (unnamed.has(it.id) ? { ...it, showName: false } : it));
+    pass(then, () => { for (const it of then) if (byPage.has(it.page) && it.type !== 'viewport' && it.type !== 'redact' && touches(it, then)) moved.add(it.id); });
+  }
+  return { touched, noted, unnamed, moved };
+}
+// Whether a markup carries anything typed in or attached that isn't just its look: it's saved in the
+// PDF with it, shown or not.
+function ownWords(it) {
+  const words = [it.comment, it.text, it.sub, it.subject, it.name, it.label, it.title, it.target, it.replacement, it.value, it.tooltip,
+    it.alignment?.name, it.unsure?.reason, it.ai?.reason, ...Object.values(it.cols || {}), ...(it.lines || []).map((l) => l?.s)];
+  return !!(it.replies?.length || it.photos?.length || words.some((w) => w != null && w !== false && String(typeof w === 'object' ? JSON.stringify(w) : w).trim()));
+}
+
 async function applyRedactionMarks(only = null) {
   const marks = state.items.filter((it) => it.type === 'redact' && (!only || only.includes(it.id)));
   if (!marks.length) return;
@@ -14815,6 +14892,10 @@ async function applyRedactionMarks(only = null) {
   $('#rdCopy').checked = offerCopy;
   $('#rdCopyRow').hidden = !offerCopy;
   $('#rdCopyName').textContent = copyName;
+  const boxes = new Map();
+  for (const m of marks) for (const q of m.quads) boxes.set(m.page, [...(boxes.get(m.page) || []), { rect: bbox(q) }]);
+  const n = markupsAtBoxes(boxes).touched.size;
+  $('#rdTouched').textContent = n ? ` (${n})` : ' (none do)';
   if ((await showDialog($('#redactDlg'))) !== 'ok') return;
   // A signed PDF is saved by adding the changes after the signed version, which stays in the file
   // whole: what's redacted could be read back from it. Redacting for real means writing it anew.
@@ -14838,27 +14919,29 @@ async function applyRedactionMarks(only = null) {
   const ids = new Set(marks.map((m) => m.id));
   let result = null;
   const tab = active;
+  let near = null;
+  let deleted = 0;
   const done = await pageOp('Redacting…', async (bytes) => {
+    near = markupsAtBoxes(byPage);
+    deleted = alsoMarkups ? near.touched.size : 0;
     result = await applyRedactions(bytes, byPage, { overlayText, approxWidth: standardWidth, hidden });
     return {
       bytes: result.bytes,
-      remap: (items) => items.filter((it) => {
-        if (ids.has(it.id)) return false;
-        if (!alsoMarkups || it.type === 'viewport' || it.type === 'redact' || !byPage.has(it.page)) return true;
-        const b = itemBox(it);
-        return !b || !byPage.get(it.page).some(({ rect: r }) => b[0] < r[2] && b[2] > r[0] && b[1] < r[3] && b[3] > r[1]);
-      }),
+      remap: (items) => items.filter((it) => !ids.has(it.id) && !(alsoMarkups && near.touched.has(it.id)))
+        .map((it) => (alsoMarkups && near.unnamed.has(it.id) ? { ...it, showName: false } : it)),
       // (the bookmarks PlanMark holds would be written back with the next save)
       ...(hidden ? { after: () => { state.bookmarks = []; state.outlineDirty = false; } } : {}),
     };
   });
   if (done && result) {
     const c = result.count;
-    const bits = [c.glyphs && plural(c.glyphs, 'character'), c.paths && plural(c.paths, 'drawing path'), c.images && plural(c.images, 'image'), c.annots && plural(c.annots, 'annotation')].filter(Boolean);
+    const bits = [c.glyphs && plural(c.glyphs, 'character'), c.paths && plural(c.paths, 'drawing path'), c.images && plural(c.images, 'image'), c.annots && plural(c.annots, 'annotation'), deleted && plural(deleted, 'PlanMark markup')].filter(Boolean);
     const what = bits.length ? bits.join(', ') : 'nothing but the area itself (it was empty)';
     const h = c.hidden;
     const also = h ? [h.properties && 'the document properties', h.bookmarks && plural(h.bookmarks, 'bookmark'), h.attachments && plural(h.attachments, 'attachment')].filter(Boolean) : [];
-    const said = `Redacted: removed ${what}${also.length ? `, and ${also.join(', ')}` : ''}.`;
+    const left = new Set([...near.noted, ...(alsoMarkups ? [...near.unnamed, ...near.moved] : near.touched)]).size;
+    const kept = left ? ` ${plural(left, 'markup')} at or around the boxes ${left === 1 ? 'was' : 'were'} kept: check that ${left === 1 ? 'it doesn\'t' : 'they don\'t'} show or say what you redacted.` : '';
+    const said = `Redacted: removed ${what}${also.length ? `, and ${also.join(', ')}` : ''}.${kept}`;
     if (offerCopy) { state.saveAsName = copyName; state.saveAsFor = state.baseBytes; } // (Save As suggests it, as long as this is what's open)
     $('#hint').textContent = `${said} Save to make it permanent.`;
     if (!asCopy || active !== tab) return;
@@ -21140,8 +21223,10 @@ function endMod() {
   state.mod = null;
   resetTrack();
   hideSnap();
-  viewer.classList.remove('modpick');
+  VIEWERS.forEach((el) => el.classList.remove('modpick')); // (a paste may have started on the other side)
   setHint(state.tool);
+  macNoteLast(curRef()); // (a group with Select in it goes back to showing Select)
+  syncCurTool();
   if (page != null) renderOverlay(state.pages[page]); else renderOverlays();
 }
 
@@ -21155,12 +21240,13 @@ function typedLength(text, page, at = null) {
 async function startMod(cmd) {
   if (!state.pdf) return;
   endMod();
+  stopFormatPainter();
   const page = state.currentPage;
   const ids = selectedItems().filter((x) => !x.locked).map((x) => x.id);
   if (state.tool !== 'select') setTool('select');
   const sc = scaleNear(page, null);
   const unitNote = sc.label ? `In real units at this page's scale (${sc.label}).` : 'In inches on the sheet (this page has no scale).';
-  const mod = { cmd, step: cmd === 'trim' || cmd === 'extend' ? 'bound' : 'pick', page };
+  const mod = { cmd, step: cmd === 'trim' || cmd === 'extend' ? 'bound' : 'pick', page, doc: active };
   if (cmd === 'offset') {
     const a = await askCad('Offset', 'Distance', store.get('cad.offset', sc.label ? `5'` : '0.25"'), { hint: `${unitNote} Then click a markup, and the side for the copy. Tick the box to click a point the copy goes through instead.`, check: { label: 'Through a point I click', on: false } });
     if (!a) return;
@@ -21208,6 +21294,8 @@ async function startMod(cmd) {
   else if (XFORMS.has(cmd) && !(await startXform(cmd, mod, ids, page, unitNote))) return;
   state.mod = mod;
   viewer.classList.add('modpick');
+  macNoteLast(curRef());
+  syncCurTool();
   modPrompt();
 }
 
@@ -21239,6 +21327,7 @@ function modPrompt() {
 // The preview: what the click would do, dashed.
 function svgMod(pv) {
   const m = state.mod;
+  if (m && m.doc !== active) return ''; // (split view, the other side being drawn: it isn't that PDF's)
   if (m) liveBoundary(m);
   const bound = bySides(m || {}) && m.boundary.page === pv.index ? m.boundary.pieces : null;
   if (!bound && (!m?.preview || m.preview.page !== pv.index)) return '';
@@ -22067,6 +22156,7 @@ async function scaleToLength(ids, a, b) {
 
 // Join, explode, reverse: the selection, at once.
 function joinSelected() {
+  endMod();
   const items = selectedItems().filter((it) => OPEN_PATHS.has(it.type) && !it.locked);
   if (items.length < 2) { alert('Select two or more lines or polylines that meet end to end (they can be lengths or polylines), then Join.'); return; }
   const page = items[0].page;
@@ -22099,6 +22189,7 @@ function symbolParts(it) {
 }
 
 function explodeSelected() {
+  endMod();
   const syms = selectedItems().filter((it) => it.type === 'symbol' && it.parts && !it.locked);
   const items = selectedItems().filter((it) => isPath(it) && !it.locked && it.pts.length > (closedPath(it) ? 1 : 2));
   if (!syms.length && !items.length) { alert('Select polylines, lengths or shapes to break into separate lines, or a symbol of your own to break into its markups.'); return; }
@@ -22122,6 +22213,7 @@ function explodeSelected() {
 }
 
 function reverseSelected() {
+  endMod();
   const items = selectedItems().filter((it) => isPath(it) && !it.locked);
   if (!items.length) { alert('Select lines or polylines to reverse.'); return; }
   begin();
@@ -25433,7 +25525,7 @@ async function pickForeign(pv, ref, e) {
 async function pickForeignRow(page, ref) {
   const f = foreignAt(page, ref);
   if (!f) return;
-  if (state.tool !== 'select') setTool('select');
+  backToSelect();
   if (single() && page !== state.currentPage) goToPage(page);
   if (f.convertible) {
     const made = await convertForeign(page, ref);
@@ -25913,7 +26005,8 @@ function pasteClip(mode = 'pointer', src = clip) {
   }
   // What's pasted comes in selected, ready to move or resize: back to Select (a drawing tool such as
   // Snapshot would otherwise start a new box when the picture is clicked).
-  if (state.tool !== 'select') setTool('select');
+  backToSelect();
+  stopFormatPainter();
   begin();
   const made = src.items.map((o) => {
     const it = moveItem(o, (p) => [p[0] + dx, p[1] + dy], page);
@@ -25948,9 +26041,11 @@ async function startCopyBase() {
   if (all.some((x) => x.page !== all[0].page)) { $('#hint').textContent = 'Copy with Base Point: the selected markups have to be on one page (the base point is on one page).'; return; }
   const items = all;
   endMod();
+  stopFormatPainter();
   if (state.tool !== 'select') setTool('select');
-  state.mod = { cmd: 'copybase', step: 'base', page: items[0].page, ids: items.map((x) => x.id) };
+  state.mod = { cmd: 'copybase', step: 'base', page: items[0].page, doc: active, ids: items.map((x) => x.id) };
   viewer.classList.add('modpick');
+  syncCurTool();
   modPrompt();
 }
 
@@ -26075,9 +26170,10 @@ function realPaste(src, pv, pt, factor) {
 
 function startPasteBase(src) {
   endMod();
+  stopFormatPainter();
   if (state.tool !== 'select') setTool('select');
   const page = lastPointer && state.pages[lastPointer.page] ? lastPointer.page : state.currentPage;
-  state.mod = { cmd: 'pastebase', step: 'at', page, clip: src, real: false };
+  state.mod = { cmd: 'pastebase', step: 'at', page, doc: active, clip: src, real: false };
   viewer.classList.add('modpick');
   if (lastPointer?.page === page) {
     state.mod.lastPt = lastPointer.pt;
@@ -26085,11 +26181,13 @@ function startPasteBase(src) {
     state.mod.preview = { page, paths: [], dots: plan.dots, items: plan.items };
     renderOverlay(state.pages[page]);
   }
+  syncCurTool();
   modPrompt();
 }
 
 // Pasting follows the pointer onto whichever page it's over.
 function pasteOnPage(m, pv) {
+  m.doc = active; // (split view: it may have crossed to the other side's PDF)
   if (m.page === pv.index) return;
   const old = state.pages[m.page];
   m.page = pv.index;
@@ -26524,7 +26622,7 @@ function makeSsCounts(name, color, byPage, total, stopped, here) {
 // Enter or Y keeps one, Delete or N leaves it out, ← → step, Esc finishes.
 function startSsReview(rv) {
   state.ssRev = { ...rv, i: 0 };
-  if (state.tool !== 'select') setTool('select');
+  backToSelect();
   ssRevGo(0);
 }
 const ssRevCounts = (R) => R.list.reduce((a, m) => { a[m.st]++; return a; }, { pending: 0, yes: 0, no: 0 });
@@ -26661,7 +26759,7 @@ function dropPlacing(pv, e) {
   movePlacing(pv, e);
   const P = state.placing;
   cancelPlacing(false);
-  if (state.tool !== 'select') setTool('select');
+  backToSelect();
   begin();
   const made = P.src.items.map((o) => {
     const it = moveItem(o, (p) => [p[0] + P.dx, p[1] + P.dy], pv.index);
@@ -27313,6 +27411,7 @@ document.addEventListener('paste', (e) => {
 // ---- multiply: a grid of copies ----
 
 async function openMultiply() {
+  endMod();
   const items = selectedItems();
   if (!items.length) { alert('Select the markup(s) to multiply first.'); return; }
   const pv = state.pages[items[0].page];
@@ -29532,7 +29631,7 @@ $('#mtBody').onclick = (e) => {
   }
   if (e.shiftKey && !ptRow) { toggleInSelection(it.id); mlAnchor = it.id; renderTable(); return; }
   mlAnchor = it.id;
-  if (state.tool !== 'select') setTool('select');
+  backToSelect();
   select(it.id);
   const pi = e.target.closest('tr[data-pt]')?.dataset.pt;
   const p = pi !== undefined ? it.pts?.[+pi] : null;
@@ -34512,6 +34611,8 @@ function quiesce() {
   saveView();
   finishEdit();
   endFlows();
+  // (a Modify command's lines and distances are this PDF's; a paste may be going to the other one)
+  if (state.mod?.cmd !== 'pastebase') endMod();
   closeTextEditor();
   cancelAlign();
   hideSnap();
@@ -38731,7 +38832,7 @@ $('#msPlaced').addEventListener('click', (e) => {
   const li = e.target.closest('li[data-id]');
   const it = li && find(li.dataset.id);
   if (!it) return;
-  if (state.tool !== 'select') setTool('select');
+  backToSelect();
   setSelection([it.id]);
   flashRect(it.page, it.rect);
 });
