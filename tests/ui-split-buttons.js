@@ -25,13 +25,14 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
     const r = (q) => { const el = document.querySelector(q); return el.offsetParent ? el.getBoundingClientRect() : null; };
     const [a, c] = [r('#pcol1'), r('#pcol2')];
     const fits = (q) => { const v = document.querySelector(q); const pg = [...v.querySelectorAll('.pages:not([hidden]) .page')].find((x) => x.offsetParent); if (!pg) return false; const g = pg.getBoundingClientRect(), w = v.getBoundingClientRect(); return g.left >= w.left - 1 && g.right <= w.right + 1 && g.top >= w.top - 1 && g.bottom <= w.bottom + 1; };
+    const centered = (q) => { const v = document.querySelector(q); const pg = [...v.querySelectorAll('.pages:not([hidden]) .page')].find((x) => x.offsetParent); if (!pg) return false; const g = pg.getBoundingClientRect(), w = v.getBoundingClientRect(); return Math.abs(g.left + g.right - w.left - w.right) < 30 && Math.abs(g.top + g.bottom - w.top - w.bottom) < 60; };
     return {
       lit: [...document.querySelectorAll('#splitGrp [data-split].active')].map((x) => x.dataset.split).join(),
       sync: document.querySelector('#splitSync').disabled ? 'off' : document.querySelector('#splitSync').classList.contains('active'),
       way: !c ? 'one' : c.left >= a.right - 1 ? 'side' : c.top >= a.bottom - 1 ? 'stack' : '?',
       even: !c || (Math.abs(a.width - c.width) <= 4 && Math.abs(a.height - c.height) <= 4),
       top: document.querySelector('#btnSplit').classList.contains('active'),
-      fit1: fits('#viewer'), fit2: !!c && fits('#viewer2'),
+      centered1: centered('#viewer'), fit1: fits('#viewer'), fit2: !!c && fits('#viewer2'),
     };
   });
   const is = (o, way, extra = true) => o.lit === way && o.way === way && o.even && o.top === (way !== 'one') && extra;
@@ -40,9 +41,21 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
   await p.setInputFiles('#fileInput', PDF);
   await p.waitForTimeout(2500);
   await later();
+  // One PDF, zoomed in, and the empty side clicked: the PDF's side is still fitted when the split changes.
+  let o;
+  await go('side');
+  for (let i = 0; i < 3; i++) { await p.click('#zoomIn'); await p.waitForTimeout(250); }
+  await p.locator('#viewer2').click({ position: { x: 8, y: 60 } }); await p.waitForTimeout(400);
+  for (const way of ['stack', 'side']) {
+    await go(way); o = await look();
+    check(is(o, way, o.fit1 && o.centered1), `the empty side in use, split ${way}: the sheet on the other side fits`, JSON.stringify(o));
+  }
+  await p.locator('#viewer').click({ position: { x: 8, y: 60 } }); await p.waitForTimeout(400);
+  await go('one');
+
   await p.setInputFiles('#fileInput', PDF2);
   await p.waitForTimeout(2500);
-  let o = await look();
+  o = await look();
   check(is(o, 'one', o.sync === 'off'), 'one view to start with, Sync not to be clicked', JSON.stringify(o));
   await shot('one view');
 

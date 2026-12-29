@@ -35263,7 +35263,8 @@ function fitSides() {
   // Each pane is now a different size: refit so whole sheets show (sync carries it across).
   if (state.pdf) fitPage();
   runInPane(otherPane(), () => { applyViewMode(); renderOverlays(); renderVisiblePages(); });
-  if (!syncViews || !split) runInPane(otherPane(), () => { if (state.pages.length) { state.zoom = pageZoom(); layout(); renderOverlays(); centerView(); renderVisiblePages(); } });
+  // (an empty side has nothing to carry across)
+  if (!syncViews || !split || !state.pdf) runInPane(otherPane(), () => { if (state.pages.length) { state.zoom = pageZoom(); layout(); renderOverlays(); centerView(); renderVisiblePages(); } });
   syncOtherPane();
 }
 
