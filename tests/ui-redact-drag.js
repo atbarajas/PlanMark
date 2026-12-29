@@ -31,6 +31,9 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
     };
     pieces(250, 250, 90, 'I', 'DENTIFIER'); t('OTHER', 250, 100, 14, { rotate: degrees(90) }); t('ASIDE', 275, 250, 14, { rotate: degrees(90) });
     pieces(420, 250, 30, 'S', 'TREET');
+    t('LABEL', 700, 300, 14, { rotate: degrees(90) }); t('I', 700, 248, 14, { rotate: degrees(45) }); // another label, at an angle, just past its end
+    t('RIVER ROAD', 60, 200, 14, { rotate: degrees(11) }); // a street name, a little off level
+    pieces(560, 200, 11, 'H', 'ILL ROAD'); pieces(560, 150, 4, 'L', 'AKE ROAD');
     pieces(420, 540, 180, 'U', 'PSIDE'); pieces(200, 160, 270, 'D', 'OWNWARD');
     const root = d.context.nextRef();
     const refs = Array.from({ length: marks }, () => d.context.nextRef());
@@ -187,6 +190,20 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
   check(m.length === 2 && Math.max(...m.map((r) => r[2])) >= 418 && Math.min(...m.map((r) => r[0])) < 372, 'along an upside-down word in two pieces: both', JSON.stringify(m));
   m = await drag([204, 163], [204, 235]);
   check(m.length === 2, 'and one that runs down the page', JSON.stringify(m));
+  m = await drag([697, 298], [697, 237]);
+  check(m.length === 1 && m[0][1] > 246 && m[0][3] > 296, 'past the end of a sideways label, by one at another angle: only the first', JSON.stringify(m));
+  m = await drag([55, 197], [150, 178]);
+  check(m.length === 1 && m[0][0] <= 60 && m[0][2] >= 145 && m[0][1] < 182 && m[0][3] >= 198, 'along a slightly slanted name from just beside it: the name', JSON.stringify(m));
+  m = await drag([150, 178], [57, 197]);
+  check(m.length === 1 && m[0][0] <= 60 && m[0][2] >= 145 && m[0][3] >= 198, 'and from its far end', JSON.stringify(m));
+  m = await drag([52, 165], [165, 208]);
+  check(m.length === 1 && near(m[0], [52, 165, 165, 208], 2), 'a box drawn around it: the box', JSON.stringify(m));
+  m = await drag([555, 197], [635, 180]);
+  check(m.length === 2, 'beside a slanted name in two pieces: both', JSON.stringify(m));
+  m = await drag([555, 146], [640, 140]);
+  check(m.length === 2, 'and one barely off level', JSON.stringify(m));
+  m = await drag([246, 254], [246, 168]);
+  check(m.length === 2, 'beside a sideways word in two pieces: both', JSON.stringify(m));
   await b.close();
   console.log(failed ? `${failed} FAILED` : 'all passed');
   process.exit(failed ? 1 : 0);

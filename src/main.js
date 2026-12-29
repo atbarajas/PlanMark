@@ -19521,7 +19521,7 @@ async function textFlow(pv) {
     const b = vp.convertToViewportPoint(br[0], br[1]);
     const t = vp.convertToViewportPoint(tl[0], tl[1]);
     const h = Math.max(1, Math.hypot(t[0] - a[0], t[1] - a[1]));
-    return { it, a, b, h, cy: (a[1] + t[1]) / 2, x0: Math.min(a[0], b[0]), x1: Math.max(a[0], b[0]) };
+    return { it, a, b, m: [(b[0] + t[0]) / 2, (b[1] + t[1]) / 2], h, cy: (a[1] + t[1]) / 2, x0: Math.min(a[0], b[0]), x1: Math.max(a[0], b[0]) };
   });
   runs.sort((p, q) => p.cy - q.cy);
   const lines = [];
@@ -19602,16 +19602,29 @@ function flowPos(pv, flow, pt, only = -1) { // (only: in this run)
   return { k: best.k, c, d: best.d, h: r.h };
 }
 
-// The runs that carry on a slanted or upright run's own line, in order: a word can be stored in
-// pieces (a letter in another font). Up to a wide gap, as for the pieces of a level line.
-function slantedLine(flow, run) {
-  const L = Math.hypot(run.b[0] - run.a[0], run.b[1] - run.a[1]) || 1;
-  const u = [(run.b[0] - run.a[0]) / L, (run.b[1] - run.a[1]) / L];
-  const along = (p) => (p[0] - run.a[0]) * u[0] + (p[1] - run.a[1]) * u[1];
-  const across = (p) => Math.abs((p[0] - run.a[0]) * u[1] - (p[1] - run.a[1]) * u[0]);
-  const all = flow.map((r) => ({ ...r, line: 0, from: along(r.a), to: along(r.b) }))
-    .filter((r) => r.to > r.from && across(r.a) < Math.min(r.h, run.h) / 2 && across(r.b) < Math.min(r.h, run.h) / 2)
-    .sort((p, q) => p.from - q.from);
+// A run's own frame, as displayed: how far along it a point is from its start (0 to .len is on it),
+// and how far across from the middle of its line. (Text on a drawing runs in every direction.)
+function runFrame(r) {
+  const len = Math.hypot(r.b[0] - r.a[0], r.b[1] - r.a[1]) || 1;
+  const u = [(r.b[0] - r.a[0]) / len, (r.b[1] - r.a[1]) / len];
+  const rel = (p) => [p[0] - r.a[0], p[1] - r.a[1]];
+  const side = (p) => { const [x, y] = rel(p); return x * u[1] - y * u[0]; };
+  const mid = side(r.m) || r.h / 2;
+  return { len, u, along: (p) => { const [x, y] = rel(p); return x * u[0] + y * u[1]; }, across: (p) => side(p) - mid };
+}
+const beyond = (f, p) => { const t = f.along(p); return Math.max(0, -t, t - f.len); }; // past either end of a run
+
+// The runs that carry on a run's own line, in order, whichever way it runs: a word can be stored in
+// pieces (a letter in another font). Same direction, and up to a wide gap, as for a level line.
+function ownLine(flow, run) {
+  const f = runFrame(run);
+  const all = flow.map((r) => ({ ...r, line: 0, from: f.along(r.a), to: f.along(r.b) })).filter((r) => {
+    if (r.it === run.it) return true;
+    const g = runFrame(r);
+    const near = Math.min(r.h, run.h) / 2;
+    return g.u[0] * f.u[0] + g.u[1] * f.u[1] > 0.997 // (within about 4°)
+      && Math.abs(f.across(r.a) - f.across(run.a)) < near && Math.abs(f.across(r.b) - f.across(run.a)) < near;
+  }).sort((p, q) => p.from - q.from);
   const joined = (p, q) => q.from - p.to <= Math.max(Math.max(p.h, q.h) * 1.6, 6);
   let i = all.findIndex((r) => r.it === run.it);
   let j = i;
@@ -19624,46 +19637,56 @@ function slantedLine(flow, run) {
 // null for the box itself. On a drawing the words lie all over the sheet, so only a drag that keeps to
 // the text counts as selecting it: along a line, or down one paragraph or column.
 function redactRange(pv, flow, from, to) {
-  const view = (pt) => pv.base.convertToViewportPoint(pt[0], pt[1]);
-  const on = (pt) => flow.findIndex((r) => inQuad(pt, r.it.quad));
-  // How far a point is above or below a run's line, along its own direction (0: level with the text).
-  const off = (r, pt) => {
-    const [bl, , tr] = r.it.quad;
-    const m = view([(bl[0] + tr[0]) / 2, (bl[1] + tr[1]) / 2]);
-    const v = view(pt);
-    const L = Math.hypot(r.b[0] - r.a[0], r.b[1] - r.a[1]) || 1;
-    return Math.max(0, Math.abs((v[0] - m[0]) * (r.b[1] - r.a[1]) - (v[1] - m[1]) * (r.b[0] - r.a[0])) / L - r.h / 2);
-  };
-  const slanted = (r) => Math.abs(r.b[1] - r.a[1]) > 0.1 * (r.b[0] - r.a[0]); // (up the page, along a street, upside down…)
-  const start = on(from);
-  const p = flowPos(pv, flow, from, start);
-  if (!p) return null;
-  const a = flow[p.k];
-  const end = on(to);
-  if (start >= 0 && slanted(a)) { // the reading order is for level text: this goes along its own line
-    const line = slantedLine(flow, a);
-    if (end >= 0 && !line.some((r) => r.it === flow[end].it)) return null; // on to other text
-    const k0 = line.findIndex((r) => r.it === a.it);
-    const [x, y] = view(to);
-    const past = (r) => { // how far before or after the run, along it
-      const L = Math.hypot(r.b[0] - r.a[0], r.b[1] - r.a[1]) || 1;
-      const t = ((x - r.a[0]) * (r.b[0] - r.a[0]) + (y - r.a[1]) * (r.b[1] - r.a[1])) / L;
-      return Math.max(0, -t, t - L);
-    };
-    const k1 = line.reduce((best, r, k) => (past(r) < past(line[best]) ? k : best), 0);
-    if (off(line[k1], to) > line[k1].h / 2) return null;
-    const range = flowRange(line, flowPos(pv, line, from, k0), flowPos(pv, line, to, k1));
-    return range.quads.length ? range : null;
+  const tilt = (r) => { const { u } = runFrame(r); return u[0] < 0 ? 1 : Math.abs(u[1]); }; // (0: level)
+  const start = flow.findIndex((r) => inQuad(from, r.it.quad));
+  const end = flow.findIndex((r) => inQuad(to, r.it.quad));
+  let range = null;
+  if (start >= 0 && tilt(flow[start]) > 0.1) range = redactAlong(pv, flow, from, to, flow[start], end, true);
+  else {
+    range = redactLevel(pv, flow, from, to, start, end, (r) => tilt(r) > 0.1);
+    if (!range) { // slanted text the drag began beside, or level text a little off level, in pieces
+      const v = pv.base.convertToViewportPoint(from[0], from[1]);
+      let best = start >= 0 ? { r: flow[start], d: 0 } : null;
+      if (!best) for (const r of flow) {
+        const f = runFrame(r);
+        const d = beyond(f, v);
+        if (tilt(r) > 0.01 && d <= r.h * 1.5 && Math.abs(f.across(v)) <= r.h && (!best || d < best.d)) best = { r, d };
+      }
+      if (best && tilt(best.r) > 0.01) range = redactAlong(pv, flow, from, to, best.r, end, false);
+    }
   }
+  return range?.quads.length ? range : null; // (no whole character: the box)
+}
+
+// Along the line of the run a drag began on (or beside: then only straight along it).
+function redactAlong(pv, flow, from, to, run, end, on) {
+  const view = (pt) => pv.base.convertToViewportPoint(pt[0], pt[1]);
+  const line = ownLine(flow, run);
+  if (end >= 0 && !line.some((r) => r.it === flow[end].it)) return null; // on to other text
+  const [v, w] = [view(from), view(to)];
+  const f = runFrame(run);
+  if (!on && Math.abs(f.across(v) - f.across(w)) >= run.h) return null;
+  const nearest = (p) => line.reduce((best, r, k) => (beyond(runFrame(r), p) < beyond(runFrame(line[best]), p) ? k : best), 0);
+  const k1 = nearest(w);
+  if (Math.abs(runFrame(line[k1]).across(w)) > line[k1].h) return null; // ended away from the text
+  const k0 = on ? line.findIndex((r) => r.it === run.it) : nearest(v);
+  return flowRange(line, flowPos(pv, line, from, k0), flowPos(pv, line, to, k1));
+}
+
+// Level text, in reading order.
+function redactLevel(pv, flow, from, to, start, end, slanted) {
+  const view = (pt) => pv.base.convertToViewportPoint(pt[0], pt[1]);
+  const p = flowPos(pv, flow, from, start);
   const q = flowPos(pv, flow, to, end);
+  if (!p || !q) return null;
+  const a = flow[p.k];
   const b = flow[q.k];
   if (slanted(a) || slanted(b)) return null;
-  if (off(b, to) > b.h / 2) return null; // ended away from the text
-  const [, y0] = view(from);
-  const [x1, y1] = view(to);
-  const level = a.line === b.line && Math.abs(y0 - y1) < a.h;
-  if (start < 0 && (!level || p.d > p.h * 1.5 || off(a, from) > a.h / 2)) return null; // started beside the text: only along that line
-  if (!level && (x1 < b.block.x0 - 3 * b.h || x1 > b.block.x1 + 3 * b.h)) return null; // off to the side of its paragraph
+  const [v, w] = [view(from), view(to)];
+  if (Math.abs(runFrame(b).across(w)) > b.h) return null; // ended away from the text
+  const level = a.line === b.line && Math.abs(v[1] - w[1]) < a.h;
+  if (start < 0 && (!level || p.d > p.h * 1.5 || Math.abs(runFrame(a).across(v)) > a.h)) return null; // started beside the text: only along that line
+  if (!level && (w[0] < b.block.x0 - 3 * b.h || w[0] > b.block.x1 + 3 * b.h)) return null; // off to the side of its paragraph
   // Down a paragraph or a column: each block it goes through is under the last, in line with the first.
   const [i, j] = p.k <= q.k ? [p.k, q.k] : [q.k, p.k];
   const top = Math.min(a.cy, b.cy);
@@ -19673,8 +19696,7 @@ function redactRange(pv, flow, from, to) {
     if (r.cy < top - r.h || r.cy > bottom + r.h) return null;
     if (r.block !== a.block && Math.min(r.block.x1, a.block.x1) <= Math.max(r.block.x0, a.block.x0)) return null;
   }
-  const range = flowRange(flow, p, q);
-  return range.quads.length ? range : null; // (no whole character: the box)
+  return flowRange(flow, p, q);
 }
 
 // The quads and text from position p to q (either order).
