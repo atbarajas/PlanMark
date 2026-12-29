@@ -14783,27 +14783,57 @@ $('#rdClear').onclick = () => {
 $('#rdApply').onclick = () => applyRedactionMarks();
 
 // The markups the boxes (page → [{ rect }]) touch: a line that crosses one, not one that only has it
-// somewhere within its reach. Also those just around a box with notes of their own, which may repeat
-// what's redacted: they stay, and are pointed out.
+// somewhere within its reach. Also those just around a box with words of their own (noted), which may
+// repeat what's redacted: they stay, and are pointed out. And, once the touched ones are gone:
+// `unnamed`, counts whose name would come up again beside their next marker, and `moved`, any other
+// left whose drawing changes and then lies in a box.
 function markupsAtBoxes(byPage) {
   const touched = new Set();
   const noted = new Set();
-  for (const it of state.items) {
-    if (it.type === 'viewport' || it.type === 'redact' || !byPage.has(it.page)) continue;
-    const boxes = byPage.get(it.page).map((b) => b.rect);
-    const rot = state.pages[it.page]?.rotate || 0;
-    const P = primitives(it, { rot, items: state.items });
-    const solid = (pts) => ({ k: 'path', cmds: pts.map((p, i) => [i ? 'L' : 'M', p]), fill: '#000000' });
-    // (a text box, stamp or picture as a whole; the text a highlight or underline is on, which it
-    // keeps a copy of)
-    const all = [...P, ...(it.quads || []).map(solid),
+  const noName = new Set(); // page|name of the counts whose name is redacted
+  const on = state.items.filter((it) => it.type !== 'viewport' && it.type !== 'redact' && byPage.has(it.page));
+  const boxesOf = (it) => byPage.get(it.page).map((b) => b.rect);
+  const nameKey = (it) => `${it.page}|${it.name || 'Count'}`;
+  const drawn = (it, items) => primitives(it, { rot: state.pages[it.page]?.rotate || 0, items });
+  const solid = (pts) => ({ k: 'path', cmds: pts.map((p, i) => [i ? 'L' : 'M', p]), fill: '#000000' });
+  // (a text box, stamp or picture as a whole; the text a highlight or underline is on, which it keeps a
+  // copy of. A stamp's box on the page is the one around it as turned: what it draws says where it is.)
+  const whole = (it, P) => {
+    if (it.type === 'stamp') return P.map((p) => (p.k === 'path' ? { ...p, fill: '#000000' } : p));
+    return [...P, ...(it.quads || []).map(solid),
       ...(it.rect && !['rect', 'ellipse'].includes(it.type) ? [solid(rectCorners(it.rect).map((p) => turnPoint(it, p)))] : [])];
-    if (primsTouch(all, boxes)) { touched.add(it.id); continue; }
-    if (!(it.comment || it.replies?.length || it.text || it.photos?.length)) continue;
+  };
+  const touches = (it, items) => primsTouch(whole(it, drawn(it, items)), boxesOf(it));
+  // (count numbers and names worked out once for all, not per marker)
+  const pass = (items, fn) => { countPass(items); try { fn(); } finally { countPassEnd(); } };
+  pass(state.items, () => { for (const it of on) {
+    if (touches(it, state.items)) {
+      touched.add(it.id);
+      if (it.type === 'count' && it.showName && primsTouch(drawn(it, state.items).filter((p) => p.k === 'text' && p.lines[0]?.s === (it.name || 'Count')), boxesOf(it))) noName.add(nameKey(it));
+      continue;
+    }
+    if (!ownWords(it)) continue;
     const b = itemBox(it);
-    if (b && boxes.some((r) => b[0] < r[2] && b[2] > r[0] && b[1] < r[3] && b[3] > r[1])) noted.add(it.id);
+    if (b && boxesOf(it).some((r) => b[0] < r[2] && b[2] > r[0] && b[1] < r[3] && b[3] > r[1])) noted.add(it.id);
+  } });
+  const moved = new Set();
+  const unnamed = new Set();
+  if (touched.size) {
+    const left = on.filter((it) => !touched.has(it.id));
+    const rest = state.items.filter((it) => !touched.has(it.id));
+    pass(rest, () => { for (const it of left) if (it.type === 'count' && it.showName && touches(it, rest)) noName.add(nameKey(it)); });
+    for (const it of left) if (it.type === 'count' && it.showName && noName.has(nameKey(it))) unnamed.add(it.id);
+    const then = rest.map((it) => (unnamed.has(it.id) ? { ...it, showName: false } : it));
+    pass(then, () => { for (const it of then) if (byPage.has(it.page) && it.type !== 'viewport' && it.type !== 'redact' && touches(it, then)) moved.add(it.id); });
   }
-  return { touched, noted };
+  return { touched, noted, unnamed, moved };
+}
+// Whether a markup carries anything typed in or attached that isn't just its look: it's saved in the
+// PDF with it, shown or not.
+function ownWords(it) {
+  const words = [it.comment, it.text, it.sub, it.subject, it.name, it.label, it.title, it.target, it.replacement, it.value, it.tooltip,
+    it.alignment?.name, it.unsure?.reason, it.ai?.reason, ...Object.values(it.cols || {}), ...(it.lines || []).map((l) => l?.s)];
+  return !!(it.replies?.length || it.photos?.length || words.some((w) => w != null && w !== false && String(typeof w === 'object' ? JSON.stringify(w) : w).trim()));
 }
 
 async function applyRedactionMarks(only = null) {
@@ -14856,7 +14886,8 @@ async function applyRedactionMarks(only = null) {
     result = await applyRedactions(bytes, byPage, { overlayText, approxWidth: standardWidth, hidden });
     return {
       bytes: result.bytes,
-      remap: (items) => items.filter((it) => !ids.has(it.id) && !(alsoMarkups && near.touched.has(it.id))),
+      remap: (items) => items.filter((it) => !ids.has(it.id) && !(alsoMarkups && near.touched.has(it.id)))
+        .map((it) => (alsoMarkups && near.unnamed.has(it.id) ? { ...it, showName: false } : it)),
       // (the bookmarks PlanMark holds would be written back with the next save)
       ...(hidden ? { after: () => { state.bookmarks = []; state.outlineDirty = false; } } : {}),
     };
@@ -14867,7 +14898,7 @@ async function applyRedactionMarks(only = null) {
     const what = bits.length ? bits.join(', ') : 'nothing but the area itself (it was empty)';
     const h = c.hidden;
     const also = h ? [h.properties && 'the document properties', h.bookmarks && plural(h.bookmarks, 'bookmark'), h.attachments && plural(h.attachments, 'attachment')].filter(Boolean) : [];
-    const left = near.noted.size + (alsoMarkups ? 0 : near.touched.size);
+    const left = new Set([...near.noted, ...(alsoMarkups ? [...near.unnamed, ...near.moved] : near.touched)]).size;
     const kept = left ? ` ${plural(left, 'markup')} at or around the boxes ${left === 1 ? 'was' : 'were'} kept: check that ${left === 1 ? 'it doesn\'t' : 'they don\'t'} show or say what you redacted.` : '';
     const said = `Redacted: removed ${what}${also.length ? `, and ${also.join(', ')}` : ''}.${kept}`;
     if (offerCopy) { state.saveAsName = copyName; state.saveAsFor = state.baseBytes; } // (Save As suggests it, as long as this is what's open)

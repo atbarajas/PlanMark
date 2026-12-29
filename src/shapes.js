@@ -2378,11 +2378,10 @@ export function primPoints(prims, ink = false) {
 }
 
 // Whether any of what's drawn (primitives) lies in one of the boxes ([x1, y1, x2, y2]): its lines, at
-// their full weight, what's inside a fill, and the whole box of any words or picture. Not the empty
-// middle of an outline, nor the empty space beside a slanted line. A kind it doesn't know counts by
-// the box around it.
+// their full weight and not in the gaps between dashes, what's inside a fill, and the whole box of any
+// words or picture. Not the empty middle of an outline, nor the empty space beside a slanted line.
 export function primsTouch(prims, boxes) {
-  const polys = []; // { pts, w }: lines, w to each side
+  const lines = []; // { pts, w, round, closed, dash }: lines, w to each side
   const solids = []; // lists of rings, filled
   for (const p of prims) {
     if (p.k !== 'path') {
@@ -2395,8 +2394,7 @@ export function primsTouch(prims, boxes) {
     for (const [op, ...q] of p.cmds) {
       if (op === 'M') { at = [q[0]]; rings.push(at); } else if (!at) continue;
       else if (op === 'L') at.push(q[0]);
-      else if (op === 'Z') at.push(at[0]);
-      else if (op === 'C') {
+      else if (op === 'Z') { at.push(at[0]); at.closed = true; } else if (op === 'C') {
         const a = at[at.length - 1];
         for (let k = 1; k <= 24; k++) {
           const t = k / 24; const u = 1 - t;
@@ -2404,38 +2402,80 @@ export function primsTouch(prims, boxes) {
         }
       } else at.push(...q);
     }
-    for (const pts of rings) polys.push({ pts, w: (p.stroke ? (p.width || 0) / 2 : 0) + 0.5 });
+    const dash = p.stroke && p.dash?.every((n) => n >= 0) && p.dash.some((n) => n > 0) ? p.dash : null;
+    for (const pts of rings) lines.push({ pts, w: p.stroke ? (p.width || 1) / 2 : 0, round: p.cap === 'round', closed: !!pts.closed, dash });
     if ((p.fill && p.fill !== 'none') || p.hitFill) solids.push(rings); // (hitFill: a hatch, drawn as its own lines)
   }
-  for (const rings of solids) for (const pts of rings) polys.push({ pts: [...pts, pts[0]], w: 0 });
+  for (const rings of solids) for (const pts of rings) lines.push({ pts: [...pts, pts[0]], w: 0, slack: 0, closed: true });
   return boxes.some((b) => {
-    for (const { pts, w } of polys) {
-      const r = [b[0] - w, b[1] - w, b[2] + w, b[3] + w];
-      for (let i = 0; i < pts.length; i++) if (segInBox(pts[Math.max(0, i - 1)], pts[i], r)) return true;
+    for (const l of lines) {
+      if (strokeInBox(l, b) && (!l.dash || dashesOf(l.pts, l.dash).some((pts) => strokeInBox({ ...l, pts, closed: false }, b)))) return true;
     }
-    // No edge in the box: it's all inside the fill, or all outside it (or in a hole).
+    // No edge in the box: it's all inside the fill, or all outside it (or in a hole). Fills go by the
+    // direction their rings run (nonzero), on screen and in the PDF.
     const c = [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2];
-    return solids.some((rings) => rings.filter((pts) => inRing(c, pts)).length % 2 === 1);
+    return solids.some((rings) => rings.reduce((n, pts) => n + turnsAround(c, pts), 0) !== 0);
   });
 }
-function segInBox(a, b, r) {
-  let t0 = 0;
-  let t1 = 1;
-  for (const i of [0, 1]) {
-    const d = b[i] - a[i];
-    if (Math.abs(d) < 1e-9) { if (a[i] < r[i] || a[i] > r[i + 2]) return false; continue; }
-    const [n, f] = [(r[i] - a[i]) / d, (r[i + 2] - a[i]) / d];
-    t0 = Math.max(t0, Math.min(n, f));
-    t1 = Math.min(t1, Math.max(n, f));
+// A line drawn w to each side (and a hair more: slack), its corners round, its ends round or cut
+// square, against a box.
+function strokeInBox({ pts, w, round, closed, slack = 0.5 }, b) {
+  const r = w + slack;
+  const near = ([x, y], d) => Math.hypot(Math.max(b[0] - x, 0, x - b[2]), Math.max(b[1] - y, 0, y - b[3])) <= d;
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i];
+    if (near(p, round || closed || (i && i < pts.length - 1) ? r : slack)) return true;
+    const q = pts[i + 1];
+    if (!q || Math.min(p[0], q[0]) - r > b[2] || Math.max(p[0], q[0]) + r < b[0] || Math.min(p[1], q[1]) - r > b[3] || Math.max(p[1], q[1]) + r < b[1]) continue;
+    // Apart if some direction parts them: across the page either way, along the line, or across it.
+    const d = Math.hypot(q[0] - p[0], q[1] - p[1]);
+    if (d < 1e-9) continue;
+    const [ux, uy] = [(q[0] - p[0]) / d, (q[1] - p[1]) / d];
+    const c = [(b[0] + b[2]) / 2 - p[0], (b[1] + b[3]) / 2 - p[1]];
+    const [hw, hh] = [(b[2] - b[0]) / 2, (b[3] - b[1]) / 2];
+    const [mx, my] = [(q[0] - p[0]) / 2, (q[1] - p[1]) / 2];
+    const len = d / 2 + slack;
+    if (Math.abs(c[0] - mx) > hw + Math.abs(ux) * len + Math.abs(uy) * r) continue;
+    if (Math.abs(c[1] - my) > hh + Math.abs(uy) * len + Math.abs(ux) * r) continue;
+    if (Math.abs(c[0] * ux + c[1] * uy - d / 2) > len + Math.abs(ux) * hw + Math.abs(uy) * hh) continue;
+    if (Math.abs(c[1] * ux - c[0] * uy) > r + Math.abs(uy) * hw + Math.abs(ux) * hh) continue;
+    return true;
   }
-  return t0 <= t1;
+  return false;
 }
-function inRing(p, P) {
-  let inside = false;
-  for (let i = 0, j = P.length - 1; i < P.length; j = i++) {
-    if ((P[i][1] > p[1]) !== (P[j][1] > p[1]) && p[0] < ((P[j][0] - P[i][0]) * (p[1] - P[i][1])) / (P[j][1] - P[i][1]) + P[i][0]) inside = !inside;
+// The dashes of a line, each a line of its own.
+function dashesOf(pts, dash) {
+  const D = dash.length % 2 ? [...dash, ...dash] : dash;
+  const out = [];
+  let k = 0;
+  let left = D[0];
+  let cur = [pts[0]];
+  for (let i = 1; i < pts.length; i++) {
+    const [a, b] = [pts[i - 1], pts[i]];
+    const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    let at = 0;
+    while (len - at > left) {
+      at += left;
+      const p = [a[0] + ((b[0] - a[0]) * at) / len, a[1] + ((b[1] - a[1]) * at) / len];
+      if (cur) { cur.push(p); out.push(cur); cur = null; } else cur = [p];
+      k = (k + 1) % D.length;
+      left = D[k];
+    }
+    left -= len - at;
+    if (cur) cur.push(b);
   }
-  return inside;
+  if (cur) out.push(cur);
+  return out;
+}
+// How many times a ring goes around a point (counter-clockwise: positive).
+function turnsAround(p, P) {
+  let n = 0;
+  for (let i = 0, j = P.length - 1; i < P.length; j = i++) {
+    const [a, b] = [P[j], P[i]];
+    if ((a[1] > p[1]) === (b[1] > p[1])) continue;
+    if (p[0] < ((b[0] - a[0]) * (p[1] - a[1])) / (b[1] - a[1]) + a[0]) n += b[1] > a[1] ? 1 : -1;
+  }
+  return n;
 }
 
 // Replace Text's note: the replacement text in a small box above the end of the struck-out text.

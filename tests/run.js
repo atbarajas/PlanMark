@@ -3728,6 +3728,37 @@ test('redaction: a markup counts as touched where it is drawn, not anywhere in t
   eq(at({ type: 'ellipse', rect: [0, 0, 200, 100] }, [0, 0, 10, 10]), false, 'in the corner beside an ellipse');
   eq(at({ type: 'ellipse', rect: [0, 0, 200, 100] }, [95, 95, 105, 105]), true, 'on the ellipse');
   eq(at({ type: 'text', rect: [0, 0, 120, 40], text: 'Hello there', fontSize: 12 }, [5, 22, 20, 36]), true, 'on a text box\'s words');
+  const thick = { type: 'line', pts: [[0, 0], [200, 200]], width: 18 };
+  eq(at(thick, [100, 130, 114, 145]), false, 'just clear of a thick slanted line');
+  eq(at(thick, [100, 111, 114, 145]), true, 'on its edge');
+  const flat = { type: 'line', pts: [[0, 0], [200, 0]], width: 18 };
+  eq(at(flat, [202, -5, 210, 5]), false, 'past its square end');
+  eq(at({ type: 'polyline', pts: [[0, 0], [100, 0], [100, 100]], width: 18 }, [102, -6, 104, -4]), true, 'on its rounded corner');
+});
+
+test('redaction: a dashed line is not touched in its gaps', () => {
+  const dashed = (extra) => ({ k: 'path', cmds: [['M', [0, 0]], ['L', [30, 0]], ['L', [100, 0]]], stroke: '#ff0000', width: 2, dash: [12, 8], ...extra });
+  const hit = (p, x1, x2) => primsTouch([p], [[x1, -1, x2, 1]]);
+  eq(hit(dashed(), 14, 18), false, 'in a gap');
+  eq(hit(dashed(), 5, 8), true, 'on a dash');
+  eq(hit(dashed(), 26, 34), true, 'on a dash that goes on past a corner point');
+  eq(hit(dashed(), 34, 38), false, 'in the gap after it');
+  eq(hit(dashed(), 14, 24), true, 'a gap and some of the next dash');
+  eq(hit(dashed({ width: 10, cap: 'round' }), 14, 15), true, 'round ends reach into the gap');
+  eq(hit(dashed({ dash: [12] }), 14, 18), false, 'one number: gaps as long as the dashes');
+  eq(hit(dashed({ dash: [0, 0] }), 14, 18), true, 'no pattern at all: solid');
+  const it = primitives({ id: 'x', type: 'line', pts: [[0, 0], [300, 0]], color: '#ff0000', width: 2, lineStyle: 'dashed' }, { rot: 0, items: [] });
+  const d = it.find((p) => p.dash)?.dash;
+  eq(!!d, true, 'a dashed line has a pattern');
+  eq(primsTouch(it, [[d[0] + 1.5, -1, d[0] + d[1] - 1.5, 1]]), false, 'a real one, in its gap');
+});
+
+test('redaction: overlapping cutouts count as they are painted', () => {
+  const sq = (a, b) => [[a, a], [b, a], [b, b], [a, b]];
+  const it = primitives({ id: 'x', type: 'area', pts: sq(0, 300), cutouts: [sq(50, 200), sq(60, 210), sq(70, 220)], fill: '#00ff00', color: '#ff0000', width: 1, lineStyle: 'solid', hideLabel: true }, { rot: 0, items: [] });
+  eq(primsTouch(it, [[120, 120, 130, 130]]), true, 'all three overlap: painted');
+  eq(primsTouch(it, [[52, 52, 56, 56]]), false, 'in one: a hole');
+  eq(primsTouch(it, [[20, 20, 30, 30]]), true, 'outside them');
 });
 
 // A PDF that repeats "secret" in its properties, bookmarks and attachments, as well as on the page.

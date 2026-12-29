@@ -979,7 +979,9 @@ What applying does on each page:
 - **Everything else over a box:** markups, comments and form fields are deleted (PlanMark markups
   only if that option is ticked, and only those a box touches where they're drawn, or inside their fill:
   a long line passing nearby stays). The window says how many before you apply, and the message after
-  says how many went, and how many at or around the boxes stayed and may need a look. So are the page thumbnail, other apps' hidden editing data
+  says how many went, and how many at or around the boxes stayed and may need a look (a note, name or Subject of theirs may
+  repeat what you redacted). A count's name shown beside a deleted marker doesn't come up again
+  over the box. So are the page thumbnail, other apps' hidden editing data
   (/PieceInfo), and accessibility or alternate text that could repeat what was removed.
 - **Leftovers:** objects nothing uses any more (the original images, drawings, old copies of
   the page) are swept out of the file.

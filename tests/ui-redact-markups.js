@@ -14,7 +14,7 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
   p.on('dialog', (d) => d.accept());
   await p.goto(`${BASE}/tests/icons.html`).catch(() => {});
   // The box to redact is x 40-220, y 285-340 (PDF points) on a 600 x 400 page.
-  const made = await p.evaluate(async () => {
+  let made = await p.evaluate(async () => {
     const { exportPdf } = await import('/src/pdfio.js'); const { initFonts } = await import('/src/fonts.js'); await initFonts();
     const { PDFDocument } = await import('/vendor/pdf-lib.esm.min.js');
     const d = await PDFDocument.create(); d.addPage([600, 400]);
@@ -70,6 +70,35 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
   left = await ids();
   check(left === 'across,around,far,inside,noted', 'unticked: all stay', left);
   check(!/PlanMark markup/.test(said) && /3 markups at or around the boxes were kept/.test(said), 'and those are pointed out', said);
+
+  // Round 2: names, subjects and turned stamps. (The box to redact stays the same.)
+  made = await p.evaluate(async () => {
+    const { exportPdf } = await import('/src/pdfio.js'); const { initFonts } = await import('/src/fonts.js'); await initFonts();
+    const { PDFDocument } = await import('/vendor/pdf-lib.esm.min.js');
+    const d = await PDFDocument.create(); d.addPage([600, 400]);
+    const look = { page: 0, color: '#2f9e44', width: 2, lineStyle: 'solid' };
+    const count = { ...look, type: 'count', name: 'Hidden vault', size: 5, showName: true };
+    const stamp = { ...look, type: 'stamp', kind: 'text', text: 'OK', angle: 45, aspect: 1 };
+    return Array.from(await exportPdf(await d.save(), [
+      { ...count, id: 'c1', pts: [[100, 312]] }, // in the box
+      { ...count, id: 'c2', pts: [[22, 310]] }, // beside it: its name would run into the box
+      { ...count, id: 'c3', pts: [[500, 100]] },
+      { ...look, id: 'subject', type: 'rect', rect: [5, 200, 510, 392], subject: 'Hidden vault' },
+      { ...look, id: 'plain', type: 'rect', rect: [3, 190, 520, 396] },
+      { ...stamp, id: 'stampoff', rect: [222, 280, 302, 360] }, // (turned: its corner points at the box, 2 pt off)
+      { ...stamp, id: 'stampon', rect: [200, 230, 260, 290] }, // its box overlaps the redaction's corner; its corners don't
+    ]));
+  });
+  await open();
+  said = await go();
+  left = await ids();
+  check(left === 'c2,c3,plain,stampoff,stampon,subject', 'only the marker in the box goes; turned stamps beside it stay', left);
+  check(/1 PlanMark markup\b/.test(said) && /4 markups at or around the boxes were kept/.test(said), 'the other markers of that name, the subject and the stamp in reach are pointed out', said);
+  const words = await p.evaluate(() => [...document.querySelectorAll('#viewer .page svg g.item[data-id^=c] text')].map((t) => t.textContent).join('|'));
+  check(!/vault/.test(words), 'the redacted name does not come up beside the next marker', words);
+  await p.evaluate(() => { planmarkHost.command('undo'); }); await p.waitForTimeout(1500);
+  const back = await p.evaluate(() => [...document.querySelectorAll('#viewer .page svg g.item[data-id=c1] text')].map((t) => t.textContent).join('|'));
+  check(/vault/.test(back), 'undo brings the name back', back);
 
   await b.close();
   console.log(failed ? `${failed} failed` : 'All passed');
