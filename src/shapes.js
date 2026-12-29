@@ -2403,7 +2403,7 @@ export function primsTouch(prims, boxes) {
       } else at.push(...q);
     }
     const dash = p.stroke && p.dash?.every((n) => n >= 0) && p.dash.some((n) => n > 0) ? p.dash : null;
-    for (const pts of rings) lines.push({ pts, w: p.stroke ? (p.width || 1) / 2 : 0, round: p.cap === 'round', closed: !!pts.closed, dash });
+    for (const pts of rings) lines.push({ pts: noRepeats(pts), w: p.stroke ? (p.width || 1) / 2 : 0, round: p.cap === 'round', closed: !!pts.closed, dash });
     if ((p.fill && p.fill !== 'none') || p.hitFill) solids.push(rings); // (hitFill: a hatch, drawn as its own lines)
   }
   for (const rings of solids) for (const pts of rings) lines.push({ pts: [...pts, pts[0]], w: 0, slack: 0, closed: true });
@@ -2465,8 +2465,11 @@ function dashesOf(pts, dash) {
     if (cur) cur.push(b);
   }
   if (cur) out.push(cur);
-  return out;
+  return out.map(noRepeats);
 }
+// Without points given twice in a row: a dash that ends right on a corner stops there, square, and
+// doesn't turn it.
+const noRepeats = (pts) => pts.filter((p, i) => !i || Math.hypot(p[0] - pts[i - 1][0], p[1] - pts[i - 1][1]) > 1e-6);
 // How many times a ring goes around a point (counter-clockwise: positive).
 function turnsAround(p, P) {
   let n = 0;

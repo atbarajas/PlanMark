@@ -3747,6 +3747,15 @@ test('redaction: a dashed line is not touched in its gaps', () => {
   eq(hit(dashed({ width: 10, cap: 'round' }), 14, 15), true, 'round ends reach into the gap');
   eq(hit(dashed({ dash: [12] }), 14, 18), false, 'one number: gaps as long as the dashes');
   eq(hit(dashed({ dash: [0, 0] }), 14, 18), true, 'no pattern at all: solid');
+  // A dash that ends right on a bend stops there; one that goes on past it has a rounded corner.
+  const bend = (dash, box) => primsTouch([{ k: 'path', cmds: [['M', [100, 100]], ['L', [150, 100]], ['L', [150, 200]]], stroke: '#ff0000', width: 12, dash }], [box]);
+  eq(bend([50, 20], [153, 97, 170, 103]), false, 'past a dash that ends on the bend');
+  eq(bend([10, 10], [153, 97, 170, 103]), false, 'past one of several that does');
+  eq(bend([50 / 3, 50 / 3], [153, 97, 170, 103]), false, 'the same with uneven lengths');
+  eq(bend([50, 20], [140, 97, 149, 103]), true, 'on that dash');
+  eq(bend([30, 20], [140, 97, 170, 99]), false, 'a gap that ends on the bend');
+  eq(bend([60, 20], [153, 97, 170, 103]), true, 'a dash around the bend');
+  eq(primsTouch([{ k: 'path', cmds: [['M', [0, 0]], ['L', [50, 0]], ['L', [50, 0]]], stroke: '#ff0000', width: 12 }], [[52, -3, 60, 3]]), false, 'past a line whose last point is there twice');
   const it = primitives({ id: 'x', type: 'line', pts: [[0, 0], [300, 0]], color: '#ff0000', width: 2, lineStyle: 'dashed' }, { rot: 0, items: [] });
   const d = it.find((p) => p.dash)?.dash;
   eq(!!d, true, 'a dashed line has a pattern');
