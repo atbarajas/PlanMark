@@ -3,7 +3,7 @@
 // told it isn't in the saved PDF. Two browsers stand in for two computers, each with its own copy of
 // the shared folder; a small copier stands in for OneDrive, and can be held one way (slow syncing).
 // Run with `python3 serve.py` going, then: node tests/ui-live-pictures.js. Exits 1 on a failure.
-// (one part alone, so parts can run side by side: node tests/ui-live-pictures.js keys | pictures | waits | ended | older | slow | stuck | pause | dropout | stays | elsewhere | behind | names | left1 | left2 | reopened | returned1 | returned2 | stale | remembered | twohosts | lateend | resentlate | editedagain | movedfirst | reopenedtwice | sametime1 | sametime2 | undo | flattened | slowlook | sheetsback | project)
+// (one part alone, so parts can run side by side: node tests/ui-live-pictures.js keys | pictures | waits | ended | older | slow | stuck | pause | dropout | stays | elsewhere | behind | names | left1 | left2 | reopened | returned1 | returned2 | stale | remembered | twohosts | lateend | resentlate | editedagain | movedfirst | reopenedtwice | sametime1 | sametime2 | undo | flattened | slipped | undotheirs | slowlook | sheetsback | project)
 const { chromium } = require('playwright');
 const fs = require('fs');
 const path = require('path');
@@ -695,7 +695,7 @@ function sync() {
     }
 
     // ---- the host's changes couldn't be sent, someone else took over, and the host comes back later ----
-    if (!PART || /^(resentlate|editedagain|movedfirst|reopenedtwice|sametime\d|undo|flattened|slowlook|sheetsback)$/.test(PART)) {
+    if (!PART || /^(resentlate|editedagain|movedfirst|reopenedtwice|sametime\d|undo|flattened|slipped|undotheirs|slowlook|sheetsback)$/.test(PART)) {
       const add = (k, id) => page[k].evaluate((id) => window.planmark.addItemForTest({ id, type: 'rect', page: 0, rect: [100, 100, 200, 200], color: '#ff0000', width: 1, opacity: 1 }), id);
       const edit = (k, id, color, dated = true) => page[k].evaluate(([id, color, dated]) => { const S = window.planmark.state; const it = S.items.find((x) => x.id === id); S.items.splice(S.items.indexOf(it), 1); window.planmark.addItemForTest({ ...it, color, ...(dated ? { modified: new Date().toISOString() } : {}) }); }, [id, color, dated]);
       const color = (k, id) => page[k].evaluate((id) => window.planmark.state.items.find((x) => x.id === id)?.color, id);
@@ -816,11 +816,69 @@ function sync() {
         await page.B.evaluate(() => { window.planmarkHost.command('flatten'); });
         await page.B.locator('#flDlg[open] button[value=ok], dialog[open] button[value=ok]').first().click();
         check(await until(async () => !(await has('B', 'f1'))), 'flattened in the guest\'s copy');
+        // It's part of that copy's drawing now, so the session's one would be there twice: no joining with it.
+        said.B.length = 0;
+        await again();
+        check(await until(() => said.B.some((t) => /flattened into it/.test(t))) && !(await inSession('B')), 'no joining with it, and it says why', said.B.join(' | '));
+        await wait(3000);
+        check(await has('A', 'f1'), 'the others still have the markup');
+        await page.B.evaluate(() => { document.querySelectorAll('dialog[open]').forEach((d) => d.close()); window.planmarkHost.command('undo'); });
+        await until(() => has('B', 'f1'));
         await add('B', 'f2');
         await again();
-        check(await until(() => has('A', 'f2')), 'back in: what they drew is sent');
+        check(await until(() => has('A', 'f2')) && await has('A', 'f1') && await has('B', 'f1'), 'after Undo it joins, with the markup there once');
+      }
+      // A sheet replaced with a revised one (Slip Sheet) in my own copy: no joining with it.
+      if (!PART || PART === 'slipped') {
+        await both();
+        await add('A', 'k1');
+        await until(() => has('B', 'k1'));
+        await leaveB();
+        await page.B.evaluate(() => { window.planmarkHost.command('slipSheet'); });
+        await page.B.waitForSelector('#slipDlg[open]');
+        await page.B.check('input[name=slMode][value=replace]');
+        await page.B.setInputFiles('#slipInput', path.join(ROOT, 'tests/fixtures/slip-revision-2.pdf'));
+        await page.B.waitForFunction(() => document.querySelectorAll('#slRows select').length === 1);
+        await page.B.selectOption('#slRows select', '0');
+        const pages = await page.B.evaluate(() => window.planmark.state.pages.length);
+        await page.B.evaluate(() => { window.__was = window.planmark.state.baseBytes; });
+        await page.B.click('#slipDlg button[value=ok]');
+        check(await until(() => page.B.evaluate(() => window.planmark.state.baseBytes !== window.__was && document.querySelector('#busy').hidden)) && await page.B.evaluate(() => window.planmark.state.pages.length) === pages, 'a sheet replaced in the guest\'s copy, as many pages as before');
+        await wait(500);
+        await add('B', 'k2');
+        said.B.length = 0;
+        await again();
+        check(await until(() => said.B.some((t) => /isn't the live session's/.test(t))) && !(await inSession('B')), 'no joining with it, and it says why', said.B.join(' | '));
         await wait(3000);
-        check(await has('A', 'f1'), 'and the others still have the markup that was flattened');
+        check(await has('A', 'k1') && !(await has('A', 'k2')), 'the others have their markups as they were');
+      }
+      // Undo of my change goes back to what someone else had made of it, not to before both.
+      if (!PART || PART === 'undotheirs') {
+        await both();
+        const change = (k, id, c) => page[k].evaluate(([id, c]) => window.planmark.editItemForTest(id, { color: c }), [id, c]);
+        await add('A', 'v1'); await change('A', 'v1', '#000000');
+        await until(async () => await color('B', 'v1') === '#000000');
+        const undoB = () => page.B.evaluate(() => { document.querySelectorAll('dialog[open]').forEach((d) => d.close()); window.planmarkHost.command('undo'); });
+        const same = async (c) => await color('A', 'v1') === c && await color('B', 'v1') === c;
+        await leaveB();
+        await change('A', 'v1', '#0000ff');
+        await wait(1500);
+        await change('B', 'v1', '#ff0000');
+        await again();
+        check(await until(() => inSession('B')) && await until(() => same('#ff0000')), 'the later change, made outside, wins');
+        await undoB();
+        check(await until(() => same('#0000ff')), 'Undo goes back to the other\'s', `${await color('A', 'v1')} ${await color('B', 'v1')}`);
+        // The same while both are in it, the other's coming in late.
+        on.A = false;
+        await change('A', 'v1', '#00ff00');
+        await wait(1500);
+        await change('B', 'v1', '#ff00ff');
+        await wait(1500);
+        on.A = true;
+        check(await until(() => same('#ff00ff')), 'in the session: the later change wins');
+        await wait(3000);
+        await undoB();
+        check(await until(() => same('#00ff00')), 'and Undo goes back to the one that came in late', `${await color('A', 'v1')} ${await color('B', 'v1')}`);
       }
       // Whether there's a session takes long to find out: each change still counts from when it was made.
       if (!PART || PART === 'slowlook') {
@@ -859,7 +917,7 @@ function sync() {
         check(await pages() === n + 1, 'a page is added after leaving', `${n} then ${await pages()}`);
         said.B.length = 0;
         await again();
-        check(await until(() => said.B.some((t) => /pages aren't the live session's/.test(t))) && !(await inSession('B')), 'no joining with it, and it says why', said.B.join(' | '));
+        check(await until(() => said.B.some((t) => /drawing isn't the live session's/.test(t))) && !(await inSession('B')), 'no joining with it, and it says why', said.B.join(' | '));
         await page.B.evaluate(() => { document.querySelectorAll('dialog[open]').forEach((d) => d.close()); window.planmarkHost.command('undo'); });
         await until(async () => await pages() === n);
         await again();
