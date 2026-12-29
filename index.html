@@ -942,9 +942,14 @@
     <form method="dialog">
       <h3>Apply redactions</h3>
       <p id="rdSummary"></p>
-      <p class="hint">Everything under the boxes is <b>removed from the file</b>: text, linework and image pixels, plus markups, comments and form fields over them, the page thumbnails and any hidden copy of the text. Then the boxes are filled in. You can undo until you close the file, but once saved the original content can't be recovered. Use <b>Save As</b> to keep the unredacted original under another name.</p>
+      <p class="hint">Everything under the boxes is <b>removed</b>: text, linework and image pixels, plus comments and form fields over them, the page thumbnails and any hidden copy of the text on those pages. Then the boxes are filled in. You can undo until you close the file; the saved file doesn't hold what was removed.</p>
       <label>Text on the boxes <input id="rdText" placeholder="optional, e.g. REDACTED" style="width:200px"></label>
-      <label>Also delete PlanMark markups that touch the boxes <input type="checkbox" id="rdMarkups" checked></label>
+      <label class="check"><input type="checkbox" id="rdMarkups" checked> Also delete PlanMark markups that touch the boxes</label>
+      <label class="check"><input type="checkbox" id="rdHidden" checked> Also remove hidden information</label>
+      <p class="muted small">The whole PDF's properties (title, author, keywords), bookmarks and attached files: they can repeat what you redacted. Untick to keep the bookmarks.</p>
+      <div id="rdCopyRow"><label class="check"><input type="checkbox" id="rdCopy" checked> Save as a new file</label>
+        <p class="muted small">Suggests “<span id="rdCopyName"></span>”, so the original stays as it is.</p></div>
+      <p class="muted small">If you save over the original instead, PlanMark keeps the unredacted version on this computer (File › Previous Versions), and OneDrive may keep one online. Neither is in the PDF you send.</p>
       <menu><span class="spacer"></span><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="danger">Redact permanently</button></menu>
     </form>
   </dialog>

@@ -3709,6 +3709,170 @@ async function redactFixture(content, extra = () => {}) {
 }
 const redactBox = (bytes, rect) => applyRedactions(bytes, new Map([[0, [{ rect, fill: [0, 0, 0] }]]]), { approxWidth: standardWidth });
 
+// A PDF that repeats "secret" in its properties, bookmarks and attachments, as well as on the page.
+const hiddenFixture = () => redactFixture('BT /F1 12 Tf 100 100 Td (secret) Tj ET\nBT /F1 12 Tf 100 300 Td (KEEP) Tj ET', async ({ doc, ctx, pg }) => {
+  doc.setTitle('secret title');
+  doc.setKeywords(['secret']);
+  const S = (t) => PDFString.of(t);
+  const n = (t) => PDFName.of(t);
+  doc.catalog.set(n('Metadata'), ctx.register(ctx.stream('<x:xmpmeta>secret xmp</x:xmpmeta>', { Type: 'Metadata', Subtype: 'XML' })));
+  const root = ctx.nextRef(); const one = ctx.nextRef(); const kid = ctx.nextRef(); const two = ctx.nextRef();
+  ctx.assign(root, ctx.obj({ Type: 'Outlines', First: one, Last: two, Count: 2 }));
+  ctx.assign(one, ctx.obj({ Title: S('secret one'), Parent: root, Next: two, First: kid, Last: kid, Count: -1, Dest: [pg.ref, 'Fit'] }));
+  ctx.assign(kid, ctx.obj({ Title: S('secret kid'), Parent: one, Dest: [pg.ref, 'Fit'] }));
+  ctx.assign(two, ctx.obj({ Title: S('secret two'), Parent: root, Prev: one, Next: one, Dest: [pg.ref, 'Fit'] })); // (damaged: loops back)
+  doc.catalog.set(n('Outlines'), root);
+  doc.catalog.set(n('PageMode'), n('UseOutlines'));
+  await doc.attach(new TextEncoder().encode('secret file'), 'secret.txt', { description: 'secret' });
+  const file = ctx.register(ctx.stream('secret pinned', { Type: 'EmbeddedFile' }));
+  const pin = ctx.register(ctx.obj({ Type: 'Annot', Subtype: 'FileAttachment', Rect: [300, 300, 320, 320], Contents: S('secret pin'), FS: { Type: 'Filespec', F: S('secret.pdf'), EF: { F: file } } }));
+  const pop = ctx.register(ctx.obj({ Type: 'Annot', Subtype: 'Popup', Rect: [330, 300, 390, 390], Parent: pin }));
+  const note = ctx.register(ctx.obj({ Type: 'Annot', Subtype: 'Text', Rect: [10, 10, 30, 30], Contents: S('other note') }));
+  pg.node.set(n('Annots'), ctx.obj([pin, pop, note]));
+});
+const redactWith = (b, opts) => applyRedactions(b, new Map([[0, [{ rect: [90, 90, 160, 120], fill: [0, 0, 0] }]]]), { approxWidth: standardWidth, ...opts });
+
+test('redaction, hidden information too: properties, bookmarks and attachments go; other markups and text stay', async () => {
+  const { bytes, count } = await redactWith(await hiddenFixture(), { hidden: true });
+  const all = await everything(bytes);
+  ok(!/secret/i.test(all), 'nothing says it any more');
+  ok(!all.includes('<736563726574'), 'nor as hex');
+  eq(JSON.stringify(count.hidden), JSON.stringify({ properties: true, bookmarks: 3, attachments: 2 }), 'and says what went');
+  const d = await PDFDocument.load(bytes, { updateMetadata: false });
+  ok(!d.context.trailerInfo.Info && !d.catalog.has(PDFName.of('Outlines')) && !d.catalog.has(PDFName.of('PageMode')), 'no properties or bookmarks');
+  eq(d.getPage(0).node.lookup(PDFName.of('Annots')).size(), 1, 'the other note stays');
+  ok(all.includes('other note'), 'with its words');
+  ok(joined(await pdfText(bytes)).includes('KEEP'), 'and the text away from the box');
+});
+test('redaction without it leaves the properties, bookmarks and attachments as they were', async () => {
+  const { bytes, count } = await redactWith(await hiddenFixture(), {});
+  ok(!count.hidden, 'nothing said to have gone');
+  const d = await PDFDocument.load(bytes, { updateMetadata: false });
+  eq(d.getTitle(), 'secret title');
+  ok(d.catalog.has(PDFName.of('Outlines')) && d.catalog.lookup(PDFName.of('Names')).has(PDFName.of('EmbeddedFiles')), 'bookmarks and attachments kept');
+});
+test('redaction, hidden information too, on a PDF with none', async () => {
+  const b = await redactFixture('BT /F1 12 Tf 100 100 Td (secret) Tj ET', ({ ctx }) => { delete ctx.trailerInfo.Info; });
+  const { count } = await redactWith(b, { hidden: true });
+  eq(count.hidden.bookmarks + count.hidden.attachments, 0);
+});
+
+test('redaction, hidden information too: fonts, drawings and looks that happen to be called /EF, /AF or /Metadata stay', async () => {
+  const b = await redactFixture('BT /F1 12 Tf 100 100 Td (secret) Tj ET', ({ doc, ctx, font }) => {
+    const n = (t) => PDFName.of(t);
+    const form = ctx.register(ctx.stream('0 0 50 50 re f', { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, 50, 50] }));
+    const p2 = doc.addPage([400, 400]);
+    p2.node.set(n('Resources'), ctx.obj({ Font: { AF: font.ref, EF: font.ref }, XObject: { Metadata: form, EF: form } }));
+    p2.node.set(n('Contents'), ctx.register(ctx.stream('BT /AF 12 Tf 100 100 Td (ONE) Tj /EF 12 Tf 0 50 Td (TWO) Tj ET /Metadata Do /EF Do')));
+    p2.node.set(n('Annots'), ctx.obj([ctx.register(ctx.obj({ Type: 'Annot', Subtype: 'Widget', Rect: [0, 0, 9, 9], AS: 'Metadata', AP: { N: { Metadata: form, Off: form } } }))]));
+  });
+  const { bytes, count } = await redactWith(b, { hidden: true });
+  eq(count.hidden.attachments, 0, 'none of them counted as an attachment');
+  const d = await PDFDocument.load(bytes, { updateMetadata: false });
+  const g = (o, ...path) => path.reduce((x, k) => x.lookup(PDFName.of(k)), o);
+  const node = d.getPage(1).node;
+  for (const p of [['Font', 'AF'], ['Font', 'EF'], ['XObject', 'Metadata'], ['XObject', 'EF']]) ok(g(node, 'Resources', ...p), `/${p.join(' /')} kept`);
+  ok(g(node.lookup(PDFName.of('Annots')).lookup(0), 'AP', 'N', 'Metadata'), 'the check box keeps its look');
+  const txt = joined((await pdfText(bytes)).slice(1));
+  ok(txt.includes('ONE') && txt.includes('TWO'), 'both words still read');
+});
+test('redaction, hidden information too: a file a link or a video holds goes with its related files, its name and its notes', async () => {
+  const b = await redactFixture('BT /F1 12 Tf 100 100 Td (secret) Tj ET', ({ ctx, pg }) => {
+    const S = (t) => PDFString.of(t);
+    const file = (t) => ctx.register(ctx.stream(t, { Type: 'EmbeddedFile' }));
+    const spec = (t) => ctx.register(ctx.obj({ Type: 'Filespec', F: S(`${t}.pdf`), UF: S(`${t}.pdf`), Desc: S(`${t} notes`), CI: { Client: S(`${t} client`) }, EF: { F: file(`${t} body`) }, RF: { F: [S(`${t} related`), file(`${t} related body`)] } }));
+    const video = spec('secret video');
+    const link = (A) => ctx.register(ctx.obj({ Type: 'Annot', Subtype: 'Link', Rect: [300, 300, 320, 320], A }));
+    pg.node.set(PDFName.of('Annots'), ctx.obj([
+      link({ S: 'Launch', F: spec('secret linked'), Next: { S: 'URI', URI: S('https://example.com/kept') } }),
+      link({ S: 'GoToE', D: [0, 'Fit'], T: { R: 'C', N: S('secret target.pdf') } }),
+      link({ S: 'GoToR', D: [0, 'Fit'], F: { Type: 'Filespec', F: S('other-set.pdf') } }),
+      ctx.register(ctx.obj({ Type: 'Annot', Subtype: 'Screen', Rect: [200, 300, 220, 320], A: { S: 'Rendition', R: { S: 'MR', N: S('secret rendition'), C: { S: 'MCD', N: S('secret clip'), D: spec('secret clip file') } } } })),
+      ctx.register(ctx.obj({ Type: 'Annot', Subtype: 'RichMedia', Rect: [200, 200, 220, 220], RichMediaContent: { Assets: { Names: [S('secret asset.mp4'), video] }, Configurations: [{ Name: S('secret config'), Instances: [{ Asset: video }] }] } })),
+    ]));
+  });
+  const { bytes, count } = await redactWith(b, { hidden: true });
+  const all = await everything(bytes);
+  ok(!/secret/i.test(all), `nothing of them left${/secret[^)]*/i.exec(all)?.[0] || ''}`);
+  eq(count.hidden.attachments, 3, 'each file counted once');
+  ok(all.includes('example.com/kept') && all.includes('other-set.pdf'), 'links to other places stay');
+});
+test('redaction, hidden information too: a tagged PDF keeps nothing of a pinned attachment\'s note', async () => {
+  const b = await redactFixture('BT /F1 12 Tf 100 100 Td (hello) Tj ET', ({ doc, ctx }) => {
+    const S = (t) => PDFString.of(t);
+    const p2 = doc.addPage([400, 400]); // (a page with no box on it)
+    const pin = ctx.register(ctx.obj({ Type: 'Annot', Subtype: 'FileAttachment', Rect: [300, 300, 320, 320], Contents: S('secret'), RC: S('<p>secret rich</p>'), Subj: S('secret subject'), T: S('secret author'), NM: S('secret id') }));
+    const reply = ctx.register(ctx.obj({ Type: 'Annot', Subtype: 'Text', Rect: [300, 300, 320, 320], IRT: pin, Subj: S('secret reply'), T: S('secret replier') }));
+    p2.node.set(PDFName.of('Annots'), ctx.obj([pin, reply]));
+    const root = ctx.nextRef(); const outer = ctx.nextRef(); const el = ctx.nextRef(); const el2 = ctx.nextRef();
+    ctx.assign(el, ctx.obj({ Type: 'StructElem', S: 'Annot', P: outer, Pg: p2.ref, T: S('secret title'), Alt: S('secret alt'), K: [{ Type: 'OBJR', Obj: pin }, { Type: 'OBJR', Obj: reply }] }));
+    ctx.assign(el2, ctx.obj({ Type: 'StructElem', S: 'P', P: outer, Pg: p2.ref, Alt: S('other alt'), K: 0 }));
+    ctx.assign(outer, ctx.obj({ Type: 'StructElem', S: 'Sect', P: root, Pg: p2.ref, Alt: S('secret section'), K: [el, el2] }));
+    ctx.assign(root, ctx.obj({ Type: 'StructTreeRoot', K: outer }));
+    doc.catalog.set(PDFName.of('StructTreeRoot'), root);
+  });
+  const all = await everything((await redactWith(b, { hidden: true })).bytes);
+  ok(!/secret/i.test(all), 'nothing of the note, its reply or their tags');
+  ok(all.includes('other alt'), 'the other tag keeps its words');
+});
+
+test('redaction, hidden information too: what a font, a color or an app is called doesn\'t hide its metadata, or cost it its data', async () => {
+  const S = (t) => PDFString.of(t);
+  const b = await redactFixture('BT /F1 12 Tf 100 100 Td (hello) Tj ET', ({ doc, ctx }) => {
+    const n = (t) => PDFName.of(t);
+    const xmp = (t) => ctx.register(ctx.stream(`<x:xmpmeta>${t}</x:xmpmeta>`, { Type: 'Metadata', Subtype: 'XML' }));
+    const font = (t) => ctx.register(ctx.obj({ Type: 'Font', Subtype: 'Type1', BaseFont: 'Helvetica', Metadata: xmp(`secret ${t}`) }));
+    const p2 = doc.addPage([400, 400]);
+    const odd = {};
+    for (const k of ['Font', 'XObject', 'Properties', 'PieceInfo', 'CharProcs', 'Resources', 'AP']) odd[k] = font(k);
+    p2.node.set(n('Resources'), ctx.obj({ Font: odd, Properties: { Properties: { Type: 'OCG', Name: S('layer'), Metadata: xmp('secret layer') } } }));
+    p2.node.set(n('Contents'), ctx.register(ctx.stream('BT /Font 12 Tf 100 100 Td (ONE) Tj ET')));
+    const app = (t) => ({ LastModified: S('D:20260101'), Private: { Note: S(t), F: ctx.register(ctx.stream(`${t} stream`)) } });
+    p2.node.set(n('PieceInfo'), ctx.obj({ EF: { ...app('kept one'), F: ctx.register(ctx.stream('kept odd')) }, AF: app('kept two'), Metadata: app('kept three'), Other: app('kept four') }));
+  });
+  const { bytes, count } = await redactWith(b, { hidden: true });
+  const all = await everything(bytes);
+  ok(!/secret/.test(all), `no metadata left: ${/secret \w+/.exec(all)?.[0]}`);
+  for (const t of ['one', 'two', 'three', 'four']) ok(all.includes(`(kept ${t})`) && all.includes(`kept ${t} stream`), `app ${t}'s data stays`);
+  ok(all.includes('kept odd'), 'all of it');
+  eq(count.hidden.attachments, 0, 'nothing called an attachment');
+});
+test('redaction, hidden information too: a removed video\'s settings and buttons don\'t keep its names', async () => {
+  const b = await redactFixture('BT /F1 12 Tf 100 100 Td (hello) Tj ET', ({ doc, ctx, pg }) => {
+    const S = (t) => PDFString.of(t);
+    const spec = (t) => ctx.register(ctx.obj({ Type: 'Filespec', F: S(`${t}.mp4`), EF: { F: ctx.register(ctx.stream(t, { Type: 'EmbeddedFile' })) } }));
+    const video = spec('secret video');
+    const inst = ctx.register(ctx.obj({ Asset: video, Params: { FlashVars: S('secret vars') } }));
+    const conf = ctx.register(ctx.obj({ Type: 'RichMediaConfiguration', Name: S('secret config'), Instances: [inst] }));
+    const rich = ctx.register(ctx.obj({ Type: 'Annot', Subtype: 'RichMedia', Rect: [200, 200, 220, 220], RichMediaSettings: { Activation: { Condition: 'PV', Configuration: conf } }, RichMediaContent: { Assets: { Names: [S('secret asset'), video] }, Configurations: [conf] } }));
+    const play = ctx.register(ctx.obj({ Type: 'Annot', Subtype: 'Link', Rect: [250, 200, 270, 220], A: { S: 'RichMediaExecute', TA: rich, TI: inst, CMD: { C: S('secret command') } } }));
+    pg.node.set(PDFName.of('Annots'), ctx.obj([rich, play]));
+    const clip = (n, D) => ctx.register(ctx.obj({ S: 'MR', N: S(n), C: { S: 'MCD', N: S(n), D } }));
+    doc.catalog.set(PDFName.of('Names'), ctx.obj({ Renditions: { Names: [S('kept clip'), clip('kept clip', { Type: 'Filespec', F: S('elsewhere.mp4') }), S('secret clip'), clip('secret clip', spec('secret clip'))] } }));
+  });
+  const { bytes, count } = await redactWith(b, { hidden: true });
+  const all = await everything(bytes);
+  ok(!/secret/.test(all), `nothing of it left: ${/secret \w+/.exec(all)?.[0]}`);
+  eq(all.split('(kept clip)').length - 1, 3, 'a clip played from elsewhere keeps its names');
+  eq(count.hidden.attachments, 2);
+});
+test('redaction, hidden information too: links into another PDF\'s attachments still work', async () => {
+  const b = await redactFixture('BT /F1 12 Tf 100 100 Td (hello) Tj ET', ({ ctx, pg }) => {
+    const S = (t) => PDFString.of(t);
+    const link = (A) => ctx.register(ctx.obj({ Type: 'Annot', Subtype: 'Link', Rect: [300, 300, 320, 320], A }));
+    pg.node.set(PDFName.of('Annots'), ctx.obj([
+      link({ S: 'GoToE', D: [0, 'Fit'], F: S('external-portfolio.pdf'), T: { R: 'C', N: S('appendix.pdf') } }),
+      link({ S: 'GoToE', D: [0, 'Fit'], F: { Type: 'Filespec', F: S('other-portfolio.pdf') }, T: { R: 'C', N: S('second.pdf') } }),
+      link({ S: 'GoToE', D: [0, 'Fit'], T: { R: 'P', T: { R: 'C', N: S('sibling.pdf') } } }),
+      link({ S: 'GoToE', D: [0, 'Fit'], T: { R: 'C', N: S('mine.pdf') } }),
+    ]));
+  });
+  const all = await everything((await redactWith(b, { hidden: true })).bytes);
+  for (const t of ['external-portfolio.pdf', 'appendix.pdf', 'other-portfolio.pdf', 'second.pdf', 'sibling.pdf']) ok(all.includes(t), `${t} is still linked`);
+  eq(all.split('/GoToE').length - 1, 3, 'three links left as they were');
+  ok(!all.includes('mine.pdf'), 'a link to this PDF\'s own attachment doesn\'t name it');
+});
+
 test('redaction: alternate text named in /Properties, and in tags whose page is inherited or only on their references, goes', async () => {
   const b = await redactFixture('/Span /MC0 BDC BT /F1 12 Tf 100 100 Td (hello) Tj ET EMC', ({ ctx, pg, res, doc }) => {
     res.set(PDFName.of('Properties'), ctx.obj({ MC0: ctx.obj({ ActualText: PDFString.of('PROPSECRET'), MCID: 0 }) }));
