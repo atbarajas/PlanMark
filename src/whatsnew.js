@@ -3,6 +3,36 @@
 // Plain words, written for the people using PlanMark, not for programmers.
 
 export const WHATS_NEW = {
+  '2026.12.22': {
+    title: 'PlanMark 2026.12.22',
+    intro: 'Redaction marks just where you drag and clears hidden information too, and live sessions keep track of changes that haven\'t been sent. If you use live sessions, everyone in the session should update.',
+    groups: [
+      { head: 'Redaction', short: 'marks where you drag, and clears hidden information too.', items: [
+        'Drag along text to mark it. Any other drag marks the box you dragged, instead of words elsewhere on the sheet.',
+        'Also remove hidden information, in the Apply redactions window, clears the whole PDF\'s properties, bookmarks and attached files, which could repeat what you redacted. It\'s ticked to start with. Untick it to keep the bookmarks.',
+        'Save as a new file, also ticked, suggests a name such as Plan_Redacted.pdf, so your original stays as it is.',
+        'Only markups a box really touches are deleted, not a long line that just passes nearby. PlanMark says how many, and points out ones left in place that may repeat what you redacted.',
+      ] },
+      { head: 'Live sessions (still a trial)', short: 'everyone in a session should update to this version.', items: [
+        'Live sessions are still being tried out, so keep a copy of anything important. Everyone in a session should have this version: older ones don\'t have these new checks.',
+        'Changes and pictures that weren\'t sent are remembered on your computer, and go to everyone when you join the session again, once the PDF is saved.',
+        'If the end of a session can\'t be sent, the host can stay in it, or end it and let PlanMark keep trying to tell the others.',
+        'Carry on hosting is offered only on the computer the session is hosted from, so there\'s one host at a time.',
+        'If the pages or the drawing changed in your copy, PlanMark won\'t join with it, or asks you first, so markups don\'t land in the wrong place.',
+        'Undo works properly after you join a session again.',
+      ] },
+      { head: 'Modify tools', short: 'the one you\'re using stays lit.', items: [
+        'Trim, Extend, Offset, Mirror and the other Modify tools that work by clicking stay lit in the toolbar while you use them. Picking another tool ends them.',
+      ] },
+      { head: 'Bookmarks', short: 'the panel fills in when a PDF opens.', items: [
+        'Fixed: the Bookmarks panel could say \u201cNo bookmarks\u201d after you opened a PDF that has them.',
+        'Fixed: when several PDFs opened together, one could be missing its bookmarks and page labels.',
+      ] },
+      { head: 'If your Mac asks for your password', short: 'choose Always Allow.', items: [
+        'If you\'ve signed in to Microsoft in PlanMark, macOS may ask again after this update. Check that the box names PlanMark (it asks about \u201cPlanMark Microsoft sign-in\u201d), type your Mac password and choose Always Allow.',
+      ] },
+    ],
+  },
   '2026.12.21': {
     title: 'PlanMark 2026.12.21',
     intro: 'Big PDFs no longer make PlanMark stand still while you draw, and live sessions pick up again when the host comes back.',
