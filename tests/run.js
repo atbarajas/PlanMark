@@ -15,7 +15,7 @@ import { subtractShapes, intersectShapes, mergeShapes, shapeArea, piecesOf, find
 import { pageDimensions, dimensionsNear, scaleNotes, nearestStandard, checkTakeoff, verifyResult, sheetScaleGuess, scaleBars, vectorSegments, dimensionReadings, dimensionScale, checkScale, noteAxes } from '../src/scalecheck.js';
 import { proposeViews, textLines, viewTitles } from '../src/viewscales.js';
 import { pageTextItems, searchItems, findReplaceText, findReplaceRuns } from '../src/textsearch.js';
-import { borderDash, symbolPieces, primitives, stampFrame, setTextRuns, textRuns, LINE_TYPES, subjectOf, primPoints, textBoxGeometry, textBoxOutline, textBoxHeightShare, textBoxLeaders, textBoxLeaderLines, dimPlace, dimGeom, draftPoints } from '../src/shapes.js';
+import { borderDash, symbolPieces, primitives, primsTouch, stampFrame, setTextRuns, textRuns, LINE_TYPES, subjectOf, primPoints, textBoxGeometry, textBoxOutline, textBoxHeightShare, textBoxLeaders, textBoxLeaderLines, dimPlace, dimGeom, draftPoints } from '../src/shapes.js';
 import { applyRedactions } from '../src/redact.js';
 import { initFonts, standardWidth, textWidth } from '../src/fonts.js';
 import * as pageOps from '../src/pages.js';
@@ -3708,6 +3708,67 @@ async function redactFixture(content, extra = () => {}) {
   return doc.save({ useObjectStreams: false });
 }
 const redactBox = (bytes, rect) => applyRedactions(bytes, new Map([[0, [{ rect, fill: [0, 0, 0] }]]]), { approxWidth: standardWidth });
+
+test('redaction: a markup counts as touched where it is drawn, not anywhere in the box around it', () => {
+  const at = (it, box) => primsTouch(primitives({ id: 'x', color: '#ff0000', width: 2, lineStyle: 'solid', ...it }, { rot: 0, items: [] }), [box]);
+  const line = { type: 'polyline', pts: [[0, 0], [200, 200], [400, 200]] };
+  eq(at(line, [100, 10, 150, 60]), false, 'beside a slanted line');
+  eq(at(line, [90, 90, 110, 110]), true, 'on it');
+  eq(at(line, [190, 202, 300, 230]), false, 'just clear of its edge');
+  eq(at(line, [210, 200.8, 300, 230]), true, 'on the edge of its width');
+  eq(at(line, [205, 100, 206, 300]), true, 'a thin box across it, with no corner of it inside');
+  const box = { type: 'rect', rect: [0, 0, 200, 200] };
+  eq(at(box, [50, 50, 80, 80]), false, 'in the empty middle of a rectangle');
+  eq(at({ ...box, fill: '#ffff00' }, [50, 50, 80, 80]), true, 'in a filled one');
+  eq(at({ ...box, fill: '#ffff00', fillPattern: 'diag' }, [50, 50, 51, 51]), true, 'in a hatched one');
+  eq(at(box, [-20, -20, 220, 220]), true, 'a box all around it');
+  const area = { type: 'area', pts: [[0, 0], [300, 0], [300, 300], [0, 300]], cutouts: [[[100, 100], [250, 100], [250, 250], [100, 250]]], fill: '#00ff00', hideLabel: true };
+  eq(at(area, [20, 20, 40, 40]), true, 'in an area');
+  eq(at(area, [230, 230, 240, 240]), false, 'in its cutout');
+  eq(at({ type: 'ellipse', rect: [0, 0, 200, 100] }, [0, 0, 10, 10]), false, 'in the corner beside an ellipse');
+  eq(at({ type: 'ellipse', rect: [0, 0, 200, 100] }, [95, 95, 105, 105]), true, 'on the ellipse');
+  eq(at({ type: 'text', rect: [0, 0, 120, 40], text: 'Hello there', fontSize: 12 }, [5, 22, 20, 36]), true, 'on a text box\'s words');
+  const thick = { type: 'line', pts: [[0, 0], [200, 200]], width: 18 };
+  eq(at(thick, [100, 130, 114, 145]), false, 'just clear of a thick slanted line');
+  eq(at(thick, [100, 111, 114, 145]), true, 'on its edge');
+  const flat = { type: 'line', pts: [[0, 0], [200, 0]], width: 18 };
+  eq(at(flat, [202, -5, 210, 5]), false, 'past its square end');
+  eq(at({ type: 'polyline', pts: [[0, 0], [100, 0], [100, 100]], width: 18 }, [102, -6, 104, -4]), true, 'on its rounded corner');
+});
+
+test('redaction: a dashed line is not touched in its gaps', () => {
+  const dashed = (extra) => ({ k: 'path', cmds: [['M', [0, 0]], ['L', [30, 0]], ['L', [100, 0]]], stroke: '#ff0000', width: 2, dash: [12, 8], ...extra });
+  const hit = (p, x1, x2) => primsTouch([p], [[x1, -1, x2, 1]]);
+  eq(hit(dashed(), 14, 18), false, 'in a gap');
+  eq(hit(dashed(), 5, 8), true, 'on a dash');
+  eq(hit(dashed(), 26, 34), true, 'on a dash that goes on past a corner point');
+  eq(hit(dashed(), 34, 38), false, 'in the gap after it');
+  eq(hit(dashed(), 14, 24), true, 'a gap and some of the next dash');
+  eq(hit(dashed({ width: 10, cap: 'round' }), 14, 15), true, 'round ends reach into the gap');
+  eq(hit(dashed({ dash: [12] }), 14, 18), false, 'one number: gaps as long as the dashes');
+  eq(hit(dashed({ dash: [0, 0] }), 14, 18), true, 'no pattern at all: solid');
+  // A dash that ends right on a bend stops there; one that goes on past it has a rounded corner.
+  const bend = (dash, box) => primsTouch([{ k: 'path', cmds: [['M', [100, 100]], ['L', [150, 100]], ['L', [150, 200]]], stroke: '#ff0000', width: 12, dash }], [box]);
+  eq(bend([50, 20], [153, 97, 170, 103]), false, 'past a dash that ends on the bend');
+  eq(bend([10, 10], [153, 97, 170, 103]), false, 'past one of several that does');
+  eq(bend([50 / 3, 50 / 3], [153, 97, 170, 103]), false, 'the same with uneven lengths');
+  eq(bend([50, 20], [140, 97, 149, 103]), true, 'on that dash');
+  eq(bend([30, 20], [140, 97, 170, 99]), false, 'a gap that ends on the bend');
+  eq(bend([60, 20], [153, 97, 170, 103]), true, 'a dash around the bend');
+  eq(primsTouch([{ k: 'path', cmds: [['M', [0, 0]], ['L', [50, 0]], ['L', [50, 0]]], stroke: '#ff0000', width: 12 }], [[52, -3, 60, 3]]), false, 'past a line whose last point is there twice');
+  const it = primitives({ id: 'x', type: 'line', pts: [[0, 0], [300, 0]], color: '#ff0000', width: 2, lineStyle: 'dashed' }, { rot: 0, items: [] });
+  const d = it.find((p) => p.dash)?.dash;
+  eq(!!d, true, 'a dashed line has a pattern');
+  eq(primsTouch(it, [[d[0] + 1.5, -1, d[0] + d[1] - 1.5, 1]]), false, 'a real one, in its gap');
+});
+
+test('redaction: overlapping cutouts count as they are painted', () => {
+  const sq = (a, b) => [[a, a], [b, a], [b, b], [a, b]];
+  const it = primitives({ id: 'x', type: 'area', pts: sq(0, 300), cutouts: [sq(50, 200), sq(60, 210), sq(70, 220)], fill: '#00ff00', color: '#ff0000', width: 1, lineStyle: 'solid', hideLabel: true }, { rot: 0, items: [] });
+  eq(primsTouch(it, [[120, 120, 130, 130]]), true, 'all three overlap: painted');
+  eq(primsTouch(it, [[52, 52, 56, 56]]), false, 'in one: a hole');
+  eq(primsTouch(it, [[20, 20, 30, 30]]), true, 'outside them');
+});
 
 // A PDF that repeats "secret" in its properties, bookmarks and attachments, as well as on the page.
 const hiddenFixture = () => redactFixture('BT /F1 12 Tf 100 100 Td (secret) Tj ET\nBT /F1 12 Tf 100 300 Td (KEEP) Tj ET', async ({ doc, ctx, pg }) => {
