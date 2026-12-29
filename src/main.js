@@ -4441,7 +4441,7 @@ function renderCats() {
   }
   if (CAT_ACTIONS[cat.id]) html += (cat.tools ? sep : '') + tgroup(ACT_GROUPS[cat.id] || cat.name, CAT_ACTIONS[cat.id].map(actBtn).join(''));
   $('#tools').innerHTML = html;
-  $('#tools').querySelectorAll('[data-tool]').forEach((b) => b.classList.toggle('active', b.dataset.tool === (state.tool === 'calibrate' ? 'viewport' : state.tool)));
+  markCurTool('#tools');
 }
 
 // ---- Tools on the side bars (as in Bluebeam): drag any tool from the toolbar (or All tools) onto the
@@ -4449,6 +4449,22 @@ function renderCats() {
 // remove it. Ids: 't:<tool>' for a drawing tool, 'a:<category>:<action>' for a command. ----
 function railEl(side) { return document.getElementById(side === 'left' ? 'leftRail' : 'rightRail'); }
 const railToolsOf = () => { const v = store.get('railTools', null); return { left: Array.isArray(v?.left) ? v.left : [], right: Array.isArray(v?.right) ? v.right : [] }; };
+// The Modify command under way (state.mod) by its button's name; a command with no button here
+// (Copy with Base Point) leaves Select lit.
+const MOD_ACTS = { offset: 'cadoffset', trim: 'cadtrim', extend: 'cadextend', break: 'cadbreak', fillet: 'cadfillet', chamfer: 'cadchamfer', divide: 'caddivide', measurealong: 'cadmeasure', move: 'cadmove', copy: 'cadcopy', rotate: 'cadrotate', scalef: 'cadscalef', stretch: 'cadstretch', lengthen: 'cadlengthen', polar: 'cadpolar', patharray: 'cadpath', mirror: 'cadmirror', scaleto: 'cadscale' };
+// What's in use, as a button's id: the Modify command under way, else the tool.
+const curRef = () => { const a = MOD_ACTS[state.mod?.cmd]; return a ? `a:modify:${a}` : `t:${state.tool === 'calibrate' ? 'viewport' : state.tool}`; };
+// Lights the button of what's in use among these (other commands' buttons are left as they are).
+function markCurTool(where) {
+  const cur = curRef();
+  document.querySelectorAll(where.split(', ').map((w) => `${w} [data-tool], ${w} [data-ref^="a:modify:"]`).join(', '))
+    .forEach((b) => b.classList.toggle('active', (b.dataset.tool ? `t:${b.dataset.tool}` : b.dataset.ref) === cur));
+}
+// A Modify command started or ended: the toolbars and side bars show it (setTool does it for tools).
+function syncCurTool() {
+  if (macOn()) renderMacBar(); else markCurTool('#tools, .tbdock, #tbFloat');
+  renderRailTools();
+}
 const refAction = (id) => { const [, cat, name] = id.split(':'); return CAT_ACTIONS[cat]?.find((a) => a[0] === name); };
 // Also 'p:<panel>' (open a side panel) and 'f:<family>' (a Mac toolbar family button).
 const REF_PANELS = { tools: ['toollib', 'Library', 'Your saved tools and stamps'], symbols: ['symbols', 'Symbols', 'Traffic control, survey and utility symbols'], layers: ['layers', 'Layers', 'Layers panel'], bookmarks: ['bookmark', 'Bookmarks', 'Bookmarks panel'], sets: ['sets', 'Drawing sets', 'Drawing sets panel'] };
@@ -4486,7 +4502,7 @@ function renderRailTools() {
     const btn = (id, i, group = null) => {
       const tool = id.startsWith('t:') ? TOOLS.find((x) => x.id === id.slice(2)) : null;
       const title = tool ? `${tool.name}${tool.key ? ` (${toolKeyText(tool)})` : ''}` : id.startsWith('p:') ? REF_PANELS[id.slice(2)][2] : refAction(id)?.[2] || '';
-      return `<button class="rtool${tool && state.tool === tool.id ? ' active' : ''}" data-ref="${esc(id)}"${group ? ` data-ingroup="${esc(group)}"` : ` data-entry="${esc(i)}"`} title="${esc(title)}">${icon(refIcon(id))}<span>${esc(refName(id))}</span></button>`;
+      return `<button class="rtool${id === curRef() ? ' active' : ''}" data-ref="${esc(id)}"${group ? ` data-ingroup="${esc(group)}"` : ` data-entry="${esc(i)}"`} title="${esc(title)}">${icon(refIcon(id))}<span>${esc(refName(id))}</span></button>`;
     };
     box.innerHTML = list.map((id, i) => (id.startsWith('g:')
       ? `<div class="rgroup" data-entry="${esc(i)}" data-ref="${esc(id)}"><span class="rg-h" title="Right-click to move or remove the group">${esc(MAC_FAMILIES[id.slice(2)].name)}</span>${MAC_FAMILIES[id.slice(2)].items.filter(refExists).map((x) => btn(x, i, id)).join('')}</div>`
@@ -4747,11 +4763,15 @@ const MAC_MODE_CATS = ['forms', 'content', 'insert']; // content: its bar has Bo
 const macBarItems = () => { const v = store.get('macBar', null); return Array.isArray(v) && v.length ? v : MAC_DEFAULT; };
 const macFamLast = (f) => { const v = store.get('macFamLast', {})?.[f]; const items = MAC_FAMILIES[f].items.filter(refExists); return items.includes(v) ? v : items[0]; };
 // The groups a tool belongs to (a tool can be in a built-in group and in one of yours).
-const macFamsOf = (t) => Object.keys(MAC_FAMILIES).filter((f) => MAC_FAMILIES[f].items.includes(`t:${t}`));
+const macFamsOf = (ref) => Object.keys(MAC_FAMILIES).filter((f) => MAC_FAMILIES[f].items.includes(ref));
+// Its groups' buttons show and repeat it from now on.
+function macNoteLast(ref) {
+  const fams = macFamsOf(ref);
+  if (fams.length) { const last = { ...store.get('macFamLast', {}) }; for (const f of fams) last[f] = ref; store.set('macFamLast', last); }
+}
 let macMode = null; // 'forms', 'content' or 'insert' while that bar shows
 function macNoteTool(t) {
-  const fams = macFamsOf(t === 'calibrate' ? 'viewport' : t);
-  if (fams.length) { const last = { ...store.get('macFamLast', {}) }; for (const f of fams) last[f] = `t:${t}`; store.set('macFamLast', last); }
+  macNoteLast(`t:${t === 'calibrate' ? 'viewport' : t}`);
   const c = catOf(t);
   if (MAC_MODE_CATS.includes(c)) macMode = c;
   else if (!['select', 'pan', 'calibrate'].includes(t) && c) macMode = null;
@@ -4764,7 +4784,7 @@ function macItem(id) {
   if (id.startsWith('f:')) {
     const f = id.slice(2);
     const last = macFamLast(f);
-    const on = MAC_FAMILIES[f].items.some((x) => x === `t:${state.tool === 'calibrate' ? 'viewport' : state.tool}`);
+    const on = MAC_FAMILIES[f].items.includes(curRef());
     return `<button class="famb${on ? ' active' : ''}" data-fam="${esc(f)}" title="${esc(`${MAC_FAMILIES[f].name}: ${refName(last)} (click) · ▾ for the others`)}">${icon(refIcon(last))}<span class="tl">${esc(refName(last))}</span>${macCaret}</button>`;
   }
   const a = id.startsWith('a:') ? refAction(id) : null;
@@ -4776,8 +4796,7 @@ function setMacBarSide(side) { store.set('macBarSide', side); applyLook(); rende
 function renderMacBar() {
   $('#cats').innerHTML = '';
   $('#tools').innerHTML = `<div class="macrow">${macBarItems().map(macItem).join('')}</div>`;
-  const cur = state.tool === 'calibrate' ? 'viewport' : state.tool;
-  $('#tools').querySelectorAll('[data-tool]').forEach((b) => b.classList.toggle('active', b.dataset.tool === cur));
+  markCurTool('#tools');
   renderModeBar();
 }
 function renderModeBar() {
@@ -4792,7 +4811,7 @@ function renderModeBar() {
   h += '<span class="sep"></span>' + (CAT_ACTIONS[cat.id] || []).map((a) => `<button class="act" data-ref="a:${cat.id}:${a[0]}" title="${esc(a[2])}">${icon(a[0])}<span class="tl">${esc(a[1])}</span></button>`).join('');
   h += '<span class="spacer"></span><button class="primary" data-mode-done>Done</button>';
   el.innerHTML = h;
-  el.querySelectorAll('[data-tool]').forEach((b) => b.classList.toggle('active', b.dataset.tool === state.tool));
+  markCurTool('#modeBar');
 }
 $('#modeBar').addEventListener('click', (e) => {
   const b = e.target.closest('button');
@@ -4807,7 +4826,7 @@ $('#modeBar').addEventListener('click', (e) => {
 // A family's list, under its button.
 function openFamily(f, btn) {
   const pop = $('#famPop');
-  const cur = `t:${state.tool === 'calibrate' ? 'viewport' : state.tool}`;
+  const cur = curRef();
   pop.innerHTML = MAC_FAMILIES[f].items.filter(refExists).map((id) => {
     const t = id.startsWith('t:') ? TOOLS.find((x) => x.id === id.slice(2)) : null;
     return `<button data-ref="${esc(id)}" class="${esc(id === cur ? 'on' : '')}">${icon(refIcon(id), 'sm')}<span>${esc(refName(id))}${id.startsWith('a:') || id.startsWith('p:') ? '…' : ''}</span>${t?.key ? `<kbd>${esc(comboLabel(toolKeys(t)[0]))}</kbd>` : ''}</button>`;
@@ -5365,7 +5384,7 @@ function renderRibbon(toggleBtn) {
     + toggleBtn;
   ribbonRun = [];
   $('#tools').innerHTML = [ribbonSelectGroup(), ...ribbonTab(curCat)].join('');
-  $('#tools').querySelectorAll('[data-tool]').forEach((b) => b.classList.toggle('active', b.dataset.tool === (state.tool === 'calibrate' ? 'viewport' : state.tool)));
+  markCurTool('#tools');
   // Any tab: the Style button shows whenever there's something to style (a selected markup, or a
   // drawing tool with settings, like Redact on the Content tab), and goes when there isn't ('empty').
   $('#markbar').classList.remove('nostyle');
@@ -5643,8 +5662,7 @@ function renderBars() {
     el.hidden = false;
     el.classList.toggle('tbempty', !docks[side].some((r) => r.some((id) => cat.byId.has(id))));
   }
-  const cur = state.tool === 'calibrate' ? 'viewport' : state.tool;
-  document.querySelectorAll('.tbdock [data-tool], #tbFloat [data-tool]').forEach((b) => b.classList.toggle('active', b.dataset.tool === cur));
+  markCurTool('.tbdock, #tbFloat');
   document.querySelectorAll('.tbdock [data-fav], #tbFloat [data-fav]').forEach((b) => b.classList.toggle('active', b.dataset.fav === `${state.activeTool?.setId}:${state.activeTool?.toolId}`));
   document.body.classList.toggle('tbnames', !!store.get('barsNames', false));
   document.body.classList.toggle('tblocked', !!store.get('barsLocked', false));
@@ -14141,6 +14159,7 @@ function setToolLock(on) {
 }
 
 function setTool(t) {
+  endMod(); // (a Modify command under way would keep taking the clicks)
   // A drawing tool: the page's snap points are read now, so the very first snap is as quick as the rest.
   try { if (t !== 'select' && !NO_SNAP_TOOLS.has(t) && state.snapOn) { const pv = state.pages[state.currentPage]; if (pv?.pdfPage) loadSnap(pv); } } catch { /* still starting up */ }
   resetTrack();
@@ -21124,6 +21143,7 @@ function endMod() {
   hideSnap();
   viewer.classList.remove('modpick');
   setHint(state.tool);
+  syncCurTool();
   if (page != null) renderOverlay(state.pages[page]); else renderOverlays();
 }
 
@@ -21190,6 +21210,8 @@ async function startMod(cmd) {
   else if (XFORMS.has(cmd) && !(await startXform(cmd, mod, ids, page, unitNote))) return;
   state.mod = mod;
   viewer.classList.add('modpick');
+  macNoteLast(curRef());
+  syncCurTool();
   modPrompt();
 }
 
