@@ -607,7 +607,7 @@ body.left-closed #pagesPanel, body.right-closed #sidebar { display: none; }
 .panel-edge.right { left: -4px; }
 .panel-edge:hover, body.panel-resizing .panel-edge { background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
 body.panel-resizing, body.panel-resizing * { cursor: col-resize !important; user-select: none; }
-body.left-closed .rail:not(.right) button.active, body.right-closed .rail.right button.active { background: none; color: var(--muted); }
+body.left-closed .rail:not(.right) > button.active, body.right-closed .rail.right > button.active { background: none; color: var(--muted); }
 #pagesPanel { border-right: 1px solid var(--line); width: 230px; }
 #sidebar { width: 320px; }
 #sidebar section { padding: 14px 16px; }
@@ -1962,8 +1962,9 @@ input[type=color].cphidden { position: absolute; width: 1px; height: 1px; opacit
 .markbar .rbscroll:hover { background: var(--hover); }
 /* The ribbon row is exactly as wide as the window (it scrolls inside it), never wider. */
 .markbar.ribbon > .mrow { width: 100%; min-width: 0; box-sizing: border-box; }
-/* A side panel that is closed: no button on its side bar is highlighted, in any style or look. */
-body.left-closed .rail:not(.right) button.active, body.right-closed .rail.right button.active { background: none !important; border-color: transparent !important; color: var(--muted) !important; }
+/* A side panel that is closed: no panel button on its side bar is highlighted, in any style or
+   look. (Tools placed on the side bar still are: they're in use whether or not the panel shows.) */
+body.left-closed .rail:not(.right) > button.active, body.right-closed .rail.right > button.active { background: none !important; border-color: transparent !important; color: var(--muted) !important; }
 
 /* ---- Ribbon style settings as a pop-up under the Style button ---- */
 .stylegrp > .sp-head { display: none; }

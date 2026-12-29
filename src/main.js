@@ -4449,16 +4449,16 @@ function renderCats() {
 // remove it. Ids: 't:<tool>' for a drawing tool, 'a:<category>:<action>' for a command. ----
 function railEl(side) { return document.getElementById(side === 'left' ? 'leftRail' : 'rightRail'); }
 const railToolsOf = () => { const v = store.get('railTools', null); return { left: Array.isArray(v?.left) ? v.left : [], right: Array.isArray(v?.right) ? v.right : [] }; };
-// The Modify command under way (state.mod) by its button's name; a command with no button here
-// (Copy with Base Point) leaves Select lit.
+// The Modify command under way (state.mod) by its button's name.
 const MOD_ACTS = { offset: 'cadoffset', trim: 'cadtrim', extend: 'cadextend', break: 'cadbreak', fillet: 'cadfillet', chamfer: 'cadchamfer', divide: 'caddivide', measurealong: 'cadmeasure', move: 'cadmove', copy: 'cadcopy', rotate: 'cadrotate', scalef: 'cadscalef', stretch: 'cadstretch', lengthen: 'cadlengthen', polar: 'cadpolar', patharray: 'cadpath', mirror: 'cadmirror', scaleto: 'cadscale' };
-// What's in use, as a button's id: the Modify command under way, else the tool.
-const curRef = () => { const a = MOD_ACTS[state.mod?.cmd]; return a ? `a:modify:${a}` : `t:${state.tool === 'calibrate' ? 'viewport' : state.tool}`; };
+// What's in use, as a button's id: the Modify command under way, else the tool. (Copy with Base Point
+// has no such name: its buttons say data-mod. Pasting by a base point has none to light.)
+const curRef = () => { const a = MOD_ACTS[state.mod?.cmd]; return a ? `a:modify:${a}` : state.mod ? `mod:${state.mod.cmd}` : `t:${state.tool === 'calibrate' ? 'viewport' : state.tool}`; };
 // Lights the button of what's in use among these (other commands' buttons are left as they are).
 function markCurTool(where) {
   const cur = curRef();
-  document.querySelectorAll(where.split(', ').map((w) => `${w} [data-tool], ${w} [data-ref^="a:modify:"]`).join(', '))
-    .forEach((b) => b.classList.toggle('active', (b.dataset.tool ? `t:${b.dataset.tool}` : b.dataset.ref) === cur));
+  document.querySelectorAll(where.split(', ').map((w) => `${w} [data-tool], ${w} [data-ref^="a:modify:"], ${w} [data-mod]`).join(', '))
+    .forEach((b) => b.classList.toggle('active', (b.dataset.tool ? `t:${b.dataset.tool}` : b.dataset.mod ? `mod:${b.dataset.mod}` : b.dataset.ref) === cur));
 }
 // A Modify command started or ended: the toolbars and side bars show it (setTool does it for tools).
 function syncCurTool() {
@@ -5168,7 +5168,7 @@ function rbBtn(x) {
   }
   if (x.toggle) return `<button class="rb ${sz} toggle${x.on ? ' on' : ''}" data-toggle="${esc(x.toggle)}" title="${esc(x.title)}">${ic(x.icon)}<span>${esc(x.label)}</span></button>`;
   const i = ribbonRun.push(x.run) - 1;
-  return `<button class="rb ${sz}${x.on ? ' on' : ''}" data-rb="${esc(i)}"${x.ref ? ` data-ref="${esc(x.ref)}"` : ''} title="${esc(x.title)}"${x.off ? ' disabled' : ''}>${ic(x.icon)}<span>${esc(x.label)}</span></button>`;
+  return `<button class="rb ${sz}${x.on ? ' on' : ''}" data-rb="${esc(i)}"${x.ref ? ` data-ref="${esc(x.ref)}"` : ''}${x.mod ? ` data-mod="${esc(x.mod)}"` : ''} title="${esc(x.title)}"${x.off ? ' disabled' : ''}>${ic(x.icon)}<span>${esc(x.label)}</span></button>`;
 }
 
 // A captioned group: large buttons each take a column; small ones stack `rows` to a column.
@@ -5241,7 +5241,7 @@ function ribbonTab(id) {
         rA('paste', 'Paste', 'Paste at the pointer (⌘V): markups, a snapshot, or a picture copied in another app', ribbonPaste, { big: true }),
         rA('cut', 'Cut', 'Cut the selected markups (⌘X)', () => editMarkups('cut'), { off: !any, id: 'b:cut' }),
         rA('copy', 'Copy', 'Copy the selected markups (⌘C)', () => editMarkups('copy'), { off: !any, id: 'b:copy' }),
-        rA('copybase', 'Copy with base point', 'Copy the selected markups by a point you click (⌥⌘C). Paste (⌘V) then puts that point where you click: on any page or in another PDF', () => startCopyBase(), { off: !any, id: 'b:copybase' }),
+        rA('copybase', 'Copy with base point', 'Copy the selected markups by a point you click (⌥⌘C). Paste (⌘V) then puts that point where you click: on any page or in another PDF', () => startCopyBase(), { off: !any, id: 'b:copybase', mod: 'copybase' }),
         rA('pasteplace', 'Paste in place', 'Paste in the same place, also on another sheet (⇧⌘V)', () => editMarkups('pasteInPlace'), { off: !clip }),
       ]),
       rbGroup('History', [rA('undo', 'Undo', 'Undo (⌘Z)', () => undo(), { off: !undoStack.length }), rA('redo', 'Redo', 'Redo (⇧⌘Z)', () => redo(), { off: !redoStack.length })]),
@@ -5277,7 +5277,7 @@ function ribbonTab(id) {
       rbGroup('Lines', [rCat('modify', 'cadoffset', { big: true }), rCat('modify', 'cadtrim'), rCat('modify', 'cadextend'), rCat('modify', 'cadbreak'), rCat('modify', 'cadjoin', { off: sel.length < 2 }), rCat('modify', 'cadexplode', { off: !any }), rCat('modify', 'cadreverse', { off: !any })]),
       rbGroup('Corners', [rCat('modify', 'cadfillet', { big: true }), rCat('modify', 'cadchamfer', { big: true })]),
       rbGroup('Along a line', [rCat('modify', 'caddivide', { big: true }), rCat('modify', 'cadmeasure', { big: true })]),
-      rbGroup('Move and copy', [rCat('modify', 'cadmove', { big: true, off: !any }), rCat('modify', 'cadcopy', { off: !any }), rA('copybase', 'Copy with base point', 'Copy the selected markups by a point you click (⌥⌘C). Paste (⌘V) then puts that point where you click: on any page or in another PDF', () => startCopyBase(), { off: !any }), rCat('modify', 'cadrotate', { off: !any }), rCat('modify', 'cadmirror', { off: !any }), rCat('modify', 'cadscalef', { off: !any }), rCat('modify', 'cadscale', { off: !any })]),
+      rbGroup('Move and copy', [rCat('modify', 'cadmove', { big: true, off: !any }), rCat('modify', 'cadcopy', { off: !any }), rA('copybase', 'Copy with base point', 'Copy the selected markups by a point you click (⌥⌘C). Paste (⌘V) then puts that point where you click: on any page or in another PDF', () => startCopyBase(), { off: !any, mod: 'copybase' }), rCat('modify', 'cadrotate', { off: !any }), rCat('modify', 'cadmirror', { off: !any }), rCat('modify', 'cadscalef', { off: !any }), rCat('modify', 'cadscale', { off: !any })]),
       rbGroup('Reshape', [rCat('modify', 'cadstretch', { big: true }), rCat('modify', 'cadlengthen', { big: true })]),
       rbGroup('Arrays', [rCat('modify', 'cadgrid', { off: !any }), rCat('modify', 'cadpolar', { off: !any }), rCat('modify', 'cadpath', { off: !any })]),
     ];
@@ -9044,6 +9044,7 @@ function alignItems(list, how, pv) {
 const STYLE_COMMON = ['color', 'width', 'lineStyle', 'linePattern', 'lineScale', 'lineDash', 'slope', 'fill', 'fillOpacity', 'fillPattern', 'hatchSpec', 'blend', 'opacity', 'font', 'fontSize', 'textColor', 'textAlign', 'vAlign', 'bold', 'italic', 'underline', 'leaderEnd', 'startEnd', 'endEnd', 'endSize', 'endFill', 'cloudFill', 'cloudFillOpacity', 'cloudFillPattern', 'cloudHatchSpec', 'cloudBlend'];
 const styleKeysFor = (type) => [...new Set([...Object.keys(DEFAULT_STYLES[type] || {}), ...STYLE_COMMON])];
 function startFormatPainter(src) {
+  endMod();
   state.painter = Object.fromEntries(styleKeysFor(src.type).filter((k) => src[k] !== undefined).map((k) => [k, clone(src[k])]));
   // (ends filled in the line's own color say nothing: painting them takes off another fill, or none)
   if ('endEnd' in (DEFAULT_STYLES[src.type] || {}) && !src.endFill) state.painter.endFill = null;
@@ -21143,6 +21144,7 @@ function endMod() {
   hideSnap();
   viewer.classList.remove('modpick');
   setHint(state.tool);
+  macNoteLast(curRef()); // (a group with Select in it goes back to showing Select)
   syncCurTool();
   if (page != null) renderOverlay(state.pages[page]); else renderOverlays();
 }
@@ -21157,6 +21159,7 @@ function typedLength(text, page, at = null) {
 async function startMod(cmd) {
   if (!state.pdf) return;
   endMod();
+  stopFormatPainter();
   const page = state.currentPage;
   const ids = selectedItems().filter((x) => !x.locked).map((x) => x.id);
   if (state.tool !== 'select') setTool('select');
@@ -22071,6 +22074,7 @@ async function scaleToLength(ids, a, b) {
 
 // Join, explode, reverse: the selection, at once.
 function joinSelected() {
+  endMod();
   const items = selectedItems().filter((it) => OPEN_PATHS.has(it.type) && !it.locked);
   if (items.length < 2) { alert('Select two or more lines or polylines that meet end to end (they can be lengths or polylines), then Join.'); return; }
   const page = items[0].page;
@@ -22103,6 +22107,7 @@ function symbolParts(it) {
 }
 
 function explodeSelected() {
+  endMod();
   const syms = selectedItems().filter((it) => it.type === 'symbol' && it.parts && !it.locked);
   const items = selectedItems().filter((it) => isPath(it) && !it.locked && it.pts.length > (closedPath(it) ? 1 : 2));
   if (!syms.length && !items.length) { alert('Select polylines, lengths or shapes to break into separate lines, or a symbol of your own to break into its markups.'); return; }
@@ -22126,6 +22131,7 @@ function explodeSelected() {
 }
 
 function reverseSelected() {
+  endMod();
   const items = selectedItems().filter((it) => isPath(it) && !it.locked);
   if (!items.length) { alert('Select lines or polylines to reverse.'); return; }
   begin();
@@ -25423,9 +25429,11 @@ async function startCopyBase() {
   if (all.some((x) => x.page !== all[0].page)) { $('#hint').textContent = 'Copy with Base Point: the selected markups have to be on one page (the base point is on one page).'; return; }
   const items = all;
   endMod();
+  stopFormatPainter();
   if (state.tool !== 'select') setTool('select');
   state.mod = { cmd: 'copybase', step: 'base', page: items[0].page, ids: items.map((x) => x.id) };
   viewer.classList.add('modpick');
+  syncCurTool();
   modPrompt();
 }
 
@@ -25550,6 +25558,7 @@ function realPaste(src, pv, pt, factor) {
 
 function startPasteBase(src) {
   endMod();
+  stopFormatPainter();
   if (state.tool !== 'select') setTool('select');
   const page = lastPointer && state.pages[lastPointer.page] ? lastPointer.page : state.currentPage;
   state.mod = { cmd: 'pastebase', step: 'at', page, clip: src, real: false };
@@ -25560,6 +25569,7 @@ function startPasteBase(src) {
     state.mod.preview = { page, paths: [], dots: plan.dots, items: plan.items };
     renderOverlay(state.pages[page]);
   }
+  syncCurTool();
   modPrompt();
 }
 
@@ -26788,6 +26798,7 @@ document.addEventListener('paste', (e) => {
 // ---- multiply: a grid of copies ----
 
 async function openMultiply() {
+  endMod();
   const items = selectedItems();
   if (!items.length) { alert('Select the markup(s) to multiply first.'); return; }
   const pv = state.pages[items[0].page];
@@ -33987,6 +33998,8 @@ function quiesce() {
   saveView();
   finishEdit();
   endFlows();
+  // (a Modify command's lines and distances are this PDF's; a paste may be going to the other one)
+  if (state.mod?.cmd !== 'pastebase') endMod();
   closeTextEditor();
   cancelAlign();
   hideSnap();

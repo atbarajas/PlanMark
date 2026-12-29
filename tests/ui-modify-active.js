@@ -7,6 +7,7 @@ const path = require('path');
 
 const URL = 'http://127.0.0.1:8765/index.html';
 const PDF = path.join(__dirname, '..', 'samples', 'sample-plan.pdf');
+const PDF2 = path.join(__dirname, '..', 'samples', 'sheet-links-test.pdf');
 let failed = 0;
 const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${info ? ` (${info})` : ''}`); if (!ok) failed++; };
 
@@ -32,6 +33,7 @@ const open = async (b, stored) => {
   p.esc = async () => { await p.keyboard.press('Escape'); await p.waitForTimeout(150); };
   return p;
 };
+const looks = (p, sel) => p.evaluate((q) => { const c = getComputedStyle(document.querySelector(q)); return `${c.backgroundColor} ${c.color}`; }, sel);
 const TRIM = 'a:modify:cadtrim', EXTEND = 'a:modify:cadextend', BREAK = 'a:modify:cadbreak';
 
 (async () => {
@@ -78,6 +80,39 @@ const TRIM = 'a:modify:cadtrim', EXTEND = 'a:modify:cadextend', BREAK = 'a:modif
   await p.esc();
   await p.waitForTimeout(200);
   check(await p.lit() === 't:select', 'Mac: a cancelled Offset leaves Select lit', await p.lit());
+  // On a side bar whose panel is closed it still looks lit; the closed panel's own button doesn't.
+  await p.evaluate(() => document.body.classList.add('right-closed', 'left-closed'));
+  const railTool = `#rightRail [data-ref="${EXTEND}"]`;
+  await p.mouse.move(700, 600);
+  const idle = await looks(p, railTool);
+  await p.click(railTool);
+  await p.mouse.move(700, 600);
+  await p.waitForTimeout(300);
+  check(await looks(p, railTool) !== idle, 'side bar, panel closed: Extend looks lit', `${idle} -> ${await looks(p, railTool)}`);
+  check(await p.evaluate(() => [...document.querySelectorAll('.rail > button.active')].every((x) => getComputedStyle(x).backgroundColor === 'rgba(0, 0, 0, 0)')), 'side bar, panel closed: its panel button does not');
+  await p.context().close();
+
+  // -- A group with Select in it goes back to Select; the Mac toolbar down a side bar --
+  p = await open(b, { toolbar: 'mac', macBarSide: 'right', macBarV2: true, macBarV3: true, macBar: ['t:pan', 'f:my1', TRIM], macGroups: [{ id: 'my1', name: 'Mine', items: ['t:select', TRIM] }] });
+  await p.evaluate(() => document.body.classList.add('right-closed'));
+  const off = await looks(p, `#tools [data-ref="${TRIM}"]`);
+  await p.click(`#tools [data-ref="${TRIM}"]`);
+  await p.mouse.move(700, 600);
+  await p.waitForTimeout(300);
+  check(await looks(p, `#tools [data-ref="${TRIM}"]`) !== off, 'Mac toolbar on a side bar, panel closed: Trim looks lit');
+  check(/^Trim/.test(await p.getAttribute('#tools [data-fam=my1]', 'title').then((x) => x.replace('Mine: ', ''))), 'group with Select: shows Trim while it runs');
+  await p.esc();
+  check(/^Mine: Select/.test(await p.getAttribute('#tools [data-fam=my1]', 'title')), 'group with Select: shows Select once Trim ends', await p.getAttribute('#tools [data-fam=my1]', 'title'));
+
+  // -- A second PDF: the command stays behind --
+  await p.click(`#tools [data-ref="${TRIM}"]`);
+  await p.setInputFiles('#fileInput', PDF2);
+  await p.waitForTimeout(2500);
+  check(!/Trim/.test(await p.hint()) && !/modify/.test(await p.lit()), 'opening another PDF ends Trim', await p.hint());
+  await p.click(`#tools [data-ref="${TRIM}"]`);
+  await p.locator('#tabbar .tab').first().click();
+  await p.waitForTimeout(800);
+  check(!/Trim/.test(await p.hint()) && !/modify/.test(await p.lit()), 'switching tabs ends Trim', await p.hint());
   await p.context().close();
 
   // -- Ribbon and Toolbars --
@@ -94,6 +129,33 @@ const TRIM = 'a:modify:cadtrim', EXTEND = 'a:modify:cadextend', BREAK = 'a:modif
     check(await p.lit() === EXTEND, `${name}: Extend takes over`, await p.lit());
     await p.esc();
     check(await p.lit() === 't:select', `${name}: Esc goes back to Select`, await p.lit());
+    // With a markup selected: Copy with base point, and the commands that don't go through a tool.
+    const box = await p.locator('#viewer').boundingBox();
+    await p.keyboard.press('r');
+    await p.mouse.move(box.x + 200, box.y + 200);
+    await p.mouse.down();
+    await p.mouse.move(box.x + 330, box.y + 290, { steps: 6 });
+    await p.mouse.up();
+    await p.esc(); await p.esc();
+    await p.mouse.click(box.x + 200, box.y + 245);
+    await p.waitForTimeout(300);
+    if (name === 'Ribbon') { await p.click('#cats [data-cat=modify]'); await p.waitForTimeout(200); }
+    await p.click('#tools [data-mod=copybase]');
+    await p.waitForTimeout(200);
+    check(await p.evaluate(() => [...document.querySelectorAll('#tools button.active')].map((x) => x.dataset.mod || x.dataset.tool || x.dataset.ref).join(' ')) === 'copybase', `${name}: Copy with base point is lit, and Select is not`);
+    await p.esc();
+    check(await p.lit() === 't:select', `${name}: and Select again after Esc`, await p.lit());
+    await p.click(`#tools [data-ref="${TRIM}"]`);
+    await p.keyboard.press('Meta+Shift+c');
+    await p.waitForTimeout(200);
+    check(await p.lit() === 't:select' && /^Format Painter/.test(await p.hint()), `${name}: Format Painter ends Trim`, `${await p.lit()} / ${await p.hint()}`);
+    await p.click(`#tools [data-ref="${TRIM}"]`);
+    await p.esc();
+    check(!(await p.evaluate(() => !!document.querySelector('.viewer.painting, .viewer.modpick'))), `${name}: Trim ends Format Painter, one Esc ends Trim`);
+    await p.click(`#tools [data-ref="${TRIM}"]`);
+    await p.click('#tools [data-ref="a:modify:cadexplode"]');
+    await p.waitForTimeout(200);
+    check(await p.lit() === 't:select' && !/^Trim/.test(await p.hint()), `${name}: Explode ends Trim`, await p.hint());
     await p.context().close();
   }
   await b.close();
