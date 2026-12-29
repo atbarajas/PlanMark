@@ -971,7 +971,7 @@ async function openBytesNow(bytes, name, handle, opts = {}) {
     closeCompare();
     await loadDoc(res.bytes, false);
     lap('loaded');
-    readNav(state.pdf);
+    readNav();
     $('#empty').hidden = true;
     setTool('select');
     markDirty(false);
@@ -13657,6 +13657,8 @@ async function runPageOpNow(label, fn, focusPage, need) {
   state.draft = null;
   busy(label);
   try {
+    // (Its pages move the bookmarks and labels along. Another tab in front by then: not that one's pages.)
+    if (!await navReady()) { $('#hint').textContent = 'Not done: another PDF came to the front first. Try again.'; return; }
     const base = await settledBase();
     begin();
     const r = await fn(base);
@@ -19601,22 +19603,34 @@ function flowPos(pv, flow, pt, only = -1) { // (only: in this run)
 }
 
 // What a drag with the Redact tool marks: the text from `from` to `to` (PDF space), as a flowRange, or
-// null for the box itself. On a drawing the words lie all over the sheet, so a drag that only passes
-// near some, or runs from one label to another elsewhere, would mark words nowhere near it.
+// null for the box itself. On a drawing the words lie all over the sheet, so only a drag that keeps to
+// the text counts as selecting it: along a line, or down one paragraph or column.
 function redactRange(pv, flow, from, to) {
+  const view = (pt) => pv.base.convertToViewportPoint(pt[0], pt[1]);
   const on = (pt) => flow.findIndex((r) => inQuad(pt, r.it.quad));
-  const at = (pt) => { const k = on(pt); return k < 0 ? flowPos(pv, flow, pt) : flowPos(pv, flow, pt, k); };
-  const p = at(from);
-  const q = at(to);
-  if (!p || !q) return null;
+  // How far a point is above or below a run's line, along its own direction (0: level with the text).
+  const off = (r, pt) => {
+    const [bl, , tr] = r.it.quad;
+    const m = view([(bl[0] + tr[0]) / 2, (bl[1] + tr[1]) / 2]);
+    const v = view(pt);
+    const L = Math.hypot(r.b[0] - r.a[0], r.b[1] - r.a[1]) || 1;
+    return Math.max(0, Math.abs((v[0] - m[0]) * (r.b[1] - r.a[1]) - (v[1] - m[1]) * (r.b[0] - r.a[0])) / L - r.h / 2);
+  };
+  const turned = (r) => Math.abs(r.b[1] - r.a[1]) > Math.abs(r.b[0] - r.a[0]);
+  const start = on(from);
+  const p = flowPos(pv, flow, from, start);
+  if (!p) return null;
   const a = flow[p.k];
+  const sideways = start >= 0 && turned(a); // (its line runs up the page: only along that one)
+  const q = flowPos(pv, flow, to, sideways ? p.k : on(to));
   const b = flow[q.k];
-  const y = (pt) => pv.base.convertToViewportPoint(pt[0], pt[1])[1];
-  const fromBeside = on(from) < 0;
-  if (fromBeside) { // started beside the text: only a level drag along that one line is meant for it
-    const beside = (pt) => Math.abs(y(pt) - a.cy) <= a.h;
-    if (p.d > p.h * 1.5 || a.line !== b.line || !beside(from) || !beside(to) || Math.abs(y(from) - y(to)) >= a.h) return null;
-  }
+  if (!sideways && (turned(a) || turned(b))) return null;
+  if (off(b, to) > b.h / 2) return null; // ended away from the text
+  const [, y0] = view(from);
+  const [x1, y1] = view(to);
+  const level = sideways || (a.line === b.line && Math.abs(y0 - y1) < a.h);
+  if (start < 0 && (!level || p.d > p.h * 1.5 || off(a, from) > a.h / 2)) return null; // started beside the text: only along that line
+  if (!level && (x1 < b.block.x0 - 3 * b.h || x1 > b.block.x1 + 3 * b.h)) return null; // off to the side of its paragraph
   // Down a paragraph or a column: each block it goes through is under the last, in line with the first.
   const [i, j] = p.k <= q.k ? [p.k, q.k] : [q.k, p.k];
   const top = Math.min(a.cy, b.cy);
@@ -19627,7 +19641,7 @@ function redactRange(pv, flow, from, to) {
     if (r.block !== a.block && Math.min(r.block.x1, a.block.x1) <= Math.max(r.block.x0, a.block.x0)) return null;
   }
   const range = flowRange(flow, p, q);
-  return fromBeside && !range.quads.length ? null : range; // (beside the text and never reaching it: the box)
+  return range.quads.length ? range : null; // (no whole character: the box)
 }
 
 // The quads and text from position p to q (either order).
@@ -29284,8 +29298,51 @@ async function saveExport(bytes, name, ext, mime) {
 const pageLabel = (i) => state.pageLabels?.[i] || String(i + 1);
 const hasLabels = () => !!state.pageLabels?.some((l, i) => l && l !== String(i + 1));
 
-// The file's own bookmarks and labels, read when it opens.
-async function readNav(pdf) {
+// The file's own bookmarks and labels, read after it opens (a big set can take a while). Until they're
+// in, whatever changes them waits (navReady): an edit made to the empty list would be lost when they
+// arrive, or replace the file's own when saved.
+const navReads = new Map(); // tab → its reading, while it's going on
+function readNav() {
+  const s = active;
+  const job = readNavOf(s).catch((err) => console.error(err)).finally(() => { if (navReads.get(s) === job) navReads.delete(s); });
+  navReads.set(s, job);
+  return job;
+}
+// Resolves to true once the tab in front has them; false if another tab came forward meanwhile.
+async function navReady() {
+  const s = active;
+  if (navReads.has(s)) {
+    $('#hint').textContent = 'One moment: reading this PDF\'s bookmarks and page labels…';
+    await navReads.get(s);
+    if (active === s) $('#hint').textContent = '';
+  }
+  return active === s;
+}
+async function readNavOf(s) {
+  const pdfNow = () => (sessions.includes(s) ? get(s, 'pdf') : null);
+  let read = null;
+  while (!read) {
+    const pdf = pdfNow();
+    if (!pdf) return; // closed
+    // (The page reader's copy is replaced when the drawing is rebuilt, e.g. other apps' markups taken
+    // over, and the old one may never answer: read again, from the new one.)
+    let timer;
+    const replaced = new Promise((r) => { timer = setInterval(() => { if (pdfNow() !== pdf) r(null); }, 200); });
+    read = await Promise.race([navOf(pdf), replaced]);
+    clearInterval(timer);
+    if (pdfNow() !== pdf) read = null;
+  }
+  Object.assign(s === active ? state : s, read);
+  // Undo steps saved meanwhile (markups) go back to a list that has them too.
+  const steps = s === active ? [...undoStack, ...redoStack, ...(pending ? [pending] : [])] : [...s.undo, ...s.redo];
+  for (const e of steps) if (e.nav) { const n = JSON.parse(e.nav); n[0] = read.bookmarks; n[1] = read.pageLabels; e.nav = JSON.stringify(n); }
+  if (s !== active) return; // (shown when it's back in front)
+  renderAll();
+  updatePageNav();
+  renderThumbs();
+  renderBookmarks(); // (its panel may be open already, showing none)
+}
+async function navOf(pdf) {
   let labels = null;
   try { labels = await pdf.getPageLabels(); } catch { /* none */ }
   const walk = async (nodes) => {
@@ -29305,18 +29362,12 @@ async function readNav(pdf) {
     return out;
   };
   let tree = [];
-  try { tree = await walk(await pdf.getOutline()); } catch { /* none */ }
-  const read = { bookmarks: tree, pageLabels: labels, outlineDirty: false, labelsDirty: false };
-  if (pdf !== state.pdf) { // (another tab came forward meanwhile, e.g. several files opened at once: kept for when it's back)
-    const s = sessions.find((x) => x !== active && x.pdf === pdf);
-    if (s) Object.assign(s, read);
-    return;
-  }
-  Object.assign(state, read);
-  renderAll();
-  updatePageNav();
-  renderThumbs();
-  renderBookmarks(); // (its panel may be open already, showing none)
+  try {
+    const outline = await pdf.getOutline();
+    if (window.__navGate) await window.__navGate(); // (tests: hold the reading here, see tests/ui-redact-drag.js)
+    tree = await walk(outline);
+  } catch { /* none */ }
+  return { bookmarks: tree, pageLabels: labels };
 }
 
 // After a page edit: move bookmarks and labels along with their pages (or drop them with a page).
@@ -29426,6 +29477,7 @@ $('#bmList').ondblclick = (e) => { if (e.target.closest('li[data-bm]') && !e.tar
 async function addBookmark(asChild = false) {
   if (!state.pdf) return;
   const i = state.currentPage;
+  if (!await navReady()) return;
   const info = await sheetInfo(i);
   const guess = [info.number, info.title].filter(Boolean).join(' ') || (hasLabels() ? pageLabel(i) : `Page ${i + 1}`);
   const title = (prompt(asChild ? 'Child bookmark title (it goes inside the selected bookmark):' : 'Bookmark title:', guess) || '').trim();
@@ -29588,7 +29640,7 @@ $('#bmList').addEventListener('drop', (e) => {
 });
 $('#bmList').addEventListener('dragend', () => { bmDrag = null; bmClearDrop(); $('#bmList').querySelector('.dragging')?.classList.remove('dragging'); });
 $('#bmAuto').onclick = async () => {
-  if (!state.pdf) return;
+  if (!state.pdf || !await navReady()) return;
   if (state.bookmarks?.length && !confirm('Replace the current bookmarks with one per sheet, named from its sheet number and title?')) return;
   busy('Reading sheet numbers…');
   try {
@@ -29655,7 +29707,7 @@ function parsePageRange(text, n) {
 }
 let labelsReopen = null; // the dialog's state while an area is being drawn on the page
 async function openLabels(resume = null) {
-  if (!state.pdf) return;
+  if (!state.pdf || !await navReady()) return;
   const n = state.pages.length;
   const opts = resume?.opts || { from: 'bookmarks', style: '1', start: 1, prefix: '', suffix: '', keep: true, pages: pageSel.size > 1 ? 'selected' : 'all', range: '', area: null, ...store.get('labelOpts', {}) };
   if (!resume && opts.pages === 'selected' && pageSel.size < 2) opts.pages = 'all';

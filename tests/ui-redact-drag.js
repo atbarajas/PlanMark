@@ -32,7 +32,7 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
   const b = await chromium.launch();
   const p = await b.newPage({ viewport: { width: 1400, height: 950 } });
   p.on('pageerror', (e) => { console.log('page error:', e.message); failed++; });
-  p.on('dialog', (d) => d.accept());
+  p.on('dialog', (d) => d.accept(d.type() === 'prompt' ? 'Mine' : undefined));
   const start = async () => {
     await p.goto(URL);
     await p.waitForTimeout(800);
@@ -57,6 +57,53 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
   await p.locator('.tab, [data-tab]').filter({ hasText: 'Two' }).first().click();
   await p.waitForTimeout(800);
   check(/Sheet two/.test(await rows()), 'and so has the one opened before it', (await rows()).slice(0, 40));
+
+  // Edits made while the bookmarks are still being read (held here) wait for them, and none are lost.
+  const hold = () => p.evaluate(() => { window.__navGate = () => new Promise((r) => { window.__letGo = r; }); });
+  const letGo = async () => { await p.evaluate(() => { window.__navGate = null; window.__letGo(); }); await p.waitForTimeout(500); };
+  const tab = async (t) => { await p.locator('.tab, [data-tab]').filter({ hasText: t }).first().click(); await p.waitForTimeout(500); };
+  const openHeld = async (name, mark) => { await start(); await hold(); await p.setInputFiles('#fileInput', await pdf(name, mark)); await p.waitForTimeout(1500); await p.evaluate(() => { planmarkHost.command('panel:bookmarks'); }); await p.waitForTimeout(200); };
+  await openHeld('Slow.pdf', 'Slow one');
+  await p.click('#bmAdd');
+  await p.waitForTimeout(300);
+  check(!/Mine/.test(await rows()) && /reading this PDF/.test(await p.locator('#hint').textContent()), 'adding a bookmark while they\'re being read waits, and says so');
+  await letGo();
+  check(/Slow one[\s\S]*Mine/.test(await rows()), 'then it goes in after the file\'s own', await rows());
+  const box = async () => { // a rectangle: an undo step of its own
+    const pg = await p.locator('#viewer .page').first().boundingBox();
+    await p.evaluate(() => document.activeElement?.blur());
+    await p.keyboard.press('r');
+    await p.mouse.move(pg.x + 100, pg.y + 150); await p.mouse.down(); await p.mouse.move(pg.x + 200, pg.y + 220, { steps: 5 }); await p.mouse.up();
+    await p.waitForTimeout(200);
+  };
+  await openHeld('Undo.pdf', 'Kept one');
+  await box();
+  await letGo();
+  await p.evaluate(() => { planmarkHost.command('undo'); });
+  await p.waitForTimeout(500);
+  check(/Kept one/.test(await rows()), 'undoing a markup made meanwhile keeps the bookmarks', await rows());
+  await openHeld('Behind.pdf', 'Behind one');
+  await box();
+  await p.click('#bmAdd');
+  await p.evaluate(() => { const g = window.__navGate; window.__navGate = null; window.__was = g; });
+  await p.setInputFiles('#fileInput', await pdf('Front.pdf', 'Front one'));
+  await p.waitForTimeout(1500);
+  await letGo();
+  check(/Front one/.test(await rows()) && !/Mine/.test(await rows()), 'with another PDF in front by then, nothing is added to that one', await rows());
+  await tab('Behind');
+  check(/Behind one/.test(await rows()), 'and the one behind has its own when it\'s back', await rows());
+  await p.evaluate(() => { planmarkHost.command('undo'); });
+  await p.waitForTimeout(500);
+  check(/Behind one/.test(await rows()), 'also after an undo there', await rows());
+  // A page edit meanwhile waits too, so the bookmarks and labels move with the pages.
+  await openHeld('Pages.pdf', 'Turned one');
+  await p.evaluate(() => { document.querySelector('#thumbs [data-act=rotR]').click(); });
+  await p.waitForTimeout(500);
+  const wide = async () => { const g = await p.locator('#viewer .page').first().boundingBox(); return g.width > g.height; };
+  check(await wide(), 'turning the page waits');
+  await letGo();
+  await p.waitForTimeout(1500);
+  check(!(await wide()) && /Turned one/.test(await rows()), 'then it turns, and the bookmarks are kept', await rows());
 
   // Redact drags.
   await start();
@@ -86,6 +133,16 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
   check(m.length === 1 && near(m[0], [292, 283, 372, 310]), 'a box drawn around a word, starting right by it, marks that box', JSON.stringify(m));
   m = await drag([293, 295], [520, 440]);
   check(m.length === 1 && near(m[0], [293, 295, 520, 440]), 'a box that starts beside a word and ends on another marks the box', JSON.stringify(m));
+  m = await drag([310, 295], [380, 380]);
+  check(m.length === 1 && near(m[0], [310, 295, 380, 380]), 'from on a label into empty paper: the box', JSON.stringify(m));
+  m = await drag([301, 290], [308, 330]);
+  check(m.length === 1 && near(m[0], [301, 290, 308, 330], 2), 'down off a label, within one letter: the box, not nothing', JSON.stringify(m));
+  m = await drag([302, 290], [303, 330]);
+  check(m.length === 1 && near(m[0], [300, 288, 309, 303]), 'too thin for a box: the letter under it', JSON.stringify(m));
+  m = await drag([500, 446], [740, 456]);
+  check(m.length === 1 && near(m[0], [500, 446, 740, 456]), 'from a paragraph off to the side: the box', JSON.stringify(m));
+  m = await drag([302, 295], [420, 297]);
+  check(m.length === 1 && near(m[0], [300, 288, 357, 303]), 'level, past the end of a word: the word', JSON.stringify(m));
   m = await drag([310, 295], [620, 275]);
   check(m.length === 1 && near(m[0], [310, 275, 620, 295]), 'from one label to another elsewhere: the box', JSON.stringify(m));
   m = await drag([302, 295], [358, 296]);
@@ -100,6 +157,10 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
   check(m.length === 2, 'on into the next paragraph: both', JSON.stringify(m));
   m = await drag([520, 446], [500, 416], true);
   check(m.length === 1 && near(m[0], [500, 416, 520, 446]), 'with Alt: the box, on text too', JSON.stringify(m));
+  m = await drag([35, 552], [120, 500]);
+  check(m.length === 1 && near(m[0], [35, 500, 120, 552]), 'from sideways text into empty paper: the box', JSON.stringify(m));
+  m = await drag([35, 552], [35, 470]);
+  check(m.length === 1 && m[0][0] < 34 && m[0][1] < 500 && m[0][1] > 475, 'along sideways text and past its end: that text', JSON.stringify(m));
   m = await drag([35, 552], [35, 500]);
   check(m.length === 1 && m[0][3] - m[0][1] > 40 && m[0][0] < 34, 'along sideways text: that text', JSON.stringify(m));
   await b.close();

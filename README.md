@@ -958,7 +958,7 @@ Drawboard PDF and Bluebeam:
 
 1. **Mark.** Use the **Redact** tool (Markup tab). Drag along text to mark it, snapped to whole
    characters (click to mark a line), or drag a box from empty space to mark an area: text, linework,
-   images, anything. A drag that starts on text but goes to another part of the sheet marks a box too,
+   images, anything. A drag that leaves the text it started on marks a box too,
    so what's marked is always where you dragged. ⌥-drag (Alt on Windows) always marks a box. You can
    also select text with the Select Text tool and choose **Redact** from its menu, or find text in **Search**, check the matches you want and press the **Redact** button
    under the results (handy for a name or number that appears on many sheets). Marks show as dashed outlines; nothing has been removed
