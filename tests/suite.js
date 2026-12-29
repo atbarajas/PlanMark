@@ -1,7 +1,9 @@
 // Runs the whole test page (tests/index.html) from the command line, with no window:
 //   node tests/suite.js
-// Starts serve.py by itself if it isn't running. Needs Playwright (npm install -g playwright), and
-// uses its own Chromium, or the Chrome that's installed with PLANMARK_CHANNEL=chrome.
+// Starts serve.py by itself if it isn't running. Needs Playwright, installed outside this folder:
+//   npm install -g playwright && npx playwright install chromium
+//   export NODE_PATH="$(npm root -g)"     (so that Node finds it)
+// It uses Playwright's Chromium, or with PLANMARK_CHANNEL=chrome the Chrome that's installed.
 // The pull request checks (.github/workflows/pr-checks.yml) run this.
 const { chromium } = require('playwright');
 const { spawn } = require('child_process');
@@ -21,9 +23,22 @@ const up = () => fetch(PAGE).then((r) => r.ok, () => false);
     }
     browser = await chromium.launch(process.env.PLANMARK_CHANNEL ? { channel: process.env.PLANMARK_CHANNEL } : {});
     const p = await browser.newPage();
-    p.on('pageerror', (e) => console.log(`page error: ${e.message}`));
+    // A mistake in the code can keep the page from starting any test: stop then, not after the 10 minutes.
+    let stop;
+    const broken = new Promise((_, no) => { stop = no; });
+    broken.catch(() => {}); // (reported below, if it comes in time)
+    const started = () => p.evaluate(() => !!document.querySelector('#out .t') || Array.isArray(window.testResults));
+    p.on('pageerror', async (e) => {
+      console.log(`page error: ${e.message}`);
+      if (!await started().catch(() => false)) stop(new Error('the page broke before the first test'));
+    });
     await p.goto(PAGE);
-    await p.waitForFunction(() => Array.isArray(window.testResults), null, { timeout: 10 * 60000 });
+    const slow = setTimeout(async () => { // (a missing file gives no page error)
+      if (!await started().catch(() => false)) stop(new Error('no test had started after a minute (a missing file?)'));
+    }, 60000);
+    broken.catch(() => clearTimeout(slow));
+    await Promise.race([broken, p.waitForFunction(() => Array.isArray(window.testResults), null, { timeout: 10 * 60000 })]);
+    clearTimeout(slow);
     const results = await p.evaluate(() => window.testResults);
     const bad = results.filter((r) => !r.ok);
     for (const r of bad) console.log(`FAIL ${r.group}: ${r.name}\n     ${r.error}`);

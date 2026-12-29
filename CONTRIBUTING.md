@@ -42,9 +42,15 @@ agree it fits: a big one nobody asked for may be closed, even if it works.
   code is copied into `vendor/` with its license file next to it. Add a new library only after asking in an
   issue, and only under a license that works with the GPL-3.0 (MIT, BSD, Apache-2.0 and similar).
 - **Run the tests.** Start `python3 serve.py`, open http://127.0.0.1:8765/tests/index.html in a browser and
-  wait for the results. With [Playwright](https://playwright.dev) installed, `node tests/suite.js` does the same
-  without a window. UI checks are in `tests/ui-*.js` (run with `node`, with `serve.py` running). Add a test for
-  what you fix or add.
+  wait for the results. `node tests/suite.js` does the same without a window, and UI checks are in `tests/ui-*.js`
+  (run with `node`, with `serve.py` running). Those need [Playwright](https://playwright.dev), installed outside
+  this folder:
+  ```sh
+  npm install -g playwright
+  npx playwright install chromium
+  export NODE_PATH="$(npm root -g)"   # so that Node finds it
+  ```
+  Add a test for what you fix or add.
 - **Send only what you may share.** Your own work, or code under a license that works with the GPL-3.0, saying
   where it's from. Nothing copied or decompiled from Bluebeam, Foxit, Adobe or other closed programs, and no real
   drawings: make a small sample instead.
@@ -55,7 +61,7 @@ agree it fits: a big one nobody asked for may be closed, even if it works.
 
 ### What happens next
 
-The tests run on GitHub too, once the owner allows it for your pull request.
+The tests run on GitHub too. They may wait until the owner allows them.
 The owner may ask for changes, and decides what goes in and when. A merged change reaches people with the next
 release.
 

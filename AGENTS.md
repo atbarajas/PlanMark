@@ -58,12 +58,15 @@ The README is also the user guide. Its **Code layout** section says what every m
 
 ```sh
 python3 serve.py                      # then open http://127.0.0.1:8765/
-node tests/suite.js                   # every module test, about a minute (needs Playwright)
+node tests/suite.js                   # every module test, about a minute
 node tests/ui-menus.js                # one click-through test (serve.py must be running)
 node tests/ui-live-pictures.js stuck  # some take one part at a time: see the top of the file
 ```
 
 - `http://127.0.0.1:8765/tests/index.html?only=forms,text` runs only the groups with those words in their name.
+- The tests run with `node` need Playwright, installed outside this folder, which has no npm setup:
+  `npm install -g playwright`, `npx playwright install chromium`, then `export NODE_PATH="$(npm root -g)"` so that Node
+  finds it.
 - Run the whole module suite, and the `ui-*.js` tests for the area you changed.
 - **Fixing a bug:** add a test that fails without the fix, and see it fail.
 - **Adding something:** module tests for the logic, and a `ui-*.js` test if people click it.
@@ -75,6 +78,8 @@ node tests/ui-live-pictures.js stuck  # some take one part at a time: see the to
 
 - anything under `.github/`, `tools/sharepoint-release.py`, `tools/sign-update.sh`, `tools/site-settings.sh`,
   `src/site.json`, and the updaters (`mac/update.swift`, `win/Install.cs`);
+- how the apps are built: `mac/build.sh`, `mac/Info.plist`, `win/build.sh`, `win/PlanMark.csproj`;
+- what AI tools are told: `AGENTS.md`, `CLAUDE.md`, `.claude/`, `.mcp.json`;
 - signing in, passwords, digital signatures and redaction;
 - what's saved in PDFs or in a live session's folder;
 - a new library, or code taken from another project (say where it's from and its license);

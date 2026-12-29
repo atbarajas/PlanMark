@@ -15,7 +15,7 @@
 ## Before you send it
 
 - [ ] One change, with nothing unrelated in it
-- [ ] The tests pass (tests/index.html, or `node tests/suite.js`)
+- [ ] The tests pass (tests/index.html in a browser, or `node tests/suite.js`)
 - [ ] It's my own work, or I say where it came from and under which license
 - [ ] No real drawings, names or addresses in the code, the files or this page
 - [ ] It leaves the version number and the release setup alone

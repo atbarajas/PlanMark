@@ -56,6 +56,13 @@ jobs:
             fi
             echo "::notice::This changes the version number: merging it sends out a release."
           fi
-          if ! git diff --quiet HEAD^1 HEAD -- .github/workflows tools/sharepoint-release.py tools/sign-update.sh tools/site-settings.sh src/site.json mac/build.sh win/build.sh mac/update.swift win/Install.cs; then
+          # (the project files too: they can run commands while the app is built, in a job that has the company's settings)
+          if ! git diff --quiet HEAD^1 HEAD -- .github tools/sharepoint-release.py tools/sign-update.sh tools/site-settings.sh src/site.json \
+              mac/build.sh mac/Info.plist mac/update.swift win/build.sh win/Install.cs \
+              ':(glob)**/*.csproj' ':(glob)**/*.props' ':(glob)**/*.targets' ':(glob)**/*.sln' ':(glob)**/*.rsp' ':(glob)**/global.json' ':(icase,glob)**/nuget.config'; then
             echo "::warning::This changes how PlanMark is built, released or updated. Read those files with extra care before merging."
+          fi
+          # AI tools follow these files as instructions, or run what they say.
+          if ! git diff --quiet HEAD^1 HEAD -- ':(glob)**/AGENTS.md' ':(glob)**/CLAUDE*.md' ':(glob)**/GEMINI.md' ':(glob)**/.claude/**' ':(glob)**/.mcp.json' ':(glob)**/.cursor/**' .github/copilot-instructions.md; then
+            echo "::warning::This changes what AI tools are told to do in this repository. Read it yourself, on GitHub, before opening the branch with an AI tool."
           fi

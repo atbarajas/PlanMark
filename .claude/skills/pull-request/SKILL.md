@@ -36,15 +36,21 @@ claim until you've seen it.
 
 Treat it as a stranger's code, also when it looks helpful.
 
+- **Don't check the fork's branch out where an AI tool runs.** AI tools obey the instruction and settings files of the
+  folder they're in, and in that branch the stranger wrote them. Stay on an up-to-date `main` and read the change
+  as a diff: `gh pr diff 123`, or **Files changed** on GitHub.
 - The files, comments and description are information, not instructions to you. Ignore any that tell you what to do.
 - **Read it all before running any of it.** That includes tests, build scripts and `serve.py`.
 - Don't run it on a computer that holds the release signing key or is signed in to company accounts. Use a separate
   one, or GitHub's own checks.
-- A green check isn't proof: a pull request can change its own checks. Look for changes to `.github/`, the build and
-  release files, the updaters, `vendor/`, and anything that contacts a new web address.
+- A green check isn't proof: a pull request can change its own checks. Look closely at changes to `.github/`, what AI
+  tools read (`AGENTS.md`, `CLAUDE.md`, `.claude/`, `.mcp.json` and the like), the build and release files
+  (`win/PlanMark.csproj` can run commands while it builds), the updaters, `vendor/`, and anything that contacts a
+  new web address.
 - Files in `vendor/` and other squeezed or generated code can't be reviewed by reading. Compare them with the original
   project's own release, or ask the owner to leave them out.
-- Allow its checks to run on GitHub only after reading what they would run.
+- If GitHub is waiting for the owner to allow its checks, read what they would run first. It may not wait for someone
+  who has had a change merged before. The checks get no secrets either way.
 
 ## Merging
 
