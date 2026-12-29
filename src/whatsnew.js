@@ -3,6 +3,23 @@
 // Plain words, written for the people using PlanMark, not for programmers.
 
 export const WHATS_NEW = {
+  '2026.12.21': {
+    title: 'PlanMark 2026.12.21',
+    intro: 'Big PDFs no longer make PlanMark stand still while you draw, and live sessions pick up again when the host comes back.',
+    groups: [
+      { head: 'Speed', short: 'no more stops while you draw on big PDFs.', items: [
+        'PlanMark makes a recovery copy a few seconds after you change something. On big, busy PDFs everything stood still while it did. Now it\'s made a little at a time in the background, so you can keep drawing.',
+      ] },
+      { head: 'Live sessions', short: 'a host who comes back can carry on right away.', items: [
+        'If the host closes PlanMark during a session and opens the PDF again, they\'re offered Carry on hosting at once.',
+        'If OneDrive doesn\'t answer while the host is ending the session, and the host stays in it, the others are no longer sent out.',
+        'Shortcut keys go to the drawing: pressing R picks the rectangle instead of typing an r in the session chat. Click the chat box to type in it.',
+      ] },
+      { head: 'If your Mac asks for your password', short: 'choose Always Allow.', items: [
+        'If you\'ve signed in to Microsoft in PlanMark, macOS may ask again after this update. Check that the box names PlanMark (it asks about \u201cPlanMark Microsoft sign-in\u201d), type your Mac password and choose Always Allow.',
+      ] },
+    ],
+  },
   '2026.12.20': {
     title: 'PlanMark 2026.12.20',
     intro: 'Text boxes keep their shape and place in Bluebeam and Foxit, live sessions keep going when OneDrive is slow, and PlanMark no longer freezes when a Mac asks for your password.',
