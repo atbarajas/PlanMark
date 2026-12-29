@@ -1,0 +1,108 @@
+// What a drag with the Redact tool marks on a drawing with words all over it, and the Bookmarks panel
+// filling in when it's already open as a PDF opens (one file, or several at once).
+// Run with `python3 serve.py` going, then: node tests/ui-redact-drag.js. Exits 1 on a failure.
+const { chromium } = require('playwright');
+const path = require('path');
+
+const URL = 'http://127.0.0.1:8765/index.html';
+let failed = 0;
+const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${info ? ` (${info})` : ''}`); if (!ok) failed++; };
+
+(async () => {
+  const { PDFDocument, PDFName, PDFString, StandardFonts, degrees } = await import(path.join(__dirname, '..', 'vendor', 'pdf-lib.esm.min.js'));
+  const H = 600;
+  // y from the top, like the mouse
+  const make = async (mark = 'Sheet one', marks = 1) => {
+    const d = await PDFDocument.create();
+    const f = await d.embedFont(StandardFonts.Helvetica);
+    const pg = d.addPage([800, H]);
+    const t = (s, x, y, size = 12, more = {}) => pg.drawText(s, { x, y: H - y, size, font: f, ...more });
+    t('TARGET', 300, 300, 14);
+    t('ELM ST', 60, 60); t('OAK AVE', 640, 80); t('PINE', 90, 330); t('CEDAR', 600, 280); t('NOTE 7', 420, 360); t('BIRCH', 200, 470); t('MAPLE', 700, 500);
+    ['First line of the note', 'second line of the note', 'third line of the note'].forEach((s, i) => t(s, 460, 420 + i * 15));
+    t('A new paragraph here', 460, 482);
+    t('SIDEWAYS', 40, 560, 14, { rotate: degrees(90) });
+    const root = d.context.nextRef();
+    const refs = Array.from({ length: marks }, () => d.context.nextRef());
+    d.context.assign(root, d.context.obj({ Type: 'Outlines', First: refs[0], Last: refs[marks - 1], Count: marks }));
+    refs.forEach((r, i) => d.context.assign(r, d.context.obj({ Title: PDFString.of(i ? `${mark} ${i}` : mark), Parent: root, Dest: [pg.ref, 'Fit'], ...(i ? { Prev: refs[i - 1] } : {}), ...(i < marks - 1 ? { Next: refs[i + 1] } : {}) })));
+    d.catalog.set(PDFName.of('Outlines'), root);
+    return Buffer.from(await d.save({ useObjectStreams: false }));
+  };
+  const b = await chromium.launch();
+  const p = await b.newPage({ viewport: { width: 1400, height: 950 } });
+  p.on('pageerror', (e) => { console.log('page error:', e.message); failed++; });
+  p.on('dialog', (d) => d.accept());
+  const start = async () => {
+    await p.goto(URL);
+    await p.waitForTimeout(800);
+    const later = p.locator('button[value=later]');
+    if (await later.isVisible()) { await later.click(); await p.waitForTimeout(300); }
+  };
+  const pdf = async (name, mark, marks) => ({ name, mimeType: 'application/pdf', buffer: await make(mark, marks) });
+  const rows = () => p.locator('#bmList').innerText();
+
+  // The Bookmarks panel, open before the PDF is.
+  await start();
+  await p.evaluate(() => { planmarkHost.command('panel:bookmarks'); });
+  await p.waitForTimeout(300);
+  check(await p.locator('#bmList').isVisible(), 'the Bookmarks panel is open');
+  await p.setInputFiles('#fileInput', await pdf('One.pdf', 'Sheet one'));
+  await p.waitForTimeout(2000);
+  check(/Sheet one/.test(await rows()), 'an open Bookmarks panel lists the bookmarks of a PDF just opened', await rows());
+  // Several at once: the first one's bookmarks are still being read when the second comes forward.
+  await p.setInputFiles('#fileInput', [await pdf('Two.pdf', 'Sheet two', 3000), await pdf('Three.pdf', 'Sheet three')]);
+  await p.waitForTimeout(6000);
+  check(/Sheet three/.test(await rows()), 'the last of several has its bookmarks');
+  await p.locator('.tab, [data-tab]').filter({ hasText: 'Two' }).first().click();
+  await p.waitForTimeout(800);
+  check(/Sheet two/.test(await rows()), 'and so has the one opened before it', (await rows()).slice(0, 40));
+
+  // Redact drags.
+  await start();
+  await p.setInputFiles('#fileInput', await pdf('Plan.pdf'));
+  await p.waitForTimeout(2000);
+  await p.evaluate(() => document.activeElement?.blur());
+  const drag = async (from, to, alt) => {
+    const pg = await p.locator('#viewer .page').first().boundingBox();
+    const k = pg.width / 800;
+    const at = ([x, y]) => [pg.x + x * k, pg.y + y * k];
+    await p.keyboard.press('Shift+R');
+    await p.waitForTimeout(100);
+    if (alt) await p.keyboard.down('Alt');
+    await p.mouse.move(...at(from)); await p.mouse.down(); await p.waitForTimeout(150);
+    await p.mouse.move(...at(to), { steps: 8 }); await p.mouse.up();
+    if (alt) await p.keyboard.up('Alt');
+    await p.waitForTimeout(300);
+    // the marks, as boxes in page points from the top left
+    const out = await p.evaluate(([px, py, kk]) => [...document.querySelectorAll('#viewer .page svg [data-id] path, #viewer .page svg [data-id] polygon, #viewer .page svg [data-id] rect')].map((el) => { const r = el.getBoundingClientRect(); return [(r.left - px) / kk, (r.top - py) / kk, (r.right - px) / kk, (r.bottom - py) / kk].map(Math.round); }).filter((r) => r[2] > r[0] && r[3] > r[1]), [pg.x, pg.y, k]);
+    await p.keyboard.press('Escape');
+    await p.evaluate(() => { planmarkHost.command('undo'); });
+    await p.waitForTimeout(300);
+    return [...new Set(out.map(String))].map((s) => s.split(',').map(Number));
+  };
+  const near = (r, w, tol = 4) => !!r && r.every((v, i) => Math.abs(v - w[i]) <= tol);
+  let m = await drag([292, 283], [372, 310]);
+  check(m.length === 1 && near(m[0], [292, 283, 372, 310]), 'a box drawn around a word, starting right by it, marks that box', JSON.stringify(m));
+  m = await drag([293, 295], [520, 440]);
+  check(m.length === 1 && near(m[0], [293, 295, 520, 440]), 'a box that starts beside a word and ends on another marks the box', JSON.stringify(m));
+  m = await drag([310, 295], [620, 275]);
+  check(m.length === 1 && near(m[0], [310, 275, 620, 295]), 'from one label to another elsewhere: the box', JSON.stringify(m));
+  m = await drag([302, 295], [358, 296]);
+  check(m.length === 1 && m[0][0] >= 296 && m[0][2] <= 366 && m[0][3] - m[0][1] > 10, 'along a word: the word', JSON.stringify(m));
+  m = await drag([293, 295], [370, 297]);
+  check(m.length === 1 && m[0][0] >= 296 && m[0][2] <= 366 && m[0][3] - m[0][1] > 10, 'along a word from just beside it: the word', JSON.stringify(m));
+  m = await drag([284, 290], [296, 300]);
+  check(m.length === 1 && near(m[0], [284, 290, 296, 300]), 'beside a word and never reaching it: the box', JSON.stringify(m));
+  m = await drag([520, 416], [500, 446]);
+  check(m.length === 3 && m.every((r) => r[0] >= 456 && r[2] <= 600), 'down a paragraph: its lines, as before', JSON.stringify(m));
+  m = await drag([520, 446], [500, 478]);
+  check(m.length === 2, 'on into the next paragraph: both', JSON.stringify(m));
+  m = await drag([520, 446], [500, 416], true);
+  check(m.length === 1 && near(m[0], [500, 416, 520, 446]), 'with Alt: the box, on text too', JSON.stringify(m));
+  m = await drag([35, 552], [35, 500]);
+  check(m.length === 1 && m[0][3] - m[0][1] > 40 && m[0][0] < 34, 'along sideways text: that text', JSON.stringify(m));
+  await b.close();
+  console.log(failed ? `${failed} FAILED` : 'all passed');
+  process.exit(failed ? 1 : 0);
+})().catch((e) => { console.error(e); process.exit(1); });

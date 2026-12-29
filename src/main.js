@@ -18010,6 +18010,7 @@ onViewers('pointerdown', (e) => {
     const d = drag;
     textFlow(pv).then((flow) => {
       if (drag !== d) return;
+      if (tool === 'redact') { if (!e.altKey) d.flow = flow; return; } // (it goes by the whole drag: redactRange)
       const pos = flowPos(pv, flow, raw);
       // Pressing on (or right next to) text selects text; pressing on empty paper draws a box.
       // ⌥-drag always draws a box, even starting on text.
@@ -18329,7 +18330,11 @@ onViewers('pointermove', (e) => {
       break;
     case 'hlDrag':
       if (!state.draft) break;
-      if (drag.anchor) {
+      if (state.tool === 'redact') {
+        const to = pdfPt(pv, e);
+        const text = drag.flow && redactRange(pv, drag.flow, drag.start, to);
+        state.draft = { id: 'draft', type: text ? 'hlflow' : 'hlbox', page: pv.index, rect: normRect(drag.start, to), ...text };
+      } else if (drag.anchor) {
         const pos = flowPos(pv, drag.flow, pdfPt(pv, e));
         const { quads, text } = flowRange(drag.flow, drag.anchor, pos);
         state.draft = { id: 'draft', type: 'hlflow', page: pv.index, rect: state.draft.rect, quads, text };
@@ -19565,16 +19570,17 @@ async function textFlow(pv) {
   }
   const order = [];
   let li = 0;
-  for (const b of ordered) for (const sg of b.segs) { for (const r of sg.runs) { r.line = li; order.push(r); } li++; }
+  for (const b of ordered) for (const sg of b.segs) { for (const r of sg.runs) { r.line = li; r.block = b; order.push(r); } li++; }
   pv.flow = order;
   return order;
 }
 
 // Where a point (PDF space) falls in the text: { k: index in reading order, c: character offset, d: distance }.
-function flowPos(pv, flow, pt) {
+function flowPos(pv, flow, pt, only = -1) { // (only: in this run)
   const [x, y] = pv.base.convertToViewportPoint(pt[0], pt[1]);
   let best = null;
   for (let k = 0; k < flow.length; k++) {
+    if (only >= 0 && k !== only) continue;
     const r = flow[k];
     const dy = Math.max(0, Math.abs(y - r.cy) - r.h / 2);
     const xmin = Math.min(r.a[0], r.b[0]);
@@ -19592,6 +19598,36 @@ function flowPos(pv, flow, pt) {
   let c = 0;
   for (let i = 0; i <= s.length; i++) if (Math.abs(widthFrac(s, i) - t) < Math.abs(widthFrac(s, c) - t)) c = i;
   return { k: best.k, c, d: best.d, h: r.h };
+}
+
+// What a drag with the Redact tool marks: the text from `from` to `to` (PDF space), as a flowRange, or
+// null for the box itself. On a drawing the words lie all over the sheet, so a drag that only passes
+// near some, or runs from one label to another elsewhere, would mark words nowhere near it.
+function redactRange(pv, flow, from, to) {
+  const on = (pt) => flow.findIndex((r) => inQuad(pt, r.it.quad));
+  const at = (pt) => { const k = on(pt); return k < 0 ? flowPos(pv, flow, pt) : flowPos(pv, flow, pt, k); };
+  const p = at(from);
+  const q = at(to);
+  if (!p || !q) return null;
+  const a = flow[p.k];
+  const b = flow[q.k];
+  const y = (pt) => pv.base.convertToViewportPoint(pt[0], pt[1])[1];
+  const fromBeside = on(from) < 0;
+  if (fromBeside) { // started beside the text: only a level drag along that one line is meant for it
+    const beside = (pt) => Math.abs(y(pt) - a.cy) <= a.h;
+    if (p.d > p.h * 1.5 || a.line !== b.line || !beside(from) || !beside(to) || Math.abs(y(from) - y(to)) >= a.h) return null;
+  }
+  // Down a paragraph or a column: each block it goes through is under the last, in line with the first.
+  const [i, j] = p.k <= q.k ? [p.k, q.k] : [q.k, p.k];
+  const top = Math.min(a.cy, b.cy);
+  const bottom = Math.max(a.cy, b.cy);
+  for (let k = i; k <= j; k++) {
+    const r = flow[k];
+    if (r.cy < top - r.h || r.cy > bottom + r.h) return null;
+    if (r.block !== a.block && Math.min(r.block.x1, a.block.x1) <= Math.max(r.block.x0, a.block.x0)) return null;
+  }
+  const range = flowRange(flow, p, q);
+  return fromBeside && !range.quads.length ? null : range; // (beside the text and never reaching it: the box)
 }
 
 // The quads and text from position p to q (either order).
@@ -29270,14 +29306,17 @@ async function readNav(pdf) {
   };
   let tree = [];
   try { tree = await walk(await pdf.getOutline()); } catch { /* none */ }
-  if (pdf !== state.pdf) return;
-  state.bookmarks = tree;
-  state.pageLabels = labels;
-  state.outlineDirty = false;
-  state.labelsDirty = false;
+  const read = { bookmarks: tree, pageLabels: labels, outlineDirty: false, labelsDirty: false };
+  if (pdf !== state.pdf) { // (another tab came forward meanwhile, e.g. several files opened at once: kept for when it's back)
+    const s = sessions.find((x) => x !== active && x.pdf === pdf);
+    if (s) Object.assign(s, read);
+    return;
+  }
+  Object.assign(state, read);
   renderAll();
   updatePageNav();
   renderThumbs();
+  renderBookmarks(); // (its panel may be open already, showing none)
 }
 
 // After a page edit: move bookmarks and labels along with their pages (or drop them with a page).
