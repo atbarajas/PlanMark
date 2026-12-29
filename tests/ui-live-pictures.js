@@ -3,7 +3,7 @@
 // told it isn't in the saved PDF. Two browsers stand in for two computers, each with its own copy of
 // the shared folder; a small copier stands in for OneDrive, and can be held one way (slow syncing).
 // Run with `python3 serve.py` going, then: node tests/ui-live-pictures.js. Exits 1 on a failure.
-// (one part alone, so parts can run side by side: node tests/ui-live-pictures.js keys | pictures | waits | ended | older | slow | stuck | pause | dropout | stays | elsewhere | behind | names | left1 | left2 | reopened | returned1 | returned2 | stale | remembered | twohosts | lateend | resentlate | editedagain | movedfirst | reopenedtwice | sametime1 | sametime2 | undo | flattened | slipped | undotheirs | undobetween | undorestored | redrawn | reordered | latedrawing | slowlook | sheetsback | project | projectundo)
+// (one part alone, so parts can run side by side: node tests/ui-live-pictures.js keys | pictures | waits | ended | older | slow | stuck | pause | dropout | stays | elsewhere | behind | names | left1 | left2 | reopened | returned1 | returned2 | stale | remembered | twohosts | lateend | resentlate | editedagain | movedfirst | reopenedtwice | sametime1 | sametime2 | undo | flattened | slipped | undotheirs | undobetween | undorestored | redrawn | reordered | latedrawing | olddrawing1 | olddrawing2 | olddrawing3 | nextsession | slowlook | sheetsback | project | projectundo)
 const { chromium } = require('playwright');
 const fs = require('fs');
 const path = require('path');
@@ -695,7 +695,7 @@ function sync() {
     }
 
     // ---- the host's changes couldn't be sent, someone else took over, and the host comes back later ----
-    if (!PART || /^(resentlate|editedagain|movedfirst|reopenedtwice|sametime\d|undo|flattened|slipped|undotheirs|undobetween|undorestored|redrawn|reordered|latedrawing|slowlook|sheetsback)$/.test(PART)) {
+    if (!PART || /^(resentlate|editedagain|movedfirst|reopenedtwice|sametime\d|undo|flattened|slipped|undotheirs|undobetween|undorestored|redrawn|reordered|latedrawing|olddrawing\d|nextsession|slowlook|sheetsback)$/.test(PART)) {
       const add = (k, id) => page[k].evaluate((id) => window.planmark.addItemForTest({ id, type: 'rect', page: 0, rect: [100, 100, 200, 200], color: '#ff0000', width: 1, opacity: 1 }), id);
       const edit = (k, id, color, dated = true) => page[k].evaluate(([id, color, dated]) => { const S = window.planmark.state; const it = S.items.find((x) => x.id === id); S.items.splice(S.items.indexOf(it), 1); window.planmark.addItemForTest({ ...it, color, ...(dated ? { modified: new Date().toISOString() } : {}) }); }, [id, color, dated]);
       const color = (k, id) => page[k].evaluate((id) => window.planmark.state.items.find((x) => x.id === id)?.color, id);
@@ -1006,6 +1006,98 @@ function sync() {
         await joinB();
         check(await until(() => inSession('B')) && !said.B.length, 'with the right PDF: joined without a question', said.B.join(' | '));
         hold = null;
+      }
+      // Markups made and saved on the plan set from before, and joining called off: once the right one is
+      // here, they don't go along by themselves. (1: left out, and then sent from there after all; 2: sent anyway.
+      // 3: joined with the older one all the same, and what's made on it after leaving)
+      for (const way of [1, 2, 3]) if (!PART || PART === `olddrawing${way}`) {
+        const { PDFDocument } = await import(path.join(ROOT, 'vendor/pdf-lib.esm.min.js'));
+        const sheets = async (order) => { const d = await PDFDocument.create(); for (const i of order) d.addPage([612, 792]).drawText(`Sheet ${i}`, { x: 50, y: 50 }); return d.save(); };
+        for (const k of ['A', 'B']) { await page[k]?.context().close(); page[k] = null; }
+        on.A = on.B = true;
+        hold = /^Plan\.pdf$/;
+        const revised = await sheets([3, 1, 2]);
+        fs.writeFileSync(path.join(DIR.A, 'Plan.pdf'), revised);
+        fs.writeFileSync(path.join(DIR.B, 'Plan.pdf'), await sheets([1, 2, 3]));
+        await start('A'); await start('B');
+        await open('A');
+        const f = path.join(DIR.B, 'Plan.pdf.planmark-session/session.json');
+        const old = fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : '';
+        await page.A.evaluate(() => { window.planmarkHost.command('liveSession'); });
+        await name('A', 'Alex');
+        await until(() => inSession('A'));
+        await until(() => fs.existsSync(f) && fs.readFileSync(f, 'utf8') !== old);
+        await open('B');
+        await until(() => page.B.locator('#liveBar').isVisible());
+        await add('B', 'old1');
+        await page.B.evaluate(() => window.planmark.save());
+        await wait(700);
+        said.B.length = 0;
+        decline = /isn't quite the one|on another version of this drawing/;
+        if (way === 3) {
+          decline = /on another version of this drawing/;
+          check(await joinB() && await until(() => has('A', 'old1')), 'the older plan set: joined all the same');
+          await leaveB();
+          await add('B', 'old2');
+          await page.B.evaluate(() => window.planmark.save());
+          await wait(700);
+        } else {
+          await joinB();
+          check(!(await inSession('B')) && said.B.some((t) => /isn't quite the one/.test(t)), 'the older plan set: joining is called off');
+        }
+        const again = async () => { // the right one, in a PlanMark opened anew
+          const kept = await page.B.context().storageState(); await page.B.context().close();
+          fs.writeFileSync(path.join(DIR.B, 'Plan.pdf'), revised);
+          await start('B', kept); await open('B');
+          await until(() => page.B.locator('#liveBar').isVisible());
+        };
+        await again();
+        if (way === 2) decline = null;
+        await joinB();
+        check(await until(() => inSession('B')), 'with the right one it joins');
+        check(said.B.some((t) => /on another version of this drawing \(page 1 there\)/.test(t)), 'and asks about what was made on the older one', said.B.join(' | '));
+        await add('B', 'new1');
+        check(await until(() => has('A', 'new1')), 'new markups go to the host');
+        await wait(2500);
+        const it = way === 3 ? 'old2' : 'old1';
+        const got = [await has('A', it), await has('B', it)].join();
+        if (way === 2) check(got === 'true,true', 'OK: the older one goes too', got);
+        else {
+          check(got === 'false,false', 'Cancel: the older one stays out', got);
+          await again();
+          decline = null;
+          await joinB();
+          check(await until(() => has('A', it)), 'nothing is forgotten: asked again next time, OK sends it');
+        }
+        decline = null; hold = null;
+      }
+      // A PDF still open from a session that ended, and the next session is on a revised one.
+      if (!PART || PART === 'nextsession') {
+        const { PDFDocument } = await import(path.join(ROOT, 'vendor/pdf-lib.esm.min.js'));
+        await both();
+        await end();
+        check(await until(async () => !(await inSession('A')) && !(await inSession('B')), 40000), 'the session is over');
+        hold = /^Plan\.pdf$/;
+        const was = await PDFDocument.load(fs.readFileSync(path.join(DIR.A, 'Plan.pdf')));
+        was.getPage(0).drawText('Revised', { x: 90, y: 90 });
+        await page.A.context().close(); await start('A');
+        fs.writeFileSync(path.join(DIR.A, 'Plan.pdf'), await was.save());
+        await open('A');
+        const f = path.join(DIR.B, 'Plan.pdf.planmark-session/session.json');
+        const old = fs.readFileSync(f, 'utf8');
+        await page.A.evaluate(() => { window.planmarkHost.command('liveSession'); });
+        await name('A', 'Alex');
+        await until(() => inSession('A'));
+        await until(() => fs.readFileSync(f, 'utf8') !== old);
+        await add('B', 'n1');
+        page.B.evaluate(() => window.planmark.save()).catch(() => {}); // (then it looks for a session)
+        await page.B.click('#conflictDlg button[value=overwrite]'); // (the host's final PDF is there now)
+        await until(() => page.B.locator('#liveBar').isVisible());
+        said.B.length = 0;
+        decline = /isn't quite the one/;
+        await joinB();
+        check(!(await inSession('B')) && said.B.some((t) => decline.test(t)), 'the PDF open since the last session: asked first', said.B.join(' | '));
+        decline = null; hold = null;
       }
       // Whether there's a session takes long to find out: each change still counts from when it was made.
       if (!PART || PART === 'slowlook') {

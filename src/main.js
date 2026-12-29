@@ -22497,7 +22497,8 @@ function liveKeepWriting(L) {
 // changes themselves (each markup's last one) and which pictures. So going back into the session from
 // this computer sends exactly those, whatever PDF is open then: the one they were made in, or the
 // session's own from an invitation (see liveResend).
-// { [session id]: { [client]: { at, ops, pics } } }
+// { [session id]: { [client]: { at, ops, pics, drawing } } } (drawing: the print of the one they were made on,
+// for changes from outside the session; '?' while it isn't known. Another one than the session's: see liveLeaveOut)
 const PENDING_MAX = 2 << 20; // characters (what PlanMark can keep is limited: about 5 million for everything)
 const pendingAll = () => { const x = store.get('livePending', {}); return x && typeof x === 'object' ? x : {}; };
 let pendingFull = false;
@@ -22520,6 +22521,40 @@ function livePendingDrop(id) {
   delete all[id];
   store.set('livePending', all);
 }
+// The prints of a PDF's pages (see drawingprint.js), worked out once; none if they can't be.
+const printsKnown = new WeakMap();
+const printsUnderWay = new Set();
+function printsOf(bytes) {
+  if (!printsKnown.has(bytes)) {
+    const p = drawingPrints(bytes).catch(() => []).finally(() => printsUnderWay.delete(p));
+    printsUnderWay.add(p);
+    printsKnown.set(bytes, p);
+  }
+  return printsKnown.get(bytes);
+}
+// Changes kept for this session that were made on another drawing (a copy from before the sheets were
+// revised, say): their pages may be other sheets here, so they only go if that's what's wanted.
+// Returns the visits to leave out (they stay kept), or null when the document in front changed meanwhile.
+async function liveLeaveOut(tab, T, info, accepted) {
+  const kept = () => Object.entries((Object.hasOwn(pendingAll(), info.id) && pendingAll()[info.id]) || {}).filter(([c, x]) => c !== T.client && x?.drawing !== undefined && x.ops?.length);
+  if (!kept().length) return new Set();
+  busy('Checking the drawing…');
+  let fine;
+  try {
+    while (printsUnderWay.size) await Promise.all([...printsUnderWay]);
+    const here = await printOf(await printsOf(T.opened));
+    await null; // (what's kept has its print by now: see liveOutKeep)
+    fine = new Set([info.drawing || here, ...(accepted ? [here] : [])].filter(Boolean));
+  } finally { busy(null); }
+  if (active !== tab || state.live) return null;
+  const other = kept().filter(([, x]) => !fine.has(x.drawing));
+  const last = new Map(other.flatMap(([, x]) => x.ops.filter(validLine).map((o) => [opId(o), o])));
+  if (!last.size) return new Set();
+  const pages = [...new Set([...last.values()].filter((o) => o.k === 'put' && Number.isInteger(o.item.page)).map((o) => o.item.page))].sort((a, b) => a - b);
+  const one = last.size === 1;
+  const send = confirm(`${one ? 'One change' : `${last.size} changes`} you made before joining ${one ? 'was' : 'were'} on another version of this drawing${pages.length ? ` (page ${pageRangeText(pages)} there)` : ''}, so ${one ? 'it' : 'they'} may belong on another sheet, or in another place, now.\n\nCancel: leave ${one ? 'it' : 'them'} out. ${one ? 'It\'s' : 'They\'re'} still in the PDF you saved then: if that was replaced since, look in Previous versions (File menu) or for OneDrive\'s copy next to it.\n\nOK: send ${one ? 'it' : 'them'} to everyone anyway, on the same page numbers.`);
+  return new Set(send ? [] : other.map(([c]) => c));
+}
 const opId = (o) => (o.k === 'put' ? o.item.id : o.id);
 function livePendingOf(L) {
   const m = new Map();
@@ -22535,7 +22570,7 @@ function livePendingKeep(L) {
   const now = `${L.outbox.length ? L.seq : ''}:${L.outbox.length}:${L.picOut.size}`;
   if (L.pendingAs === now || (!liveUnsent(L) && !L.pendingAs)) return;
   L.pendingAs = now;
-  pendingSet(L.info.id, L.client, livePendingOf(L));
+  pendingSet(L.info.id, L.client, { ...livePendingOf(L), ...(L.madeOn ? { drawing: L.madeOn } : {}) });
 }
 window.addEventListener('pagehide', () => { for (const s of liveTabs()) livePendingKeep(get(s, 'live')); });
 
@@ -22558,13 +22593,14 @@ function drawingOf(bytes) {
 // flattened) is no change to them for the others, whose drawing is as it was. Once the drawing differs like
 // that, or has a revised sheet in place of one, nothing more is noted, and there's no joining from this copy.
 // tab → { id: the session (null: none known), base: the markups as the session has them, known: as last
-// looked at, out: the changes, revs: the place in the order of the markups in base, clock, client, seq, sheets: the session's (see drawings), apart: a session
+// looked at, out: the changes, revs: the place in the order of the markups in base, clock, client, seq, sheets: the session's (see drawings), opened: the PDF's
+// bytes it started from, of: the session it was left from (so that's its drawing), apart: a session
 // this file's pages already differed from when it was opened, saved: how it was at the last save,
 // hold: its drawing is being changed right now }
 const liveOut = new WeakMap();
 function liveTrack(tab, id, base = null, clock = new Clock(), revs = new Map()) {
   const from = base || itemMap(get(tab, 'items') || []);
-  const T = { id, base: new Map(from), known: new Map(from), out: new Map(), clock, client: newClientId(), seq: 0, sheets: drawingOf(get(tab, 'baseBytes')).sheets, apart: null, saved: null, revs: new Map(revs) };
+  const T = { id, base: new Map(from), known: new Map(from), out: new Map(), clock, client: newClientId(), seq: 0, sheets: drawingOf(get(tab, 'baseBytes')).sheets, opened: get(tab, 'baseBytes'), of: base ? id : null, apart: null, saved: null, revs: new Map(revs) };
   liveOut.set(tab, T);
   return T;
 }
@@ -22574,7 +22610,6 @@ function liveOutOpened(tab, bytes) {
   if (Number.isFinite(at?.seen)) clock.see(at.seen);
   histories.delete(tab);
   const T = liveTrack(tab, null, null, clock);
-  T.opened = get(tab, 'baseBytes');
   const apart = store.get('liveApart', []);
   if (Array.isArray(apart) && apart.length) T.check = sha256Hex(bytes).then((h) => { T.apart = apart.find((x) => x?.[0] === h)?.[1] || null; }, () => {});
 }
@@ -22601,13 +22636,24 @@ function liveOutSaved(tab = active, bytes = null) {
   const T = liveOut.get(tab) || liveTrack(tab, null);
   const hash = bytes && liveApart(tab, T) ? sha256Hex(bytes).catch(() => null) : null; // (its pages aren't the session's)
   if (T.id) { liveOutKeep(T, [...T.out.values()], hash); liveAtSet(path, T.id, T.root, T.clock.last, true); }
-  T.saved = { items: itemMap(get(tab, 'items') || []), sheets: drawingOf(get(tab, 'baseBytes')).sheets, seq: T.seq, ops: [...T.out.values()], hash };
+  T.saved = { items: itemMap(get(tab, 'items') || []), bytes: get(tab, 'baseBytes'), sheets: drawingOf(get(tab, 'baseBytes')).sheets, seq: T.seq, ops: [...T.out.values()], hash };
   if (!T.id && path && tab === active) checkLiveOnOpen().catch(() => {}); // (one may have started since it was opened)
 }
 function liveOutKeep(T, ops, hash = null) {
   if (T.apart !== T.id && (ops.length || T.kept)) {
-    pendingSet(T.id, T.client, { ops, pics: [...new Set(ops.filter((o) => o.k === 'put').flatMap((o) => picturesOf(o.item)))] });
+    pendingSet(T.id, T.client, { ops, pics: [...new Set(ops.filter((o) => o.k === 'put').flatMap((o) => picturesOf(o.item)))], ...(T.of === T.id ? {} : { drawing: T.print || '?' }) });
     T.kept = ops.length > 0;
+    // (which drawing they were made on, as soon as that's known)
+    if (T.kept && T.of !== T.id && !T.print && T.opened) {
+      const from = T.opened;
+      const p = printsOf(from).then(printOf).then((print) => {
+        if (!print || T.opened !== from) return;
+        T.print = print;
+        const all = pendingAll();
+        for (const v of Object.values(all)) if (v?.[T.client]?.drawing === '?') { v[T.client].drawing = print; store.set('livePending', all); }
+      }).finally(() => printsUnderWay.delete(p));
+      printsUnderWay.add(p);
+    }
   }
   const id = T.id;
   hash?.then((h) => { if (h) store.set('liveApart', [[h, id], ...store.get('liveApart', []).filter((x) => x?.[0] !== h)].slice(0, 100)); });
@@ -22625,7 +22671,7 @@ function liveOutRestart(tab, T) {
   T.apart = null;
   if (!was) return;
   const since = new Map([...T.out].filter(([, o]) => o.s > was.seq));
-  Object.assign(T, { base: new Map(was.items), sheets: was.sheets, saved: null });
+  Object.assign(T, { base: new Map(was.items), sheets: was.sheets, opened: was.bytes, print: null, of: null, saved: null });
   if (liveApart(tab, T)) { T.out = since; return; }
   T.known = new Map(was.items);
   T.out = new Map();
@@ -22840,7 +22886,7 @@ async function startLive() {
 // it, however slow OneDrive is; the pages' own are next to the journals, only to say which ones differ.
 async function livePrints() {
   busy('Reading the drawing…');
-  try { return await drawingPrints(state.baseBytes); } catch { return []; } finally { busy(null); } // (none: whoever joins is asked)
+  try { return await printsOf(state.baseBytes); } finally { busy(null); } // (none: whoever joins is asked)
 }
 function livePrintsWrite(dir, prints) {
   liveIO('write', `${dir}/drawing.json`, { text: `${JSON.stringify({ prints })}\n` }).catch(() => {});
@@ -22849,7 +22895,7 @@ function livePrintsWrite(dir, prints) {
 // was started by an older PlanMark, which doesn't say).
 async function liveDrawingDiffers(root, info, bytes) {
   if (typeof info.drawing !== 'string') return null;
-  const now = await drawingPrints(bytes).catch(() => []);
+  const now = await printsOf(bytes);
   if (!now.length || !info.drawing) return 'the drawing couldn\'t be compared';
   if (await printOf(now) === info.drawing) return null;
   let was = null;
@@ -23048,6 +23094,8 @@ async function joinLive(info, host = false, client = newClientId()) {
   if (!host && !info.project && info.ended) { alert(`${info.host}'s live session on this PDF has ended. Reload the PDF to see everyone's changes.`); return; }
   // (my changes from outside the session. A project's drawing has none: its markups always go as they're made)
   let T = null;
+  let leaveOut = new Set();
+  let madeOn = null; // (joined with another drawing than the session's, knowing it: its print)
   if (!info.project) {
     T = liveOut.get(tab) || liveTrack(tab, null);
     await T.check;
@@ -23062,19 +23110,24 @@ async function joinLive(info, host = false, client = newClientId()) {
       return;
     }
     // Changed in another program, or an older copy (nothing here knows of it): asked.
-    if (T.opened && !(host && !carryOn) && get(tab, 'fileHandle')?.path) {
+    let what = null;
+    if (T.opened && T.of !== info.id && !(host && !carryOn) && get(tab, 'fileHandle')?.path) {
       busy('Checking the drawing…');
-      let what;
       try { what = await liveDrawingDiffers(root, info, T.opened); } finally { busy(null); }
       if (active !== tab || state.live) return;
       if (what && !confirm(`This PDF isn't quite the one the live session started from: ${what}. The right one may not have finished syncing to this computer yet, or it was changed in another program.\n\nMarkups can land on the wrong sheet or in the wrong place, for everyone. To be safe, choose Cancel, wait for OneDrive and open the PDF again (or get it as it was: Previous versions in the File menu, or ask the host).\n\nOK: ${carryOn ? 'carry on hosting' : 'join'} anyway, if you know the drawing is the same.`)) return;
     }
+    leaveOut = await liveLeaveOut(tab, T, info, !!what);
+    if (!leaveOut) return;
+    if (what) madeOn = (await printOf(await printsOf(T.opened))) || '?';
+    if (active !== tab || state.live) return;
   }
   rememberMyClient(client);
   const dir = `${root}/${info.id}`;
   const L = {
     info, host, dir, client, file: `${dir}/${journalName(liveName(), client)}`, seq: 0, clock: new Clock(), revs: new Map(), via: new Map(), there: new Set(), offsets: new Map(),
     known: new Map(), people: new Map(), chat: [], record: [], unread: 0, lastHere: 0, joined: Date.now(), outbox: [], seen: new Set(), queue: [], fails: 0, trouble: {}, waitSince: 0, readAt: 0, claims: [], gone: new Set(),
+    madeOn, leaveOut, // (visits whose kept changes don't go: see liveLeaveOut)
     mine: [], // my markup changes: [line number, markup id] (which of them the host had, when it ends)
     picKnown: new Set(), picMine: new Set(), picOut: new Set(), picTooBig: new Set(), picWant: new Map(), picTried: new Map(),
     baked: info.project && info.baked && typeof info.baked === 'object' ? info.baked : null, // (a project drawing: the changes already in its version)
@@ -23165,7 +23218,7 @@ function liveBaseRevs(L, T) {
 function liveMine(L, T) {
   liveOutFlush(liveTabOf(L) || active);
   const all = pendingAll();
-  const kept = Object.entries((Object.hasOwn(all, L.info.id) && all[L.info.id]) || {}).filter(([c]) => c !== T.client);
+  const kept = Object.entries((Object.hasOwn(all, L.info.id) && all[L.info.id]) || {}).filter(([c]) => c !== T.client && !L.leaveOut.has(c));
   const last = new Map();
   for (const o of [...kept.flatMap(([, x]) => x?.ops || []), ...T.out.values()]) {
     if (validLine(o) && (o.k === 'put' || o.k === 'del') && (!last.has(opId(o)) || later(revOf(o), revOf(last.get(opId(o)))))) last.set(opId(o), o);
@@ -23185,7 +23238,7 @@ function liveAsHere(o) {
 // Called after catching up; returns what sends them.
 function liveResend(L, T) {
   const all = pendingAll();
-  const kept = Object.entries((Object.hasOwn(all, L.info.id) && all[L.info.id]) || {}).filter(([c]) => c !== T.client);
+  const kept = Object.entries((Object.hasOwn(all, L.info.id) && all[L.info.id]) || {}).filter(([c]) => c !== T.client && !L.leaveOut.has(c));
   const last = liveMine(L, T);
   const pics = new Set(kept.flatMap(([, x]) => x?.pics || []));
   for (const [id, o] of [...last]) if (L.there.has(id) && sameRev(L.revs.get(id), revOf(o))) last.delete(id); // (it got there after all)
@@ -23213,7 +23266,7 @@ function liveResend(L, T) {
     for (const [c, x] of kept) {
       const ops = (x?.ops || []).filter((o) => unfit.has(opId(o)));
       const more = (x?.pics || []).filter((id) => lost.includes(id));
-      pendingSet(L.info.id, c, { ops, pics: more });
+      pendingSet(L.info.id, c, { ops, pics: more, ...(x?.drawing === undefined ? {} : { drawing: x.drawing }) });
     }
     if (lost.length || unfit.size) setTimeout(() => liveNotice(L, `Not everything you changed outside the session could be sent: ${[unfit.size && `${unfit.size === 1 ? 'one markup doesn\'t' : `${unfit.size} markups don't`} fit this PDF`, lost.length && `${manyPictures(lost.length)} ${lost.length === 1 ? 'isn\'t' : 'aren\'t'} in it`].filter(Boolean).join(', and ')}. Join from the PDF you saved to send the rest.`), 0);
   };
@@ -23716,7 +23769,7 @@ function liveStopTab(tab) {
   if (tab === active) state.live = null; else tab.live = null;
   if (L && !L.over && !L.info.project) { // (what's changed from here on: liveOutFlush)
     const root = L.dir.slice(0, -L.info.id.length - 1);
-    liveTrack(tab, L.info.id, L.known, L.clock, L.revs).root = root;
+    Object.assign(liveTrack(tab, L.info.id, L.known, L.clock, L.revs), { root, ...(L.madeOn ? { of: null } : {}) });
     liveAtSet(get(tab, 'fileHandle')?.path, L.info.id, root, L.clock.last);
   } else if (L && !L.info.project) liveTrack(tab, null); // (over: what's made from here on counts for the next one)
   if (!liveTabs().length) { clearInterval(liveTimer); liveTimer = 0; }
