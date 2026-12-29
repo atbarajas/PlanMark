@@ -204,9 +204,18 @@ sealed class FileSafety
         catch { return false; }
     }
 
+    // PlanMark stopped in the middle of writing a copy: the unfinished file it leaves is of no use and holds
+    // a drawing. (Not a new one: another PlanMark may be writing it.)
+    void ClearUnfinished() => Queue(() =>
+    {
+        foreach (var f in Directory.GetFiles(Recovery, "*.tmp"))
+            try { if ((DateTime.UtcNow - File.GetLastWriteTimeUtc(f)).TotalMinutes > 10) File.Delete(f); } catch { }
+    });
+
     public List<RecoveryItem> RecoveryList()
     {
         if (!Directory.Exists(Recovery)) return new();
+        ClearUnfinished();
         var list = new List<RecoveryItem>();
         foreach (var j in Directory.GetFiles(Recovery, "*.json").OrderBy(x => Path.GetFileName(x), StringComparer.Ordinal))
         {

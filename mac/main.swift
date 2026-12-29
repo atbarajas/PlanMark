@@ -2455,7 +2455,23 @@ final class FileSafety {
         recoveryQueue.sync {}
     }
 
+    // PlanMark stopped in the middle of writing a copy: the unfinished file it leaves ("<id>.pdf.sb-…", the
+    // system's name for it) is of no use and holds a drawing. (Not a new one: another PlanMark may be writing it.)
+    private func clearUnfinished() {
+        let dir = recovery
+        recoveryQueue.async { [fm] in
+            for f in (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [] {
+                let name = f.lastPathComponent
+                guard name.contains(".pdf.sb-") || name.contains(".json.sb-"),
+                      let at = (try? f.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate,
+                      Date().timeIntervalSince(at) > 600 else { continue }
+                try? fm.removeItem(at: f)
+            }
+        }
+    }
+
     func recoveryList() -> [(id: String, url: URL, meta: [String: Any])] {
+        clearUnfinished()
         let items = (try? fm.contentsOfDirectory(at: recovery, includingPropertiesForKeys: nil)) ?? []
         return items.filter { $0.pathExtension == "json" }.sorted { $0.lastPathComponent < $1.lastPathComponent }.compactMap { j in
             let id = j.deletingPathExtension().lastPathComponent
