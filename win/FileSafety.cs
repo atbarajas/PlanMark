@@ -150,8 +150,12 @@ sealed class FileSafety
             byte[] data;
             try { data = Convert.FromBase64String(base64); } catch { throw new HostError("No data"); }
             Directory.CreateDirectory(Recovery);
-            AtomicWrite(Path.Combine(Recovery, id + ".pdf"), data); // the PDF first: the .json says a copy is there
-            AtomicWrite(Path.Combine(Recovery, id + ".json"), json);
+            string pdf = Path.Combine(Recovery, id + ".pdf"), info = Path.Combine(Recovery, id + ".json");
+            // A document's first copy: what it is goes first, so a stop between the two can't leave a PDF
+            // nobody finds. After that the PDF first: the date never says more than the PDF has.
+            if (!File.Exists(info)) AtomicWrite(info, json);
+            AtomicWrite(pdf, data);
+            AtomicWrite(info, json);
         });
     }
 

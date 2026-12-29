@@ -2426,8 +2426,13 @@ final class FileSafety {
             if let data = Data(base64Encoded: base64) {
                 do {
                     try fm.createDirectory(at: dir, withIntermediateDirectories: true)
-                    try data.write(to: dir.appendingPathComponent("\(id).pdf"), options: .atomic) // the PDF first: the .json says a copy is there
-                    try JSONSerialization.data(withJSONObject: meta).write(to: dir.appendingPathComponent("\(id).json"), options: .atomic)
+                    let pdf = dir.appendingPathComponent("\(id).pdf"), json = dir.appendingPathComponent("\(id).json")
+                    let info = try JSONSerialization.data(withJSONObject: meta)
+                    // A document's first copy: what it is goes first, so a stop between the two can't leave a
+                    // PDF nobody finds. After that the PDF first: the date never says more than the PDF has.
+                    if !fm.fileExists(atPath: json.path) { try info.write(to: json, options: .atomic) }
+                    try data.write(to: pdf, options: .atomic)
+                    try info.write(to: json, options: .atomic)
                 } catch { failed = error.localizedDescription }
             } else { failed = "No data" }
             DispatchQueue.main.async { done(failed) }

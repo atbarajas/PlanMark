@@ -686,6 +686,7 @@ body.left-closed .rail:not(.right) > button.active, body.right-closed .rail.righ
 .dslist .revn:hover { background: color-mix(in srgb, #d98a1a 32%, transparent); }
 #diskBar button { white-space: nowrap; flex: none; }
 .rclist { margin: 4px 0 8px; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; }
+#recoverList { margin: 4px 0 8px; padding-left: 18px; max-height: 40vh; overflow: auto; } #recoverList li { margin-bottom: 6px; overflow-wrap: anywhere; }
 .vslist { display: flex; flex-direction: column; gap: 2px; max-height: 320px; overflow: auto; margin: 6px 0; }
 .vsrow { display: flex; align-items: center; gap: 6px; padding: 5px 4px; border-bottom: 1px solid var(--line); }
 .vsrow:last-child { border-bottom: none; }

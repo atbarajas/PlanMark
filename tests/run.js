@@ -49,6 +49,7 @@ import { matchSlipSheet, slipOrder, slipRemap, olderThan, revOrder } from '../sr
 import { buildSnapIndex, bezierArc, SnapIndex, SNAP_CURVE } from '../src/snap.js';
 import * as cad from '../src/cad.js';
 import * as sess from '../src/session.js';
+import { COPY, pickForCopy } from '../src/recovery.js';
 import { toPayUnit, payUnitKnown, payUnitKind, parseLength } from '../src/units.js';
 import { PDFDocument, StandardFonts, PDFName, PDFString, PDFHexString, PDFRef, PDFArray, PDFRawStream, decodePDFRawStream, PDFParser, PDFStreamWriter } from '../vendor/pdf-lib.esm.min.js';
 import * as pdfLibAll from '../vendor/pdf-lib.esm.min.js';
@@ -3647,6 +3648,29 @@ test('flattening with no layers given keeps a file\'s hidden markup layer hidden
   const cfg = await doc.getOptionalContentConfig();
   const g = Object.values(cfg.getGroups()).find((x) => x.name === 'Takeoff');
   ok(g && g.visible === false, `the Takeoff layer is still hidden (${g?.visible})`);
+});
+
+section('When recovery copies are made');
+
+test('a copy waits for a quiet moment, but no longer than two minutes', () => {
+  const doc = { since: 1000000, lastEditAt: 1000000, copiedAt: 999000 };
+  const at = (s, quiet, more = {}) => !!pickForCopy([{ ...doc, ...more }], { now: 1000000 + s * 1000, pause: 5000, quiet });
+  ok(!at(3, true), 'copied before the pause is over');
+  ok(at(6, true), 'not copied after the pause');
+  ok(!at(60, false), 'copied while something is moving');
+  ok(at(COPY.latest / 1000, false) && COPY.latest < 120000, 'a change nobody paused after isn\'t copied within two minutes');
+  ok(at(COPY.latest / 1000, false, { lastEditAt: 1000000 + COPY.latest }), 'going on changing it puts the copy off');
+});
+
+test('of several changed PDFs, the longest waiting is copied first, and a failing one is passed over', () => {
+  const now = 2000000;
+  const a = { n: 'a', since: now - 50000, lastEditAt: now - 9000, copiedAt: 0 };
+  const b = { n: 'b', since: now - 90000, lastEditAt: now - 9000, copiedAt: 0 };
+  const pick = (l, quiet = true) => pickForCopy(l, { now, pause: 5000, quiet })?.n;
+  ok(pick([a, b]) === 'b' && pick([b, a]) === 'b', 'the order of the tabs decides');
+  ok(pick([a, { ...b, failedAt: now - 1000 }]) === 'a', 'a failing PDF holds up the others');
+  ok(pick([a, { ...b, failedAt: now - COPY.retry }]) === 'b', 'a failing PDF is never tried again');
+  ok(pick([a, b], false) === undefined, 'nothing is due while something is moving');
 });
 
 section('Redaction');

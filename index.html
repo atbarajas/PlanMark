@@ -974,7 +974,7 @@
     <form method="dialog">
       <h3>Recover unsaved work?</h3>
       <p class="hint">PlanMark didn't close normally last time. It kept copies of these documents with the changes you hadn't saved:</p>
-      <ul id="rcList" class="rclist"></ul>
+      <ul id="recoverList"></ul>
       <p class="hint">Reopened documents show as edited: save them to keep the changes. If you choose Not now, PlanMark asks again next time.</p>
       <menu><button value="delete" class="danger">Delete the copies</button><span class="spacer"></span><button value="later" formnovalidate>Not now</button><button value="ok" class="primary">Reopen them</button></menu>
     </form>
@@ -2265,7 +2265,7 @@
   </dialog>
   <dialog id="setPdfDlg">
     <form method="dialog">
-      <h3 id="spTitle">Export set as one PDF</h3>
+      <h3 id="spdTitle">Export set as one PDF</h3>
       <p class="muted">Sheets in the order the Sets panel shows.</p>
       <label>Sheets <select id="spWhich"></select></label>
       <label>Revisions <select id="spRevs"></select></label>
