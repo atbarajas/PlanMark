@@ -106,11 +106,22 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
     return p.evaluate(() => document.querySelector('#hint').textContent);
   };
 
+  // Cancel, and wait for the app to hear that the window closed: the browser tells it a moment later, and
+  // a window opened again before that (only a script is that quick) is taken for the one just cancelled.
+  const cancel = async () => {
+    await p.evaluate(() => {
+      window.__slipClosed = false;
+      document.querySelector('#slipDlg').addEventListener('close', () => { window.__slipClosed = true; }, { once: true });
+    });
+    await p.click('#slipDlg button[value=cancel]');
+    await p.waitForFunction(() => window.__slipClosed);
+  };
+
   // Keeping the old pages is the default (owner: old versions always kept and stamped).
   await p.evaluate(() => window.planmarkHost.command('slipSheet'));
   await p.waitForSelector('#slipDlg[open]');
   check(await p.isChecked('input[name=slMode][value=keep]') && !(await p.$('#slStamp')), 'keep + stamp is the default, with no box to untick the stamp');
-  await p.click('#slipDlg button[value=cancel]');
+  await cancel();
 
   // Replace.
   let targets = await slip();
@@ -156,7 +167,7 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
   targets = await slip({ keep: true });
   check(targets[0] === '1', 'a second slip sheet matches the new C-102 (page 2)', targets.join(', '));
   check(targets[1] === '4', 'and C-103 (now page 5) by its number', targets[1]);
-  await p.click('#slipDlg button[value=cancel]');
+  await cancel();
 
   // Two revisions of C-102 at once, onto the old set: the later one in front, then the earlier, then
   // the old page; both behind it stamped.
