@@ -3,7 +3,7 @@
 // told it isn't in the saved PDF. Two browsers stand in for two computers, each with its own copy of
 // the shared folder; a small copier stands in for OneDrive, and can be held one way (slow syncing).
 // Run with `python3 serve.py` going, then: node tests/ui-live-pictures.js. Exits 1 on a failure.
-// (one part alone, so parts can run side by side: node tests/ui-live-pictures.js keys | pictures | waits | ended | older | slow | stuck | pause | dropout | stays | elsewhere | behind | names | left1 | left2 | reopened | returned1 | returned2 | stale | remembered | twohosts | lateend | resentlate | editedagain | movedfirst | reopenedtwice | sametime1 | sametime2 | project)
+// (one part alone, so parts can run side by side: node tests/ui-live-pictures.js keys | pictures | waits | ended | older | slow | stuck | pause | dropout | stays | elsewhere | behind | names | left1 | left2 | reopened | returned1 | returned2 | stale | remembered | twohosts | lateend | resentlate | editedagain | movedfirst | reopenedtwice | sametime1 | sametime2 | undo | flattened | slowlook | sheetsback | project)
 const { chromium } = require('playwright');
 const fs = require('fs');
 const path = require('path');
@@ -695,7 +695,7 @@ function sync() {
     }
 
     // ---- the host's changes couldn't be sent, someone else took over, and the host comes back later ----
-    if (!PART || /^(resentlate|editedagain|movedfirst|reopenedtwice|sametime\d)$/.test(PART)) {
+    if (!PART || /^(resentlate|editedagain|movedfirst|reopenedtwice|sametime\d|undo|flattened|slowlook|sheetsback)$/.test(PART)) {
       const add = (k, id) => page[k].evaluate((id) => window.planmark.addItemForTest({ id, type: 'rect', page: 0, rect: [100, 100, 200, 200], color: '#ff0000', width: 1, opacity: 1 }), id);
       const edit = (k, id, color, dated = true) => page[k].evaluate(([id, color, dated]) => { const S = window.planmark.state; const it = S.items.find((x) => x.id === id); S.items.splice(S.items.indexOf(it), 1); window.planmark.addItemForTest({ ...it, color, ...(dated ? { modified: new Date().toISOString() } : {}) }); }, [id, color, dated]);
       const color = (k, id) => page[k].evaluate((id) => window.planmark.state.items.find((x) => x.id === id)?.color, id);
@@ -788,6 +788,86 @@ function sync() {
         check(await joinB(), 'joined after opening it twice');
         check(await until(async () => (await has('A', 'n1')) && (await has('A', 'n2')) && await color('A', 'n1') === '#00aa00'), 'the changes from both times get there', `${await color('A', 'n1')} ${await color('A', 'n2')}`);
         hold = null;
+      }
+      // Back in after leaving, without closing the PDF: Live session says there's one on, and the bar joins it.
+      const again = async () => {
+        await page.B.evaluate(() => { document.querySelectorAll('dialog[open]').forEach((d) => d.close()); window.planmarkHost.command('liveSession'); });
+        await until(() => page.B.locator('#liveBar').isVisible());
+        await page.B.click('#lvBarJoin'); await name('B', 'Riley');
+      };
+      // Drawn after leaving, then back in: Undo still takes it back, for everyone; and Redo.
+      if (!PART || PART === 'undo') {
+        await both();
+        await leaveB();
+        await add('B', 'u1');
+        await again();
+        check(await until(() => inSession('B')) && await until(() => has('A', 'u1')), 'drawn after leaving, and sent on joining again');
+        await page.B.evaluate(() => { document.querySelectorAll('dialog[open]').forEach((d) => d.close()); window.planmarkHost.command('undo'); });
+        check(await until(async () => !(await has('B', 'u1')) && !(await has('A', 'u1'))), 'Undo takes it back, for everyone');
+        await page.B.evaluate(() => { window.planmarkHost.command('redo'); });
+        check(await until(async () => (await has('B', 'u1')) && (await has('A', 'u1'))), 'Redo brings it back');
+      }
+      // Flattened in my own copy after leaving: the others keep the markup.
+      if (!PART || PART === 'flattened') {
+        await both();
+        await add('A', 'f1');
+        await until(() => has('B', 'f1'));
+        await leaveB();
+        await page.B.evaluate(() => { window.planmarkHost.command('flatten'); });
+        await page.B.locator('#flDlg[open] button[value=ok], dialog[open] button[value=ok]').first().click();
+        check(await until(async () => !(await has('B', 'f1'))), 'flattened in the guest\'s copy');
+        await add('B', 'f2');
+        await again();
+        check(await until(() => has('A', 'f2')), 'back in: what they drew is sent');
+        await wait(3000);
+        check(await has('A', 'f1'), 'and the others still have the markup that was flattened');
+      }
+      // Whether there's a session takes long to find out: each change still counts from when it was made.
+      if (!PART || PART === 'slowlook') {
+        await both();
+        await add('A', 'm1'); await add('A', 'm2');
+        await page.A.evaluate(() => window.planmark.save());
+        await until(() => fs.readFileSync(path.join(DIR.A, 'Plan.pdf')).equals(fs.readFileSync(path.join(DIR.B, 'Plan.pdf'))));
+        const kept = await page.B.context().storageState(); await page.B.context().close(); await start('B', kept);
+        let slow = true;
+        await page.B.route('**/__host', async (route) => { if (/session\.json/.test(route.request().postData() || '')) while (slow) await wait(100); await route.continue(); });
+        await open('B');
+        await edit('B', 'm1', '#aa0000', false);
+        await wait(1000);
+        await edit('A', 'm1', '#0000aa', false);
+        await wait(1000);
+        await edit('B', 'm2', '#00aa00', false);
+        slow = false;
+        await until(() => page.B.locator('#liveBar').isVisible());
+        await joinB();
+        const seen = async () => (await Promise.all(['A', 'B'].flatMap((k) => ['m1', 'm2'].map((id) => color(k, id))))).join(' ');
+        check(await until(async () => await seen() === '#0000aa #00aa00 #0000aa #00aa00'), 'the later change to each wins', await seen());
+        await wait(3000);
+        check(await seen() === '#0000aa #00aa00 #0000aa #00aa00', 'and stays', await seen());
+      }
+      // Pages changed before joining, from the shared folder: no joining with them, and Undo makes it all right.
+      if (!PART || PART === 'sheetsback') {
+        await both();
+        await leaveB();
+        await add('B', 's1');
+        const pages = () => page.B.evaluate(() => window.planmark.state.pages.length);
+        const n = await pages();
+        await page.B.evaluate(() => { window.planmarkHost.command('insertPage'); });
+        await wait(1500);
+        for (const d of await page.B.locator('dialog[open]').all()) await d.locator('button[value=ok]').click();
+        await until(async () => await pages() === n + 1);
+        check(await pages() === n + 1, 'a page is added after leaving', `${n} then ${await pages()}`);
+        said.B.length = 0;
+        await again();
+        check(await until(() => said.B.some((t) => /pages aren't the live session's/.test(t))) && !(await inSession('B')), 'no joining with it, and it says why', said.B.join(' | '));
+        await page.B.evaluate(() => { document.querySelectorAll('dialog[open]').forEach((d) => d.close()); window.planmarkHost.command('undo'); });
+        await until(async () => await pages() === n);
+        await again();
+        check(await until(() => inSession('B')) && await until(() => has('A', 's1')), 'after Undo it joins, and what was drawn before is sent');
+        // The page put back (Redo) while in it: not until the session ends.
+        said.B.length = 0;
+        await page.B.evaluate(() => { document.querySelectorAll('dialog[open]').forEach((d) => d.close()); window.planmarkHost.command('redo'); });
+        check(await until(() => said.B.some((t) => /waits until the live session ends/.test(t))) && await pages() === n, 'nor is the page put back while in the session', said.B.join(' | '));
       }
       // Two change one markup in the same millisecond, and one of the changes is sent on a later visit.
       for (const [part, first, again] of [['sametime1', 'ffffffff01', '0000000001'], ['sametime2', '0000000002', 'ffffffff02']]) {

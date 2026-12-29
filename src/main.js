@@ -807,7 +807,7 @@ function loadedItems(items) {
   return items;
 }
 let lastSplit = null; // the ids each split count became, at the last commit (for the AI tools)
-function commit() {
+function commit(pagesChanged = false) {
   if (!pending) return;
   // A count given several points (a paste, a tool placing many, the AI tools) becomes one markup per
   // point, in the same undo step.
@@ -840,7 +840,7 @@ function commit() {
     markDirty();
   }
   pending = null;
-  if (state.live) liveFlush(); else liveOutFlush();
+  if (state.live) liveFlush(); else if (pagesChanged) liveOutAbsorb(); else liveOutFlush();
   if (strayWords.length) { // (words that waited for this step to be over: their own steps, after it)
     const split = lastSplit; // (what this step split stays what callers read, not what those steps did)
     putInStrayWords();
@@ -849,6 +849,10 @@ function commit() {
 }
 async function restore(from, to) {
   if (!from.length) return;
+  // (a page change made before joining: undone now, this copy's sheets would no longer be the session's)
+  if (state.live && drawingOf(from[from.length - 1].bytes).edit !== drawingOf(state.baseBytes).edit) { alert('That step changes the drawing itself, so it waits until the live session ends: everyone keeps the same pages.'); return; }
+  liveOutFlush();
+  const was = drawingOf(state.baseBytes).edit;
   nudgeRun = null; // (a run of arrow-key nudges ends at an undo or redo: the next nudge is a step of its own)
   finishEdit();
   endFlows();
@@ -867,7 +871,7 @@ async function restore(from, to) {
   markDirty();
   renderAll();
   seqTilesSoon(); // (also when the last numbered one was undone: back to the start)
-  if (state.live) liveFlush(); else liveOutFlush();
+  if (state.live) liveFlush(); else if (drawingOf(state.baseBytes).edit !== was) liveOutAbsorb(); else liveOutFlush();
 }
 // (a note being typed in, or a typing box left behind, is finished first: that can be an edit of its
 // own, which starts a new redo list, so the lists are taken only after it)
@@ -984,7 +988,7 @@ async function openBytesNow(bytes, name, handle, opts = {}) {
     state.sigs = saveDir === null ? await readSignatures(asOnDisk, cryptPw(res.crypt)) : [];
     computeSigLock();
     state.itemsAtOpen = JSON.stringify(state.items);
-    liveOut.delete(active);
+    liveOutOpened(active, asOnDisk);
     if (!saveDir) checkPayDataOnOpen(); // (not an image just made into a PDF)
     checkLiveOnOpen().catch(() => {});
     lap('signatures');
@@ -13659,9 +13663,13 @@ async function runPageOpNow(label, fn, focusPage, need) {
   busy(label);
   try {
     const base = await settledBase();
+    liveOutFlush();
     begin();
     const r = await fn(base);
     if (!r) { pending = null; return; }
+    const nPages = state.pages.length;
+    const stay = Array.from({ length: nPages }, (_, i) => i);
+    const samePages = projPageMap(stay, r.remap, nPages).every((p, i) => p === i); // (each where it was, at its size)
     remapNav(r); // before the items: it reads the old page list
     r.after?.(); // (page labels the edit sets itself, e.g. Slip Sheet)
     if (state.project?.working && state.project.pageMap) state.project.pageMap = projPageMap(state.project.pageMap, r.remap, state.pages.length);
@@ -13669,7 +13677,10 @@ async function runPageOpNow(label, fn, focusPage, need) {
     state.stitch = remapStitch(state.stitch, r.remap); // (its regions and match lines move with their pages)
     if (state.sel && !find(state.sel.id)) state.sel = null;
     await loadDoc(r.bytes, true);
-    commit();
+    const same = samePages && state.pages.length === nPages;
+    drawings.set(state.baseBytes, { sheets: same ? drawingOf(base).sheets : {}, edit: {} });
+    commit(true);
+    if (!same && liveOut.get(active)?.id) setTimeout(() => { $('#hint').textContent = 'This copy\'s pages now differ from the live session\'s, so changes from here on stay in this copy. (Undo the page change to go back.)'; }, 0);
     renderAll();
     if (focusPage !== null) scrollToPage(focusPage);
     return true; // (done: pageOp's promise says so)
@@ -22320,47 +22331,104 @@ function livePendingKeep(L) {
 }
 window.addEventListener('pagehide', () => { for (const s of liveTabs()) livePendingKeep(get(s, 'live')); });
 
-// Changes made to a session's PDF while not in it: before joining, after leaving, or after another host took
-// over. Each is noted as it's made, with its time (a markup's own date doesn't tell: moving it, say, leaves
-// that as it was), and kept as above once the PDF is saved. Joining sends them.
-// tab → { id: the session, base: the markups as the session has them, known: as last looked at, out: the
-// changes, clock, client, seq }
+// Which drawing a PDF's bytes are. sheets: the same for all with the same pages, in the same order and size
+// (so a markup's page and place mean the same). edit: new at every change to the drawing itself.
+const drawings = new WeakMap();
+function drawingOf(bytes) {
+  if (!bytes) return {};
+  if (!drawings.has(bytes)) drawings.set(bytes, { sheets: {}, edit: {} });
+  return drawings.get(bytes);
+}
+
+// Changes made to a PDF while not in a session on it: before joining, after leaving, or after another host
+// took over. Each is noted as it's made, with its time (a markup's own date doesn't tell: moving it, say,
+// leaves that as it was), and kept as above once the PDF is saved. Joining sends them. From the moment the
+// PDF is opened, as whether there's a session on it can take a while to find out, or it starts later.
+// What a change to the drawing itself does to the markups (moved to other pages, deleted with theirs,
+// flattened) is no change to them for the others, whose drawing is as it was. Once the pages differ,
+// nothing more is noted, and there's no joining from this copy.
+// tab → { id: the session (null: none known), base: the markups as the session has them, known: as last
+// looked at, out: the changes, clock, client, seq, sheets: the session's (see drawings), apart: a session
+// this file's pages already differed from when it was opened, saved: how it was at the last save }
 const liveOut = new WeakMap();
-// base: as this tab last had it in the session; else as the PDF was opened, what's been changed since then
-// counting from the last edit.
-function liveTrack(tab, id, base = null, clock = new Clock(), atOpen = get(tab, 'itemsAtOpen')) {
-  const from = base || itemMap(atOpen !== undefined ? JSON.parse(atOpen) : get(tab, 'items'));
-  const T = { id, base: new Map(from), known: new Map(from), out: new Map(), clock, client: newClientId(), seq: 0 };
+function liveTrack(tab, id, base = null, clock = new Clock()) {
+  const from = base || itemMap(get(tab, 'items') || []);
+  const T = { id, base: new Map(from), known: new Map(from), out: new Map(), clock, client: newClientId(), seq: 0, sheets: drawingOf(get(tab, 'baseBytes')).sheets, apart: null, saved: null };
   liveOut.set(tab, T);
-  if (!base) liveOutFlush(tab, get(tab, 'lastEditAt') || Date.now());
   return T;
 }
-function liveOutFlush(tab = active, at = 0) {
+function liveOutOpened(tab, bytes) {
+  const at = liveAtOf(get(tab, 'fileHandle')?.path);
+  const clock = new Clock();
+  if (Number.isFinite(at?.seen)) clock.see(at.seen);
+  const T = liveTrack(tab, null, null, clock);
+  const apart = store.get('liveApart', []);
+  if (Array.isArray(apart) && apart.length) T.check = sha256Hex(bytes).then((h) => { T.apart = apart.find((x) => x?.[0] === h)?.[1] || null; }, () => {});
+}
+const liveApart = (tab, T = liveOut.get(tab)) => !!T && ((!!T.id && T.apart === T.id) || drawingOf(get(tab, 'baseBytes')).sheets !== T.sheets);
+function liveOutFlush(tab = active) {
   const T = liveOut.get(tab);
-  if (!T) return;
+  if (!T || get(tab, 'project') || liveApart(tab, T)) return;
   const { puts, dels, now } = diffItems(T.known, get(tab, 'items') || []);
   if (!puts.length && !dels.length) return;
   T.known = now;
-  if (at) at = Math.max(at, T.clock.last + 1); // (after everything this PDF had seen of the session)
-  if (at) T.clock.see(at);
-  const line = (x) => ({ t: at || T.clock.next(), c: T.client, s: ++T.seq, u: liveName(), ...x });
+  const line = (x) => ({ t: T.clock.next(), c: T.client, s: ++T.seq, u: liveName(), ...x });
   // (put back as the session has it: no change)
   for (const item of puts) if (T.base.get(item.id) === now.get(item.id)) T.out.delete(item.id); else T.out.set(item.id, line({ k: 'put', item }));
   for (const id of dels) if (T.base.has(id)) T.out.set(id, line({ k: 'del', id })); else T.out.delete(id);
 }
-// The PDF is saved: which session it goes with is remembered too, for when it's opened again.
-function liveOutSaved(tab = active) {
+// The drawing itself changed (or that was undone): what it did to the markups isn't noted as changes.
+function liveOutAbsorb(tab = active) {
   const T = liveOut.get(tab);
+  if (!T || get(tab, 'project') || liveApart(tab, T)) return;
+  const { puts, dels, now } = diffItems(T.known, get(tab, 'items') || []);
+  T.known = now;
+  for (const { id } of puts) if (!T.out.has(id)) T.base.set(id, now.get(id));
+  for (const id of dels) if (!T.out.has(id)) T.base.delete(id);
+}
+// The PDF is saved (these bytes): which session it goes with is remembered too, for when it's opened again.
+function liveOutSaved(tab = active, bytes = null) {
+  if (get(tab, 'project')) return;
   const L = get(tab, 'live');
-  if (T && !L) {
-    const ops = [...T.out.values()];
-    if (ops.length || T.saved) pendingSet(T.id, T.client, { ops, pics: [...new Set(ops.filter((o) => o.k === 'put').flatMap((o) => picturesOf(o.item)))] });
-    T.saved = ops.length > 0;
+  const path = get(tab, 'fileHandle')?.path;
+  if (L) { liveAtSet(path, L.info.id, L.dir.slice(0, -L.info.id.length - 1), L.clock.last); return; }
+  const T = liveOut.get(tab) || liveTrack(tab, null);
+  const hash = bytes && liveApart(tab, T) ? sha256Hex(bytes).catch(() => null) : null; // (its pages aren't the session's)
+  if (T.id) { liveOutKeep(T, [...T.out.values()], hash); liveAtSet(path, T.id, T.root, T.clock.last, true); }
+  T.saved = { items: itemMap(get(tab, 'items') || []), sheets: drawingOf(get(tab, 'baseBytes')).sheets, seq: T.seq, ops: [...T.out.values()], hash };
+  if (!T.id && path && tab === active) checkLiveOnOpen().catch(() => {}); // (one may have started since it was opened)
+}
+function liveOutKeep(T, ops, hash = null) {
+  if (T.apart !== T.id && (ops.length || T.kept)) {
+    pendingSet(T.id, T.client, { ops, pics: [...new Set(ops.filter((o) => o.k === 'put').flatMap((o) => picturesOf(o.item)))] });
+    T.kept = ops.length > 0;
   }
-  if (L ? !L.info.project : T) liveAtSet(get(tab, 'fileHandle')?.path, L ? L.info.id : T.id, L ? L.dir.slice(0, -L.info.id.length - 1) : T.root, (L || T).clock.last, !L);
+  const id = T.id;
+  hash?.then((h) => { if (h) store.set('liveApart', [[h, id], ...store.get('liveApart', []).filter((x) => x?.[0] !== h)].slice(0, 100)); });
+}
+// The session this PDF goes with is known now.
+function liveOutFor(tab, T, id) {
+  if (T.id === id) return;
+  T.id = id;
+  T.kept = false;
+  if (T.saved) liveOutKeep(T, T.saved.ops, T.saved.hash);
+}
+// There's no session on it, or a new one starts from it: from how it was saved.
+function liveOutRestart(tab, T) {
+  const was = T.saved;
+  T.apart = null;
+  if (!was) return;
+  const since = new Map([...T.out].filter(([, o]) => o.s > was.seq));
+  Object.assign(T, { base: new Map(was.items), sheets: was.sheets, saved: null });
+  if (liveApart(tab, T)) { T.out = since; return; }
+  T.known = new Map(was.items);
+  T.out = new Map();
+  liveOutFlush(tab);
+  for (const [id, o] of since) if (T.out.has(id)) T.out.set(id, o); // (each with the time it was made)
 }
 // Which session a PDF goes with: { [path]: { id, root, seen: its clock, at: when last in it } }. Forgotten
 // after two months: a copy of a session's PDF can be worked on long after, and it may never hear that it ended.
+const liveAtOf = (path) => { const x = path ? liveAtAll()[path] : null; return Date.now() - x?.at < 60 * 86400000 ? x : null; };
 const liveAtAll = () => { const x = store.get('liveAt', {}); return x && typeof x === 'object' ? x : {}; };
 function liveAtSet(path, id, root, seen, outside = false) {
   if (!path) return;
@@ -22375,7 +22443,7 @@ function liveAtSet(path, id, root, seen, outside = false) {
 // A session that's over: nothing more to send to it.
 function liveForget(id) {
   livePendingDrop(id);
-  for (const s of sessions) if (liveOut.get(s)?.id === id) liveOut.delete(s);
+  for (const s of sessions) if (liveOut.get(s)?.id === id) liveTrack(s, null); // (what's made from here on counts for the next one)
   const all = liveAtAll();
   const mine = Object.keys(all).filter((k) => all[k]?.id === id);
   for (const k of mine) delete all[k];
@@ -22551,7 +22619,7 @@ async function startLive() {
   for (const [k, r] of Object.entries(hostingAll())) if (r?.root === root) { hostingSet(k, null); await liveFinishing.get(k); } // (an earlier one of mine, its end maybe still being written: not over this one)
   const client = newClientId();
   const id = `${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}-${client}`;
-  const info = { id, file: state.fileName, host: liveName(), hostClient: client, hostClients: [client], started: nowIso(), ended: false };
+  const info = { id, file: state.fileName, host: liveName(), hostClient: client, hostClients: [client], started: nowIso(), ended: false, pages: state.pages.length };
   try { await liveIO('write', `${root}/session.json`, { text: `${JSON.stringify(info, null, 2)}\n` }); } catch (err) { alert(`Couldn't start the session: ${err.message || err}`); return; }
   // (a copy in the session's own folder: its record knows its hosts after a later session replaces session.json)
   liveIO('write', `${root}/${id}/session.json`, { text: `${JSON.stringify(info, null, 2)}\n` }).catch(() => {});
@@ -22574,7 +22642,7 @@ async function startLiveRemote() {
   if (state.dirty && !(await save())) return; // everyone starts from the same saved PDF
   const client = newClientId();
   const id = `${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}-${client}`;
-  const info = { id, file: state.fileName, pdf: LIVE_PDF, host: liveName(), hostClient: client, hostClients: [client], started: nowIso(), ended: false, remote: true };
+  const info = { id, file: state.fileName, pdf: LIVE_PDF, host: liveName(), hostClient: client, hostClients: [client], started: nowIso(), ended: false, remote: true, pages: state.pages.length };
   docJobStart('Starting the live session…');
   let root;
   let link = '';
@@ -22667,7 +22735,11 @@ async function joinLiveLink() {
     }
     if (!info) throw new Error('That link isn\'t to a PlanMark live session.');
     if (info.ended) throw new Error(`${info.host}'s live session has ended.`);
-    const there = sessions.find((s) => get(s, 'liveRemote')?.root === root);
+    // (not one whose pages were changed since: the session's own PDF opens beside it, and gets what was
+    // changed in that one before)
+    const same = sessions.filter((s) => get(s, 'liveRemote')?.root === root);
+    for (const s of same) { const T = liveOut.get(s); if (T?.id === info.id && !get(s, 'live') && liveApart(s, T)) liveOutKeep(T, [...T.out.values()]); }
+    const there = same.find((s) => get(s, 'live') || !liveApart(s));
     if (there) { // already open here (hosting it, in it, or was): its panel, or back into it
       busy(null);
       switchTo(there);
@@ -22737,10 +22809,26 @@ async function joinLive(info, host = false, client = newClientId()) {
   } else if (!host && !info.project) info = (await liveInfo(root)) || info; // (its host now, or the session that replaced it)
   if (active !== tab || state.live) return;
   if (!host && !info.project && info.ended) { alert(`${info.host}'s live session on this PDF has ended. Reload the PDF to see everyone's changes.`); return; }
+  // (my changes from outside the session. A project's drawing has none: its markups always go as they're made)
+  let T = null;
+  if (!info.project) {
+    T = liveOut.get(tab) || liveTrack(tab, null);
+    await T.check;
+    if (active !== tab || state.live) return;
+    if (host && !carryOn) liveOutRestart(tab, T); // (a new one: from this PDF, as it was just saved)
+    liveOutFor(tab, T, info.id);
+    T.root = root;
+    if (liveApart(tab, T) || (Number.isInteger(info.pages) && info.pages !== state.pages.length)) {
+      const how = !carryOn && isRemote(root) ? 'Choose Join a session (Review tab) and pick it there: the session\'s own PDF opens.'
+        : `Undo the page change${carryOn ? '' : ', or ask the host for the PDF as it was'}. If it's saved already, Previous versions (File menu) can bring back the PDF from before it. Then ${carryOn ? 'carry on hosting' : 'join'} again.`;
+      alert(`This copy's pages aren't the live session's any more: some were moved, added, removed or resized. Markups would land on the wrong sheets, so you can't ${carryOn ? 'carry on hosting' : 'join'} with it.\n\n${how}\n\nMarkups you changed before the pages were are sent then. Later ones stay in this copy.`);
+      return;
+    }
+  }
   rememberMyClient(client);
   const dir = `${root}/${info.id}`;
   const L = {
-    info, host, dir, client, file: `${dir}/${journalName(liveName(), client)}`, seq: 0, clock: new Clock(), revs: new Map(), via: new Map(), offsets: new Map(),
+    info, host, dir, client, file: `${dir}/${journalName(liveName(), client)}`, seq: 0, clock: new Clock(), revs: new Map(), via: new Map(), there: new Set(), offsets: new Map(),
     known: new Map(), people: new Map(), chat: [], record: [], unread: 0, lastHere: 0, joined: Date.now(), outbox: [], seen: new Set(), queue: [], fails: 0, trouble: {}, waitSince: 0, readAt: 0, claims: [], gone: new Set(),
     mine: [], // my markup changes: [line number, markup id] (which of them the host had, when it ends)
     picKnown: new Set(), picMine: new Set(), picOut: new Set(), picTooBig: new Set(), picWant: new Map(), picTried: new Map(),
@@ -22757,8 +22845,8 @@ async function joinLive(info, host = false, client = newClientId()) {
   // meanwhile is compared with an empty list).
   for (const json of baseline.values()) for (const id of picturesOf(JSON.parse(json))) L.picKnown.add(id);
   for (const id of state.items.flatMap(picturesOf)) if (!hasPicture(id)) L.picWant.set(id, false);
-  // (my changes from outside the session. A project's drawing has none: its markups always go as they're made)
-  const T = info.project ? null : liveOut.get(tab)?.id === info.id ? liveOut.get(tab) : liveTrack(tab, info.id);
+  // (mine that are in this PDF as they are: an older change to one doesn't come in over it)
+  if (T) for (const [id, o] of liveMine(L, T)) if (liveAsHere(o)) L.revs.set(id, revOf(o));
   busy('Joining the live session…');
   let ended = false;
   try { ended = await livePoll(tab, L, true); } finally { busy(null); }
@@ -22815,22 +22903,41 @@ async function joinLive(info, host = false, client = newClientId()) {
   $('#hint').textContent = host ? (isRemote(root) ? 'Live session started in OneDrive. Invite people by email (Invite…, in the session panel), or send them the link.' : 'Live session started. Others who open this PDF from the shared folder will be asked to join.') : `Joined ${info.host}'s live session.`;
 }
 
+// The latest of my changes to each markup that may not have got to the session: Map(id → op).
+function liveMine(L, T) {
+  liveOutFlush(liveTabOf(L) || active);
+  const all = pendingAll();
+  const kept = Object.entries((Object.hasOwn(all, L.info.id) && all[L.info.id]) || {}).filter(([c]) => c !== T.client);
+  const last = new Map();
+  for (const o of [...kept.flatMap(([, x]) => x?.ops || []), ...T.out.values()]) {
+    if (validLine(o) && (o.k === 'put' || o.k === 'del') && (!last.has(opId(o)) || later(revOf(o), revOf(last.get(opId(o)))))) last.set(opId(o), o);
+  }
+  return last;
+}
+// Is a markup in the PDF in front just as this change left it?
+function liveAsHere(o) {
+  const it = state.items.find((x) => x.id === opId(o));
+  return o.k === 'del' ? !it : !!it && JSON.stringify(it) === JSON.stringify(o.item);
+}
+
 // My changes that never got to the session: from earlier visits (they waited to be written when it was left,
 // or PlanMark was closed), and from outside it (liveTrack). They're taken in here along with everyone's, the
 // later change to each markup winning, whatever this PDF has; the ones that won are then sent, each in its
 // own place in the order. So someone's later change wins over them, also when it hasn't come in here yet.
 // Called after catching up; returns what sends them.
 function liveResend(L, T) {
-  liveOutFlush();
   const all = pendingAll();
   const kept = Object.entries((Object.hasOwn(all, L.info.id) && all[L.info.id]) || {}).filter(([c]) => c !== T.client);
-  const last = new Map();
+  const last = liveMine(L, T);
   const pics = new Set(kept.flatMap(([, x]) => x?.pics || []));
-  for (const o of [...kept.flatMap(([, x]) => x?.ops || []), ...T.out.values()]) {
-    if (validLine(o) && (o.k === 'put' || o.k === 'del') && (!last.has(opId(o)) || later(revOf(o), revOf(last.get(opId(o)))))) last.set(opId(o), o);
+  for (const [id, o] of [...last]) if (L.there.has(id) && sameRev(L.revs.get(id), revOf(o))) last.delete(id); // (it got there after all)
+  // (one that's in this PDF as it is isn't put in again: it's my own, so Undo still takes it back)
+  const put = [];
+  for (const [id, o] of last) {
+    if (!later(revOf(o), L.revs.get(id))) continue; // (noted before catching up, or changed later by someone)
+    if (liveAsHere(o)) L.revs.set(id, revOf(o)); else put.push(o);
   }
-  for (const [id, o] of [...last]) if (sameRev(L.revs.get(id), revOf(o))) last.delete(id); // (it got there after all)
-  liveApply(L, [...last.values()], true);
+  liveApply(L, put, true);
   const mine = [...last.values()].filter((o) => sameRev(L.revs.get(opId(o)), revOf(o)));
   // (not taken, though nobody has changed them later: a page this PDF doesn't have, say)
   const unfit = new Set([...last.values()].filter((o) => later(revOf(o), L.revs.get(opId(o)))).map(opId));
@@ -22843,7 +22950,7 @@ function liveResend(L, T) {
     liveSendPictures(L);
     // From here on they're kept under this visit, until they're written. (What couldn't go stays noted.)
     livePendingKeep(L);
-    liveOut.delete(liveTabOf(L));
+    liveOut.delete(active);
     pendingSet(L.info.id, T.client, null);
     for (const [c, x] of kept) {
       const ops = (x?.ops || []).filter((o) => unfit.has(opId(o)));
@@ -23172,6 +23279,8 @@ function liveTake(L, ops, catchUp) {
 
 // The markup changes in what came in, applied to the tab in front.
 function liveApply(L, ops, catchUp) {
+  // (one I may have to send that's there already)
+  for (const o of ops) if ((o.k === 'put' || o.k === 'del') && o.c !== L.client && sameRev(L.revs.get(opId(o)), revOf(o))) { L.there.add(opId(o)); L.via.set(opId(o), [o.c, o.s]); }
   // The later change to each markup wins.
   const before = state.items;
   state.items = [...before];
@@ -23182,6 +23291,8 @@ function liveApply(L, ops, catchUp) {
   for (const { op } of taken) {
     const id = opId(op);
     L.via.set(id, [op.c, op.s]);
+    L.there.add(id);
+    T?.clock.see(revOf(op)[0]);
     for (const m of T ? [T.known, T.base] : []) if (op.k === 'put') m.set(id, JSON.stringify(op.item)); else m.delete(id);
   }
   for (const { op } of taken) { if (op.k === 'put') { L.known.set(op.item.id, JSON.stringify(op.item)); L.gone.delete(op.item.id); for (const id of picturesOf(op.item)) liveTakePicture(L, id, catchUp); } else { L.known.delete(op.id); L.gone.add(op.id); } }
@@ -23309,7 +23420,7 @@ function liveStopTab(tab) {
     const root = L.dir.slice(0, -L.info.id.length - 1);
     liveTrack(tab, L.info.id, L.known, L.clock).root = root;
     liveAtSet(get(tab, 'fileHandle')?.path, L.info.id, root, L.clock.last);
-  }
+  } else if (L && !L.info.project) liveTrack(tab, null); // (over: what's made from here on counts for the next one)
   if (!liveTabs().length) { clearInterval(liveTimer); liveTimer = 0; }
   renderCats();
   renderLive();
@@ -23573,21 +23684,22 @@ async function checkLiveOnOpen() {
   if (!path || state.live) return;
   const root = liveRootOf(active);
   const tab = active;
-  const known = liveAtAll()[path];
-  const at = Date.now() - known?.at < 60 * 86400000 ? known : null;
-  const atOpen = state.itemsAtOpen; // (it may be changed and saved while this is read)
+  const at = liveAtOf(path);
+  if (!liveOut.has(tab)) liveTrack(tab, null);
   const info = await liveInfo(root);
-  // (changes made here from now on, or while this was read, are noted for the session: see liveTrack)
+  await liveOut.get(tab)?.check;
+  const here = () => sessions.includes(tab) && !get(tab, 'live') && get(tab, 'fileHandle')?.path === path && liveOut.get(tab);
+  // (changes made here since it was opened are for this session: see liveTrack)
   const track = (id, r) => {
-    if (!sessions.includes(tab) || get(tab, 'live') || get(tab, 'fileHandle')?.path !== path || liveOut.get(tab)?.id === id) return;
-    const clock = new Clock();
-    if (at?.id === id && Number.isFinite(at.seen)) clock.see(at.seen);
-    const T = liveTrack(tab, id, null, clock, atOpen);
+    const T = here();
+    if (!T) return;
+    liveOutFor(tab, T, id);
     T.root = r;
-    if (T.out.size && !get(tab, 'dirty')) liveOutSaved(tab);
+    if (T.saved) liveAtSet(path, id, r, T.clock.last, true);
   };
   if (at && info && at.root === root && (at.id !== info.id || (info.ended && info.committed))) liveForget(at.id); // (over)
   else if (at && (!info || info.ended)) track(at.id, at.root); // (can't be read just now, or this is a copy of a session's PDF from an invitation)
+  if ((!info || info.ended) && here() && !here().id) liveOutRestart(tab, here());
   if (!info) return;
   for (const [k, r] of Object.entries(hostingAll())) if (r?.root === root && !r.end && (k !== info.id || (info.ended && info.committed))) hostingSet(k, null); // (over)
   if (hostingOf(info.id)?.end) { liveFinishAll(); return; } // (I ended it: it only hasn't been written yet)
@@ -25065,6 +25177,7 @@ function takeQueued() {
     // The PDF changed meanwhile, by another tab's edit to it, pages added…: tried again, from that one.
     // The batch changed, an undo meanwhile: tried again with what's still to take)
     const same = () => active === s && state.baseBytes === base && batch.every((t) => state.taking?.includes(t));
+    drawings.set(r.bytes, drawingOf(base));
     if (!await loadDoc(r.bytes, true, same)) { if (active === s) takeQueued(); return; }
     state.taking = state.taking.filter((t) => !batch.includes(t));
     // Undo steps saved since the click (they have the new items) go back to the tidied PDF too.
@@ -38188,8 +38301,8 @@ async function openVersions() {
 }
 
 // After a save: clean unless you kept editing while it was being written, and no recovery copy.
-function savedClean(seq) {
-  liveOutSaved();
+function savedClean(seq, bytes) {
+  liveOutSaved(active, bytes);
   const clean = state.editSeq === seq;
   if (clean) discardRecovery(active);
   markDirty(!clean, true);
@@ -39328,6 +39441,7 @@ async function save(saveAs = false) {
         // date (so its next save doesn't mistake this one for someone else's change).
         Object.assign(tab, { overwriteStamp: null, fileHandle: { path: r.path }, fileName: r.name, fileStamp: stamp, diskSeen: null });
         if (tab.editSeq === seq) { discardRecovery(tab); tab.dirty = false; }
+        liveOutSaved(tab, bytes);
         rememberPayData(tab);
         if (tab.diskBytes) await savedSigned(bytes, tab);
         renderTabs();
@@ -39340,7 +39454,7 @@ async function save(saveAs = false) {
       state.fileStamp = stamp;
       state.diskSeen = null;
       hideDiskBar();
-      savedClean(seq);
+      savedClean(seq, bytes);
       rememberPayData(state, { replaced: over });
       if (state.diskBytes) await savedSigned(bytes);
       if (state.live?.host && !saveAs) await liveAfterHostSave(); // the others are told (and when it has synced), before anything after
@@ -40447,6 +40561,7 @@ window.planmark = { openTimes, renderBench, get drawLog() { return drawLog.slice
   addCloudForTest: (id, pts) => { begin(); addCloudTo(find(id), pts); commit(); renderAll(); },
   deleteCloudForTest: (id, i) => { deleteLeg(find(id), { cloud: i, key: `cloud:${i}` }); },
   convertForeignForTest: (refs) => convertForeignMany(refs),
+  movePageForTest: movePage, deletePagesForTest: deletePages,
   addItemForTest: (it) => { begin(); state.items.push(it); commit(); renderAll(); }, // (for tests/ui-live-pictures.js)
   // (for tests/ui-legend-subjects.js)
   legendRowsOf: (L) => legendRows(L, state.items), legendKeyOf: legendKey,

@@ -3,7 +3,7 @@
 // request without an answer, refuse it, or do it and lose the answer. Two browsers stand in for two
 // computers. Real computers, sign-ins and networks are tried by hand.
 // Run with `python3 serve.py` going, then: node tests/ui-live-onedrive.js. Exits 1 on a failure.
-// (one part alone, so parts can run side by side: node tests/ui-live-onedrive.js changes | hosthung | guesthung | offline | lost | force | vanish | carryon | switch | outage | endlater | former | newhost | unsentpic | unsentline | displaced | displacedback | invited)
+// (one part alone, so parts can run side by side: node tests/ui-live-onedrive.js changes | hosthung | guesthung | offline | lost | force | vanish | carryon | switch | outage | endlater | former | newhost | unsentpic | unsentline | displaced | displacedback | invited | sheets)
 const { chromium } = require('playwright');
 const fs = require('fs');
 const path = require('path');
@@ -522,6 +522,53 @@ const until = async (fn, ms = 15000) => { for (const t = Date.now(); Date.now() 
       check(await until(async () => await seen() === '#00aa00 #0000aa #00aa00 #0000aa'), 'both have the last change to each', await seen());
       await wait(4000);
       check(await seen() === '#00aa00 #0000aa #00aa00 #0000aa', 'and keep it', await seen());
+    });
+
+    // ---- the sheets of my own copy rearranged after leaving: nobody else's markups move, or go ----
+    await part('sheets', async () => {
+      await leave('i.ended = true; i.committed = true;'); // (that session: over)
+      await contexts.A.close(); contexts.A = null;
+      const { PDFDocument } = await import(path.join(ROOT, 'vendor/pdf-lib.esm.min.js'));
+      const three = await PDFDocument.create();
+      for (let i = 0; i < 3; i++) three.addPage([612, 792]).drawText(`Sheet ${i + 1}`, { x: 50, y: 50 });
+      fs.writeFileSync(PDF, await three.save());
+      await start('A'); await start('B');
+      await open('A', PDF);
+      await cmd('A', 'liveSession'); await name('A', 'Alex');
+      await until(() => live('A'));
+      const put = (k, id, page_) => page[k].evaluate(([id, p]) => window.planmark.addItemForTest({ id, type: 'rect', page: p, rect: [100, 100, 200, 200], color: '#ff0000', width: 1, opacity: 1 }), [id, page_]);
+      const where = (k) => page[k].evaluate(() => window.planmark.state.items.map((x) => `${x.id}:${x.page}${x.color === '#ff0000' ? '' : '*'}`).sort().join(' '));
+      for (const i of [0, 1, 2]) await put('A', `p${i}`, i);
+      check(await join() && await until(() => has('B', 'p2')), 'a session on three sheets');
+      await cmd('B', 'liveSession'); await page.B.click('#lvLeave');
+      await until(async () => !(await live('B')));
+      await edit('B', 'p1', '#00aa00');
+      await page.B.evaluate(() => window.planmark.movePageForTest(0, 2)); await wait(1000);
+      check(await where('B') === 'p0:2 p1:0* p2:1', 'the guest changes one, then moves the first sheet last in their copy', await where('B'));
+      await page.B.evaluate(() => window.planmark.deletePagesForTest([1])); await wait(1000);
+      check(await where('B') === 'p0:1 p1:0*', 'and deletes a sheet', await where('B'));
+      await put('B', 'later', 0);
+      const copy = path.join(WORK, 'Mine.pdf');
+      await page.B.evaluate(async (f) => { window.planmark.state.fileHandle = { path: f }; window.planmark.state.fileStamp = null; await window.planmark.save(); }, copy);
+      await wait(500);
+      // The copy opened again, and changed again: still its own.
+      await start('B', { fresh: false });
+      await open('B', copy); await wait(500);
+      await edit('B', 'p0', '#0000aa');
+      await page.B.evaluate(() => window.planmark.save()); await wait(500);
+      await start('B', { fresh: false });
+      check(await join(), 'back in from the invitation');
+      const right = 'p0:0 p1:1* p2:2';
+      check(await until(async () => await where('A') === right && await where('B') === right), 'every markup is on its sheet, with the change made before', `${await where('A')} | ${await where('B')}`);
+      await wait(4000);
+      check(await where('A') === right && await where('B') === right, 'and stays there', `${await where('A')} | ${await where('B')}`);
+      // The same without closing it: that copy can't go back in, the session's own PDF opens beside it.
+      await cmd('B', 'liveSession'); await page.B.click('#lvLeave');
+      await until(async () => !(await live('B')));
+      await page.B.evaluate(() => window.planmark.movePageForTest(0, 2)); await wait(1000);
+      check(await join(), 'back in with the rearranged copy still open');
+      await wait(4000);
+      check(await where('A') === right && await where('B') === right, 'every markup is still on its sheet', `${await where('A')} | ${await where('B')}`);
     });
 
     // ---- another document in front while it's ending: the guest's, and the host's ----

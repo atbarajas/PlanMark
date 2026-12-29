@@ -2316,6 +2316,10 @@ through a folder you already share (a OneDrive or SharePoint folder synced to ea
   also if PlanMark was closed in between, as long as the PDF or your copy of it was saved. It works from
   the invitation link too: PlanMark remembers the changes themselves, on that computer. If someone else
   changed the same markup later, theirs stays.
+- **Pages changed in your copy** (moved, added, deleted or resized) after leaving: that copy can't go back
+  into the session, as markups would land on the wrong sheets. What you changed before the pages is sent
+  when you join from the invitation, or once the page change is undone; what you change after it stays in
+  your copy.
 - **How it works:** a folder named after the PDF (`Plan.pdf.planmark-session`) sits next to it. Each
   person's PlanMark writes only its own small file in it, a line per change, and reads the others',
   so OneDrive never has two people writing one file (no conflict copies). Pictures are in files of
