@@ -3,7 +3,7 @@
 // told it isn't in the saved PDF. Two browsers stand in for two computers, each with its own copy of
 // the shared folder; a small copier stands in for OneDrive, and can be held one way (slow syncing).
 // Run with `python3 serve.py` going, then: node tests/ui-live-pictures.js. Exits 1 on a failure.
-// (one part alone, so parts can run side by side: node tests/ui-live-pictures.js keys | pictures | waits | ended | older | slow | stuck | pause | dropout | stays | elsewhere | behind | names | left1 | left2 | reopened | returned1 | returned2 | stale | remembered | twohosts | lateend | resentlate | editedagain | movedfirst | reopenedtwice | sametime1 | sametime2 | undo | flattened | slipped | undotheirs | undobetween | undorestored | redrawn | reordered | slowlook | sheetsback | project)
+// (one part alone, so parts can run side by side: node tests/ui-live-pictures.js keys | pictures | waits | ended | older | slow | stuck | pause | dropout | stays | elsewhere | behind | names | left1 | left2 | reopened | returned1 | returned2 | stale | remembered | twohosts | lateend | resentlate | editedagain | movedfirst | reopenedtwice | sametime1 | sametime2 | undo | flattened | slipped | undotheirs | undobetween | undorestored | redrawn | reordered | latedrawing | slowlook | sheetsback | project | projectundo)
 const { chromium } = require('playwright');
 const fs = require('fs');
 const path = require('path');
@@ -22,13 +22,13 @@ const check = (ok, name, info) => { console.log(`${((Date.now() - T0) / 1000).to
 
 // ---- the shared folder: the newer file wins, each way unless held ----
 const on = { A: true, B: true }; // on.B: what B writes reaches A
-let hold = null; // a file name not brought over yet
+let hold = null; // a file name not brought over yet (or a pattern)
 const walk = (d) => (fs.existsSync(d) ? fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)])) : []);
 function sync() {
   for (const [from, to] of [['A', 'B'], ['B', 'A']]) {
     if (!on[from]) continue;
     for (const f of walk(DIR[from])) {
-      if (/(tmp|saving)$/.test(f) || (hold && path.basename(f).includes(hold))) continue;
+      if (/(tmp|saving)$/.test(f) || (hold && (hold.test ? hold.test(path.basename(f)) : path.basename(f).includes(hold)))) continue;
       const g = path.join(DIR[to], path.relative(DIR[from], f));
       try {
         const s = fs.statSync(f);
@@ -695,7 +695,7 @@ function sync() {
     }
 
     // ---- the host's changes couldn't be sent, someone else took over, and the host comes back later ----
-    if (!PART || /^(resentlate|editedagain|movedfirst|reopenedtwice|sametime\d|undo|flattened|slipped|undotheirs|undobetween|undorestored|redrawn|reordered|slowlook|sheetsback)$/.test(PART)) {
+    if (!PART || /^(resentlate|editedagain|movedfirst|reopenedtwice|sametime\d|undo|flattened|slipped|undotheirs|undobetween|undorestored|redrawn|reordered|latedrawing|slowlook|sheetsback)$/.test(PART)) {
       const add = (k, id) => page[k].evaluate((id) => window.planmark.addItemForTest({ id, type: 'rect', page: 0, rect: [100, 100, 200, 200], color: '#ff0000', width: 1, opacity: 1 }), id);
       const edit = (k, id, color, dated = true) => page[k].evaluate(([id, color, dated]) => { const S = window.planmark.state; const it = S.items.find((x) => x.id === id); S.items.splice(S.items.indexOf(it), 1); window.planmark.addItemForTest({ ...it, color, ...(dated ? { modified: new Date().toISOString() } : {}) }); }, [id, color, dated]);
       const color = (k, id) => page[k].evaluate((id) => window.planmark.state.items.find((x) => x.id === id)?.color, id);
@@ -970,6 +970,43 @@ function sync() {
         check(!(await inSession('B')), 'Cancel: not joined');
         decline = null; hold = null;
       }
+      // A revised PDF whose session comes in before it: the guest still has the one from before.
+      if (!PART || PART === 'latedrawing') {
+        const { PDFDocument } = await import(path.join(ROOT, 'vendor/pdf-lib.esm.min.js'));
+        const sheets = async (order) => { const d = await PDFDocument.create(); for (const i of order) d.addPage([612, 792]).drawText(`Sheet ${i}`, { x: 50, y: 50 }); return d.save(); };
+        for (const k of ['A', 'B']) { await page[k]?.context().close(); page[k] = null; }
+        on.A = on.B = true;
+        hold = /^(Plan\.pdf|drawing\.json)$/;
+        fs.writeFileSync(path.join(DIR.A, 'Plan.pdf'), await sheets([3, 1, 2]));
+        fs.writeFileSync(path.join(DIR.B, 'Plan.pdf'), await sheets([1, 2, 3]));
+        await start('A'); await start('B');
+        await open('A');
+        const f = path.join(DIR.B, 'Plan.pdf.planmark-session/session.json');
+        const old = fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : '';
+        await page.A.evaluate(() => { window.planmarkHost.command('liveSession'); });
+        await name('A', 'Alex');
+        await until(() => inSession('A'));
+        await until(() => fs.existsSync(f) && fs.readFileSync(f, 'utf8') !== old);
+        await open('B');
+        await until(() => page.B.locator('#liveBar').isVisible());
+        said.B.length = 0;
+        decline = /isn't quite the one/;
+        await page.B.click('#lvBarJoin'); await name('B', 'Riley');
+        check(await until(() => said.B.some((t) => decline.test(t) && /finished syncing/.test(t)), 6000), 'the session is here before its PDF: asked first', said.B.join(' | '));
+        await wait(1000);
+        check(!(await inSession('B')), 'Cancel: not joined');
+        decline = null;
+        // The PDF comes in: joined without a question.
+        hold = 'drawing.json';
+        const at = new Date(Date.now() + 2000); fs.utimesSync(path.join(DIR.A, 'Plan.pdf'), at, at);
+        await until(() => fs.readFileSync(path.join(DIR.A, 'Plan.pdf')).equals(fs.readFileSync(path.join(DIR.B, 'Plan.pdf'))));
+        const kept = await page.B.context().storageState(); await page.B.context().close(); await start('B', kept); await open('B');
+        await until(() => page.B.locator('#liveBar').isVisible());
+        said.B.length = 0;
+        await joinB();
+        check(await until(() => inSession('B')) && !said.B.length, 'with the right PDF: joined without a question', said.B.join(' | '));
+        hold = null;
+      }
       // Whether there's a session takes long to find out: each change still counts from when it was made.
       if (!PART || PART === 'slowlook') {
         await both();
@@ -1049,7 +1086,7 @@ function sync() {
     }
 
     // ---- a project's drawing (OneDrive in memory: what computer A leaves there, B opens) ----
-    if (!PART || PART === 'project') {
+    if (!PART || PART === 'project' || PART === 'projectundo') {
       for (const k of ['A', 'B']) { await page[k]?.context().close(); await start(k); }
       const drive = (k, items) => page[k].evaluate(async (items) => {
         const { fakeGraph } = await import('/tests/fakegraph.js');
@@ -1076,6 +1113,35 @@ function sync() {
       };
       await drive('A');
       check(await openDrawing('A'), 'a project drawing opens');
+      // A change from before the version checked in comes in late: Undo of something else doesn't bring it back.
+      if (!PART || PART === 'projectundo') {
+        const color = () => page.A.evaluate(() => window.planmark.state.items.find((x) => x.id === 'w1')?.color);
+        await page.A.evaluate(() => window.planmark.addItemForTest({ id: 'w1', type: 'rect', page: 0, rect: [100, 100, 200, 200], color: '#0000aa', width: 1, opacity: 1 }));
+        await wait(2500);
+        const at = await page.A.evaluate(() => window.planmark.state.live.revs.get('w1')[0]);
+        await page.A.click('#pjPanel [data-a="checkout"]');
+        await page.A.click('#pjPanel [data-a="edit"]', { timeout: 10000 });
+        await until(() => page.A.evaluate(() => !!window.planmark.state.project?.working));
+        await page.A.click('#pjPanel [data-a="checkin"]', { timeout: 10000 });
+        const v2 = () => page.A.evaluate(() => window.planmark.state.project?.rev === 2 && !!window.planmark.state.live);
+        if (!(await until(v2, 8000))) await page.A.click('#pjPanel [data-a="open"]', { timeout: 8000 });
+        check(await until(v2) && await color() === '#0000aa', 'the version checked in has the blue markup');
+        await page.A.evaluate(() => window.planmark.addItemForTest({ id: 'w2', type: 'rect', page: 0, rect: [300, 100, 400, 200], color: '#00aa00', width: 1, opacity: 1 }));
+        await wait(1500);
+        await page.A.evaluate(async (t) => {
+          const L = window.planmark.state.live;
+          const item = { ...window.planmark.state.items.find((x) => x.id === 'w1'), color: '#aa0000' };
+          const { driveIO } = await import('/src/livedrive.js');
+          await driveIO('write', `${L.dir}/Alice-a11cea11ce.jsonl`, { text: `${JSON.stringify({ t: t - 5000, c: 'a11cea11ce', s: 1, u: 'Alice', rv: 1, k: 'put', item })}\n` }, { graph: window.__pjFake.graph });
+        }, at);
+        check(await until(() => page.A.evaluate(() => [...window.planmark.state.live.people.values()].some((p) => p.name === 'Alice'))), 'an older change comes in late');
+        check(await color() === '#0000aa', 'it loses', await color());
+        await page.A.evaluate(() => { window.planmarkHost.command('undo'); });
+        await wait(1500);
+        check(!(await has('A', 'w2')) && await color() === '#0000aa', 'Undo takes back only the other markup', await color());
+        if (PART) throw null;
+        await page.A.context().close(); await start('A'); await drive('A'); await openDrawing('A');
+      }
       size.projA = await place('A', 'projA');
       const there = () => page.A.evaluate(() => [...window.__pjFake.items.values()].filter((x) => /^pic-.*\.jsonl$/.test(x.name)).length);
       check(await until(async () => (await there()) === 1), 'its picture goes to the project');
@@ -1112,7 +1178,8 @@ function sync() {
       check((await versions()) === 1, 'Cancel: nothing is checked in');
       decline = null;
     }
-  } catch (err) { console.log('FAIL', err); failed++; } finally {
+  } catch (err) { if (err) { console.log('FAIL', err); failed++; } } // (null: a part that's done)
+  finally {
     clearInterval(syncing);
     await b.close();
     fs.rmSync(WORK, { recursive: true, force: true });

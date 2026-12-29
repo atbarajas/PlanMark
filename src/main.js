@@ -72,7 +72,7 @@ import { batesSettings, formatBates, batesPlan, batesRange, withBatesSlot, witho
 import { stitchPages, stitchRegions } from './stitch.js';
 import * as cad from './cad.js';
 import { sameRev, validLine, sessionDir, journalName, journalClient, validSessionId, MAX_LINE, later, compareOps, newClientId, itemMap, diffItems, Clock, tooFar, revOf, parseJournal, applyOps, rebaseSnapshot, sessionRecord } from './session.js';
-import { drawingPrints, printsDiffer } from './drawingprint.js';
+import { drawingPrints, printsDiffer, printOf } from './drawingprint.js';
 import { picturesOf, writePicture, readPicture, PIC_MAX } from './livepics.js';
 import { sheetGeometry, turnAbout, keptPolygon, insidePoly, bounds, clipFor, contentSide, findMatchLines, pairMatchLines, alignPair } from './matchline.js';
 import { buildSnapIndex, SnapIndex, SNAP_CURVE } from './snap.js';
@@ -22821,23 +22821,44 @@ async function startLive() {
   }
   if (!(await askLiveName('Start a live session', `Everyone who opens “${state.fileName}” from the shared folder will be asked to join. You're the host: you save the PDF; the others' changes reach you as they make them.`))) return;
   if (state.dirty && !(await save())) return; // everyone starts from the same saved PDF
+  const prints = await livePrints();
   const again = await liveInfo(root); // (someone may have started one while the name was being typed)
   if (again && !again.ended && await liveHostActive(root, again)) { alert(`${again.host} has just started a live session on this PDF. Join theirs instead (the bar at the top).`); checkLiveOnOpen(); return; }
   for (const [k, r] of Object.entries(hostingAll())) if (r?.root === root) { hostingSet(k, null); await liveFinishing.get(k); } // (an earlier one of mine, its end maybe still being written: not over this one)
   const client = newClientId();
   const id = `${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}-${client}`;
-  const info = { id, file: state.fileName, host: liveName(), hostClient: client, hostClients: [client], started: nowIso(), ended: false, pages: state.pages.length };
+  const info = { id, file: state.fileName, host: liveName(), hostClient: client, hostClients: [client], started: nowIso(), ended: false, pages: state.pages.length, drawing: await printOf(prints) };
   try { await liveIO('write', `${root}/session.json`, { text: `${JSON.stringify(info, null, 2)}\n` }); } catch (err) { alert(`Couldn't start the session: ${err.message || err}`); return; }
   // (a copy in the session's own folder: its record knows its hosts after a later session replaces session.json)
   liveIO('write', `${root}/${id}/session.json`, { text: `${JSON.stringify(info, null, 2)}\n` }).catch(() => {});
-  livePrints(`${root}/${id}`);
+  livePrintsWrite(`${root}/${id}`, prints);
   await joinLive(info, true, client);
 }
 
-// The drawing the session starts from, next to its journals: a print of each page (see drawingprint.js), for
-// whoever joins from a file of their own.
-function livePrints(dir) {
-  drawingPrints(state.baseBytes).then((prints) => liveIO('write', `${dir}/drawing.json`, { text: `${JSON.stringify({ prints })}\n` })).catch(() => {});
+// The drawing the session starts from, for whoever joins from a file of their own: a print of each page (see
+// drawingprint.js). session.json has one print of them all ("drawing"), so nobody can see the session without
+// it, however slow OneDrive is; the pages' own are next to the journals, only to say which ones differ.
+async function livePrints() {
+  busy('Reading the drawing…');
+  try { return await drawingPrints(state.baseBytes); } catch { return []; } finally { busy(null); } // (none: whoever joins is asked)
+}
+function livePrintsWrite(dir, prints) {
+  liveIO('write', `${dir}/drawing.json`, { text: `${JSON.stringify({ prints })}\n` }).catch(() => {});
+}
+// How the drawing in these bytes differs from the session's, in words; null when it doesn't (or the session
+// was started by an older PlanMark, which doesn't say).
+async function liveDrawingDiffers(root, info, bytes) {
+  if (typeof info.drawing !== 'string') return null;
+  const now = await drawingPrints(bytes).catch(() => []);
+  if (!now.length || !info.drawing) return 'the drawing couldn\'t be compared';
+  if (await printOf(now) === info.drawing) return null;
+  let was = null;
+  try { was = JSON.parse((await liveIO('read', `${root}/${info.id}/drawing.json`))?.text || 'null')?.prints; } catch { /* not here yet */ }
+  const diff = Array.isArray(was) && await printOf(was) === info.drawing ? printsDiffer(was, now) : null;
+  if (!diff) return 'its drawing is different';
+  if (diff.moved) return 'its sheets are in another order';
+  const n = diff.pages.length;
+  return n === 1 ? `page ${diff.pages[0] + 1} isn't as it was` : `${n} of its pages (${pageRangeText(diff.pages.slice(0, 30))}${n > 30 ? '…' : ''}) aren't as they were`;
 }
 
 // A session in OneDrive: a folder in my OneDrive (Apps › PlanMark) with a copy of the PDF, shared by a
@@ -22854,9 +22875,10 @@ async function startLiveRemote() {
   }
   if (!(await askLiveName('Start a live session', `“${state.fileName}” goes to a new folder in your OneDrive, shared with a link you send the others (Teams, email…). They join from the link; their markups reach you as they make them, and you save the PDF.`))) return;
   if (state.dirty && !(await save())) return; // everyone starts from the same saved PDF
+  const prints = await livePrints();
   const client = newClientId();
   const id = `${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}-${client}`;
-  const info = { id, file: state.fileName, pdf: LIVE_PDF, host: liveName(), hostClient: client, hostClients: [client], started: nowIso(), ended: false, remote: true, pages: state.pages.length };
+  const info = { id, file: state.fileName, pdf: LIVE_PDF, host: liveName(), hostClient: client, hostClients: [client], started: nowIso(), ended: false, remote: true, pages: state.pages.length, drawing: await printOf(prints) };
   docJobStart('Starting the live session…');
   let root;
   let link = '';
@@ -22880,7 +22902,7 @@ async function startLiveRemote() {
   docJobEnd();
   state.liveRemote = { root, link };
   rememberHosted(path, { root, link });
-  livePrints(`${root}/${id}`);
+  livePrintsWrite(`${root}/${id}`, prints);
   await joinLive(info, true, client);
   if (link) copyLiveLink(true);
 }
@@ -23039,18 +23061,13 @@ async function joinLive(info, host = false, client = newClientId()) {
       alert(`This copy's drawing isn't the live session's any more: pages were moved, added, removed, replaced, turned or resized, what's drawn on them was changed, or markups were flattened into it. Markups would land in the wrong place, or be there twice, so you can't ${carryOn ? 'carry on hosting' : 'join'} with it.\n\n${how}\n\nMarkups you changed before that are sent then. Later ones stay in this copy.`);
       return;
     }
-    // Changed in another program (nothing here knows of it): the session's pages, as they were at its start.
+    // Changed in another program, or an older copy (nothing here knows of it): asked.
     if (T.opened && !(host && !carryOn) && get(tab, 'fileHandle')?.path) {
-      let diff = null;
       busy('Checking the drawing…');
-      try {
-        const was = JSON.parse((await liveIO('read', `${root}/${info.id}/drawing.json`).catch(() => null))?.text || 'null')?.prints;
-        if (was) diff = printsDiffer(was, await drawingPrints(T.opened));
-      } catch { /* not known: joined as before */ } finally { busy(null); }
+      let what;
+      try { what = await liveDrawingDiffers(root, info, T.opened); } finally { busy(null); }
       if (active !== tab || state.live) return;
-      const n = diff?.pages.length;
-      const what = diff?.moved ? 'its sheets are in another order' : `${n === 1 ? `page ${diff?.pages[0] + 1} isn't` : `${n} of its pages (${pageRangeText(diff?.pages.slice(0, 30) || [])}${n > 30 ? '…' : ''}) aren't`} as ${n === 1 ? 'it was' : 'they were'}`;
-      if (diff && !confirm(`This PDF isn't quite the one the live session started from: ${what}. It may have been changed in another program since.\n\nMarkups can land on the wrong sheet or in the wrong place, for everyone. To be safe, choose Cancel and get the PDF as it was (Previous versions in the File menu, or ask the host).\n\nOK: ${carryOn ? 'carry on hosting' : 'join'} anyway, if you know the drawing is the same.`)) return;
+      if (what && !confirm(`This PDF isn't quite the one the live session started from: ${what}. The right one may not have finished syncing to this computer yet, or it was changed in another program.\n\nMarkups can land on the wrong sheet or in the wrong place, for everyone. To be safe, choose Cancel, wait for OneDrive and open the PDF again (or get it as it was: Previous versions in the File menu, or ask the host).\n\nOK: ${carryOn ? 'carry on hosting' : 'join'} anyway, if you know the drawing is the same.`)) return;
     }
   }
   rememberMyClient(client);
@@ -23063,7 +23080,7 @@ async function joinLive(info, host = false, client = newClientId()) {
     baked: info.project && info.baked && typeof info.baked === 'object' ? info.baked : null, // (a project drawing: the changes already in its version)
   };
   // (a project drawing: each markup's winning change in its version, so a late, older change loses)
-  if (info.project && info.won) for (const [id, rev] of Object.entries(info.won)) L.revs.set(id, rev);
+  if (info.project && info.won) for (const [id, rev] of Object.entries(info.won)) { L.revs.set(id, rev); historyOf(tab).base.set(id, rev); } // (what Undo's steps have, too)
   if (info.project) info.heldKeys = new Set(info.held || []); // (changes held back from its version: read again, and held again)
   if (info.project && info.dropped?.length) L.dropped = new Set(info.dropped); // (and ones sorted out: never held again)
   // What the session already has of this PDF: the file as it was opened (what the host saved), so

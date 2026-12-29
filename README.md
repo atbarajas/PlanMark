@@ -2323,8 +2323,9 @@ through a folder you already share (a OneDrive or SharePoint folder synced to ea
   changed the same markup later, theirs stays.
 - **The drawing changed in your copy** after leaving (pages moved, added, deleted, turned, resized or
   replaced with Slip Sheet, content edited, or markups flattened): that copy can't go back into the
-  session, as markups would land in the wrong place, or be there twice. If it looks as if another program
-  changed the drawing, PlanMark asks before joining. What you changed before that is sent when you join
+  session, as markups would land in the wrong place, or be there twice. If this PDF's drawing isn't
+  the one the session started from (changed in another program, or the new one hasn't synced to this
+  computer yet), PlanMark asks before joining. What you changed before that is sent when you join
   from the invitation, or once it's undone; what you change after it stays in your copy.
 - **How it works:** a folder named after the PDF (`Plan.pdf.planmark-session`) sits next to it. Each
   person's PlanMark writes only its own small file in it, a line per change, and reads the others',

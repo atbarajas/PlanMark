@@ -9496,6 +9496,21 @@ test('live sessions: a page\'s print is of its drawing, not its markups, and tel
   const scans = await PDFDocument.create();
   for (const n of [10, 200]) scans.addPage([200, 200]).drawImage(await scans.embedPng(png(n)), { x: 0, y: 0, width: 200, height: 200 });
   eq(new Set(await drawingPrints(await scans.save())).size, 2, 'two scanned sheets differ');
+  // A detail is moved without a word of the content changing: where a form is put, the page's turn, its size.
+  const { PDFName } = await import('../vendor/pdf-lib.esm.min.js');
+  const sheet = async (change = () => {}, by = 0) => {
+    const d = await PDFDocument.create();
+    const p = d.addPage([612, 792]);
+    const form = d.context.register(d.context.stream('0 0 50 50 re f', { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, 50, 50], Matrix: [1, 0, 0, 1, by, 0] }));
+    p.node.set(PDFName.of('Resources'), d.context.obj({ XObject: { Detail: form } }));
+    p.node.set(PDFName.of('Contents'), d.context.register(d.context.stream('/Detail Do')));
+    change(p);
+    return d.save();
+  };
+  const plain = await drawingPrints(await sheet());
+  eq(printsDiffer(plain, await drawingPrints(await exportPdf(await sheet(), []))), null, 'saved here: the same');
+  ok(printsDiffer(plain, await drawingPrints(await sheet(undefined, 150))), 'a detail put 150 points to the right');
+  ok(printsDiffer(plain, await drawingPrints(await sheet((p) => p.setCropBox(50, 50, 400, 400)))), 'a sheet cropped');
 });
 
 test('live sessions (review): lines checked, ids from journal names, clock follows only so far, records counted once', () => {
