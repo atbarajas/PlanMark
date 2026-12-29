@@ -1302,8 +1302,8 @@ async function redactNow(bytes, byPage, { overlayText = '', approxWidth, keepAnn
     total.images += job.count.images;
   }
   cleanDocument(doc, touched);
-  if (hidden) total.hidden = removeHidden(doc);
   sweep(doc);
+  if (hidden) { total.hidden = removeHidden(doc); sweep(doc); }
   return { bytes: await doc.save({ useObjectStreams: false }), count: total };
 }
 
@@ -1340,18 +1340,14 @@ function removeHidden(doc) {
   cat.delete(N('Outlines'));
   if (['/UseOutlines', '/UseAttachments'].includes(cat.lookup(N('PageMode'))?.toString())) cat.delete(N('PageMode')); // (would open an empty panel)
 
-  const files = new Set();
-  const letGo = (spec) => { // a file's description lets go of the file inside the PDF
-    const ef = spec.lookup(N('EF'));
-    if (!(ef instanceof PDFDict)) return;
-    files.add((ef.get(N('F')) || ef.get(N('UF')) || ef).toString()); // (two entries for one file count once)
-    spec.delete(N('EF'));
-  };
-  // Attachments pinned to a page (with their pop-up notes and replies).
+  // Attachments pinned to a page (with their pop-up notes and replies). They're emptied too: a tagged
+  // PDF's tags may still point at them.
+  const gone = new Set();
+  const pinned = [];
+  const empty = (an) => { for (const [k] of an.entries()) if (!['/Type', '/Subtype', '/Rect', '/P', '/F'].includes(k.asString())) an.delete(k); };
   for (const page of doc.getPages()) {
     const annots = page.node.lookup(N('Annots'));
     if (!(annots instanceof PDFArray)) continue;
-    const gone = new Set();
     const list = annots.asArray();
     const is = (v) => v instanceof PDFRef && gone.has(v.toString());
     let keep = list.filter((ref) => {
@@ -1359,8 +1355,8 @@ function removeHidden(doc) {
       if (!(an instanceof PDFDict) || an.lookup(N('Subtype'))?.toString() !== '/FileAttachment') return true;
       if (ref instanceof PDFRef) gone.add(ref.toString());
       const spec = an.lookup(N('FS'));
-      if (spec instanceof PDFDict) letGo(spec);
-      an.delete(N('FS')); an.delete(N('Contents')); // (emptied: a tagged PDF's tags may still point at it)
+      if (spec instanceof PDFDict) pinned.push(spec);
+      empty(an);
       return false;
     });
     for (let n = -1; n !== keep.length;) {
@@ -1368,7 +1364,7 @@ function removeHidden(doc) {
       keep = keep.filter((ref) => {
         const an = ctx.lookup(ref);
         const tied = an instanceof PDFDict && (is(an.get(N('Parent'))) || is(an.get(N('IRT'))));
-        if (tied) { if (ref instanceof PDFRef) gone.add(ref.toString()); an.delete(N('Contents')); an.delete(N('RC')); }
+        if (tied) { if (ref instanceof PDFRef) gone.add(ref.toString()); empty(an); }
         return !tied;
       });
     }
@@ -1376,25 +1372,74 @@ function removeHidden(doc) {
     if (keep.length) page.node.set(N('Annots'), ctx.obj(keep)); else page.node.delete(N('Annots'));
   }
 
-  cat.lookupMaybe(N('Names'), PDFDict)?.delete(N('EmbeddedFiles'));
-  cat.delete(N('Collection')); // (a portfolio's list of its files)
-  // Whatever else points at an attached file or a metadata stream lets go of it: these can hang on
-  // pages, pictures and fonts, not just the document.
+  // Everything else that can hold a file or metadata: these hang on pages, pictures, links, videos and
+  // tags, not just on the document.
+  const dicts = new Set(pinned);
+  const walk = [cat, ...pinned, ...ctx.enumerateIndirectObjects().map(([, o]) => o)];
   const visited = new Set();
-  const walk = [cat, ...ctx.enumerateIndirectObjects().map(([, o]) => o)];
   while (walk.length) {
     const o = walk.pop();
-    if (!o || visited.has(o)) continue;
+    if (visited.has(o)) continue;
     visited.add(o);
-    if (o instanceof PDFArray) { for (const v of o.asArray()) if (v instanceof PDFDict || v instanceof PDFArray) walk.push(v); continue; }
     const d = o instanceof PDFStream ? o.dict : o;
-    if (!(d instanceof PDFDict)) continue;
-    letGo(d);
-    if (d.lookup(N('AF')) instanceof PDFArray || d.lookup(N('AF')) instanceof PDFDict) d.delete(N('AF'));
-    const meta = d.lookup(N('Metadata'));
-    if (meta instanceof PDFStream) { if (d === cat) count.properties = true; d.delete(N('Metadata')); }
-    for (const [, v] of d.entries()) if (v instanceof PDFDict || v instanceof PDFArray) walk.push(v);
+    if (d instanceof PDFDict) dicts.add(d);
+    const inside = d instanceof PDFDict ? d.values() : d instanceof PDFArray ? d.asArray() : [];
+    for (const v of inside) if (v instanceof PDFDict || v instanceof PDFArray) walk.push(v);
   }
+  cat.lookupMaybe(N('Names'), PDFDict)?.delete(N('EmbeddedFiles'));
+  cat.delete(N('Collection')); // (a portfolio's list of its files)
+  // Lists whose keys are names somebody chose: a font or drawing called /EF or /Metadata is just that.
+  const named = new Set();
+  const names = (d, keys) => { for (const k of keys) { const v = d.lookup(N(k)); if (v instanceof PDFDict) named.add(v); } };
+  for (const d of dicts) {
+    names(d, ['Font', 'XObject', 'ExtGState', 'ColorSpace', 'Pattern', 'Shading', 'Properties', 'CharProcs', 'Dests', 'RoleMap', 'ClassMap', 'Colorants']);
+    const ap = d.lookup(N('AP'));
+    if (ap instanceof PDFDict) names(ap, ['N', 'R', 'D']); // (a check box's looks, by the name of each state)
+  }
+
+  // A file's description lets go of the file inside the PDF, the files related to it, and its name and notes.
+  const files = new Set();
+  const emptied = new Set();
+  for (const d of dicts) {
+    if (named.has(d)) continue;
+    const ef = d.lookup(N('EF'));
+    if (!(ef instanceof PDFDict)) continue;
+    files.add((ef.get(N('F')) || ef.get(N('UF')) || ef.values()[0] || ef).toString()); // (two entries for one file count once)
+    for (const [k] of d.entries()) if (k.asString() !== '/Type') d.delete(k);
+    d.set(N('F'), PDFString.of(''));
+    emptied.add(d);
+  }
+
+  for (const d of dicts) {
+    if (named.has(d) || emptied.has(d)) continue;
+    const af = d.lookup(N('AF'));
+    if (af instanceof PDFArray || af instanceof PDFDict) d.delete(N('AF'));
+    if (d.lookup(N('Metadata')) instanceof PDFStream) { if (d === cat) count.properties = true; d.delete(N('Metadata')); }
+    // A link that opened an attached file has nothing to open: it does nothing now, and doesn't name the file.
+    const act = d.lookup(N('S'))?.toString();
+    if (act === '/GoToE' || (['/GoToR', '/Launch'].includes(act) && emptied.has(d.lookup(N('F'))))) {
+      for (const [k] of d.entries()) if (!['/Type', '/Next'].includes(k.asString())) d.delete(k);
+      d.set(N('S'), N('Named')); d.set(N('N'), N('None'));
+    }
+    // A video or sound kept as a file: what's left names it here.
+    if (act === '/MCD' && emptied.has(d.lookup(N('D')))) { d.delete(N('N')); d.delete(N('Alt')); }
+    if (act === '/MR' && files.size) d.delete(N('N'));
+    const media = d.lookup(N('RichMediaContent'));
+    if (media instanceof PDFDict && media.has(N('Assets'))) d.delete(N('RichMediaContent'));
+    // Tags let go of an attachment's note, and lose the words that stood for it.
+    const k = d.lookup(N('K'));
+    const kids = k instanceof PDFArray ? k.asArray() : k instanceof PDFDict ? [d.get(N('K'))] : [];
+    const left = gone.size ? kids.filter((x) => {
+      const o = ctx.lookup(x);
+      const obj = o instanceof PDFDict && o.get(N('Obj'));
+      return !(obj instanceof PDFRef && gone.has(obj.toString()));
+    }) : kids;
+    if (left.length === kids.length) continue;
+    if (left.length) d.set(N('K'), ctx.obj(left)); else d.delete(N('K'));
+    d.delete(N('T'));
+    for (let e = d, n = 0; e instanceof PDFDict && n < 100; e = e.lookup(N('P')), n++) for (const w of ['Alt', 'ActualText', 'E']) e.delete(N(w));
+  }
+  if (files.size) cat.lookupMaybe(N('Names'), PDFDict)?.delete(N('Renditions')); // (the videos, by name)
   count.attachments = files.size;
   return count;
 }

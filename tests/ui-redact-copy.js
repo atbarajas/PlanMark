@@ -107,6 +107,16 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
   check(await p.isChecked('#rdHidden'), 'ticked again the next time');
   check((await p.locator('#rdCopyName').textContent()) === 'Plan_Redacted.pdf', 'the name isn\'t doubled');
 
+  // 5. A browser with no save window: it downloads, and PlanMark can't know that it arrived.
+  await p.addInitScript(() => { delete window.showSaveFilePicker; });
+  await open(); await p.evaluate(() => { window.showSaveFilePicker = undefined; });
+  await mark(); await apply();
+  const [dl] = await Promise.all([p.waitForEvent('download'), p.click('#redactDlg button[value=ok]')]);
+  await waitHint('Downloading');
+  check(dl.suggestedFilename() === 'Plan_Redacted.pdf', 'downloaded under the new name', dl.suggestedFilename());
+  check(/Downloading “Plan_Redacted\.pdf”: check that it arrived/.test(await hint()), 'not called saved', await hint());
+  check(await p.evaluate(() => { const e = new Event('beforeunload', { cancelable: true }); window.dispatchEvent(e); return e.defaultPrevented; }), 'the PDF still counts as unsaved');
+
   await b.close();
   console.log(failed ? `${failed} failed` : 'All passed');
   process.exit(failed ? 1 : 0);

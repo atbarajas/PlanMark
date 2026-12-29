@@ -14846,7 +14846,8 @@ async function applyRedactionMarks(only = null) {
     const canAsk = HOST || !window.showSaveFilePicker || navigator.userActivation?.isActive;
     const saved = canAsk && await save(true);
     if (active !== tab) return;
-    $('#hint').textContent = saved ? `${said} Saved as “${state.fileName}”.`
+    $('#hint').textContent = saved === 'download' ? `${said} Downloading “${copyName}”: check that it arrived before you close this PDF.`
+      : saved ? `${said} Saved as “${state.fileName}”.`
       : `${said} Not saved yet: Save As makes a new file, Save replaces the original.`;
   }
 }
@@ -38898,7 +38899,8 @@ async function save(saveAs = false) {
   }
   const tab = active; // the document being saved: nothing may switch it away while this runs
   // (a redacted PDF is offered a name of its own; not once the redaction is undone or the pages change again)
-  const suggest = saveAs && state.saveAsName && state.saveAsFor === state.baseBytes ? state.saveAsName : state.fileName;
+  const redacted = saveAs && state.saveAsName && state.saveAsFor === state.baseBytes;
+  const suggest = redacted ? state.saveAsName : state.fileName;
   docJobStart('Saving…');
   busy('Saving…');
   try {
@@ -38965,6 +38967,8 @@ async function save(saveAs = false) {
       a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 10000);
       // (a download may be cancelled or renamed: the kept copy stays as it was)
+      // Nor can a redacted copy be said to be saved: the PDF stays unsaved here, so closing it still asks.
+      if (redacted) return 'download';
     }
     savedClean(seq);
     return true;

@@ -983,7 +983,8 @@ What applying does on each page:
 
 Two boxes in the Apply window are ticked to start with, each time:
 - **Also remove hidden information:** the whole PDF's properties (title, author, subject, keywords and
-  other metadata), bookmarks and attached files, since any of them can repeat what you redacted. Untick
+  other metadata), bookmarks and attached files (those pinned to a page, opened by a link or played in
+  the page too), since any of them can repeat what you redacted. Links to an attached file stop working. Untick
   it to keep the bookmarks, and check those three yourself before you send the PDF. It doesn't look for
   the redacted words elsewhere: other pages, page labels, layer names, and markups away from the boxes
   (with their authors) stay, and so do the pay items and estimate saved in the PDF.
