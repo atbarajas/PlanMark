@@ -3,7 +3,7 @@
 // request without an answer, refuse it, or do it and lose the answer. Two browsers stand in for two
 // computers. Real computers, sign-ins and networks are tried by hand.
 // Run with `python3 serve.py` going, then: node tests/ui-live-onedrive.js. Exits 1 on a failure.
-// (one part alone, so parts can run side by side: node tests/ui-live-onedrive.js changes | hosthung | guesthung | offline | lost | force | vanish | carryon | switch | outage | endlater | former | newhost | unsentpic | unsentline | displaced | displacedback)
+// (one part alone, so parts can run side by side: node tests/ui-live-onedrive.js changes | hosthung | guesthung | offline | lost | force | vanish | carryon | switch | outage | endlater | former | newhost | unsentpic | unsentline | displaced | displacedback | invited)
 const { chromium } = require('playwright');
 const fs = require('fs');
 const path = require('path');
@@ -495,6 +495,33 @@ const until = async (fn, ms = 15000) => { for (const t = Date.now(); Date.now() 
       await allThere();
       const left = () => page.A.evaluate(() => localStorage.getItem('planmark.livePending'));
       check(await until(async () => (await left()) === '{}'), 'and nothing is left to send', await left());
+    });
+
+    // ---- changed outside the session, then back in from the invitation: with the PDF as it was at the start ----
+    await part('invited', async () => {
+      await leave('i.ended = true; i.committed = true;'); // (that session: over)
+      await contexts.A.close(); contexts.A = null;
+      await start('A'); await start('B');
+      await open('A', PDF);
+      await add('A', 'x1'); await add('A', 'x2');
+      await page.A.evaluate(() => window.planmark.save()); // (in the PDF the session starts from)
+      await cmd('A', 'liveSession'); await name('A', 'Alex');
+      await until(() => live('A'));
+      check(await join() && await until(() => has('B', 'x1')), 'a session on a PDF with markups');
+      await edit('A', 'x1', '#0000aa'); await edit('A', 'x2', '#0000aa');
+      await until(async () => await color('B', 'x1') === '#0000aa' && await color('B', 'x2') === '#0000aa');
+      await cmd('B', 'liveSession'); await page.B.click('#lvLeave');
+      await until(async () => !(await live('B')));
+      await edit('B', 'x1', '#00aa00');
+      const copy = path.join(WORK, 'Mine.pdf');
+      await page.B.evaluate(async (f) => { window.planmark.state.fileHandle = { path: f }; window.planmark.state.fileStamp = null; await window.planmark.save(); }, copy);
+      check(fs.existsSync(copy), 'the guest leaves, changes one more, and saves their copy');
+      await start('B', { fresh: false });
+      check(await join(), 'PlanMark closed, and back in from the invitation');
+      const seen = async () => (await Promise.all(['A', 'B'].flatMap((k) => ['x1', 'x2'].map((id) => color(k, id))))).join(' ');
+      check(await until(async () => await seen() === '#00aa00 #0000aa #00aa00 #0000aa'), 'both have the last change to each', await seen());
+      await wait(4000);
+      check(await seen() === '#00aa00 #0000aa #00aa00 #0000aa', 'and keep it', await seen());
     });
 
     // ---- another document in front while it's ending: the guest's, and the host's ----

@@ -170,7 +170,8 @@ export async function openShared(url, { graph: g = graph, shareIdFromUrl } = {})
 
 // Live sessions this person can join: ones they started (in their OneDrive's PlanMark folder) and
 // folders people invited them to (shared with them). Newest first: [{ root, name, mine, by, when }].
-export const findSessions = ({ graph: g = graph, known = [] } = {}) => findFolders({ graph: g, known, isMatch: (n) => /\(live session [^)]*\)$/.test(n || ''), phrase: '"live session"', fallback: 'Live session' });
+// (OneDrive adds " 1" to the name of a second one started on the same PDF in the same minute)
+export const findSessions = ({ graph: g = graph, known = [] } = {}) => findFolders({ graph: g, known, isMatch: (n) => /\(live session [^)]*\)( \d+)?$/.test(n || ''), phrase: '"live session"', fallback: 'Live session' });
 
 // Folders this person can open, named so isMatch says yes: theirs (in their OneDrive's PlanMark
 // folder), ones shared with them (Microsoft Search: phrase), and known ones (opened before here).

@@ -3,7 +3,7 @@
 // told it isn't in the saved PDF. Two browsers stand in for two computers, each with its own copy of
 // the shared folder; a small copier stands in for OneDrive, and can be held one way (slow syncing).
 // Run with `python3 serve.py` going, then: node tests/ui-live-pictures.js. Exits 1 on a failure.
-// (one part alone, so parts can run side by side: node tests/ui-live-pictures.js keys | pictures | waits | ended | older | slow | stuck | pause | dropout | stays | elsewhere | behind | names | left1 | left2 | reopened | returned1 | returned2 | stale | remembered | twohosts | lateend | resentlate | editedagain | project)
+// (one part alone, so parts can run side by side: node tests/ui-live-pictures.js keys | pictures | waits | ended | older | slow | stuck | pause | dropout | stays | elsewhere | behind | names | left1 | left2 | reopened | returned1 | returned2 | stale | remembered | twohosts | lateend | resentlate | editedagain | movedfirst | reopenedtwice | sametime1 | sametime2 | project)
 const { chromium } = require('playwright');
 const fs = require('fs');
 const path = require('path');
@@ -695,7 +695,7 @@ function sync() {
     }
 
     // ---- the host's changes couldn't be sent, someone else took over, and the host comes back later ----
-    if (!PART || PART === 'resentlate' || PART === 'editedagain') {
+    if (!PART || /^(resentlate|editedagain|movedfirst|reopenedtwice|sametime\d)$/.test(PART)) {
       const add = (k, id) => page[k].evaluate((id) => window.planmark.addItemForTest({ id, type: 'rect', page: 0, rect: [100, 100, 200, 200], color: '#ff0000', width: 1, opacity: 1 }), id);
       const edit = (k, id, color, dated = true) => page[k].evaluate(([id, color, dated]) => { const S = window.planmark.state; const it = S.items.find((x) => x.id === id); S.items.splice(S.items.indexOf(it), 1); window.planmark.addItemForTest({ ...it, color, ...(dated ? { modified: new Date().toISOString() } : {}) }); }, [id, color, dated]);
       const color = (k, id) => page[k].evaluate((id) => window.planmark.state.items.find((x) => x.id === id)?.color, id);
@@ -751,6 +751,72 @@ function sync() {
         check(await until(async () => (await has('B', 'n1')) && await color('B', 'k1') === '#00aa00' && !(await has('B', 'd1'))), 'so does everything else done meanwhile');
         const left = () => page.A.evaluate(() => localStorage.getItem('planmark.livePending'));
         check(await until(async () => (await left()) === '{}'), 'nothing is left to send', await left());
+      }
+      const reopen = async (k) => { const kept = await page[k].context().storageState(); await page[k].context().close(); await start(k, kept); await open(k); };
+      const joinB = async () => { await page.B.click('#lvBarJoin'); await name('B', 'Riley'); return until(() => inSession('B')); };
+      const leaveB = async () => { await page.B.evaluate(() => { window.planmarkHost.command('liveSession'); }); await page.B.click('#lvLeave'); return until(async () => !(await inSession('B'))); };
+      // Moved before joining (its date stays as it was), after someone in the session moved it too.
+      if (!PART || PART === 'movedfirst') {
+        await both();
+        await add('A', 'm1');
+        await page.A.evaluate(() => window.planmark.save());
+        await until(() => fs.readFileSync(path.join(DIR.A, 'Plan.pdf')).equals(fs.readFileSync(path.join(DIR.B, 'Plan.pdf'))));
+        await reopen('B');
+        await until(() => page.B.locator('#liveBar').isVisible());
+        on.A = false;
+        await edit('A', 'm1', '#0000aa', false);
+        await wait(1500);
+        await edit('B', 'm1', '#00aa00', false);
+        check(await joinB() && await until(async () => await color('A', 'm1') === '#00aa00'), 'moved last before joining: it gets there', await color('A', 'm1'));
+        on.A = true;
+        await wait(5000);
+        check(await color('A', 'm1') === '#00aa00' && await color('B', 'm1') === '#00aa00', 'and the earlier move coming in late doesn\'t undo it', `${await color('A', 'm1')} ${await color('B', 'm1')}`);
+      }
+      // Left, changed, saved and closed; opened, changed, saved and closed again; then joined.
+      if (!PART || PART === 'reopenedtwice') {
+        await both();
+        hold = 'Plan.pdf'; // (the guest's own save isn't brought to the host)
+        await leaveB();
+        await add('B', 'n1');
+        await page.B.evaluate(() => window.planmark.save());
+        await reopen('B');
+        await until(() => page.B.locator('#liveBar').isVisible());
+        await add('B', 'n2'); await edit('B', 'n1', '#00aa00', false);
+        await page.B.evaluate(() => window.planmark.save());
+        await reopen('B');
+        check(await until(async () => (await has('B', 'n1')) && (await has('B', 'n2'))), 'both changes are in the PDF');
+        check(await joinB(), 'joined after opening it twice');
+        check(await until(async () => (await has('A', 'n1')) && (await has('A', 'n2')) && await color('A', 'n1') === '#00aa00'), 'the changes from both times get there', `${await color('A', 'n1')} ${await color('A', 'n2')}`);
+        hold = null;
+      }
+      // Two change one markup in the same millisecond, and one of the changes is sent on a later visit.
+      for (const [part, first, again] of [['sametime1', 'ffffffff01', '0000000001'], ['sametime2', '0000000002', 'ffffffff02']]) {
+        if (PART && PART !== part) continue;
+        const ids = (id) => page.A.evaluate((id) => { const f = crypto.getRandomValues.bind(crypto); crypto.getRandomValues = (a) => { if (a.length === 5 && a instanceof Uint8Array) { for (let i = 0; i < 5; i++) a[i] = parseInt(id.slice(2 * i, 2 * i + 2), 16); return a; } return f(a); }; }, id);
+        for (const k of ['A', 'B']) { await page[k]?.context().close(); page[k] = null; }
+        on.A = on.B = true;
+        for (const k of ['A', 'B']) fs.rmSync(SESSION(k), { recursive: true, force: true });
+        await start('A'); await start('B'); await open('A');
+        await ids(first);
+        await begin();
+        await add('A', 'm1');
+        await until(() => has('B', 'm1'));
+        await stop();
+        on.B = false;
+        const at = Date.now() + 1500;
+        for (const [k, c] of [['A', '#aa0000'], ['B', '#0000aa']]) await page[k].evaluate(([at]) => { const now = Date.now; Date.now = () => at; window.__now = () => { Date.now = now; }; }, [at]).then(() => edit(k, 'm1', c)).then(() => page[k].evaluate(() => window.__now()));
+        await wait(1500);
+        check(await gone(), 'someone else took over');
+        await page.A.evaluate(() => window.planmark.save());
+        await reopen('A');
+        await ids(again);
+        await page.A.click('#lvBarJoin'); await name('A', 'Alex');
+        await until(() => inSession('A'));
+        await wait(2500);
+        on.B = true;
+        await wait(5000);
+        const [a, c] = [await color('A', 'm1'), await color('B', 'm1')];
+        check(a === c && a === (first > again ? '#aa0000' : '#0000aa'), 'both have the same one', `${a} ${c}`);
       }
     }
 

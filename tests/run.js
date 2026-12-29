@@ -9421,6 +9421,17 @@ test('live sessions (review): lines checked, ids from journal names, clock follo
   ok(!sess.validLine(line({ k: 'chat', text: 'x'.repeat(5000) })), 'a chat message far too long');
   let deep = { id: 'd', type: 'rect' }; let cur = deep; for (let i = 0; i < 30; i++) { cur.x = {}; cur = cur.x; }
   ok(!sess.validLine(line({ k: 'put', item: deep })), 'a markup nested far too deep');
+  // A change sent again (r) keeps its place in the order, whichever way round they come in.
+  const put = (o, w) => line({ k: 'put', item: { id: 'm', type: 'rect', page: 0, w }, ...o });
+  const t = now - 1000;
+  ok(sess.validLine(put({ c: 'again', r: [t, 'first', 4] }, 1)), 'a change sent again');
+  for (const r of [null, [t], [t + 1, 'first', 4], [t, 5, 4], [t, '', 4], [t, 'x'.repeat(65), 4], [t, 'first', -1], [t, 'first', 1.5]]) ok(!sess.validLine(put({ r }, 1)), `not a place in the order: ${JSON.stringify(r)}`);
+  const first = put({ c: 'first', s: 4 }, 1); const again = put({ c: 'zz', s: 9, r: [t, 'first', 4] }, 1); const other = put({ c: 'other', s: 1 }, 2);
+  for (const ops of [[first, other, again], [again, first, other], [other, again]]) {
+    const items = []; const revs = new Map();
+    for (const op of ops) sess.applyOps(items, [op], revs);
+    eq(items[0].w, 2, 'the same one wins for everyone');
+  }
   // A journal's client id, its conflict copies too; none from other names.
   eq(sess.journalClient('Pat-a1b2c3d4e5.jsonl'), 'a1b2c3d4e5');
   eq(sess.journalClient('Pat-a1b2c3d4e5 (1).jsonl'), 'a1b2c3d4e5');
@@ -10188,6 +10199,7 @@ test('live sessions in OneDrive: paths, journals in parts, whole lines, listing,
     '/me/drive/special/approot?$select=id,parentReference': { id: 'APP', parentReference: { driveId: 'b!Me' } },
     '/drives/b!Me/items/APP/children?$top=200&$select=id,name,folder,lastModifiedDateTime': { value: [
       { id: 'S1', name: 'C-101 (live session 2026-12-01 09.00)', folder: {}, lastModifiedDateTime: '2026-12-01T09:00:00Z' },
+      { id: 'S1b', name: 'C-101 (live session 2026-12-01 09.00) 1', folder: {}, lastModifiedDateTime: '2026-12-01T08:00:00Z' }, // (a second one in the same minute)
       { id: 'X', name: 'notes.txt', lastModifiedDateTime: '2026-12-01T10:00:00Z' },
       { id: 'F', name: 'Some folder', folder: {}, lastModifiedDateTime: '2026-12-01T10:00:00Z' },
     ] },
@@ -10200,7 +10212,7 @@ test('live sessions in OneDrive: paths, journals in parts, whole lines, listing,
   const paths = [];
   const found = await findSessions({ known: [{ root: 'od:b!Ann:S3', name: 'Old one', by: 'Ann', when: '2026-11-30T10:00:00Z' }], graph: async (m, p) => { paths.push(p); if (!(p in answers)) throw new Error(`unexpected ${p}`); return answers[p]; } });
   ok(!paths.some((p) => /sharedWithMe/.test(p)), 'not the retired "shared with me" list');
-  eq(found.map((x) => `${x.mine ? 'mine' : x.by}:${x.root}`).join(' | '), 'Riley:od:b!Riley:S2 | mine:od:b!Me:S1 | Ann:od:b!Ann:S3', 'mine, found by search (once each), and joined before; newest first');
+  eq(found.map((x) => `${x.mine ? 'mine' : x.by}:${x.root}`).join(' | '), 'Riley:od:b!Riley:S2 | mine:od:b!Me:S1 | mine:od:b!Me:S1b | Ann:od:b!Ann:S3', 'mine, found by search (once each), and joined before; newest first');
   // Inviting by email: one request with each address, write access, sign-in required.
   const bodies = [];
   const sent = await invitePeople('od:b!Me:S1', ['casey@example.com', ' bad ', 'riley@example.com', 'casey@example.com'], 'Join me', { graph: async (m, p, o) => { bodies.push({ m, p, ...o }); return { value: [{ id: 'p1' }] }; } });
