@@ -23204,10 +23204,17 @@ async function joinLive(info, host = false, client = newClientId()) {
   $('#hint').textContent = host ? (isRemote(root) ? 'Live session started in OneDrive. Invite people by email (Invite…, in the session panel), or send them the link.' : 'Live session started. Others who open this PDF from the shared folder will be asked to join.') : `Joined ${info.host}'s live session.`;
 }
 
+// What's kept of my earlier visits to this session, [client, { ops, pics, drawing }] each: only what may go
+// (see liveLeaveOut). Everything that reads it for joining does so here.
+function liveKept(L, T) {
+  const all = pendingAll();
+  return Object.entries((Object.hasOwn(all, L.info.id) && all[L.info.id]) || {}).filter(([c]) => c !== T.client && !L.leaveOut.has(c));
+}
+
 // Changes of mine from an earlier visit that were in this PDF when it was opened: which version it had then.
 function liveBaseRevs(L, T) {
   const H = historyOf(active);
-  for (const [c, x] of Object.entries((Object.hasOwn(pendingAll(), L.info.id) && pendingAll()[L.info.id]) || {})) if (c !== T.client) for (const o of x?.ops || []) {
+  for (const [, x] of liveKept(L, T)) for (const o of x?.ops || []) {
     if (!validLine(o) || !(o.k === 'put' || o.k === 'del')) continue;
     const id = opId(o);
     if (!H.mine.has(revOf(o).join('|')) && T.base.get(id) === (o.k === 'put' ? JSON.stringify(o.item) : undefined) && later(revOf(o), H.base.get(id))) H.base.set(id, revOf(o));
@@ -23217,8 +23224,7 @@ function liveBaseRevs(L, T) {
 // The latest of my changes to each markup that may not have got to the session: Map(id → op).
 function liveMine(L, T) {
   liveOutFlush(liveTabOf(L) || active);
-  const all = pendingAll();
-  const kept = Object.entries((Object.hasOwn(all, L.info.id) && all[L.info.id]) || {}).filter(([c]) => c !== T.client && !L.leaveOut.has(c));
+  const kept = liveKept(L, T);
   const last = new Map();
   for (const o of [...kept.flatMap(([, x]) => x?.ops || []), ...T.out.values()]) {
     if (validLine(o) && (o.k === 'put' || o.k === 'del') && (!last.has(opId(o)) || later(revOf(o), revOf(last.get(opId(o)))))) last.set(opId(o), o);
@@ -23237,8 +23243,7 @@ function liveAsHere(o) {
 // own place in the order. So someone's later change wins over them, also when it hasn't come in here yet.
 // Called after catching up; returns what sends them.
 function liveResend(L, T) {
-  const all = pendingAll();
-  const kept = Object.entries((Object.hasOwn(all, L.info.id) && all[L.info.id]) || {}).filter(([c]) => c !== T.client && !L.leaveOut.has(c));
+  const kept = liveKept(L, T);
   const last = liveMine(L, T);
   const pics = new Set(kept.flatMap(([, x]) => x?.pics || []));
   for (const [id, o] of [...last]) if (L.there.has(id) && sameRev(L.revs.get(id), revOf(o))) last.delete(id); // (it got there after all)

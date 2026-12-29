@@ -3,7 +3,7 @@
 // told it isn't in the saved PDF. Two browsers stand in for two computers, each with its own copy of
 // the shared folder; a small copier stands in for OneDrive, and can be held one way (slow syncing).
 // Run with `python3 serve.py` going, then: node tests/ui-live-pictures.js. Exits 1 on a failure.
-// (one part alone, so parts can run side by side: node tests/ui-live-pictures.js keys | pictures | waits | ended | older | slow | stuck | pause | dropout | stays | elsewhere | behind | names | left1 | left2 | reopened | returned1 | returned2 | stale | remembered | twohosts | lateend | resentlate | editedagain | movedfirst | reopenedtwice | sametime1 | sametime2 | undo | flattened | slipped | undotheirs | undobetween | undorestored | redrawn | reordered | latedrawing | olddrawing1 | olddrawing2 | olddrawing3 | nextsession | slowlook | sheetsback | project | projectundo)
+// (one part alone, so parts can run side by side: node tests/ui-live-pictures.js keys | pictures | waits | ended | older | slow | stuck | pause | dropout | stays | elsewhere | behind | names | left1 | left2 | reopened | returned1 | returned2 | stale | remembered | twohosts | lateend | resentlate | editedagain | movedfirst | reopenedtwice | sametime1 | sametime2 | undo | flattened | slipped | undotheirs | undobetween | undorestored | redrawn | reordered | latedrawing | olddrawing1 | olddrawing2 | olddrawing3 | excludedundo | nextsession | slowlook | sheetsback | project | projectundo)
 const { chromium } = require('playwright');
 const fs = require('fs');
 const path = require('path');
@@ -695,7 +695,7 @@ function sync() {
     }
 
     // ---- the host's changes couldn't be sent, someone else took over, and the host comes back later ----
-    if (!PART || /^(resentlate|editedagain|movedfirst|reopenedtwice|sametime\d|undo|flattened|slipped|undotheirs|undobetween|undorestored|redrawn|reordered|latedrawing|olddrawing\d|nextsession|slowlook|sheetsback)$/.test(PART)) {
+    if (!PART || /^(resentlate|editedagain|movedfirst|reopenedtwice|sametime\d|undo|flattened|slipped|undotheirs|undobetween|undorestored|redrawn|reordered|latedrawing|olddrawing\d|excludedundo|nextsession|slowlook|sheetsback)$/.test(PART)) {
       const add = (k, id) => page[k].evaluate((id) => window.planmark.addItemForTest({ id, type: 'rect', page: 0, rect: [100, 100, 200, 200], color: '#ff0000', width: 1, opacity: 1 }), id);
       const edit = (k, id, color, dated = true) => page[k].evaluate(([id, color, dated]) => { const S = window.planmark.state; const it = S.items.find((x) => x.id === id); S.items.splice(S.items.indexOf(it), 1); window.planmark.addItemForTest({ ...it, color, ...(dated ? { modified: new Date().toISOString() } : {}) }); }, [id, color, dated]);
       const color = (k, id) => page[k].evaluate((id) => window.planmark.state.items.find((x) => x.id === id)?.color, id);
@@ -1069,6 +1069,57 @@ function sync() {
           await joinB();
           check(await until(() => has('A', it)), 'nothing is forgotten: asked again next time, OK sends it');
         }
+        decline = null; hold = null;
+      }
+      // A deletion made on the older plan set and left out: Undo of something else doesn't bring it about.
+      if (!PART || PART === 'excludedundo') {
+        const { PDFDocument } = await import(path.join(ROOT, 'vendor/pdf-lib.esm.min.js'));
+        for (const k of ['A', 'B']) { await page[k]?.context().close(); page[k] = null; }
+        on.A = on.B = true;
+        hold = /^Plan\.pdf$/;
+        await start('A'); await start('B');
+        const f = { A: path.join(DIR.A, 'Plan.pdf'), B: path.join(DIR.B, 'Plan.pdf') };
+        for (const [k, order] of [['A', [3, 1, 2]], ['B', [1, 2, 3]]]) { // both have markup x1
+          const d = await PDFDocument.create();
+          for (const i of order) d.addPage([612, 792]).drawText(`Sheet ${i}`, { x: 50, y: 50 });
+          const out = await page.A.evaluate(async (b) => [...await (await import('/src/pdfio.js')).exportPdf(new Uint8Array(b), [{ id: 'x1', type: 'rect', page: 0, rect: [100, 100, 200, 200], color: '#ff0000', width: 1, opacity: 1 }])], [...await d.save()]);
+          fs.writeFileSync(f[k], Buffer.from(out));
+        }
+        const sj = path.join(DIR.B, 'Plan.pdf.planmark-session/session.json');
+        const old = fs.existsSync(sj) ? fs.readFileSync(sj, 'utf8') : '';
+        await open('A');
+        await page.A.evaluate(() => { window.planmarkHost.command('liveSession'); });
+        await name('A', 'Alex');
+        await until(() => inSession('A'));
+        await until(() => fs.existsSync(sj) && fs.readFileSync(sj, 'utf8') !== old);
+        await page.A.evaluate(() => window.planmark.deleteItemForTest('x1'));
+        await wait(1000);
+        await page.A.evaluate(() => window.planmark.save());
+        const without = fs.readFileSync(f.A);
+        await page.A.evaluate(() => { window.planmarkHost.command('undo'); });
+        await wait(1000);
+        check(await has('A', 'x1'), 'the host deletes a markup, saves, and brings it back');
+        await open('B');
+        await until(() => page.B.locator('#liveBar').isVisible());
+        await page.B.evaluate(() => window.planmark.deleteItemForTest('x1'));
+        await wait(300);
+        await page.B.evaluate(() => window.planmark.save());
+        await wait(700);
+        const kept = await page.B.context().storageState(); await page.B.context().close();
+        fs.writeFileSync(f.B, without);
+        await start('B', kept); await open('B');
+        await until(() => page.B.locator('#liveBar').isVisible());
+        check(!(await has('B', 'x1')), 'the host\'s saved PDF doesn\'t have it');
+        await page.B.evaluate(() => window.planmark.addItemForTest({ id: 'y1', type: 'rect', page: 0, rect: [300, 100, 400, 200], color: '#00aa00', width: 1, opacity: 1 }));
+        said.B.length = 0;
+        decline = /on another version of this drawing/;
+        await joinB();
+        check(said.B.some((t) => decline.test(t)) && await until(() => has('B', 'x1')) && await until(() => has('A', 'y1')), 'the older deletion is left out: the markup is there', said.B.join(' | '));
+        await page.B.evaluate(() => { window.planmarkHost.command('undo'); });
+        check(await until(async () => !(await has('B', 'y1')) && !(await has('A', 'y1'))), 'Undo takes back what was drawn');
+        await wait(2000);
+        const got = [await has('A', 'x1'), await has('B', 'x1')].join();
+        check(got === 'true,true', 'and only that: the markup stays, for both', got);
         decline = null; hold = null;
       }
       // A PDF still open from a session that ended, and the next session is on a revised one.
