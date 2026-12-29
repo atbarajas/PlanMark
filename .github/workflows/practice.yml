@@ -19,8 +19,8 @@ jobs:
         with: { dotnet-version: 11.0.101 }
       - run: |
           dotnet new globaljson --sdk-version 11.0.101 --roll-forward disable --force
-          dotnet restore win/PlanMark.csproj --force-evaluate -p:RestorePackagesWithLockFile=true
-          echo LOCKSTART; cat win/packages.lock.json; echo; echo LOCKEND
+          dotnet restore win/PlanMark.csproj -r win-x64 --force-evaluate -p:RestorePackagesWithLockFile=true
+          git diff --exit-code win/packages.lock.json && echo same
   # The apps, not signed: no key and no sign-in in these jobs. Only for a new release: one already begun is
   # finished with its own recorded files, never built again (tools/sharepoint-release.py).
   # The public copy and the company's are built on separate, fresh computers, so nothing left behind by one
