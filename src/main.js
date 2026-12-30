@@ -31518,21 +31518,15 @@ async function bsiPass() {
   if (learned && isBexPath(set.path)) await saveSet();
 }
 
-// What a drawing set puts into its PDFs (the pay items to pick from) comes, while one is saved, signed
-// or time stamped, from a copy of the set as it was when that was started: from the Sign window to the
-// last file signed. The set can be changed, read again or another one opened meanwhile; none of that
-// reaches the files being written.
-let setKept = null; // { set, uses } (set: null when none was open)
-async function keepingSet(fn) {
-  setKept ||= { set: dset ? structuredClone(dset) : null, uses: 0 }; // (part of one already going on: the same copy)
-  setKept.uses++;
-  try { return await fn(); } finally { if (!--setKept.uses) setKept = null; }
-}
-// Runs fn (at once, nothing awaited in it) with that copy as the open set.
-function withKeptSet(fn) {
-  if (!setKept) return fn();
+// What a drawing set puts into its PDFs (the pay items to pick from) comes, when one is saved, signed
+// or time stamped, from a copy of the set made when that was started and handed along with it (`set`:
+// null when none was open). The set can be changed, read again or another one opened meanwhile; none of
+// that reaches the files being written, nor does this copy reach anything else written meanwhile.
+const copyOfSet = () => (dset ? structuredClone(dset) : null);
+// Runs fn (at once, nothing awaited in it) with `set` as the open set.
+function withSet(set, fn) {
   const now = dset;
-  dset = setKept.set;
+  dset = set;
   try { return fn(); } finally { dset = now; }
 }
 
@@ -38733,18 +38727,19 @@ function payColumnFor(d = state) {
   return nos.sort((a, b) => payCollate.compare(a, b));
 }
 // `d` is a document's state: `state` for the active one, or a parked session.
-const layerOpts = (d = state) => ({
+// `set`: the drawing set its pay items come from (the open one, or the copy a save or signature began with).
+const layerOpts = (d = state, set = dset) => ({
   layers: d.layers.map(({ name, visible, locked, print, export: exp }) => ({ name, visible, locked, print, export: exp })), layerStates: d.layerStatesTouched ? d.layerStates || [] : undefined, // the file's own /Configs stay unless you changed the states
   removeLayers: d.removedLayers, renameLayers: d.renamedLayers,
   outline: d.outlineDirty ? d.bookmarks : undefined, pageLabels: d.labelsDirty ? d.pageLabels : undefined,
   columns: d.columns,
   // (a formula column's value, worked out, for Bluebeam's Markups List)
   // (worked out from this document's own columns, measurements and pay items, whichever is in front)
-  columnValue: (c, it) => { const v = withKeptSet(() => withDoc(d, () => colNumber(c, it))); return Number.isFinite(v) ? String(+v.toFixed(c.decimals ?? 2)) : ''; },
+  columnValue: (c, it) => { const v = withSet(set, () => withDoc(d, () => colNumber(c, it))); return Number.isFinite(v) ? String(+v.toFixed(c.decimals ?? 2)) : ''; },
   listView: d.listView || undefined,
   looks: d.looks || null, // (kept drawings of text boxes in fonts not on this computer)
   payItems: d.payItemsDirty ? d.payItems || [] : undefined,
-  payColumn: withKeptSet(() => payColumnFor(d)),
+  payColumn: withSet(set, () => payColumnFor(d)),
   estimate: d.estimateDirty ? d.estimate || null : undefined,
   assemblies: usedAssemblies(d),
   stitch: d.stitch || undefined,
@@ -38752,7 +38747,7 @@ const layerOpts = (d = state) => ({
   getFont: HOST ? fontFile : null, // installed fonts picked for fields made in PlanMark
 });
 const itemsToWrite = (d) => d.items.filter((it) => !(isTextBox(it) && it.type !== 'cloudplus' && !it.text && !it.leaders.length));
-const buildPdf = async (d = state) => exportPdf(await settleTaking(d), itemsToWrite(d), { getAsset, ...layerOpts(d) });
+const buildPdf = async (d = state, set = dset) => exportPdf(await settleTaking(d), itemsToWrite(d), { getAsset, ...layerOpts(d, set) });
 // A document as it is at this moment, on its own: changes made later, switching tabs, a save or a new
 // password don't reach it. (Pictures and the PDF's own bytes are never changed in place, so they're
 // shared, not copied.)
@@ -38776,15 +38771,15 @@ function withDoc(d, fn) {
 }
 // The same a little at a time (gentle.js), so PlanMark can be worked in while it's made. `snap`: from
 // captureDoc, as changes can come meanwhile.
-async function buildPdfGently(snap, pace) {
-  const opts = layerOpts(snap); // (now: the open drawing set's pay item numbers go in as they are)
+async function buildPdfGently(snap, pace, set) {
+  const opts = layerOpts(snap, set); // (now: the open drawing set's pay item numbers go in as they are)
   const base = snap.taking?.length ? (await takeForeign(snap.baseBytes, snap.taking.map((t) => t.ref), { exact: true })).bytes : snap.baseBytes;
   return exportPdf(base, itemsToWrite(snap), { getAsset, ...opts, pace });
 }
 // The bytes that go to disk: protected PDFs are encrypted again with their own settings.
 // (pace: made a little at a time; `d` is then a captureDoc)
-const fileBytes = async (d = state, pace = null) => {
-  const bytes = await (pace ? buildPdfGently(d, pace) : buildPdf(d));
+const fileBytes = async (d = state, pace = null, set = dset) => {
+  const bytes = await (pace ? buildPdfGently(d, pace, set) : buildPdf(d, set));
   // signed: add the changes after the signatures; (what pay data went in comes along: see payBuiltOk)
   const out = d.diskBytes ? await appendChanges(d.diskBytes, bytes, cryptPw(d.crypt)) : d.crypt ? await encryptPdf(bytes, d.crypt, pace) : bytes;
   if (out !== bytes && bytes.payWritten) out.payWritten = bytes.payWritten;
@@ -39615,8 +39610,7 @@ async function drawSignPreview() {
   }
 }
 
-const signDialog = (page, rect, field = null) => keepingSet(() => signDialogNow(page, rect, field));
-async function signDialogNow(page, rect, field) {
+async function signDialog(page, rect, field = null) {
   if (!state.pdf) return;
   const tab = active; // the PDF the box is on: the one that's signed, whatever comes to the front meanwhile
   setTool('select');
@@ -39646,6 +39640,7 @@ async function signDialogNow(page, rect, field) {
   const openDocs = sessions.filter((x) => get(x, 'pdf'));
   const setFiles = dset ? batchSetFiles() : [];
   const setName = dset?.name;
+  const set = copyOfSet(); // (with the files it offers: what's signed gets this set's pay items)
   const scopes = [['one', 'This PDF only']];
   if (!field && openDocs.length > 1) scopes.push(['tabs', `All open PDFs (${openDocs.length})`]);
   if (!field && setFiles.length > 1) scopes.push(['set', `Every sheet in the set “${dset.name}” (${setFiles.length} file${setFiles.length > 1 ? 's' : ''})`]);
@@ -39684,7 +39679,7 @@ async function signDialogNow(page, rect, field) {
   const sealOpts = seal && { tool: seal, size: +$('#sgSealSize').value * 72, pages: $('#sgSealPages').value };
   store.set('signLast', { id: d.id, reason: $('#sgReason').value.trim(), location: $('#sgLocation').value.trim(), show, image: !!imgInfo, lock, tsa: $('#sgTsa').value, contact: $('#sgContact').value.trim(), format: $('#sgFormat').value, invisible: $('#sgInvisible').checked,
     seal: $('#sgSeal').value, sealSize: $('#sgSealSize').value, sealPages: $('#sgSealPages').value });
-  const opts = { lock, tsa, tsaState: {}, contact: $('#sgContact').value.trim(), format: $('#sgFormat').value,
+  const opts = { set, lock, tsa, tsaState: {}, contact: $('#sgContact').value.trim(), format: $('#sgFormat').value,
     invisible: !box.field && $('#sgInvisible').checked,
     reason: $('#sgReason').value.trim(), location: $('#sgLocation').value.trim(), lines: signLines(d),
     image: imgInfo ? { bytes: fromBase64Bytes(imgInfo.b64), kind: imgInfo.kind } : null,
@@ -39892,7 +39887,7 @@ async function signAndSave(tab, box, id, opts) {
 // Signs `tab`'s document (the one in front) and saves it. As in save(), no other can come to the front
 // from here until it's written: everything below reads the document in front. reopen: false closes it
 // afterwards (batch signing files that weren't open). Returns true when signed and saved; throws on a problem.
-async function signCore(tab, box, id, { reason, location, contact, lines, image, lock = 'none', reopen = true, tsa = null, tsaState = {}, format = 'pkcs7', invisible = false }) {
+async function signCore(tab, box, id, { set, reason, location, contact, lines, image, lock = 'none', reopen = true, tsa = null, tsaState = {}, format = 'pkcs7', invisible = false }) {
   while (docJobs) await whenDocIdle();
   if (active !== tab || !state.pdf) throw new Error('Another PDF came to the front, so nothing was signed.');
   const release = holdDoc('Signing…');
@@ -39907,7 +39902,7 @@ async function signCore(tab, box, id, { reason, location, contact, lines, image,
     }
     busy('Signing…');
     if (path && !payDataSaveOk()) return false; // (signed over the file itself: as a save, pay data kept)
-    const prev = await fileBytes(state); // the document as it is now, markups and all
+    const prev = await fileBytes(state, null, set); // the document as it is now, markups and all
     await checkBuilt(prev);
     if (!(await payBuiltOk(prev))) return false; // (the signature is added after it: this is what's signed)
     const prep = await prepareSignature(prev, { page: box.page, rect: box.rect, field: box.field, name: id.name, reason, location, look: { lines, image }, lock,
@@ -39979,14 +39974,14 @@ async function saveSignedAndReopen(signed, path, release, reopen = true) {
 
 // A document time stamp (Signatures panel › Time stamp…): a time stamp server's signature over the
 // whole PDF as it is now, markups and all, saved into the file like a signature.
-const docTimestampDialog = () => keepingSet(docTimestampNow);
-async function docTimestampNow() {
+async function docTimestampDialog() {
   if (!state.pdf) return;
   const tab = active; // the PDF that's time stamped, whatever comes to the front meanwhile
   setTool('select');
   if (!(await allowed('sign'))) return;
   if (state.sigLock?.p === 2 && markupsChanged()) { alert('This PDF allows only form fill-in and signing, and markups were changed. Undo them (or close without saving and reopen), then time stamp it.'); return; }
   if (!HOST && !state.fileHandle?.path) { alert('Save the PDF first, then time stamp it.'); return; }
+  const set = copyOfSet();
   const last = store.get('signLast', {});
   fillTsaMenu($('#dtTsa'), $('#dtTsaUrl'), last.docTsa ?? (last.tsa && last.tsa !== 'none' ? last.tsa : TSA_SERVERS[0].id), false);
   if ((await showDialog($('#docTsDlg'))) !== 'ok' || !(await backInFront(tab, 'nothing was time stamped'))) return;
@@ -40008,7 +40003,7 @@ async function docTimestampNow() {
     }
     busy('Preparing…');
     if (path && !payDataSaveOk()) return;
-    const prev = await fileBytes(state);
+    const prev = await fileBytes(state, null, set);
     await checkBuilt(prev);
     if (!(await payBuiltOk(prev))) return; // (the time stamp is added after it)
     const prep = await prepareDocTimestamp(prev, { password: cryptPw(state.crypt) });
@@ -40175,10 +40170,10 @@ async function downloadImages(bytes, fmt, base, labels, sizes) {
 async function save(saveAs = false) {
   if (!state.pdf || docLocked()) return false;
   docJobStart('Saving…');
-  try { return await keepingSet(() => saveFront(saveAs)); } finally { docJobEnd(); }
+  try { return await saveFront(saveAs, copyOfSet()); } finally { docJobEnd(); }
 }
-async function saveFront(saveAs) {
-  if (state.project?.old && !saveAs) return saveFront(true); // (an earlier version: changes to it are a copy of your own)
+async function saveFront(saveAs, set) {
+  if (state.project?.old && !saveAs) return saveFront(true, set); // (an earlier version: changes to it are a copy of your own)
   if (state.project && !saveAs) {
     $('#hint').textContent = state.project.working ? 'Your checked-out copy goes into the project when you Check in (Projects panel). (Save As keeps a copy of your own.)'
       : 'Project drawings save themselves: your markups go to the project as you make them. (Save As keeps a copy of your own.)';
@@ -40202,7 +40197,7 @@ async function saveFront(saveAs) {
   if (onDisk) {
     const v = await checkDiskBeforeSave(onDisk);
     if (v === 'cancel') return false;
-    if (v === 'copy') return saveFront(true);
+    if (v === 'copy') return saveFront(true, set);
   }
   // What's come in from the session goes in too (if it can't be read just now, asked first).
   const savingTab = active;
@@ -40218,7 +40213,7 @@ async function saveFront(saveAs) {
   busy('Saving…');
   try {
     const seq = state.editSeq;
-    let bytes = await fileBytes();
+    let bytes = await fileBytes(state, null, set);
     if (window.__tamperSave) bytes = await window.__tamperSave(bytes); // (tests: a fault in saving, see tests/ui-pay-safe.js)
     await checkBuilt(bytes);
     if (!(await payBuiltOk(bytes))) return false;
