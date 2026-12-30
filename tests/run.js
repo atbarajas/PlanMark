@@ -10334,7 +10334,8 @@ test('Microsoft Graph: waits when told to slow down, reads answers, asks to sign
   const enc = (o) => btoa(JSON.stringify(o));
   eq(retryDelay('2', 0), 2000, 'Retry-After in seconds');
   eq(retryDelay(null, 2), 4000, 'no Retry-After: 1, 2, 4 s…');
-  eq(retryDelay('999', 0), 120000, 'never more than 2 minutes');
+  eq(retryDelay('600', 0), 600000, 'ten minutes: all of it');
+  ok(Math.abs(retryDelay(new Date(Date.now() + 600000).toUTCString(), 0) - 600000) < 2000, 'and as a date');
   // Throttled twice, then the answer.
   const sent = [];
   const answers = [{ status: 429, headers: { 'retry-after': '0' } }, { status: 503, headers: { 'retry-after': '0' } }, { status: 200, headers: { etag: '"e1"' }, body: enc({ id: 'X' }) }];
@@ -10368,6 +10369,42 @@ test('Microsoft Graph: waits when told to slow down, reads answers, asks to sign
   ok(times.slice(1).every(([, t]) => t - t0 >= 950), 'none was sent before the wait was over');
   ok(times[2][1] - times[1][1] >= 50, 'the first was answered before the others went');
   eq(slowedDown(), null, 'and it\'s over');
+  // Others keep asking, and are refused each time: one waiting still gets its turn, in order.
+  let stop = false; const order = [];
+  const no = async (m) => { order.push(m.path); return { status: 429, headers: { 'retry-after': '0.03' } }; };
+  const crowd = ['/x', '/y', '/z'].map(async (p) => { while (!stop) await graph('GET', p, { send: no }).catch(() => {}); });
+  await new Promise((r) => setTimeout(r, 200));
+  const before = order.length;
+  let last = 0;
+  try { await graph('PUT', '/session', { body: 'x', send: no }); } catch (e) { last = e.status; }
+  const at = order.slice(before).indexOf('/session');
+  ok(at >= 0 && at <= 4 && last === 429, `it had its turn after the ones before it (${order.slice(before, before + 6).join(' ')})`);
+  // It waits only so long in all, and then isn't sent, not later either.
+  let gave = null; const began = Date.now();
+  const count = () => order.filter((p) => p === '/late').length;
+  try { await graph('PUT', '/late', { body: 'x', send: no, patience: 70, tries: 1000 }); } catch (e) { gave = e; }
+  ok(gave?.code === 'slowedDown' && gave.status === 429 && Date.now() - began < 1000, 'given up on in time');
+  const sentBy = count();
+  await new Promise((r) => setTimeout(r, 300));
+  eq(count(), sentBy, 'and not sent after that');
+  stop = true; await Promise.all(crowd);
+  // Ten minutes asked for: nothing waits that long unasked, and nothing is sent.
+  let n = 0;
+  const ten = async () => { n++; return { status: 429, headers: { 'retry-after': '600' } }; };
+  let long = null;
+  const realNow = Date.now;
+  try {
+    try { await graph('GET', '/ten', { send: ten }); } catch (e) { long = e; }
+    ok(/about 10 minutes/.test(long?.message) && n === 1, 'ten minutes: said at once, asked once');
+    ok(slowedDown().left > 590000, 'and it waits all of it');
+    Date.now = () => realNow() + 300000;
+    try { await graph('GET', '/ten', { send: ten, patience: 1000 }); } catch (e) { long = e; }
+    ok(n === 1 && /about 5 minutes/.test(long.message), 'five minutes on: still nothing sent');
+    Date.now = () => realNow() + 601000;
+    eq((await graph('GET', '/ten', { send: async () => ({ status: 200, body: enc({ id: 'T' }) }) })).id, 'T', 'then it goes');
+  } finally { Date.now = realNow; }
+  await graph('GET', '/me', { send: async () => ({ status: 200, body: enc({}) }) });
+  eq(slowedDown(), null, 'over');
   // Needs a sign-in (or more access).
   let e1 = null;
   try { await graph('GET', '/me', { level: 2, send: async () => ({ status: 401, signIn: true, error: 'Sign in again.' }) }); } catch (e) { e1 = e; }

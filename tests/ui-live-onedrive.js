@@ -3,7 +3,7 @@
 // request without an answer, refuse it, or do it and lose the answer. Two browsers stand in for two
 // computers. Real computers, sign-ins and networks are tried by hand.
 // Run with `python3 serve.py` going, then: node tests/ui-live-onedrive.js. Exits 1 on a failure.
-// (one part alone, so parts can run side by side: node tests/ui-live-onedrive.js changes | hosthung | guesthung | offline | lost | force | vanish | carryon | switch | outage | endlater | former | newhost | unsentpic | unsentline | displaced | displacedback | invited | sheets | slowdown | slowend)
+// (one part alone, so parts can run side by side: node tests/ui-live-onedrive.js changes | hosthung | guesthung | offline | lost | force | vanish | carryon | switch | outage | endlater | former | newhost | unsentpic | unsentline | displaced | displacedback | invited | sheets | slowdown | slowend | cancelend | slowfinish1 | slowfinish2)
 const { chromium } = require('playwright');
 const fs = require('fs');
 const path = require('path');
@@ -623,6 +623,65 @@ const until = async (fn, ms = 15000) => { for (const t = Date.now(); Date.now() 
       check(/with your changes in it/.test(said.B[0]), 'the guest is told their changes are in', said.B[0]);
       check(same(await saved(), ['h1', 'g1']), 'and they are');
     });
+
+    // ---- Cancel once everyone has answered, while a request is still going: it doesn't end ----
+    await part('cancelend', async () => {
+      await add('A', 'h1'); await add('B', 'g1');
+      await until(async () => (await both('h1')) && (await both('g1')));
+      giveUp = 26000;
+      const before = fs.readFileSync(PDF);
+      // (session.json is looked at right after the guest's answer is read, and that gets no answer)
+      await page.A.evaluate(() => { const L = window.planmark.state.live; Object.defineProperty(L, 'infoAt', { get: () => (L.closed?.size ? 0 : Date.now()), set() {} }); });
+      const hang = { who: 'A', method: 'GET', path: ROOTINFO, how: 'hang' };
+      faults = [hang];
+      said.A.length = 0;
+      await end();
+      check(await until(() => hang.hit > 0 && page.A.evaluate(() => window.planmark.state.live.closed?.size > 0)), 'the guest has answered, and a request is still going');
+      await page.A.click('#busyCancel');
+      await wait(1500);
+      faults = [];
+      await wait(6000);
+      check(await live('A') && await live('B') && !(await begun()) && !(await endLines()), 'Cancel: the session is still on');
+      check(before.equals(fs.readFileSync(PDF)), 'and nothing was saved');
+      check(said.A.length === 1, 'nor anything more asked', said.A.slice(1).join(' | '));
+      check(await until(async () => !(await covered('A')) && !(await covered('B'))), 'both carry on');
+      await page.A.evaluate(() => { const L = window.planmark.state.live; delete L.infoAt; });
+      await add('A', 'h2'); await add('B', 'g2');
+      check(await until(async () => (await both('h2')) && (await both('g2'))), 'changes go both ways');
+      await endsWell(['h1', 'g1', 'h2', 'g2']);
+    });
+
+    // ---- the PDF is saved, then Microsoft asks for ten minutes: before "ending" is written (1), or after (2) ----
+    for (const [p, first] of [['slowfinish1', { how: 429, after: 600 }], ['slowfinish2', {}]]) {
+      await part(p, async () => {
+        await add('A', 'h1'); await add('B', 'g1');
+        await until(async () => (await both('h1')) && (await both('g1')));
+        const no = { who: 'A', how: 429, after: 600 };
+        const start1 = { who: 'A', method: 'PUT', path: ROOTINFO, body: ENDING, ...first, then: [no] };
+        faults = [start1];
+        said.A.length = 0;
+        await end();
+        check(await until(() => start1.hit > 0, 40000), 'the PDF is saved, and it\'s about to end');
+        const t = Date.now();
+        check(await until(async () => !(await live('A')) && !(await covered('A')), 60000), 'the host isn\'t held up', `${Math.round((Date.now() - t) / 1000)} s`);
+        check(said.A.some((x) => /couldn't tell the others/.test(x)) === (p === 'slowfinish1'), 'asked first, if the others can\'t be told', said.A.at(-1));
+        check(/told as soon as/.test(await text('A', '#hint')), 'and it\'s said they\'re told later', await text('A', '#hint'));
+        const other = path.join(WORK, 'Other.pdf');
+        fs.copyFileSync(path.join(ROOT, 'samples/sample-plan.pdf'), other);
+        await open('A', other);
+        check(await page.A.evaluate(() => window.planmark.state.fileName) === 'Other.pdf', 'another PDF can be opened');
+        const hits = no.hit || 0;
+        await wait(12000);
+        check((no.hit || 0) === hits && hits <= 2, 'nothing more is asked of Microsoft meanwhile', `${hits} then ${no.hit || 0}`);
+        check(await live('B') && !(await ended()), 'the guest is still in it');
+        check(same(await saved(), ['g1', 'h1']), 'the PDF has everyone\'s changes');
+        // The ten minutes over, with PlanMark open all along (1), or closed and opened again (2).
+        faults = [];
+        if (p === 'slowfinish1') await later('A', 601000); else await start('A', { fresh: false });
+        check(await until(ended, 70000), 'then it\'s written that it ended');
+        check(await until(async () => !(await live('B')) && said.B.length > 0, 45000) && /with your changes in it/.test(said.B[0]), 'and the guest is told their changes are in', said.B[0]);
+      });
+    }
 
     // ---- another document in front while it's ending: the guest's, and the host's ----
     await part('switch', async () => {

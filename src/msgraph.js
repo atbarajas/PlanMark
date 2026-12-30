@@ -54,47 +54,67 @@ const inTime = (p, ms) => {
 };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// How long Microsoft asked us to wait (Retry-After: seconds, or a date); 1 s, 2 s, 4 s… if it didn't say.
+// How long Microsoft asked us to wait (Retry-After: seconds, or a date), all of it; 1 s, 2 s, 4 s… if it didn't say.
 export function retryDelay(retryAfter, attempt) {
   const n = Number(retryAfter);
-  if (retryAfter != null && retryAfter !== '' && Number.isFinite(n)) return Math.min(120, Math.max(0, n)) * 1000;
+  if (retryAfter != null && retryAfter !== '' && Number.isFinite(n)) return Math.max(0, n) * 1000;
   const when = Date.parse(retryAfter || '');
-  if (Number.isFinite(when)) return Math.min(120000, Math.max(0, when - Date.now()));
+  if (Number.isFinite(when)) return Math.max(0, when - Date.now());
   return Math.min(30000, 1000 * 2 ** attempt);
 }
 
 // Microsoft asking to slow down is about everything sent, not one request: refused requests count
-// towards its limit too. So when one is refused, all of them wait, and after the wait one goes first; the rest
-// follow once it's answered. (since: the first refusal of this run, at: the latest, count: how many
-// waits in a row, first: the request that went first)
-const slow = { until: 0, since: 0, at: 0, count: 0, first: null };
-const FIRST_WAIT = 10000; // ms the others wait for the first one's answer
+// towards its limit too. So when one is refused, all of them wait, for as long as Microsoft said. Then they go
+// one at a time, in the order they came (one refused again goes to the back), until one is let through.
+// Each waits only so long in all (patience); then it's given up on, and is never sent.
+// (since: the first refusal of this run, at: the latest, count: how many waits in a row, line: those
+// waiting, first: the one sent, and not answered yet, ring: wakes the line)
+const slow = { until: 0, since: 0, at: 0, count: 0, line: [], first: null, ring: () => {}, bell: null };
+const FIRST_WAIT = 10000; // ms the others wait for its answer
+const PATIENCE = 5 * 60000;
+const newBell = () => { const was = slow.ring; slow.bell = new Promise((r) => { slow.ring = r; }); was(); };
+newBell();
 /** Whether Microsoft has asked PlanMark to slow down: null, or { since, left: ms until it tries again }. */
 export const slowedDown = () => (slow.count ? { since: slow.since, left: Math.max(0, slow.until - Date.now()) } : null);
 /** When it last did (ms, 0: not since PlanMark was opened). */
 export const slowedLast = () => slow.at;
+/** A wait in words: "about 25 seconds". */
+export function waitWords(ms) {
+  const n = Math.max(1, Math.ceil(ms / 1000));
+  if (n > 90) return `about ${Math.round(n / 60)} minutes`;
+  return n === 1 ? 'a second' : `about ${n < 10 ? n : Math.ceil(n / 5) * 5} seconds`;
+}
 function refused(sent, ms) {
   const now = Date.now();
   if (!slow.count) { slow.since = now; slow.count = 1; } else if (sent >= slow.at) slow.count++; // (not once for each request already on its way)
   slow.at = now;
   slow.until = Math.max(slow.until, now + ms);
 }
-// Waits for its turn. Returns what to call once this request is answered, or has failed.
-async function myTurn() {
-  for (;;) {
-    const now = Date.now();
-    slow.until = Math.min(slow.until, now + 120000); // (the computer's clock put back)
-    if (slow.until > now) { await sleep(Math.min(1000, slow.until - now)); continue; }
-    if (!slow.count) return () => {};
-    const f = slow.first;
-    if (!f || now - f.at >= FIRST_WAIT || now < f.at) {
-      const mine = { at: now };
-      mine.done = new Promise((r) => { mine.end = r; });
-      slow.first = mine;
-      return () => { if (slow.first === mine) slow.first = null; mine.end(); };
+// Waits for its turn, at most patience ms (then it throws, with nothing sent). Returns { waited: ms, answered: what
+// to call once this request is answered, or has failed }.
+async function myTurn(patience) {
+  if (!slow.count && !slow.line.length) return { waited: 0, answered: () => {} };
+  const me = {};
+  const from = Date.now();
+  slow.line.push(me);
+  try {
+    for (;;) {
+      const now = Date.now();
+      if (now < slow.at) { slow.until -= slow.at - now; slow.at = now; } // (the computer's clock put back)
+      const left = slow.until - now;
+      const mine = Math.min(patience, patience - (now - from));
+      if (left <= 0 && !slow.count) return { waited: now - from, answered: () => {} };
+      if (mine <= 0 || left > mine) throw new GraphError(`Microsoft asked PlanMark to slow down (too many requests to OneDrive). Try again in ${waitWords(Math.max(left, 1000))}.`, { status: 429, code: 'slowedDown' });
+      const f = slow.first;
+      const busy = f ? FIRST_WAIT - Math.abs(now - f.at) : 0;
+      if (left <= 0 && busy <= 0 && slow.line[0] === me) {
+        const first = { at: now };
+        slow.first = first;
+        return { waited: now - from, answered: () => { if (slow.first === first) slow.first = null; newBell(); } };
+      }
+      await Promise.race([slow.bell, sleep(Math.max(20, Math.min(1000, mine, left > 0 ? left : busy > 0 ? busy : 1000)))]);
     }
-    await Promise.race([f.done, sleep(FIRST_WAIT - (now - f.at))]);
-  }
+  } finally { slow.line.splice(slow.line.indexOf(me), 1); newBell(); }
 }
 
 /**
@@ -102,16 +122,20 @@ async function myTurn() {
  * body: an object (sent as JSON), a Uint8Array, or a string. Answers the parsed JSON (or the bytes,
  * with { raw: true }), with .etag. Throttled requests (429, 503) wait and try again, up to 4 times, and
  * so does everything else meanwhile (see slow above).
+ * patience: ms it waits for its turn, in all, when Microsoft has asked for a wait. Longer than that: an
+ * error (429, slowedDown), and it isn't sent.
  * send: the app's request (tests pass their own).
  */
-export async function graph(method, path, { body, headers = {}, level = 0, raw = false, send = call, tries = 4, timeout = 0 } = {}) {
+export async function graph(method, path, { body, headers = {}, level = 0, raw = false, send = call, tries = 4, timeout = 0, patience = PATIENCE } = {}) {
   const h = { ...headers };
   let data = '';
   if (body instanceof Uint8Array) data = b64(body);
   else if (typeof body === 'string') { data = b64(new TextEncoder().encode(body)); h['Content-Type'] ||= 'text/plain'; }
   else if (body !== undefined) { data = b64(new TextEncoder().encode(JSON.stringify(body))); h['Content-Type'] ||= 'application/json'; }
+  let waited = 0;
   for (let attempt = 0; ; attempt++) {
-    const answered = await myTurn();
+    const turn = await myTurn(patience - waited);
+    waited += turn.waited;
     const sent = Date.now();
     let r;
     try {
@@ -122,7 +146,7 @@ export async function graph(method, path, { body, headers = {}, level = 0, raw =
       const after = r?.headers?.['retry-after'];
       if (r?.status === 429 || (r?.status === 503 && after)) refused(sent, retryDelay(after, sent >= slow.at ? slow.count : Math.max(0, slow.count - 1)));
       else if (r?.status && r.status < 500 && !r.signIn && sent >= slow.at) { slow.count = 0; slow.until = 0; }
-    } finally { answered(); }
+    } finally { turn.answered(); }
     if (r?.signIn) throw new GraphError(r.error || 'Sign in to Microsoft first.', { status: 401, signIn: true, level });
     const status = r?.status || 0;
     if ((status === 429 || status === 503) && attempt < tries - 1) {

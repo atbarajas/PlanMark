@@ -88,7 +88,7 @@ import {
   toBase64Bytes, fromBase64Bytes, setAssetListener, releaseSharp,
 } from './stamps.js';
 import { INK_COLORS, SIG_FONTS, initialsOf, knockOutPaper, trimCanvas, canvasPng, markupsDigest } from './mysigs.js';
-import { MS_LEVELS, msAvailable, msStatus, msSignIn, msSignOut, shareIdFromUrl, slowedDown, slowedLast } from './msgraph.js';
+import { MS_LEVELS, msAvailable, msStatus, msSignIn, msSignOut, shareIdFromUrl, slowedDown, slowedLast, waitWords } from './msgraph.js';
 import { emptyStitch, cleanStitch, regionsOf, regionOfLine, defaultKeep, nextName, pairLines, autoPair, pairByName, lineProblem, stitchGroups, groupOf, groupBounds, insidePoly as stInPoly, rectPoly, MAX_SIDE } from './stitchplan.js';
 import { isRemote, driveIO, uploadFile, downloadFile, newSessionFolder, shareLink, openShared, setRootLevel, levelOf, findSessions, findFolders, invitePeople, sessionTrouble, slowText } from './livedrive.js';
 import { Project, createProject, isProject, isProjectName, projectTitle, setProjectLevel, mapPage, pagesKnown, PROJECT_SUFFIX, HERE_EVERY } from './projects.js';
@@ -22394,6 +22394,7 @@ const LIVE_POLL_REMOTE = 3000; // (Graph: a little less often, to stay well with
 const LIVE_POLL_QUIET = 6000;  // (and less again when nobody has changed anything for a minute, or Microsoft asked for less in the last five)
 const livePace = (L) => (Date.now() - Math.max(L.activeAt || 0, L.joined) > 60000 || Date.now() - slowedLast() < 5 * 60000 ? LIVE_POLL_QUIET : LIVE_POLL_REMOTE);
 const liveNews = (o) => o.k !== 'here' || o.closing || o.closed || o.open; // (more than a "still here")
+const LIVE_SOON = 10000;     // ms: session.json, and what an ending holds the PDF for, wait no longer than this for their turn
 const LIVE_SLOW_ASK = 15000; // ms: a wait Microsoft asks for that's longer than this, a save doesn't sit through
 // Sessions this computer started in OneDrive, by the PDF they're on: { [path]: { root, link } } (so the
 // host can carry on after closing PlanMark, and find the records).
@@ -22418,9 +22419,9 @@ const liveName = () => authorName || 'Someone';
 const liveTabs = () => sessions.filter((s) => get(s, 'live'));
 const liveTabOf = (L) => sessions.find((s) => get(s, 'live') === L) || null;
 
-async function liveInfo(root) {
+async function liveInfo(root, extra = {}) {
   if (!root) return null;
-  const r = await liveIO('read', `${root}/session.json`).catch(() => null);
+  const r = await liveIO('read', `${root}/session.json`, extra).catch(() => null);
   if (!r?.text) return null;
   try {
     const info = JSON.parse(r.text);
@@ -23112,7 +23113,8 @@ async function joinLiveLink() {
     shown = on;
     $('#lvjList').innerHTML = on.length
       ? on.map((s, i) => `<button type="button" class="lvjitem" data-i="${esc(i)}"><b>${esc(s.info.file || s.name)}</b><span class="muted small">${esc(s.mine ? 'Started by you' : `${s.info.host || s.by || 'Someone'} invited you`)}${s.info.started ? ` · ${esc(recWhen(Date.parse(s.info.started)))}` : ''}</span></button>`).join('')
-      : '<p class="muted small">No live sessions found that you\'re in. A new invitation can take a few minutes to show here: or paste the link from the invitation email below.</p>';
+      : slowText() ? `<p class="muted small">The list couldn't be read. ${esc(slowText())} Open this again then.</p>`
+        : '<p class="muted small">No live sessions found that you\'re in. A new invitation can take a few minutes to show here: or paste the link from the invitation email below.</p>';
     if (list.more) $('#lvjList').insertAdjacentHTML('beforeend', '<p class="muted small">Microsoft\'s search had more than PlanMark reads: if a session is missing, paste its link below.</p>');
   })();
   $('#lvjList').onclick = (e) => {
@@ -23635,7 +23637,7 @@ async function livePoll(tab, L, catchUp = false, force = false) {
 // The host puts session.json right: the session is going on, with this host. One write at a time; ending it
 // waits for this one (it mustn't come through after the end).
 function liveStillOn(L, root) {
-  L.puttingRight ||= liveIO('write', `${root}/session.json`, { text: `${JSON.stringify(L.info, null, 2)}\n` })
+  L.puttingRight ||= liveIO('write', `${root}/session.json`, { text: `${JSON.stringify(L.info, null, 2)}\n`, patience: LIVE_SOON })
     .catch(() => { L.doubt = true; }).finally(() => { L.puttingRight = null; });
 }
 
@@ -23950,12 +23952,13 @@ async function liveReadForSave() {
   } finally { clearInterval(t); }
 }
 // Covers the page with text while job runs, saying so meanwhile if Microsoft has asked for a wait.
+// (job: a promise, or a function that starts it)
 async function liveBusy(L, text, onCancel, job) {
   const say = () => { const slow = isRemote(L.dir) && slowText(3000); $('#busyText').textContent = `${text}${slow ? ` ${slow}` : ''}`; };
   busy(text, onCancel);
   say();
   const t = setInterval(say, 500);
-  try { return await job; } finally { clearInterval(t); busy(null); }
+  try { return await (typeof job === 'function' ? job() : job); } finally { clearInterval(t); busy(null); }
 }
 async function liveAfterHostSave() {
   const L = state.live;
@@ -23971,7 +23974,7 @@ async function liveAfterHostSave() {
 // while to bring them). Pictures come in files of their own, so those are waited for as well.
 // The answer also says how far that computer has read everyone's lines (has): a file it has that isn't
 // here yet, such as one from its own earlier visit, is waited for too.
-// Returns { silent: names not heard from, pictures: how many haven't come in }.
+// Returns { silent: names not heard from, pictures: how many haven't come in, canceled: the host pressed Cancel }.
 function liveAnswerClosing(tab, L) {
   if (L.answering) return;
   L.answering = (async () => {
@@ -24019,10 +24022,10 @@ async function liveAskLast(tab, L) {
       if (!slow && !(isRemote(L.dir) && slowedLast() >= at)) waited += Date.now() - at;
     }
   } finally { L.closeToken = null; }
-  return { silent: [...new Set(others.filter(([c, p]) => !p.gone && !answered(c) && !cameBack(p)).map(([, p]) => p.name))], pictures: liveMissingPictures(tab, L).length };
+  return { canceled: stop, silent: [...new Set(others.filter(([c, p]) => !p.gone && !answered(c) && !cameBack(p)).map(([, p]) => p.name))], pictures: liveMissingPictures(tab, L).length };
 }
 
-const liveNotEnded = () => (slowedDown() && isRemote(state.live?.dir) ? 'Microsoft asked PlanMark to slow down (too many requests to OneDrive), so everyone\'s last changes couldn\'t be read yet and the live session hasn\'t ended. Nothing is lost. Try again in a few minutes.'
+const liveNotEnded = () => (slowedDown() && isRemote(state.live?.dir) ? 'Microsoft asked PlanMark to slow down (too many requests to OneDrive), so everyone\'s last changes couldn\'t be read yet and the live session hasn\'t ended. Nothing is lost. Try again in ' + waitWords(Math.max(slowedDown().left, 5000)) + '.'
   : 'PlanMark couldn\'t read everyone\'s last changes from the live session just now (OneDrive slow or out of reach), so it hasn\'t ended. Try again in a moment.');
 async function liveEndHosted(tab, L, stopIt) {
   // Everyone's changes must be in before it ends: if they can't be read now, it doesn't end.
@@ -24031,6 +24034,8 @@ async function liveEndHosted(tab, L, stopIt) {
   const stopped = () => get(tab, 'live') === L && alert('Another document came to the front, so the live session hasn\'t ended. Go back to its PDF and end it from there.');
   const last = await liveAskLast(tab, L);
   if (moved()) { stopped(); return; }
+  // (Cancel with nobody left to wait for: it doesn't end. With someone: it's asked, below)
+  if (last.canceled && !last.silent.length && !last.pictures) { $('#hint').textContent = 'The live session is still on.'; return; }
   if (last.silent.length || last.pictures) {
     const what = [
       last.silent.length && `${last.silent.join(', ')} ${last.silent.length === 1 ? 'hasn\'t' : 'haven\'t'} confirmed that all their changes are in (still syncing, not at the computer, or on an older PlanMark).`,
@@ -24062,23 +24067,23 @@ async function liveEndHosted(tab, L, stopIt) {
   let left = null;
   let other = false;
   L.ending = true;
-  try {
+  try { await liveBusy(L, 'Ending the live session…', null, async () => {
     const stamp = await liveSavedStamp(true);
     end = { stamp, got: L.savedGot || {}, noPictures: (L.savedNoPictures || []).slice(0, 500) };
     // (saved in my PDF is one thing, sent to the others another: they may keep a copy of their own)
     await Promise.race([liveDrain(L).then((ok) => ok && liveSendPictures(L)), new Promise((r) => setTimeout(r, LIVE_STUCK))]);
     left = liveUnsentText(L);
     await L.puttingRight;
-    const now = await liveInfo(root);
+    const now = await liveInfo(root, { patience: LIVE_SOON });
     other = !!now && (now.id !== L.info.id ? !now.ended : now.hostClient !== L.client && hostGen(now) >= hostGen(L.info));
     if (now && !other) {
-      wrote = now.id !== L.info.id || await liveIO('write', `${root}/session.json`, { text: `${JSON.stringify({ ...L.info, ending: { token, by: L.client, at: nowIso() } }, null, 2)}\n` }).then(() => true, async () => {
-        const is = await liveInfo(root); // (written after all, only the answer lost?)
+      wrote = now.id !== L.info.id || await liveIO('write', `${root}/session.json`, { text: `${JSON.stringify({ ...L.info, ending: { token, by: L.client, at: nowIso() } }, null, 2)}\n`, patience: LIVE_SOON }).then(() => true, async () => {
+        const is = await liveInfo(root, { patience: LIVE_SOON }); // (written after all, only the answer lost?)
         return is?.ending?.token === token && is.hostClient === L.client;
       });
     }
     if (!wrote) L.doubt = true; // (a write with no answer may still come through later: see liveFinishEnding)
-  } finally { docJobEnd(); if (!wrote || left) L.ending = false; }
+  }); } finally { docJobEnd(); if (!wrote || left) L.ending = false; }
   if (other) { L.infoAt = 0; while (L.polling) await L.pollDone; await livePoll(tab, L, false, true); return; } // (someone else hosts it, or started another: that's said there)
   if (moved()) { L.ending = false; stopped(); return; }
   if (!wrote || left) {
@@ -24095,7 +24100,10 @@ async function liveEndHosted(tab, L, stopIt) {
   try {
     end.upTo = L.seq;
     hostingSet(L.info.id, { ...(hostingOf(L.info.id) || { root, level: isRemote(root) ? levelOf(root) : 0, clients: [L.client] }), end: { ...end, c: L.client, u: liveName(), at: Date.now(), doubt: !!L.doubt } });
-    [, done] = await Promise.all([liveSend(L, [{ k: 'end', gen: hostGen(L.info), ...end }]), liveFinishEnding(L.info.id)]);
+    // (if Microsoft has asked for a wait, neither is waited for long: both go on being tried after this)
+    [, done] = await liveBusy(L, 'Ending the live session…', null, () => Promise.all([
+      Promise.race([liveSend(L, [{ k: 'end', gen: hostGen(L.info), ...end }]), new Promise((r) => setTimeout(r, LIVE_STUCK))]),
+      liveFinishEnding(L.info.id)]));
   } finally { docJobEnd(); }
   if (done === true) L.over = true;
   stopIt();
@@ -24113,6 +24121,7 @@ const liveEndOf = (x) => ({ c: x.c, u: x.u, stamp: x.stamp, got: x.got, noPictur
 // Returns whether it says so now.
 const liveFinishing = new Map(); // session id → the try under way
 function liveFinishEnding(id) {
+  const patience = LIVE_SOON; // (written soon after it's read, or not at all this time: never late, over something newer)
   if (liveFinishing.has(id)) return liveFinishing.get(id);
   const job = (async () => {
     const rec = hostingOf(id);
@@ -24120,7 +24129,7 @@ function liveFinishEnding(id) {
     const { at, doubt, wroteAt, ...end } = rec.end;
     if (Date.now() - at > 30 * 86400000) { hostingSet(id, null); return true; } // (its folder is long gone)
     if (isRemote(rec.root) && rec.level) setRootLevel(rec.root, rec.level);
-    const info = await liveInfo(rec.root);
+    const info = await liveInfo(rec.root, { patience });
     if (!info) return false;
     if (info.id !== id || info.hostClient !== end.c) {
       if (hostingOf(id)?.end) hostingSet(id, null);
@@ -24134,7 +24143,7 @@ function liveFinishEnding(id) {
     // (an earlier write that got no answer may still come through, after this one: looked at again then)
     const again = (x) => { if (hostingOf(id)) hostingSet(id, { ...rec, end: { ...rec.end, doubt: true, wroteAt: Date.now(), ...x } }); };
     if (!(info.ended && info.committed)) {
-      try { await liveIO('write', `${rec.root}/session.json`, { text: `${JSON.stringify({ ...rest, ended: true, committed: true, endedAt: new Date(at).toISOString(), ...what }, null, 2)}\n` }); } catch { again(); return false; }
+      try { await liveIO('write', `${rec.root}/session.json`, { text: `${JSON.stringify({ ...rest, ended: true, committed: true, endedAt: new Date(at).toISOString(), ...what }, null, 2)}\n`, patience }); } catch { again(); return false; }
       liveForget(id);
       if (doubt) again(); else hostingSet(id, null);
     }
