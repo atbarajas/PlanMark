@@ -849,6 +849,9 @@ and one of its sheets showing, the estimate is kept with the set; otherwise it's
 - **Review › Pay estimate**: per item, quantity and amount **this month** and **to date**, % of the
   contract quantity (over 100% in red), and totals, for this PDF or the whole set. Export CSV, Excel or PDF.
 - Markups List columns **Pay item**, **Pay qty** and **Installed**.
+- Bluebeam's **Pay Item** column offers the same item numbers. Save a set's PDF without its set open and
+  its list stays as it is, plus any item you used. Take every pay item out and the list keeps only the
+  items still on markups, the next time each PDF is saved.
 
 ## Issues
 

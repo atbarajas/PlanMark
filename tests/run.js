@@ -2003,6 +2003,13 @@ test('pay items on any markup: a Bluebeam "Pay Item" column, changed there and r
   // No pay items anywhere: no column.
   const none = await PDFDocument.load(await exportPdf(plain, [base('rect', { id: 'z', rect: [50, 50, 90, 90] })], {}));
   ok(!none.catalog.get(N('BSIAnnotColumns')), 'no Pay Item column without pay items');
+  // All taken out on purpose (null): the file's pick list is emptied, and a file without one gets none.
+  const gone = await PDFDocument.load(await exportPdf(await more.save(), back.items.map((x) => ({ ...x, payItem: undefined, payPeriod: undefined })), { columns: back.columns, payColumn: null }));
+  const goneDefs = gone.context.lookup(gone.catalog.get(N('BSIAnnotColumns'))).asArray().map((r) => gone.context.lookup(r));
+  eq(goneDefs.map((d) => txt(d.lookup(N('Name')))), ['Cost', 'Pay Item'], 'its columns stay');
+  eq(goneDefs[1].lookup(N('Items')).asArray().length, 0, 'the pick list is emptied');
+  const never = await PDFDocument.load(await exportPdf(plain, [base('rect', { id: 'z', rect: [50, 50, 90, 90] })], { columns, payColumn: null }));
+  eq(never.context.lookup(never.catalog.get(N('BSIAnnotColumns'))).asArray().map((r) => txt(never.context.lookup(r).lookup(N('Name')))), ['Cost'], 'no empty Pay Item column added');
   // A Bluebeam file whose own column is "Bid Item": read as the pay item, and written back into it.
   const doc = await PDFDocument.create();
   const page = doc.addPage([600, 800]);

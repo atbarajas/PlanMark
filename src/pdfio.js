@@ -1442,7 +1442,7 @@ function writeBluebeamColumns(doc, columns, payCol = null) {
       if (!payCol.addOnly || next.length > had.length) d.set(N('Items'), doc.context.obj(next.map((o) => hexText(o))));
     }
   }
-  const all = [...(columns || []), ...(payCol && payAt < 0 ? [payCol] : [])];
+  const all = [...(columns || []), ...(payCol?.choices?.length && payAt < 0 ? [payCol] : [])];
   for (const c of all) {
     if (!c || typeof c !== 'object' || !colName(c)) continue; // (a damaged or unnamed column isn't written)
     if (have.some((b) => !b.deleted && b.name.toLowerCase() === colName(c))) continue;
@@ -2748,9 +2748,11 @@ export async function exportPdf(baseBytes, items, { getAsset, layers, layerState
   const payListGiven = payColumn !== undefined;
   if (!payListGiven) {
     const used = [...new Set(items.filter((it) => it.payItem != null && it.payItem !== '').map((it) => String(it.payItem)))];
-    payColumn = used.length ? used : null;
+    payColumn = used;
   }
-  const payCol = payColumn ? { id: '__pay', name: PAY_COLUMN, type: 'choice', choices: payColumn, addOnly: !payListGiven } : null;
+  // (none at all: a pay item column the file has is kept up, its pick list emptied if that was asked for,
+  // but no empty one is added)
+  const payCol = { id: '__pay', name: PAY_COLUMN, type: 'choice', choices: payColumn || [], addOnly: !payListGiven };
   const bbOrder = writeBluebeamColumns(doc, columns ?? fileColumns(doc).columns.filter((c) => !/^bb/.test(c.id)), payCol);
   const columnData = (it) => ctx.obj(bbOrder.map((c) => hexText(!c ? '' : c.id === '__pay' ? String(it.payItem ?? '') : bbColumnText(c, c.type === 'formula' ? columnValue?.(c, it) : it.cols?.[c.id]))));
   if (listView) doc.catalog.set(PDFName.of('PMListView'), hexText(JSON.stringify(listView)));
