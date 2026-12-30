@@ -38,6 +38,7 @@ import { pageDimensions, dimensionsNear, verifyResult, checkTakeoff, nearestStan
 import { proposeViews } from './viewscales.js';
 import { redactChecked, cutWords } from './textcheck.js';
 import { gentlePace, PaceStopped } from './gentle.js';
+import { COPY, overdueAt, pickForCopy } from './recovery.js';
 import { encryptPdf, checkOwnerPassword, newSecurity, permissionBits, permissionChoices } from './crypt.js';
 import { imageToPdf, isImageFile, IMAGE_EXT } from './imagepdf.js';
 import { readSignatures, prepareSignature, prepareDocTimestamp, fillSignature, appendChanges, signedVersion, STAMPED_BYTES } from './sign.js';
@@ -903,6 +904,8 @@ function busy(text, onCancel = null, cancelText = 'Cancel', owner = null) {
   $('#busyCancel').onclick = onCancel;
 }
 
+// Resolves to { session: the tab it opened in (null if it didn't), cancelled: its password wasn't
+// entered, recovered: it's a recovery copy (opts.recovered) and is open with its changes }.
 // Opens are queued so several files arriving at once (e.g. from Finder) each get their own tab.
 let openQueue = Promise.resolve();
 function openBytes(bytes, name, handle = null, opts = {}) {
@@ -934,8 +937,9 @@ async function openBytesNow(bytes, name, handle, opts = {}) {
   // A tab brought over with unsaved changes opens even if this window has the file open already
   // (switching to that tab instead would lose them).
   const already = !opts.keepBoth && findOpen(handle?.path);
-  if (already) { switchTo(already); return; }
+  if (already) { switchTo(already); return { session: already }; }
   newTabSession();
+  const session = active;
   docJobStart('Opening…');
   let held = true;
   const release = () => { if (held) { held = false; docJobEnd(); } };
@@ -985,6 +989,12 @@ async function openBytesNow(bytes, name, handle, opts = {}) {
     lap('shown');
     busy(null); // the drawing is up: what's left (checking for signatures) needn't hold it
     if (handle?.path && !handle.createWritable) state.fileStamp = await diskStamp(handle.path);
+    if (opts.recovered) { // (a recovery copy: it has unsaved changes from the start, and keeps its place in the recovery folder)
+      if (opts.recovered.stamp) state.fileStamp = opts.recovered.stamp; // compare with the file as it was when you opened it
+      session.recoverId = opts.recovered.id;
+      session.hasCopy = true;
+      markDirty(true);
+    }
     // Signed files are never rewritten (that would break the signatures): saves are added at the end.
     state.sigs = saveDir === null ? await readSignatures(asOnDisk, cryptPw(res.crypt)) : [];
     computeSigLock();
@@ -1001,6 +1011,7 @@ async function openBytesNow(bytes, name, handle, opts = {}) {
     if (state.sigs.length) { renderSigs(); showTab('sigs'); checkSignatures(active); }
     if (state.sigLock && state.sigLock.p < 3) alert(`“${name}” is ${sigLockText(state.sigLock)}.\n\nYou can view it${state.sigLock.p === 2 ? ', fill in its form and sign its signature fields' : ''}. ${state.sigLock.p === 2 ? 'Markups' : 'Changes'} can't be saved into it (that would break the signature); Save As makes a separate copy.`);
     if (res.readOnly) alert(`“${name}” is protected: its author doesn't allow markups to be saved.\n\nYou can view and mark it up. To save, enter the permissions password (click the padlock at the top).`);
+    return { session, recovered: !!opts.recovered };
   } catch (err) {
     if (!err.quiet) {
       console.error(err);
@@ -1009,6 +1020,8 @@ async function openBytesNow(bytes, name, handle, opts = {}) {
     if (!state.pdf) curPane.empty.hidden = false;
     release();
     if (!state.pdf && sessions.length > 1) closeTab(active); // drop the empty tab
+    // (a recovery copy that had come up before something after it failed is recovered all the same)
+    return { session: null, cancelled: !!err.quiet, recovered: !!opts.recovered && session.recoverId === opts.recovered.id && sessions.includes(session) };
   } finally {
     release();
     busy(null);
@@ -31963,7 +31976,7 @@ async function exportSetPdf(only = null, { print = false, revs = 'latest' } = {}
   if (!dset?.sheets.length) { alert('Open a drawing set first.'); return; }
   $('#spRevs').innerHTML = Object.entries(SET_REVS).map(([k, l]) => `<option value="${esc(k)}"${k === revs ? ' selected' : ''}>${l}</option>`).join('');
   const picked = only || (dsSel.size > 1 ? setOrder().filter((x) => dsSel.has(x.id)) : null);
-  $('#spTitle').textContent = print ? 'Print set' : 'Export set as one PDF';
+  $('#spdTitle').textContent = print ? 'Print set' : 'Export set as one PDF';
   $('#spGo').textContent = print ? 'Print…' : 'Export…';
   $('#spWhich').innerHTML = `<option value="all">All ${dset.sheets.length} sheets</option>${picked?.length ? `<option value="picked" selected>The ${picked.length} selected sheets</option>` : ''}`;
   $('#spMarkups').value = store.get('setPdfMarkups', 'with');
@@ -34891,7 +34904,7 @@ function closeTab(s = active, { remember = false } = {}) {
   if (s === active) finishEdit(); // (a typing box left behind too)
   const strayThere = hasStrayEditor(s); // (words not in yet, there or here: so ask)
   if ((get(s, 'dirty') || strayThere) && !confirm(`“${get(s, 'fileName')}” has unsaved changes.\n\nClose it anyway? Your changes will be lost.`)) return;
-  if (get(s, 'dirty')) discardRecovery(s);
+  if (get(s, 'dirty') || s.hasCopy) discardRecovery(s);
   strayWords = strayWords.filter((w) => w.session !== s.id); // (closed without them, as asked)
   if (remember) rememberClosed(s); // (File › Reopen Closed Tab)
   if (s === active) quiesce();
@@ -38483,7 +38496,8 @@ const layerOpts = (d = state) => ({
   outline: d.outlineDirty ? d.bookmarks : undefined, pageLabels: d.labelsDirty ? d.pageLabels : undefined,
   columns: d.columns,
   // (a formula column's value, worked out, for Bluebeam's Markups List)
-  columnValue: (c, it) => { const v = colNumber(c, it); return Number.isFinite(v) ? String(+v.toFixed(c.decimals ?? 2)) : ''; },
+  // (worked out from this document's own columns, measurements and pay items, whichever is in front)
+  columnValue: (c, it) => { const v = withDoc(d, () => colNumber(c, it)); return Number.isFinite(v) ? String(+v.toFixed(c.decimals ?? 2)) : ''; },
   listView: d.listView || undefined,
   looks: d.looks || null, // (kept drawings of text boxes in fonts not on this computer)
   payItems: d.payItemsDirty ? d.payItems || [] : undefined,
@@ -38496,17 +38510,36 @@ const layerOpts = (d = state) => ({
 });
 const itemsToWrite = (d) => d.items.filter((it) => !(isTextBox(it) && it.type !== 'cloudplus' && !it.text && !it.leaders.length));
 const buildPdf = async (d = state) => exportPdf(await settleTaking(d), itemsToWrite(d), { getAsset, ...layerOpts(d) });
-// The same a little at a time (gentle.js), so PlanMark can be worked in while it's made. Changes can come
-// meanwhile, so it's made from the document's markups and lists as they are now, copied.
-async function buildPdfGently(d, pace) {
-  const base = await settleTaking(d);
-  const { getFont, looks, columnValue, ...lists } = layerOpts(d);
-  let now = { items: itemsToWrite(d), lists };
-  try { now = structuredClone(now); } catch (err) { console.warn('Recovery copy made from the live markups', err); }
-  return exportPdf(base, now.items, { getAsset, ...now.lists, getFont, looks, columnValue, pace });
+// A document as it is at this moment, on its own: changes made later, switching tabs, a save or a new
+// password don't reach it. (Pictures and the PDF's own bytes are never changed in place, so they're
+// shared, not copied.)
+const COPIED_KEYS = ['items', 'layers', 'layerStates', 'removedLayers', 'renamedLayers', 'bookmarks', 'pageLabels', 'columns',
+  'listView', 'payItems', 'estimate', 'assemblies', 'stitch', 'formValues', 'taking'];
+function captureDoc(d) {
+  const c = Object.fromEntries(DOC_KEYS.map((k) => [k, d[k]]));
+  c.pages = [...(d.pages || [])];
+  for (const k of COPIED_KEYS) {
+    if (c[k] == null) continue;
+    try { c[k] = structuredClone(c[k]); } catch { c[k] = clone(c[k]); } // (something in it that can't be copied as it is: as Undo keeps it)
+  }
+  return c;
+}
+// Runs fn (at once, nothing awaited in it) with `d` as the document everything reads.
+function withDoc(d, fn) {
+  if (d === state) return fn();
+  const was = {};
+  for (const k of DOC_KEYS) { was[k] = state[k]; state[k] = d[k]; }
+  try { return fn(); } finally { for (const k of DOC_KEYS) state[k] = was[k]; }
+}
+// The same a little at a time (gentle.js), so PlanMark can be worked in while it's made. `snap`: from
+// captureDoc, as changes can come meanwhile.
+async function buildPdfGently(snap, pace) {
+  const opts = layerOpts(snap); // (now: the open drawing set's pay item numbers go in as they are)
+  const base = snap.taking?.length ? (await takeForeign(snap.baseBytes, snap.taking.map((t) => t.ref), { exact: true })).bytes : snap.baseBytes;
+  return exportPdf(base, itemsToWrite(snap), { getAsset, ...opts, pace });
 }
 // The bytes that go to disk: protected PDFs are encrypted again with their own settings.
-// (pace: made a little at a time)
+// (pace: made a little at a time; `d` is then a captureDoc)
 const fileBytes = async (d = state, pace = null) => {
   const bytes = await (pace ? buildPdfGently(d, pace) : buildPdf(d));
   // signed: add the changes after the signatures; (what pay data went in comes along: see payBuiltOk)
@@ -38595,19 +38628,20 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) chec
 // ---------- autosave & crash recovery ----------
 //
 // While a document has unsaved changes, PlanMark writes a copy of it (markups and all) to its
-// recovery folder once you pause, and at least every couple of minutes while you keep working.
-// Saving or closing the document deletes the copy. If PlanMark quits unexpectedly (a crash, a
-// power cut), the next launch offers to reopen the copies.
+// recovery folder once you pause, and at least every couple of minutes while you keep working (when,
+// and of which PDF: recovery.js). Saving or closing the document deletes the copy. If PlanMark quits
+// unexpectedly (a crash, a power cut), the next launch offers to reopen the copies.
 const AUTOSAVE_PAUSE = 5000;   // ms without edits
-const AUTOSAVE_MAX = 120000;   // ms: write at least this often during continuous work
 let autosaveOff = false;
 let autosaving = false;
 const recoverId = (s) => s.recoverId || (s.recoverId = s.id);
+const docOf = (s) => (s === active ? state : s);
 
 // Making and handing over a copy of a big drawing set holds things up for a moment (a fraction of a
-// second), which showed as a hiccup in a zoom or scroll going on at the time. So a copy is only
-// started, and only handed over, once the drawing has been left still for a moment: no zooming,
-// scrolling, panning, dragging or keys for AUTOSAVE_QUIET.
+// second), which showed as a hiccup in a zoom or scroll going on at the time. So a copy is
+// started, and handed over, once the drawing has been left still for a moment: no zooming,
+// scrolling, panning, dragging or keys for AUTOSAVE_QUIET. Only a change that has waited too long
+// already (recovery.js) gets its copy without that: a short hiccup is better than losing the work.
 const AUTOSAVE_QUIET = 1500; // ms
 let lastMoveAt = 0;
 {
@@ -38617,79 +38651,91 @@ let lastMoveAt = 0;
   window.addEventListener('scroll', moved, { capture: true, passive: true }); // (scroll bars, momentum, Page Up/Down)
 }
 const viewStill = () => performance.now() - lastMoveAt >= AUTOSAVE_QUIET && !zoomOwner && !gestureOn;
-// A good moment for a copy: still, and nothing else under way (a markup being drawn or dragged, a dialog, a busy job).
-const autosaveMoment = () => !autosaveOff && !drag && !pending && $('#busy').hidden && viewStill();
-// Waits (up to a minute) for such a moment; stops early once keepGoing() says the copy isn't wanted.
-// true: now is the moment. false: not this time (the next round tries again).
-async function waitForMoment(keepGoing, maxWait = 60000) {
-  const until = performance.now() + maxWait;
-  while (!autosaveMoment() && keepGoing() && performance.now() < until) await new Promise((r) => setTimeout(r, 250));
-  return autosaveMoment() && keepGoing();
-}
+const midStroke = () => !!(drag || pending);
+// A good moment for a copy: still, and nothing else under way (a markup being drawn or dragged, a busy job).
+const autosaveMoment = () => !midStroke() && $('#busy').hidden && viewStill();
+// A job that can have the document in front half changed (being opened, its pages being changed): never
+// copied in the middle of. (A save only reads it, and its window can be left open for long.)
+const jobUnderWay = (s) => s === active && docJob !== 'Saving…' && (!!docJobs || !$('#busy').hidden);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-async function autosaveTick() {
-  if (autosaving || !autosaveMoment()) return;
+function autosaveTick() {
   const now = Date.now();
+  const waiting = [];
   for (const s of sessions) {
-    if (!autosaveMoment()) return; // (moving around again: the next round)
-    const d = s === active ? state : s;
-    if (!d.pdf || !d.dirty || d.editSeq === d.autoSeq) continue;
-    // Preferences › General › Recovery copies: after a pause of this long (and at least every 2 minutes), or off.
-    const pause = store.get('recoveryPause', AUTOSAVE_PAUSE);
-    if (pause === 0) continue;
-    if (now - d.lastEditAt < pause && now - (s.autoAt || 0) < Math.max(AUTOSAVE_MAX, pause)) continue;
-    autosaving = true;
-    const seq = d.editSeq;
-    // Made a little at a time, and given up once it isn't wanted: saved or closed meanwhile, another tab
-    // showing (see below). Smaller steps still while something is being drawn, dragged or zoomed.
-    const pace = gentlePace({
-      keepGoing: () => sessions.includes(s) && (d === state) === (active === s) && (s === active ? state : s).dirty,
-      slice: () => (drag || pending || !viewStill() ? 3 : 8),
-    });
-    try {
-      const meta = { name: d.fileName, path: d.fileHandle?.path || null, stamp: d.fileStamp || null, savedAt: Date.now() };
-      const bytes = await fileBytes(d, pace);
-      // Another tab came up while this one was being built (its document is now in `state`): the copy
-      // may be a mix of the two, so it waits for the next round. Closed or saved meanwhile: no copy.
-      const stillDirty = () => sessions.includes(s) && (s === active ? state : s).dirty && (s === active ? state : s).autoSeq !== (s === active ? state : s).editSeq;
-      if ((d === state && active !== s) || !stillDirty()) continue;
-      // (moving around again while it was being made: handed over once that stops, and never in the middle of it)
-      if (!await waitForMoment(stillDirty)) return;
-      const data = await toBase64(bytes);
-      if (!autosaveMoment() || !stillDirty()) return;
-      await setHost({
-        cmd: 'recoverySave', id: recoverId(s), data,
-        meta,
-      });
-      // (and if it was saved or closed while the copy was being written, the copy goes again)
-      if (!stillDirty()) { setHost({ cmd: 'recoveryDelete', id: recoverId(s) }).catch(() => {}); continue; }
-      (s === active ? state : s).autoSeq = seq;
-      s.autoAt = Date.now();
-    } catch (err) {
-      if (err instanceof PaceStopped) return; // (the next round looks again)
-      if (!HOST && /fetch|Failed|405|404|Unknown command/i.test(String(err.message || err))) autosaveOff = true; // plain browser: no recovery folder
-      else console.warn('Autosave failed', err);
-    } finally {
-      pace.done();
-      autosaving = false;
-    }
-    return; // one document per tick
+    const d = docOf(s);
+    if (!d.pdf || !d.dirty || d.editSeq === d.autoSeq) { s.uncopiedSince = 0; continue; }
+    s.uncopiedSince ||= now; // (looked at every 2 seconds, also while another copy is being made)
+    if (!jobUnderWay(s)) waiting.push({ s, since: s.uncopiedSince, lastEditAt: d.lastEditAt, copiedAt: s.autoAt, failedAt: s.copyFailedAt });
   }
+  if (autosaving || autosaveOff) return;
+  // Preferences › General › Recovery copies: after a pause of this long (and at least every 2 minutes), or off.
+  const pause = store.get('recoveryPause', AUTOSAVE_PAUSE);
+  if (pause === 0) return;
+  const next = pickForCopy(waiting, { now, pause, quiet: autosaveMoment() });
+  if (next) makeRecoveryCopy(next.s, overdueAt(next.since, pause));
 }
 setInterval(autosaveTick, 2000);
 
-function discardRecovery(s) {
-  if (!s || autosaveOff) return;
-  const d = s === active ? state : s;
-  d.autoSeq = d.editSeq;
-  setHost({ cmd: 'recoveryDelete', id: recoverId(s) }).catch(() => {});
+// latest: from then on the copy no longer waits for a quiet moment.
+async function makeRecoveryCopy(s, latest) {
+  autosaving = true;
+  // Given up once it isn't wanted: closed or saved meanwhile (also if it's been changed again since: what
+  // this copy has is older than the saved file). Whether it's the tab in front doesn't matter.
+  const gen = s.copyGen || 0;
+  const wanted = () => sessions.includes(s) && docOf(s).dirty && (s.copyGen || 0) === gen;
+  const pace = gentlePace({ keepGoing: wanted, slice: () => (midStroke() || !viewStill() ? 3 : 8) }); // (smaller steps while something is being drawn, dragged or zoomed)
+  try {
+    // (due whatever is going on: between two strokes if there is a gap soon)
+    for (const until = Date.now() + COPY.gap; midStroke() && Date.now() < until;) await sleep(50);
+    await takeJob; // (other apps' markups being taken out of the PDF just now)
+    if (!wanted() || jobUnderWay(s)) return; // (the next round looks again)
+    const now = docOf(s);
+    const seq = now.editSeq;
+    const at = Date.now();
+    const meta = { name: now.fileName, path: now.fileHandle?.path || null, stamp: now.fileStamp || null, savedAt: at };
+    const bytes = await fileBytes(captureDoc(now), pace);
+    while (wanted() && !autosaveMoment() && Date.now() < latest) await sleep(250);
+    if (!wanted()) return;
+    const data = await toBase64(bytes);
+    if (!wanted()) return;
+    await setHost({ cmd: 'recoverySave', id: recoverId(s), data, meta });
+    // (and if it was saved or closed while the copy was being written, the copy goes again)
+    if (!wanted()) { setHost({ cmd: 'recoveryDelete', id: recoverId(s) }).catch(() => {}); return; }
+    const d = docOf(s);
+    d.autoSeq = seq;
+    s.hasCopy = true;
+    s.autoAt = Date.now();
+    s.copyFailedAt = 0;
+    s.uncopiedSince = d.editSeq === seq ? 0 : at; // (changed since: those changes have waited from then)
+  } catch (err) {
+    if (err instanceof PaceStopped) return;
+    s.copyFailedAt = Date.now();
+    if (!HOST && /fetch|Failed|405|404|Unknown command/i.test(String(err.message || err))) autosaveOff = true; // plain browser: no recovery folder
+    else console.warn('Autosave failed', err);
+  } finally {
+    pace.done();
+    autosaving = false;
+  }
+}
+
+// The document was saved, or is closed: its copy goes, and one being made is given up.
+// seq: what was saved, if it may have been changed since (those changes get a copy of their own).
+function discardRecovery(s, seq = null) {
+  if (!s) return;
+  const d = docOf(s);
+  d.autoSeq = seq ?? d.editSeq;
+  s.copyGen = (s.copyGen || 0) + 1;
+  s.hasCopy = false;
+  s.uncopiedSince = 0;
+  if (!autosaveOff) setHost({ cmd: 'recoveryDelete', id: recoverId(s) }).catch(() => {});
 }
 
 async function offerRecovery() {
   let list;
   try { list = await setHost({ cmd: 'recoveryList' }); } catch { return; }
   if (!list?.length) return;
-  $('#rcList').innerHTML = list.map((r) => `<li><b>${esc(r.name || 'Untitled.pdf')}</b>, last changed ${esc(fmtWhen(r.savedAt))}${r.path ? `<br><span class="muted small">${esc(r.path)}</span>` : ''}</li>`).join('');
+  $('#recoverList').innerHTML = list.map((r) => `<li><b>${esc(r.name || 'Untitled.pdf')}</b>, last changed ${esc(fmtWhen(r.savedAt))}${r.path ? `<br><span class="muted small">${esc(r.path)}</span>` : ''}</li>`).join('');
   const v = await showDialog($('#recoverDlg'));
   if (v === 'delete') {
     if (!confirm(`Delete ${list.length === 1 ? 'this copy' : `these ${list.length} copies`}? The unsaved changes in ${list.length === 1 ? 'it' : 'them'} will be lost.`)) return offerRecovery();
@@ -38697,22 +38743,24 @@ async function offerRecovery() {
     return;
   }
   if (v !== 'ok') return;
+  const back = [];
+  const not = []; // (each one's copy stays, and is offered again at the next start)
   for (const r of list) {
+    const name = r.name || 'Recovered.pdf';
     try {
       const bytes = await fetchHostFile(r);
       // The file is open already (PlanMark was opened by double-clicking it): the recovered copy opens
       // beside it, rather than being skipped, so the unsaved changes aren't lost.
-      const both = !!(r.path && findOpen(r.path));
-      await openBytes(bytes, r.name || 'Recovered.pdf', r.path ? { path: r.path } : null, both ? { keepBoth: true } : undefined);
-      if (!state.pdf || state.fileName !== (r.name || 'Recovered.pdf')) continue;
-      active.recoverId = r.id;
-      if (r.stamp) state.fileStamp = r.stamp; // compare with the file as it was when you opened it
-      markDirty(true);
+      const res = await openBytes(bytes, name, r.path ? { path: r.path } : null, { keepBoth: true, recovered: r });
+      if (res?.recovered) back.push(name);
+      else not.push(`“${name}”: ${res?.cancelled ? 'its password wasn\'t entered' : 'it couldn\'t be opened'}`);
     } catch (err) {
-      alert(`Couldn't reopen the copy of ${r.name}.\n\n${err.message || err}`);
+      not.push(`“${name}”: ${err.message || err}`);
     }
   }
-  $('#hint').textContent = 'Recovered: these documents have the changes you hadn\'t saved. Save them to keep the changes.';
+  if (back.length) $('#hint').textContent = `Recovered ${back.map((n) => `“${n}”`).join(', ')}, with the changes you hadn't saved. Save to keep them.`;
+  else $('#hint').textContent = 'Nothing was recovered.';
+  if (not.length) alert(`${back.length ? 'Not everything was recovered.' : 'Nothing was recovered.'}\n\n${not.join('\n')}\n\n${not.length === 1 ? 'Its recovery copy is' : 'Their recovery copies are'} kept: PlanMark asks again the next time it starts.`);
 }
 
 // ---------- previous versions (backups made on save) ----------
@@ -38774,7 +38822,7 @@ async function openVersions() {
 function savedClean(seq, bytes) {
   liveOutSaved(active, bytes);
   const clean = state.editSeq === seq;
-  if (clean) discardRecovery(active);
+  discardRecovery(active, seq); // (what the copy has is in the file now)
   markDirty(!clean, true);
 }
 
@@ -39910,7 +39958,8 @@ async function save(saveAs = false) {
         // Saved, but another document is in front now: the saved document's own record is brought up to
         // date (so its next save doesn't mistake this one for someone else's change).
         Object.assign(tab, { overwriteStamp: null, fileHandle: { path: r.path }, fileName: r.name, fileStamp: stamp, diskSeen: null });
-        if (tab.editSeq === seq) { discardRecovery(tab); tab.dirty = false; }
+        discardRecovery(tab, seq);
+        if (tab.editSeq === seq) tab.dirty = false;
         liveOutSaved(tab, bytes);
         rememberPayData(tab);
         if (tab.diskBytes) await savedSigned(bytes, tab);

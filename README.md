@@ -2441,10 +2441,14 @@ panel under **From other apps**.
 
 - **Autosave & recovery:** while a document has unsaved changes, PlanMark keeps a copy of it
   (markups and all) in its own folder, written a few seconds after you pause and at least every two
-  minutes. Saving or closing the document deletes the copy.
+  minutes, also if you never pause or keep switching between PDFs (a very big PDF's copy takes some
+  seconds more to make). Every open PDF with changes gets its own. Saving or closing the document
+  deletes the copy.
   - If PlanMark quits unexpectedly (a crash, a power cut, a forced restart), the next launch offers
     to **reopen** the copies. They open as edited documents, still tied to their files: save to keep
     the changes. **Not now** asks again next time; **Delete the copies** throws them away.
+    One that can't be reopened (its password isn't entered, say) is named, and its copy is kept and
+    offered again next time.
   - Quitting with **Don't Save** deletes the copies too.
 - **Previous versions** (File › Previous Versions…): before PlanMark saves over a file, it keeps a
   copy of the old one. It keeps the last five, plus the first of each day for two weeks, and makes at

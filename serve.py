@@ -7,7 +7,7 @@
 import base64, datetime, hashlib, http.server, json, os, re, shutil, subprocess, sys, tempfile, time, uuid
 
 ROOT = os.path.realpath(os.path.dirname(os.path.abspath(__file__)))
-SUPPORT = os.path.join(ROOT, '.planmark-support')
+SUPPORT = os.environ.get('PLANMARK_SUPPORT') or os.path.join(ROOT, '.planmark-support')  # (a test can have a folder of its own)
 RECOVERY = os.path.join(SUPPORT, 'Recovery')
 BACKUPS = os.path.join(SUPPORT, 'Backups')
 IDS = os.path.join(SUPPORT, 'IDs')  # dev digital IDs (the Mac app keeps them in the Keychain)
@@ -167,11 +167,16 @@ def host_command(msg):
         os.makedirs(RECOVERY, exist_ok=True)
         rid = ''.join(c for c in msg['id'] if c.isalnum() or c in '-_')
         base = os.path.join(RECOVERY, rid)
-        with open(base + '.pdf.tmp', 'wb') as f:
-            f.write(base64.b64decode(msg['data']))
-        os.replace(base + '.pdf.tmp', base + '.pdf')
-        with open(base + '.json', 'w') as f:
-            json.dump(msg.get('meta') or {}, f)
+        def put(ext, data):  # (whole, or not at all)
+            with open(base + ext + '.tmp', 'wb') as f:
+                f.write(data)
+            os.replace(base + ext + '.tmp', base + ext)
+        data = base64.b64decode(msg['data'])
+        info = json.dumps(msg.get('meta') or {}).encode()
+        if not os.path.exists(base + '.json'):  # (the order the apps write them in: see saveRecovery in mac/main.swift)
+            put('.json', info)
+        put('.pdf', data)
+        put('.json', info)
         return True
     if cmd == 'recoveryDelete':
         rid = ''.join(c for c in msg['id'] if c.isalnum() or c in '-_')

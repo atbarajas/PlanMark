@@ -150,8 +150,12 @@ sealed class FileSafety
             byte[] data;
             try { data = Convert.FromBase64String(base64); } catch { throw new HostError("No data"); }
             Directory.CreateDirectory(Recovery);
-            AtomicWrite(Path.Combine(Recovery, id + ".pdf"), data); // the PDF first: the .json says a copy is there
-            AtomicWrite(Path.Combine(Recovery, id + ".json"), json);
+            string pdf = Path.Combine(Recovery, id + ".pdf"), info = Path.Combine(Recovery, id + ".json");
+            // A document's first copy: what it is goes first, so a stop between the two can't leave a PDF
+            // nobody finds. After that the PDF first: the date never says more than the PDF has.
+            if (!File.Exists(info)) AtomicWrite(info, json);
+            AtomicWrite(pdf, data);
+            AtomicWrite(info, json);
         });
     }
 
@@ -200,9 +204,18 @@ sealed class FileSafety
         catch { return false; }
     }
 
+    // PlanMark stopped in the middle of writing a copy: the unfinished file it leaves is of no use and holds
+    // a drawing. (Not a new one: another PlanMark may be writing it.)
+    void ClearUnfinished() => Queue(() =>
+    {
+        foreach (var f in Directory.GetFiles(Recovery, "*.tmp"))
+            try { if ((DateTime.UtcNow - File.GetLastWriteTimeUtc(f)).TotalMinutes > 10) File.Delete(f); } catch { }
+    });
+
     public List<RecoveryItem> RecoveryList()
     {
         if (!Directory.Exists(Recovery)) return new();
+        ClearUnfinished();
         var list = new List<RecoveryItem>();
         foreach (var j in Directory.GetFiles(Recovery, "*.json").OrderBy(x => Path.GetFileName(x), StringComparer.Ordinal))
         {

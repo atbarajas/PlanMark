@@ -2426,8 +2426,13 @@ final class FileSafety {
             if let data = Data(base64Encoded: base64) {
                 do {
                     try fm.createDirectory(at: dir, withIntermediateDirectories: true)
-                    try data.write(to: dir.appendingPathComponent("\(id).pdf"), options: .atomic) // the PDF first: the .json says a copy is there
-                    try JSONSerialization.data(withJSONObject: meta).write(to: dir.appendingPathComponent("\(id).json"), options: .atomic)
+                    let pdf = dir.appendingPathComponent("\(id).pdf"), json = dir.appendingPathComponent("\(id).json")
+                    let info = try JSONSerialization.data(withJSONObject: meta)
+                    // A document's first copy: what it is goes first, so a stop between the two can't leave a
+                    // PDF nobody finds. After that the PDF first: the date never says more than the PDF has.
+                    if !fm.fileExists(atPath: json.path) { try info.write(to: json, options: .atomic) }
+                    try data.write(to: pdf, options: .atomic)
+                    try info.write(to: json, options: .atomic)
                 } catch { failed = error.localizedDescription }
             } else { failed = "No data" }
             DispatchQueue.main.async { done(failed) }
@@ -2450,7 +2455,23 @@ final class FileSafety {
         recoveryQueue.sync {}
     }
 
+    // PlanMark stopped in the middle of writing a copy: the unfinished file it leaves ("<id>.pdf.sb-…", the
+    // system's name for it) is of no use and holds a drawing. (Not a new one: another PlanMark may be writing it.)
+    private func clearUnfinished() {
+        let dir = recovery
+        recoveryQueue.async { [fm] in
+            for f in (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [] {
+                let name = f.lastPathComponent
+                guard name.contains(".pdf.sb-") || name.contains(".json.sb-"),
+                      let at = (try? f.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate,
+                      Date().timeIntervalSince(at) > 600 else { continue }
+                try? fm.removeItem(at: f)
+            }
+        }
+    }
+
     func recoveryList() -> [(id: String, url: URL, meta: [String: Any])] {
+        clearUnfinished()
         let items = (try? fm.contentsOfDirectory(at: recovery, includingPropertiesForKeys: nil)) ?? []
         return items.filter { $0.pathExtension == "json" }.sorted { $0.lastPathComponent < $1.lastPathComponent }.compactMap { j in
             let id = j.deletingPathExtension().lastPathComponent
