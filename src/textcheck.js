@@ -48,10 +48,11 @@ export async function pageLetters(pdf, index) {
       let quad; let step; let o;
       if (down) {
         const v = g.vmetric || font.defaultVMetrics || [-1000, 0, 0];
-        step = v[0] * em - more; // (down the page: negative)
+        const cell = v[0] * em; // (down the page: negative)
+        step = cell + more;
         const half = (g.width * em) / 2 + gs.size * 0.1;
         o = [0, at];
-        quad = [[-half, at + step], [half, at + step], [half, at], [-half, at]];
+        quad = [[-half, at + cell], [half, at + cell], [half, at], [-half, at]];
       } else {
         const w = g.width * em * gs.th;
         step = w + more * gs.th;

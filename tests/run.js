@@ -4094,6 +4094,42 @@ test('redaction: text goes from drawings nested 20 deep, and from one whose own 
   try { await redactBox(deeper, [200, 280, 300, 320]); } catch (e) { said = e.message; }
   ok(/nested too deep/.test(said), `too deep: ${said}`);
 });
+test('redaction: letters outside the Windows set, in fonts with no width list, take their own room (built-in, Mac and named codes)', async () => {
+  const f2 = (BaseFont, Encoding) => ({ ctx, res }) => res.lookup(PDFName.of('Font')).set(PDFName.of('F2'), ctx.obj({ Type: 'Font', Subtype: 'Type1', BaseFont, ...(Encoding ? { Encoding } : {}) }));
+  const named = { Type: 'Encoding', Differences: [128, 'dotlessi', 'lslash', 'fi', 'breve', 'caron', 'ring', 'Lslash', 'hungarumlaut'] };
+  for (const [face, codes, enc] of [
+    ['Helvetica', '\\365\\370\\256\\306\\317'], ['Times-Roman', '\\365\\370\\256\\306\\317'],
+    ['Helvetica', '\\365\\336\\337\\371\\377', 'MacRomanEncoding'], ['Times-Bold', '\\365\\336\\337\\371\\377', 'MacRomanEncoding'],
+    ['Helvetica', '\\200\\201\\202\\203\\204\\205\\206\\207', named], ['Times-Italic', '\\200\\201\\202\\203\\204\\205\\206\\207', named],
+  ]) await restStays(await redactFixture(`BT /F2 12 Tf 100 300 Td (${codes.repeat(3)}) Tj (END after) Tj ET`, f2(face, enc)), [130, 0, 150, 400], `${face}, ${enc?.Type || enc || 'built in'}`);
+});
+test('redaction: text written down the page keeps its place, spaced out, close together or moved along', async () => {
+  const down = ({ ctx, res }) => {
+    const cid = { Registry: PDFString.of('Adobe'), Ordering: PDFString.of('Identity'), Supplement: 0 };
+    const uni = ctx.register(ctx.stream('/CIDInit /ProcSet findresource begin 12 dict begin begincmap 1 begincodespacerange <0000> <ffff> endcodespacerange 1 beginbfrange <0020> <007e> <0020> endbfrange endcmap end end'));
+    const desc = ctx.register(ctx.obj({ Type: 'FontDescriptor', FontName: 'Arial', Flags: 32, FontBBox: [0, -200, 1000, 900], ItalicAngle: 0, Ascent: 900, Descent: -200, CapHeight: 700, StemV: 80 }));
+    const kid = ctx.register(ctx.obj({ Type: 'Font', Subtype: 'CIDFontType2', BaseFont: 'Arial', CIDSystemInfo: cid, DW: 1000, FontDescriptor: desc }));
+    res.lookup(PDFName.of('Font')).set(PDFName.of('F2'), ctx.obj({ Type: 'Font', Subtype: 'Type0', BaseFont: 'Arial', Encoding: 'Identity-V', ToUnicode: uni, DescendantFonts: [kid] }));
+  };
+  const h = (s) => `<${[...s].map((c) => c.charCodeAt(0).toString(16).padStart(4, '0')).join('')}>`;
+  const all = 'ABCDEFGHIJKLMNOPQRSTUV';
+  const ys = {};
+  for (const [what, ops] of [['plain', `${h(all)} Tj`], ['Tc 3', `3 Tc ${h(all)} Tj`], ['Tc -3', `-3 Tc ${h(all)} Tj`], ['TJ', `[${h('ABCD')} 500 ${h('EFGH')} -300 ${h('IJKLMNOPQRST')}] TJ`]]) {
+    const { was } = await restStays(await redactFixture(`BT /F2 12 Tf 100 380 Td ${ops} ET`, down), [0, 200, 400, 260], what);
+    ys[what] = [was[1].y, was[4].y].map(Math.round);
+  }
+  // (where the PDF standard puts the second and the fifth letter: 12 down each, spacing added going up)
+  eq(ys, { plain: [368, 332], 'Tc 3': [371, 344], 'Tc -3': [365, 320], TJ: [368, 326] }, 'read where they are drawn');
+});
+test('redaction\'s check reads fonts drawn by the PDF itself (Type 3) too', async () => {
+  const b = await redactFixture('BT /F2 12 Tf 100 300 Td (aaaaaaaa) Tj /F1 12 Tf (END) Tj ET', ({ ctx, res }) => {
+    res.lookup(PDFName.of('Font')).set(PDFName.of('F2'), ctx.obj({ Type: 'Font', Subtype: 'Type3', FontBBox: [0, 0, 750, 750], FontMatrix: [0.001, 0, 0, 0.001, 0, 0], CharProcs: { a: ctx.register(ctx.stream('1000 0 0 0 750 750 d1 0 0 750 750 re f')) }, Encoding: { Type: 'Encoding', Differences: [97, 'a'] }, FirstChar: 97, LastChar: 97, Widths: [1000], Resources: {} }));
+  });
+  await restStays(b, [130, 0, 150, 400], 'Type 3');
+  const boxes = new Map([[0, [{ rect: [130, 0, 150, 400], fill: [0, 0, 0] }]]]);
+  ok((await redactChecked(b, boxes, { approxWidth: standardWidth })).count.glyphs === 3, 'redacted, and checked');
+  eq((await cutWords(b, boxes)).length, 1, 'the word at the edge is found');
+});
 // A font whose codes are one or two bytes long, by a CMap of its own: the redaction can't tell where
 // each letter is, so it takes the whole string.
 const mixedFont = ({ ctx, res }) => {

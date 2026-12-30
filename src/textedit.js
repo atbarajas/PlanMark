@@ -332,10 +332,11 @@ export function fontInfo(fontDict, approxWidth) {
     const diffs = encDict?.lookupMaybe(PDFName.of('Differences'), PDFArray);
     if (diffs) {
       info.diff = new Map();
+      info.glyphNames = new Map(); // (as written, for their widths: also names that stand for no letter here)
       let code = 0;
       for (const x of diffs.asArray().map((v) => fontDict.context.lookup(v))) {
         if (x instanceof PDFNumber) code = x.asNumber();
-        else if (x instanceof PDFName) { const t = glyphNameText(x.decodeText?.() ?? x.asString().slice(1)); if (t) info.diff.set(code, t); code++; }
+        else if (x instanceof PDFName) { const nm = x.decodeText?.() ?? x.asString().slice(1); const t = glyphNameText(nm); if (t) info.diff.set(code, t); info.glyphNames.set(code, nm); code++; }
       }
     }
     // An embedded TrueType program can be asked which glyphs it really has (subsets drop the rest).
@@ -372,7 +373,7 @@ export const codesOf = (bytes, font) => {
 
 export function glyphWidth(font, code) {
   if (font.widths.has(code)) return font.widths.get(code);
-  if (font.approx) return font.approx(code, font.baseFont, decodeText(font, [code]));
+  if (font.approx) return font.approx(code, font.baseFont, decodeText(font, [code]), { glyph: font.glyphNames?.get(code), std: font.std });
   // (a code its /Widths leaves out is as wide as /MissingWidth says: nothing, if it says nothing)
   return font.type0 || font.widths.size ? font.dw : font.dw || 500;
 }

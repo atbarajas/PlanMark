@@ -511,14 +511,17 @@ async function rewriteContent(job, bytes, res, ctm0, gs0, depth = 0) {
       const vert = !!font.vertical; // vertical writing: glyphs go down the page, centred on the line
       const unit = vert ? gs.size : gs.size * gs.th;
       for (const item of items) {
-        if (typeof item === 'number') { flush(); out.push(item); adv += vert ? (-item / 1000) * gs.size : (-item / 1000) * gs.size * gs.th; continue; }
+        if (typeof item === 'number') { flush(); out.push(item); adv += vert ? (item / 1000) * gs.size : (-item / 1000) * gs.size * gs.th; continue; }
         for (const code of codesOf(item, font)) {
           const w = (glyphWidth(font, code) / 1000) * gs.size;
           const space = font.codeLen === 1 && code === 32 ? gs.tw : 0;
           let quad; let step;
           if (vert) {
-            step = (font.vAdvance / 1000) * gs.size + gs.tc + space;
-            const y0 = -adv - step; const y1 = -adv;
+            // (counted down the page, where the PDF counts up: so spacing above zero draws letters
+            // closer, and a TJ number above zero moves them on)
+            const cell = (font.vAdvance / 1000) * gs.size;
+            step = cell - gs.tc - space;
+            const y0 = -adv - cell; const y1 = -adv;
             const x0 = -w / 2 - gs.size * 0.1; const x1 = w / 2 + gs.size * 0.1;
             quad = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]].map((p) => apply(trm, p));
           } else {
@@ -533,7 +536,7 @@ async function rewriteContent(job, bytes, res, ctm0, gs0, depth = 0) {
           job.far(quad);
           if (unit && job.kinds.text && job.glyphHit(quad)) {
             flush();
-            out.push(-(step * 1000) / unit);
+            out.push(((vert ? step : -step) * 1000) / unit);
             removed++;
           } else codesRun.push(code);
           adv += step;
