@@ -23,6 +23,7 @@ PLIST = '''<?xml version="1.0" encoding="UTF-8"?>
 CSPROJ = '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><Version>{0}</Version></PropertyGroup><ItemGroup><PackageReference Include="x" Version="{1}" /></ItemGroup></Project>\n'
 BASE = {'mac/Info.plist': PLIST.format('2026.12.22', '13.0'), 'win/PlanMark.csproj': CSPROJ.format('2026.12.22', '1.0'),
         'src/units.js': 'a\n', 'README.md': 'a\n', 'tests/run.js': 'a\n', 'vendor/pdf.js': 'a\n', 'AGENTS.md': 'a\n',
+        'src/existing-tool': ('executable', 'a\n'),
         '.github/workflows/release.yml': 'a\n', 'mac/build.sh': 'a\n', 'mac/main.swift': 'a\n'}
 ENV = {**os.environ, 'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_CONFIG_NOSYSTEM': '1',
        **{f'GIT_{w}_{k}': v for w in ('AUTHOR', 'COMMITTER') for k, v in (('NAME', 'Test'), ('EMAIL', 'test@example.com'))}}
@@ -40,7 +41,10 @@ def put(folder, files):
             p.unlink()
             continue
         p.parent.mkdir(parents=True, exist_ok=True)
-        if isinstance(text, tuple):
+        if isinstance(text, tuple) and len(text) == 2 and text[0] == 'executable':
+            p.write_text(text[1], encoding='utf-8')
+            p.chmod(0o755)
+        elif isinstance(text, tuple):
             p.unlink(missing_ok=True)
             p.symlink_to(text[0])
         else:
@@ -112,6 +116,48 @@ test('own: the same number written differently is stopped', version('2026.12.022
 test('own: not a version number', version('2026.12.23-beta'), 'own', False, 'three parts')
 test('own: release files pass with a warning', {'mac/build.sh': 'b\n', 'AGENTS.md': 'b\n'}, 'own', True, 'extra care')
 test('own: a package\'s version isn\'t PlanMark\'s', {'win/PlanMark.csproj': CSPROJ.format('2026.12.22', '2.0')}, 'own', True, 'csproj', RELEASE)
+test('fork: extensionless executable is stopped', {'src/run-new': 'test\n'}, 'fork', False, 'executable file',
+     before=lambda f: (git(f, 'update-index', '--chmod=+x', 'src/run-new'),
+                       git(f, 'commit', '--amend', '--no-edit', '-q')))
+test('fork: deleting an extensionless executable is stopped', {'src/existing-tool': None},
+     'fork', False, 'executable file')
+test('fork: removing execute permission is stopped', {'src/existing-tool': 'b\n'}, 'fork', False, 'executable file',
+     before=lambda f: (git(f, 'update-index', '--chmod=-x', 'src/existing-tool'),
+                       git(f, 'commit', '--amend', '--no-edit', '-q')))
+for path in ('tools/build-new', 'src/run.zsh', '.opencode/agents/review.md', 'opencode.json',
+             '.roo/rules/review.md', 'src/.continue/config.yaml'):
+    test(f'fork: {path} is stopped', {path: 'changed\n'}, 'fork', False, 'only the owner changes')
+test('own: a package Version child is not the application version',
+     {'win/PlanMark.csproj': CSPROJ.format('2026.12.22', '2.0').replace(
+         '<PackageReference Include="x" Version="2.0" />', '<PackageReference Include="x"><Version>2.0</Version></PackageReference>')},
+     'own', True, 'csproj', RELEASE)
+test('own: duplicate plist key is refused',
+     {'mac/Info.plist': PLIST.format('2026.12.22', '13.0').replace(
+         '<key>CFBundleShortVersionString</key>', '<key>CFBundleShortVersionString</key><string>2026.12.23</string><key>CFBundleShortVersionString</key>')},
+     'own', False, 'duplicate plist key')
+test('own: conditional MSBuild version is refused',
+     {'win/PlanMark.csproj': CSPROJ.format('2026.12.22', '1.0').replace('<Version>', '<Version Condition="x">')},
+     'own', False, 'conditional')
+test('own: invalid type for plist version is refused',
+     {'mac/Info.plist': PLIST.format('2026.12.22', '13.0').replace('<string>2026.12.22</string>', '<array/>', 1)},
+     'own', False, 'three parts')
+
+# Test the exact version command used by release.yml, without a release or credentials.
+for name, files, expected in (
+    ('normal version', version('2026.12.23'), '2026.12.23'),
+    ('compact plist', {**version('2026.12.23'), 'mac/Info.plist': ''.join(PLIST.format('2026.12.23', '13.0').splitlines())}, '2026.12.23'),
+    ('mismatched version', version('2026.12.23', windows='2026.12.22'), None),
+    ('missing project', {'win/PlanMark.csproj': None}, None),
+):
+    with tempfile.TemporaryDirectory() as folder:
+        pull_request(folder, files)
+        r = subprocess.run([sys.executable, '-I', str(HERE / 'pr-guard.py'), '--release-version', folder],
+                           capture_output=True, text=True, env=ENV)
+        ok = (r.returncode == 0 and r.stdout.strip() == expected) if expected is not None else (r.returncode != 0 and not r.stdout)
+        print(f'{"ok  " if ok else "FAIL"} release reader: {name}')
+        if not ok:
+            failed += 1
+            print(f'     exit {r.returncode}: {r.stdout.strip()} {r.stderr.strip()}')
 for who in ('fork', 'own'):
     test(f'{who}: a broken Info.plist is stopped', {'mac/Info.plist': '<plist><dict>'}, who, False, 'couldn\'t be checked')
     test(f'{who}: a missing Windows project is stopped', {'win/PlanMark.csproj': None}, who, False, 'couldn\'t be checked')

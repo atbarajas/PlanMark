@@ -26,10 +26,10 @@ In the repository: **Settings › Environments › New environment**. Make two: 
 the uploads) and `company-build` (the company's settings).
 
 1. In both, **Deployment branches and tags**: choose **Selected branches and tags**, add `main`, and nothing else.
-2. In `production`, tick **Required reviewers** and add yourself: a release then waits for your click on the
-   run's page, twice: before it looks at what's out already, and before it signs and uploads. If you're the only
-   one, leave **Prevent self-review** off, or you'd lock yourself out. Without this, merging into `main` is the
-   approval.
+2. In **both** environments, tick **Required reviewers** and add yourself. A release then waits for your click
+   on the run's page before accessing production, building the company copy, and signing/uploading. If you're
+   the only reviewer, leave **Prevent self-review** off, or you'd lock yourself out. Disable administrator
+   bypass where available. Recheck that the deployment is the intended workflow and commit before approving.
 3. Protect `main`: see section 6.
 
 ## 2. An uploader app in Microsoft Entra
@@ -116,6 +116,30 @@ Microsoft has no page for this, so it's two requests in Graph Explorer:
    If a release has stopped partway, don't change it before that release is finished. If it was changed,
    use **Re-run all jobs**, not **Re-run failed jobs**: the build kept from before is locked with the old one.
 
+### Migrating an existing repository
+
+This is an owner-side operation, not something a pull request or an AI tool should do. Do not start
+a release to test the migration.
+
+1. Wait until no release is running or awaiting repair. In Settings, create and protect both environments
+   as in section 1 **before** the next intentional release, preferably before merging a workflow that uses
+   them. If the workflow is already merged, do not release until the setup is complete.
+2. From your own secure source for these values, add `PLANMARK_SITE` to `company-build`, and the same
+   `COMPANY_BUILD_KEY` to `company-build` and `production`. GitHub cannot reveal old secret values. If
+   the key has been lost, generate a fresh one only after all previous releases are finished. Leave
+   `UPDATE_SIGNING_KEY` and `RELEASE_CONFIG` in `production`.
+3. Verify the environment names, exact secret names and branch/approval restrictions in Settings.
+   Check that both copies of the encryption key were entered from the same value. Do not print or
+   transmit secret contents to confirm them.
+4. After confirming the new setup and merging the hardening changes (which do not change the app version),
+   but before accepting outside contributors, remove the old
+   repository-level copies of `PLANMARK_SITE` and `COMPANY_BUILD_KEY` yourself. Otherwise, a workflow
+   on an ordinary repository branch may still reference them. GitHub's environment secret references
+   can fall back to repository secrets of the same name; a successful build alone does not prove migration.
+5. Keep the values in secure owner-controlled storage in case the next intentionally authorized release
+   stops with a missing-secret or decryption error. Do not reintroduce repository-wide copies to bypass
+   a protection rule. If the key needs correction after a failed build, follow the re-run instructions above.
+
 ## 5. Releasing
 
 Merge the release into `main` (a pull request from the working branch, merged on github.com). If it moves
@@ -153,12 +177,16 @@ with older versions.
 
 - **Restrict deletions** and **Block force pushes**.
 - **Require a pull request before merging**, with **Require conversation resolution before merging**.
-- **Require status checks to pass**, with these two, from GitHub Actions: `Tests` and `Version and release files`.
+- **Require status checks to pass**, with these three job names, from GitHub Actions: `Tests`,
+  `Version and release files`, and `Mac and Windows apps`. Require the branch to be up to date.
+  Enable the checks after their jobs appear on a PR to main, and verify that a failed check blocks merging.
 
 **One person can't approve their own pull request** on GitHub. So with one maintainer, leave **Required approvals**
-at 0 and **Require review from Code Owners** off: nobody else can merge anyway, and that person's merge is the
-approval. Before giving anyone else write access, turn on both, with **Dismiss stale pull request approvals when new
-commits are pushed**. From then on a second person has to approve the owner's own changes too.
+at 0 and **Require review from Code Owners** off, provided Settings confirms no one else has write access:
+that person's merge is the approval. Before giving anyone else write access, turn on both, with **Dismiss stale pull request approvals when new
+commits are pushed** and **Require approval of the most recent reviewable push**. From then on a second
+trusted person has to approve the owner's own changes too. Do not give ordinary fork contributors write
+access or a ruleset bypass.
 
 **Settings › Actions › General**: **Require approval for all external contributors**, **Read repository contents and
 packages permissions**, and **Allow GitHub Actions to create and approve pull requests** off. Don't connect a

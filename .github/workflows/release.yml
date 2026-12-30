@@ -59,10 +59,9 @@ jobs:
       - name: Version
         id: v
         run: |
-          v=$(sed -n '/<key>CFBundleShortVersionString<\/key>/{n;s#.*<string>\(.*\)</string>.*#\1#p;}' mac/Info.plist)
-          w=$(sed -n 's#.*<Version>\(.*\)</Version>.*#\1#p' win/PlanMark.csproj)
-          [[ "$v" =~ ^[0-9]+(\.[0-9]+)*$ ]] || { echo "::error::No version number in mac/Info.plist."; exit 1; }
-          [[ "$v" == "$w" ]] || { echo "::error::The Mac app is $v but the Windows app is $w."; exit 1; }
+          # Use the exact same semantic parser as the PR checks. XML layout
+          # and dependency versions must not change the release identifier.
+          v="$(python3 -I tools/pr-guard.py --release-version)" || exit 1
           echo "PlanMark $v"
           echo "version=$v" >> "$GITHUB_OUTPUT"
       - name: Already released?

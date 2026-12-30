@@ -1,6 +1,7 @@
 # Checks what a pull request changes, before anyone merges it (.github/workflows/pr-checks.yml):
 #
 #   python3 -I tools/pr-guard.py fork|own [repository folder]
+#   python3 -I tools/pr-guard.py --release-version [repository folder]
 #
 # "fork": it comes from someone's own copy. It may not change the version number, what builds, signs or
 # updates PlanMark, outside code, this check, or what AI tools are told. The owner makes such a change on a
@@ -22,11 +23,12 @@ import xml.etree.ElementTree as ET
 # "**/name" is that name in any folder, "folder/**" everything in it.
 OWNER_ONLY = {
     'the checks, forms and releases on GitHub': [
-        '.github/**', 'tools/pr-guard*', 'tests/suite.js', 'tests/index.html', 'CODEOWNERS', 'docs/CODEOWNERS',
+        '.github/**', 'tools/**', 'tests/suite.js', 'tests/index.html', 'CODEOWNERS', 'docs/CODEOWNERS',
         'SECURITY.md', 'docs/SECURITY.md', 'docs/release-setup.md',
     ],
     'building, signing and updating PlanMark': [
-        '**/*.sh', '**/*.command', '**/*.bat', '**/*.cmd', '**/*.ps1', 'tools/sharepoint-release.py', 'mac/Info.plist',
+        '**/*.sh', '**/*.zsh', '**/*.ksh', '**/*.fish', '**/*.command', '**/*.bat', '**/*.cmd', '**/*.ps1',
+        'tools/sharepoint-release.py', 'mac/Info.plist',
         'mac/update.swift', 'mac/icon.swift', 'mac/appicon.swift', 'mac/tests/**', 'win/Install.cs', 'win/app.manifest',
         '**/*.csproj', '**/*.vbproj', '**/*.fsproj', '**/*.props', '**/*.targets', '**/*.sln', '**/*.slnx', '**/*.rsp', '**/global.json',
         '**/nuget.config', '**/packages.lock.json', '**/dotnet-tools.json', '**/Makefile', '**/*.entitlements',
@@ -49,6 +51,7 @@ OWNER_ONLY = {
         '**/AGENTS*.md', '**/CLAUDE*.md', '**/GEMINI*.md', '**/SKILL.md', '**/.mcp.json', '**/.claude/**', '**/.agents/**',
         '**/.codex/**', '**/.cursor/**', '**/.cursorrules', '**/.gemini/**', '**/.windsurf/**', '**/.windsurfrules',
         '**/.clinerules', '**/.clinerules/**', '**/.aider*',
+        '**/.opencode/**', '**/opencode.json', '**/opencode.jsonc', '**/.roo/**', '**/.continue/**',
     ],
 }
 # Allowed, and pointed out, as a mistake there does more harm than elsewhere.
@@ -66,6 +69,14 @@ PLIST, CSPROJ = 'mac/Info.plist', 'win/PlanMark.csproj'
 
 class Unreadable(Exception):
     pass
+
+
+class UniqueDict(dict):
+    """Do not let duplicate plist keys replace earlier values silently."""
+    def __setitem__(self, key, value):
+        if key in self:
+            raise Unreadable(f'duplicate plist key {key!r}')
+        super().__setitem__(key, value)
 
 
 def git(folder, *args):
@@ -95,7 +106,7 @@ def reasons(path, groups):
 
 
 def changes(folder):
-    """Every changed path, with its new mode. A moved file is both its old path and its new one."""
+    """Every changed path, with its old and new modes. A move counts as deletion and addition."""
     parents = git(folder, 'rev-list', '--parents', '-n', '1', 'HEAD').decode().split()[1:]
     if len(parents) != 2:
         raise Unreadable('this isn\'t a pull request merged into main (it needs two parents)')
@@ -104,10 +115,10 @@ def changes(folder):
         raise Unreadable('git\'s list of changes isn\'t in the form expected')
     found = []
     for head, name in zip(fields[::2], fields[1::2]):
-        m = re.fullmatch(rb':\d{6} (\d{6}) [0-9a-f]+ [0-9a-f]+ [A-Z]', head)
+        m = re.fullmatch(rb':(\d{6}) (\d{6}) [0-9a-f]+ [0-9a-f]+ [A-Z]', head)
         if not m:
             raise Unreadable('git\'s list of changes isn\'t in the form expected')
-        found.append((name.decode('utf-8', 'surrogateescape'), m[1].decode()))
+        found.append((name.decode('utf-8', 'surrogateescape'), m[1].decode(), m[2].decode()))
     if not found:
         raise Unreadable('no changes found')
     return found
@@ -116,9 +127,25 @@ def changes(folder):
 def versions(folder, commit):
     """The version numbers themselves: the Mac app's two and the Windows app's."""
     try:
-        plist = plistlib.loads(git(folder, 'show', f'{commit}:{PLIST}'))
+        plist = plistlib.loads(git(folder, 'show', f'{commit}:{PLIST}'), dict_type=UniqueDict)
         project = ET.fromstring(git(folder, 'show', f'{commit}:{CSPROJ}'))
-        windows = [(e.text or '').strip() for e in project.iter() if e.tag.split('}')[-1] == 'Version']
+        tag = lambda e: e.tag.split('}')[-1]
+        if tag(project) != 'Project':
+            raise Unreadable(f'{CSPROJ} is not an MSBuild Project')
+        # A dependency's <PackageReference><Version> is package metadata, not
+        # the app version. Reject conditional or nested app version properties:
+        # the release must have one unambiguous version for every build.
+        direct = set(project)
+        windows = []
+        for group in project.iter():
+            if tag(group) != 'PropertyGroup':
+                continue
+            for e in group:
+                if tag(e) != 'Version':
+                    continue
+                if group not in direct or group.attrib.get('Condition') or e.attrib.get('Condition') or len(e):
+                    raise Unreadable(f'{CSPROJ} has a conditional or nested Version property')
+                windows.append((e.text or '').strip())
         got = {'CFBundleShortVersionString': plist['CFBundleShortVersionString'], 'CFBundleVersion': plist['CFBundleVersion']}
     except Unreadable:
         raise
@@ -132,11 +159,12 @@ def versions(folder, commit):
 
 def check_version(before, after):
     """(what's wrong, or None; whether it's a new version)"""
-    if len(set(after.values())) != 1:
-        return 'The version numbers don\'t match: ' + ', '.join(f'{k} {v}' for k, v in after.items()), before != after
+    for label, values in (('Proposed', after), ('Base', before)):
+        if any(not isinstance(v, str) or not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', v, re.ASCII) for v in values.values()):
+            return f'{label} version number isn\'t a version number of three parts, such as 2027.01.01', before != after
+        if len(set(values.values())) != 1:
+            return f'{label} version numbers don\'t match: ' + ', '.join(f'{k} {v}' for k, v in values.items()), before != after
     new, old = after['Windows Version'], before['Windows Version']
-    if not isinstance(new, str) or not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', new, re.ASCII):
-        return f'{new!r} isn\'t a version number of three parts, such as 2027.01.01', before != after
     if before == after:
         return None, False
     number = lambda v: [int(x) for x in v.split('.')]
@@ -156,9 +184,11 @@ def check(folder, fork):
     out = []
     try:
         changed = changes(folder)
-        for path, mode in changed:
+        for path, old_mode, mode in changed:
             if mode in ('120000', '160000'):
                 out.append(('error' if fork else 'warning', f'{path} is a link to somewhere else, not a file.'))
+            if '100755' in (old_mode, mode):
+                out.append(('error' if fork else 'warning', f'{path} is an executable file: only the owner changes executable files.'))
             why = reasons(path, OWNER_ONLY)
             if not why and plain(path).startswith(APP_FOLDERS) and not plain(path).endswith(ORDINARY):
                 why = ['building, signing and updating PlanMark']
@@ -180,8 +210,19 @@ def check(folder, fork):
 
 
 def main(args):
+    if args and args[0] == '--release-version' and len(args) <= 2:
+        try:
+            got = versions(args[1] if len(args) == 2 else '.', 'HEAD')
+            problem, _ = check_version(got, got)
+            if problem:
+                raise Unreadable(problem)
+            print(got['Windows Version'])
+            return 0
+        except Unreadable as e:
+            print(f'::error::{shown(e)}', file=sys.stderr)
+            return 1
     if not args or args[0] not in ('fork', 'own') or len(args) > 2:
-        print('::error::Usage: pr-guard.py fork|own [repository folder]')
+        print('::error::Usage: pr-guard.py fork|own|--release-version [repository folder]')
         return 2
     found = check(args[1] if len(args) > 1 else '.', args[0] == 'fork')
     for kind, message in found:

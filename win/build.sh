@@ -36,7 +36,9 @@ open(out, "wb").write(head + dirs + b"".join(data))
 PY
 fi
 
-sed -i '' "s#<Version>.*</Version>#<Version>$VERSION</Version>#" win/PlanMark.csproj
+# Pass the Mac's version as an MSBuild property, rather than rewriting XML.
+# This preserves the local build convention without changing a dependency's
+# nested <Version> metadata or leaving edits to the project on disk.
 # On GitHub, only the exact packages in win/packages.lock.json (their versions and SHA-512) go in. After changing
 # a package, make that list again with the .NET SDK version in .github/workflows/release.yml:
 #   dotnet restore win/PlanMark.csproj -p:RuntimeIdentifier=win-x64 --force-evaluate -p:RestorePackagesWithLockFile=true
@@ -47,7 +49,7 @@ for arch in "${ARCHES[@]}"; do
   echo "Compiling for Windows ${arch}…"
   OUT="dist/windows/PlanMark-$VERSION-$arch"
   rm -rf "$OUT"
-  "$DOTNET" publish win/PlanMark.csproj -c Release -r "win-$arch" -o "$OUT" -p:DebugType=none -v quiet -nologo ${LOCKED[@]+"${LOCKED[@]}"}
+  "$DOTNET" publish win/PlanMark.csproj -c Release -r "win-$arch" -o "$OUT" -p:Version="$VERSION" -p:DebugType=none -v quiet -nologo ${LOCKED[@]+"${LOCKED[@]}"}
   mkdir -p "$OUT/web"
   cp -R index.html styles.css src vendor logo.png "$OUT/web/"
   cp win/LICENSE-pdfium.txt "$OUT/web/vendor/"

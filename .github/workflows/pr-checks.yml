@@ -7,7 +7,7 @@
 # mean the code is safe. That's why the owner still reads a change before merging it, and why
 # "Version and release files" uses main's copy of its script, not the pull request's.
 #
-# The names of the first two jobs are the ones to require in the rules for main (docs/release-setup.md).
+# Require all three job names in the rules for main (docs/release-setup.md).
 name: Pull request checks
 
 on:
@@ -54,10 +54,12 @@ jobs:
           FROM: ${{ github.event.pull_request.head.repo.full_name == github.repository && 'own' || 'fork' }}
         run: |
           guard="$RUNNER_TEMP/pr-guard.py"
-          if ! git show HEAD^1:tools/pr-guard.py > "$guard"; then
-            [[ "$FROM" == own ]] || { echo "::error::The check itself can't be read from main."; exit 1; }
-            cp tools/pr-guard.py "$guard" # (the pull request that adds it)
-          fi
+          # The guard is already on main. Never fall back to proposed
+          # code when reading the base guard fails.
+          git show HEAD^1:tools/pr-guard.py > "$guard" || {
+            echo "::error::The check itself can't be read from main."
+            exit 1
+          }
           python3 -I "$guard" "$FROM"
       - name: Outside code as reviewed?
         run: tools/check-vendor.sh
