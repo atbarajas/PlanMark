@@ -930,6 +930,21 @@ function docLocked() {
 function docJobStart(what) { docJobs++; docJob = what; }
 function docJobEnd() { docJobs = Math.max(0, docJobs - 1); if (!docJobs) { docJob = null; docIdleWaiters.splice(0).forEach((r) => r()); } }
 async function whenDocIdle() { while (docJobs) await new Promise((r) => docIdleWaiters.push(r)); }
+// Holds the tabs until the function it returns is called (once: calling it again does nothing).
+function holdDoc(what) {
+  docJobStart(what);
+  let held = true;
+  return () => { if (held) { held = false; docJobEnd(); } };
+}
+// After a window of settings was open: the PDF it was opened for, in front again (one opened from
+// Finder or File Explorer meanwhile comes to the front). False, and said, if it can't be.
+async function backInFront(tab, undone) {
+  await whenDocIdle();
+  if (active !== tab && sessions.includes(tab)) switchTo(tab);
+  if (active === tab && state.pdf) return true;
+  alert(`Another PDF came to the front, so ${undone}. Go back to the PDF and try again.`);
+  return false;
+}
 
 async function openBytesNow(bytes, name, handle, opts = {}) {
   await whenDocIdle();
@@ -38849,8 +38864,8 @@ const midStroke = () => !!(drag || pending);
 // A good moment for a copy: still, and nothing else under way (a markup being drawn or dragged, a busy job).
 const autosaveMoment = () => !midStroke() && $('#busy').hidden && viewStill();
 // A job that can have the document in front half changed (being opened, its pages being changed): never
-// copied in the middle of. (A save only reads it, and its window can be left open for long.)
-const jobUnderWay = (s) => s === active && docJob !== 'Saving…' && (!!docJobs || !$('#busy').hidden);
+// copied in the middle of. (A save or signing only reads it, and its window can be left open for long.)
+const jobUnderWay = (s) => s === active && docJob !== 'Saving…' && docJob !== 'Signing…' && (!!docJobs || !$('#busy').hidden);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function autosaveTick() {
@@ -39568,6 +39583,7 @@ async function drawSignPreview() {
 
 async function signDialog(page, rect, field = null) {
   if (!state.pdf) return;
+  const tab = active; // the PDF the box is on: the one that's signed, whatever comes to the front meanwhile
   setTool('select');
   if (!(await allowed('sign'))) return;
   if (state.sigLock && !field) { alert(`This PDF is ${sigLockText(state.sigLock)}, so new signature fields can't be added.\n\nSign in one of its empty signature fields (Signatures panel › Sign here…).`); return; }
@@ -39575,6 +39591,7 @@ async function signDialog(page, rect, field = null) {
   if (!HOST && !state.fileHandle?.path) { alert('Save the PDF first, then sign it.'); return; }
   const last = store.get('signLast', {});
   try { await loadIds(last.id); } catch (err) { alert(`Signing needs the PlanMark app (Mac or Windows).\n\n${err.message}`); return; }
+  if (!(await backInFront(tab, 'nothing was signed'))) return;
   signBox = { page, rect, field };
   $('#sgReason').value = last.reason ?? '';
   $('#sgLocation').value = last.location ?? '';
@@ -39613,7 +39630,7 @@ async function signDialog(page, rect, field = null) {
   const ok = (await showDialog(dlg)) === 'ok';
   const box = signBox;
   signBox = null;
-  if (!ok) return;
+  if (!ok || !(await backInFront(tab, 'nothing was signed'))) return;
   const d = sigIds.find((x) => x.id === $('#sgId').value);
   if (!d) return;
   const show = { Name: $('#sgShowName').checked, Date: $('#sgShowDate').checked, Reason: $('#sgShowReason').checked, Location: $('#sgShowLocation').checked };
@@ -39636,7 +39653,7 @@ async function signDialog(page, rect, field = null) {
     reason: $('#sgReason').value.trim(), location: $('#sgLocation').value.trim(), lines: signLines(d),
     image: imgInfo ? { bytes: fromBase64Bytes(imgInfo.b64), kind: imgInfo.kind } : null,
   };
-  if (scope === 'one' && !sealOpts) { await signAndSave(box, d, opts); return; }
+  if (scope === 'one' && !sealOpts) { await signAndSave(tab, box, d, opts); return; }
   await batchSign(scope, box, d, opts, sealOpts);
 }
 
@@ -39735,13 +39752,20 @@ async function batchSign(scope, box, d, opts, seal) {
     const label = job.path ? baseName(job.path) : get(job.session, 'fileName');
     busy(`Sealing and signing ${k + 1} of ${n}: ${label}…`);
     let opened = false;
+    let tab = job.session; // this file's own tab: nothing is stamped or signed in any other
+    let release = () => {};
     try {
-      if (job.session) switchTo(job.session);
-      else {
+      if (tab) {
+        await whenDocIdle(); // (another one opening: the tabs stay put until it has)
+        if (sessions.includes(tab)) switchTo(tab);
+      } else {
         const { bytes, name } = await readPath(job.path);
-        await openBytes(bytes, name, { path: job.path });
+        tab = (await openBytes(bytes, name, { path: job.path })).session;
+        if (!tab) { skipped.push(`${label}: couldn't be opened`); continue; }
         opened = true;
       }
+      if (active !== tab || !state.pdf) { skipped.push(`${label}: another PDF was in front`); continue; }
+      release = holdDoc('Sealing and signing…');
       await settledBase();
       if (state.crypt && !state.crypt.owner && !state.crypt.perms.annotate) { skipped.push(`${label}: password-protected, its settings don't allow signing`); continue; }
       if (state.sigLock) { skipped.push(`${label}: already ${sigLockText(state.sigLock)}`); continue; }
@@ -39771,14 +39795,16 @@ async function batchSign(scope, box, d, opts, seal) {
           remap: (items) => items.filter((it) => !ids.has(it.id)),
         }));
       }
-      const ok = await signCore({ page: sigPage, rect: job.session === startTab ? box.rect : boxOn(pv, frac), field: null }, d,
+      release(); // (signCore holds the tabs itself from its first step)
+      const ok = await signCore(tab, { page: sigPage, rect: job.session === startTab ? box.rect : boxOn(pv, frac), field: null }, d,
         { ...opts, reopen: !opened });
       if (ok) done.push(label); else skipped.push(`${label}: not saved`);
     } catch (err) {
       console.error(err);
       skipped.push(`${label}: ${err.message || err}`);
-      if (opened && active && !get(active, 'dirty')) closeTab(active);
-    }
+      release();
+      if (opened && sessions.includes(tab) && !get(tab, 'dirty')) closeTab(tab);
+    } finally { release(); }
   }
   busy(null);
   const back = sessions.find((x) => x === startTab) || sessions.find((x) => get(x, 'fileHandle')?.path === get(startTab, 'fileHandle')?.path);
@@ -39815,27 +39841,31 @@ $('#sgImportId').onclick = async () => {
   } catch (err) { alert(`Couldn't add the digital ID.\n\n${err.message}`); }
 };
 
-async function signAndSave(box, id, opts) {
+async function signAndSave(tab, box, id, opts) {
   try {
-    await signCore(box, id, opts);
+    await signCore(tab, box, id, opts);
   } catch (err) {
     console.error(err);
     alert(`Couldn't sign.\n\n${err.message || err}`);
   } finally { busy(null); }
 }
-// Signs the active document and saves it. reopen: false closes it afterwards (batch signing files
-// that weren't open). Returns true when signed and saved; throws on a problem.
-async function signCore(box, id, { reason, location, contact, lines, image, lock = 'none', reopen = true, tsa = null, tsaState = {}, format = 'pkcs7', invisible = false }) {
-  finishEdit();
-  endFlows();
-  let path = state.fileHandle?.path && !state.fileHandle.createWritable ? state.fileHandle.path : null;
-  if (path) {
-    const v = await checkDiskBeforeSave(path);
-    if (v === 'cancel') return false;
-    if (v === 'copy') path = null;
-  }
-  busy('Signing…');
-  {
+// Signs `tab`'s document (the one in front) and saves it. As in save(), no other can come to the front
+// from here until it's written: everything below reads the document in front. reopen: false closes it
+// afterwards (batch signing files that weren't open). Returns true when signed and saved; throws on a problem.
+async function signCore(tab, box, id, { reason, location, contact, lines, image, lock = 'none', reopen = true, tsa = null, tsaState = {}, format = 'pkcs7', invisible = false }) {
+  if (docJobs) await whenDocIdle();
+  if (active !== tab || !state.pdf) throw new Error('Another PDF came to the front, so nothing was signed.');
+  const release = holdDoc('Signing…');
+  try {
+    finishEdit();
+    endFlows();
+    let path = state.fileHandle?.path && !state.fileHandle.createWritable ? state.fileHandle.path : null;
+    if (path) {
+      const v = await checkDiskBeforeSave(path);
+      if (v === 'cancel') return false;
+      if (v === 'copy') path = null;
+    }
+    busy('Signing…');
     if (path && !payDataSaveOk()) return false; // (signed over the file itself: as a save, pay data kept)
     const prev = await fileBytes(state); // the document as it is now, markups and all
     await checkBuilt(prev);
@@ -39875,21 +39905,25 @@ async function signCore(box, id, { reason, location, contact, lines, image, lock
     const chk = mine && await setHost({ cmd: 'verifySig', data: await toBase64(mine.signedBytes), cms: await toBase64(mine.cms) });
     if (!chk?.intact) throw new Error('The new signature didn\'t check out, so nothing was saved.');
     if (tsa && !tsaState.skip && !(await signatureTimestamp(mine.cms))?.ok) throw new Error('The time stamp didn\'t check out, so nothing was saved.');
-    return saveSignedAndReopen(signed, path, reopen);
-  }
+    return await saveSignedAndReopen(signed, path, release, reopen);
+  } finally { release(); }
 }
 
 // Saves a newly signed (or time stamped) file, and reopens it so everything from now on is added
-// after the signature. Returns true when saved.
-async function saveSignedAndReopen(signed, path, reopen = true) {
+// after the signature. Returns true when saved. `release`: lets the tabs go again, once it's written
+// (its tab can't be closed and opened again while they're held).
+async function saveSignedAndReopen(signed, path, release, reopen = true) {
+  const tab = active;
   busy('Saving…');
   const r = await setHost({ cmd: 'save', data: await toBase64(signed), name: state.fileName, path, dir: docDir() });
   if (!r) return false;
   const page = state.currentPage;
-  discardRecovery(active);
+  discardRecovery(tab);
   markDirty(false, true);
   const password = cryptPw(state.crypt); // (reopened with the same access: no asking again)
-  closeTab(active);
+  release();
+  if (docJobs) await whenDocIdle(); // (never left open as it was before: its next save would take the signature out)
+  closeTab(tab);
   busy(null);
   if (reopen) {
     await openBytes(signed, r.name, { path: r.path }, { password });
@@ -39902,27 +39936,30 @@ async function saveSignedAndReopen(signed, path, reopen = true) {
 // whole PDF as it is now, markups and all, saved into the file like a signature.
 async function docTimestampDialog() {
   if (!state.pdf) return;
+  const tab = active; // the PDF that's time stamped, whatever comes to the front meanwhile
   setTool('select');
   if (!(await allowed('sign'))) return;
   if (state.sigLock?.p === 2 && markupsChanged()) { alert('This PDF allows only form fill-in and signing, and markups were changed. Undo them (or close without saving and reopen), then time stamp it.'); return; }
   if (!HOST && !state.fileHandle?.path) { alert('Save the PDF first, then time stamp it.'); return; }
   const last = store.get('signLast', {});
   fillTsaMenu($('#dtTsa'), $('#dtTsaUrl'), last.docTsa ?? (last.tsa && last.tsa !== 'none' ? last.tsa : TSA_SERVERS[0].id), false);
-  if ((await showDialog($('#docTsDlg'))) !== 'ok') return;
+  if ((await showDialog($('#docTsDlg'))) !== 'ok' || !(await backInFront(tab, 'nothing was time stamped'))) return;
   const tsa = tsaPicked($('#dtTsa'), $('#dtTsaUrl'));
   if (!tsa) { alert('Type the time stamp server\'s address, or pick another server.'); return; }
   if (!checkTsaUrl(tsa)) return;
   rememberTsa($('#dtTsa'), $('#dtTsaUrl'));
   store.set('signLast', { ...store.get('signLast', {}), docTsa: $('#dtTsa').value });
-  finishEdit();
-  endFlows();
-  let path = state.fileHandle?.path && !state.fileHandle.createWritable ? state.fileHandle.path : null;
-  if (path) {
-    const v = await checkDiskBeforeSave(path);
-    if (v === 'cancel') return;
-    if (v === 'copy') path = null;
-  }
+  if (active !== tab) return void alert('Another PDF came to the front, so nothing was time stamped. Go back to the PDF and try again.');
+  const release = holdDoc('Signing…'); // (as in signCore)
   try {
+    finishEdit();
+    endFlows();
+    let path = state.fileHandle?.path && !state.fileHandle.createWritable ? state.fileHandle.path : null;
+    if (path) {
+      const v = await checkDiskBeforeSave(path);
+      if (v === 'cancel') return;
+      if (v === 'copy') path = null;
+    }
     busy('Preparing…');
     if (path && !payDataSaveOk()) return;
     const prev = await fileBytes(state);
@@ -39935,11 +39972,11 @@ async function docTimestampDialog() {
     busy('Checking the time stamp…');
     const mine = (await readSignatures(stamped, cryptPw(state.crypt))).find((g) => g.signed && g.docTimestamp && g.revisionEnd === stamped.length);
     if (!mine || !(await documentTimestamp(mine.cms, mine.signedBytes)).ok) throw new Error('The time stamp didn\'t check out, so nothing was saved.');
-    await saveSignedAndReopen(stamped, path);
+    await saveSignedAndReopen(stamped, path, release);
   } catch (err) {
     console.error(err);
     alert(`Couldn't time stamp the PDF.\n\n${err.message || err}`);
-  } finally { busy(null); }
+  } finally { release(); busy(null); }
 }
 $('#btnDocTs').onclick = docTimestampDialog;
 

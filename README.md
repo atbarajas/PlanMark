@@ -1565,6 +1565,7 @@ apps. They're standard PDF signatures (the kind Acrobat, Bluebeam and Foxit make
   - Each file is sealed, signed, checked and saved in turn. Files that are already locked, or
     password-protected without allowing markups, are skipped, and the summary lists them.
 - **Signing saves the file.** PlanMark checks the new signature before writing anything.
+  The PDF you started on is the one that's signed or time stamped: the tabs stay put until it's saved.
 - **Time stamp** (in the Sign window): a time stamp server (DigiCert to begin with; GlobalSign,
   Sectigo, SSL.com, or **Other server…** for your company's or certificate authority's address)
   confirms when you signed, instead of trusting your computer's clock, and keeps the signature

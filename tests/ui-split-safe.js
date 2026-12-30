@@ -1,7 +1,7 @@
 // Two PDFs open (split view, tabs): nothing done to one may reach the other. What the window shows and
 // changes is always the PDF being worked in, selections stay with their own PDF, Save saves the one it
-// was asked for, synced sides show the same sheet and spot whatever their sizes, and splitting keeps
-// what's being drawn. Then both PDFs are saved, read back, and compared mark by mark.
+// was asked for (signing and time stamping too), synced sides show the same sheet and spot whatever their
+// sizes, and splitting keeps what's being drawn. Then both PDFs are saved, read back, and compared mark by mark.
 // The two PDFs are copies: their markups have the same ids, which is what let one PDF's selection work
 // in the other. Run with `python3 serve.py` going, then: node tests/ui-split-safe.js [word]
 // (word: only the parts with it in their name). Exits 1 on a failure.
@@ -206,6 +206,144 @@ const box = (id, page, x, y, more = {}) => ({ id, type: 'rect', page, rect: [x, 
       p.check(await second === false, 'a save cancelled is not a save');
       await p.side(1);
       p.check(/-1\.pdf/.test(await p.st((s) => s.fileName)), 'and the tabs can be changed again');
+      await p.context().close();
+    },
+
+    // Signing and time stamping write over the file as Save does: held to the PDF they were started on.
+    ...Object.fromEntries([['sign', 'box', '#sgOk'], ['time stamp', 'stamp', '#docTsDlg button[value=ok]'], ['sign all open']].map(([what, ask, ok]) => [`${what} (held to its PDF)`, async () => {
+      const start = async (name) => {
+        const p = await app(name, [copyOf('A'), copyOf('B')], { alike: true });
+        await p.evaluate(async () => {
+          const dev = async (m) => (await (await fetch('/__host', { method: 'POST', body: JSON.stringify(m) })).json()).result;
+          if (!(await dev({ cmd: 'idList' })).length) await dev({ cmd: 'idCreate', name: 'Test Engineer' });
+        });
+        await p.evaluate(() => localStorage.setItem('planmark.signLast', JSON.stringify({ tsa: 'none' })));
+        const add = (id) => p.evaluate((it) => window.planmark.addItemForTest(it), box(id, 0, 500, 100));
+        await p.side(2); await add('newB'); await p.side(1); await add('newA');
+        // The first check of a file on disk waits for go() (a slow OneDrive).
+        let go; p.held = false; p.bPosts = 0;
+        const gate = new Promise((ok) => { go = ok; });
+        await p.route('**/__host', async (route) => {
+          const m = route.request().postDataJSON();
+          if (m.cmd === 'save' && m.path === p.files[1]) p.bPosts++;
+          if (m.cmd === 'fileInfo' && !p.held && p.arm) { p.held = true; await gate; }
+          await route.continue();
+        });
+        p.go = go;
+        p.box = async () => {
+          await p.cmd('sign');
+          const [x, y] = [await p.at(100, 200), await p.at(260, 140)];
+          await p.mouse.move(x.x, x.y); await p.mouse.down(); await p.mouse.move(y.x, y.y, { steps: 5 }); await p.mouse.up();
+          await p.waitForSelector('#signDlg[open]');
+          await p.selectOption('#sgTsa', 'none');
+        };
+        p.stamp = async () => {
+          await p.cmd('signatures');
+          await p.evaluate(() => document.querySelector('#btnDocTs').click());
+          await p.waitForSelector('#docTsDlg[open]');
+          await p.selectOption('#dtTsa', 'custom');
+          await p.fill('#dtTsaUrl', 'http://tsa.test');
+        };
+        p.sigs = (k) => p.evaluate(async (x) => (await (await import('/src/sign.js')).readSignatures(new Uint8Array(x))).filter((g) => g.signed).length, [...fs.readFileSync(p.files[k])]);
+        p.until = async (f) => { for (let i = 0; i < 100 && !(await f()); i++) await p.wait(100); await p.wait(500); };
+        // Both files as they should be: A signed, with its own new markup; B as it was.
+        p.result = async (what, posts = 0) => {
+          const [a, bb] = [await p.saved(0), await p.saved(1)];
+          p.check(await p.sigs(0) === 1 && a.some((i) => i.id === 'newA') && a.some((i) => i.text === 'Note in A') && !a.some((i) => i.id === 'newB'), `${what}: the PDF it was started on is the one in its file, signed`, shape(a).map((x) => x.split('|')[0]).join());
+          if (!posts) p.check(!p.bPosts && await p.sigs(1) === 0 && !bb.some((i) => i.id === 'newB'), `${what}: the other one's file isn't written`);
+        };
+        return p;
+      };
+      if (ask) {
+        let p = await start(`${what}, other side clicked`);
+        await p[ask]();
+        p.arm = true;
+        await p.click(ok);
+        await p.until(() => p.held);
+        await p.click('#ptabs2 .tab.active'); await p.wait(300);
+        p.check(/signing/i.test(await p.innerText('#hint')), 'the other tab says to wait a moment', await p.innerText('#hint'));
+        p.go();
+        await p.until(() => p.sigs(0));
+        await p.result(what);
+        await p.wait(1000);
+        const now = await p.st((s) => [s.fileName, s.dirty, s.sigs.length]);
+        p.check(/-1\.pdf/.test(now[0]) && !now[1] && now[2] === 1, 'it\'s open again with its signature', now);
+        await p.side(2);
+        p.check(await p.st((s) => s.dirty && s.items.some((i) => i.id === 'newB')), 'the other still has its unsaved change, and can be gone to');
+        await p.context().close();
+
+        // Another PDF opened (from Finder) while the window is up.
+        p = await start(`${what}, another PDF opened meanwhile`);
+        await p[ask]();
+        const third = path.join(root, `${what.replace(' ', '-')}-third.pdf`);
+        const bytes = await p.evaluate(makePdf, copyOf('C'));
+        fs.writeFileSync(third, Buffer.from(bytes));
+        await p.evaluate(([x, f]) => window.planmark.openBytes(new Uint8Array(x), f.split('/').pop(), { path: f }), [bytes, third]);
+        await p.wait(500);
+        const was = fs.readFileSync(third);
+        await p.click(ok);
+        await p.until(() => p.sigs(0));
+        await p.result(what);
+        p.check(was.equals(fs.readFileSync(third)), 'the one just opened isn\'t signed');
+        await p.context().close();
+
+        // Cancelled when the file has changed: nothing is written, nothing stays locked.
+        p = await start(`${what}, cancelled`);
+        fs.appendFileSync(p.files[0], '\n% changed');
+        const disk = fs.readFileSync(p.files[0]);
+        await p[ask]();
+        await p.click(ok);
+        await p.click('#conflictDlg button[value=cancel]'); await p.wait(400);
+        p.check(disk.equals(fs.readFileSync(p.files[0])) && await p.st((s) => s.dirty), 'nothing is written, and the change is still there');
+        await p.side(2);
+        p.check(/-2\.pdf/.test(await p.st((s) => s.fileName)), 'the tabs can be changed again');
+        await p.context().close();
+        return;
+      }
+      // Every open PDF, one after another: each in its own file.
+      const p = await start('sign all open');
+      await p.box();
+      await p.selectOption('#sgScope', 'tabs');
+      p.arm = true;
+      await p.click('#sgOk');
+      await p.until(() => p.held);
+      await p.evaluate(() => { const t = document.querySelector('#ptabs2 .tab.active'); for (const e of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) t.dispatchEvent(new MouseEvent(e, { bubbles: true, button: 0 })); }); // (the busy box is over it: as a menu or shortcut would)
+      await p.wait(300);
+      p.go();
+      await p.until(() => p.said.some((x) => /^Sealed and signed/.test(x)));
+      await p.result('all', 1);
+      const bb = await p.saved(1);
+      p.check(await p.sigs(1) === 1 && bb.some((i) => i.id === 'newB') && bb.some((i) => i.text === 'Note in B') && !bb.some((i) => i.id === 'newA'), 'the other is signed in its own file', shape(bb).map((x) => x.split('|')[0]).join());
+      p.check(/signed 2 of 2/.test(p.said.at(-1)), 'both are said to be signed', p.said.at(-1));
+      await p.context().close();
+    }])),
+
+    // A set's file that can't be opened is skipped: the PDF left in front isn't signed in its place.
+    async 'set with a bad file'() {
+      const p = await app('set', [copyOf('A'), copyOf('B')]);
+      const bad = path.join(root, 'bad.pdf');
+      fs.writeFileSync(bad, 'not a PDF');
+      const set = path.join(root, 'S.planmarkset');
+      const sheet = (number, f) => ({ id: number, number, title: '', versions: [{ id: `v${number}`, file: path.basename(f), page: 0, rev: '0' }] });
+      fs.writeFileSync(set, JSON.stringify({ planmarkSet: 1, name: 'S', sheets: [sheet('C-1', p.files[0]), sheet('C-2', bad)] }));
+      await p.evaluate((q) => { localStorage.setItem('planmark.recentSets', JSON.stringify([q])); localStorage.setItem('planmark.signLast', JSON.stringify({ tsa: 'none' })); }, set);
+      const saves = [];
+      await p.route('**/__host', async (route) => { const m = route.request().postDataJSON(); if (m.cmd === 'save') saves.push(path.basename(m.path || 'none')); await route.continue(); });
+      await p.evaluate(async (q) => { const dev = async (m) => (await (await fetch('/__host', { method: 'POST', body: JSON.stringify(m) })).json()).result; if (!(await dev({ cmd: 'idList' })).length) await dev({ cmd: 'idCreate', name: 'Test Engineer' }); window.__devSetPath = q; document.querySelector('[data-ltab="sets"]').click(); }, set);
+      await p.wait(400);
+      await p.evaluate(() => (document.querySelector('#dsRecent li[data-path] .rcn') || document.querySelector('#dsOpen')).click());
+      await p.wait(800);
+      await p.side(1);
+      await p.cmd('sign');
+      const [x, y] = [await p.at(100, 200), await p.at(260, 140)];
+      await p.mouse.move(x.x, x.y); await p.mouse.down(); await p.mouse.move(y.x, y.y, { steps: 5 }); await p.mouse.up();
+      await p.waitForSelector('#signDlg[open]');
+      await p.selectOption('#sgTsa', 'none');
+      await p.selectOption('#sgScope', 'set');
+      await p.click('#sgOk');
+      for (let i = 0; i < 150 && !p.said.some((t) => /^Sealed and signed/.test(t)); i++) await p.wait(100);
+      p.check(/signed 1 of 2/.test(p.said.at(-1)) && /bad\.pdf/.test(p.said.at(-1)), 'one is signed, and the bad file is said not to be', p.said.at(-1));
+      p.check(saves.join() === path.basename(p.files[0]), 'only the good file is written, once', saves);
       await p.context().close();
     },
 
