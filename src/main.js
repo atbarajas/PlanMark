@@ -1049,7 +1049,11 @@ async function openBytesNow(bytes, name, handle, opts = {}) {
     release();
     // Not opened: the PDF that was in front comes back (and the empty tab goes), not the start screen
     // over it. (At once, unless the caller still holds the tabs.)
-    const back = () => { if (active === session && !state.pdf && before !== session && sessions.includes(before)) switchTo(before); };
+    const back = () => {
+      if (active !== session || state.pdf || before === session || !sessions.includes(before)) return;
+      switchTo(before);
+      if (active !== session) dropBlank(session); // (switchTo leaves it: it was still the one in front then)
+    };
     if (docJobs) whenDocIdle().then(back); else back();
     // (a recovery copy that had come up before something after it failed is recovered all the same)
     return { session: null, cancelled: !!err.quiet, recovered: !!opts.recovered && session.recoverId === opts.recovered.id && sessions.includes(session) };

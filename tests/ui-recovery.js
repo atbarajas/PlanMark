@@ -264,6 +264,8 @@ const parts = {
     check(!(await open(btoa('this is not a PDF'), 'Broken.pdf')).opened, 'a damaged file doesn\'t open');
     now = await seen();
     check(JSON.stringify(now) === JSON.stringify(before), 'and the PDF is still in front', JSON.stringify(now));
+    const hosts = await p.evaluate(() => document.querySelectorAll('#viewer .pages').length);
+    check(hosts === 2, 'nothing is left behind of the two that didn\'t open', `${hosts} for 2 PDFs`);
     await p.openPdf('Next.pdf', { dir: 'no' });
     const tabs = await p.evaluate(() => [...document.querySelectorAll('.tab')].filter((t) => t.offsetParent).map((t) => t.innerText.trim()));
     check(tabs.length === 3, 'the next PDF opens in a tab of its own, and no empty tab is left', JSON.stringify(tabs));
