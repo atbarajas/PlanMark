@@ -299,6 +299,8 @@ div.ctext { overflow-wrap: break-word; cursor: text; }
   justify-content: center; gap: 10px; z-index: 50; font-size: 14px;
 }
 .busy[hidden] { display: none; }
+/* (a long line wraps, clear of a floating panel, so its Cancel can always be reached) */
+#busyText { max-width: 320px; }
 .spinner { width: 18px; height: 18px; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 

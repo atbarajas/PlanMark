@@ -63,10 +63,45 @@ export function retryDelay(retryAfter, attempt) {
   return Math.min(30000, 1000 * 2 ** attempt);
 }
 
+// Microsoft asking to slow down is about everything sent, not one request: refused requests count
+// towards its limit too. So when one is refused, all of them wait, and after the wait one goes first; the rest
+// follow once it's answered. (since: the first refusal of this run, at: the latest, count: how many
+// waits in a row, first: the request that went first)
+const slow = { until: 0, since: 0, at: 0, count: 0, first: null };
+const FIRST_WAIT = 10000; // ms the others wait for the first one's answer
+/** Whether Microsoft has asked PlanMark to slow down: null, or { since, left: ms until it tries again }. */
+export const slowedDown = () => (slow.count ? { since: slow.since, left: Math.max(0, slow.until - Date.now()) } : null);
+/** When it last did (ms, 0: not since PlanMark was opened). */
+export const slowedLast = () => slow.at;
+function refused(sent, ms) {
+  const now = Date.now();
+  if (!slow.count) { slow.since = now; slow.count = 1; } else if (sent >= slow.at) slow.count++; // (not once for each request already on its way)
+  slow.at = now;
+  slow.until = Math.max(slow.until, now + ms);
+}
+// Waits for its turn. Returns what to call once this request is answered, or has failed.
+async function myTurn() {
+  for (;;) {
+    const now = Date.now();
+    slow.until = Math.min(slow.until, now + 120000); // (the computer's clock put back)
+    if (slow.until > now) { await sleep(Math.min(1000, slow.until - now)); continue; }
+    if (!slow.count) return () => {};
+    const f = slow.first;
+    if (!f || now - f.at >= FIRST_WAIT || now < f.at) {
+      const mine = { at: now };
+      mine.done = new Promise((r) => { mine.end = r; });
+      slow.first = mine;
+      return () => { if (slow.first === mine) slow.first = null; mine.end(); };
+    }
+    await Promise.race([f.done, sleep(FIRST_WAIT - (now - f.at))]);
+  }
+}
+
 /**
  * One Graph request. path: '/me/drive/…' (or a full link Graph gave, e.g. @odata.nextLink).
  * body: an object (sent as JSON), a Uint8Array, or a string. Answers the parsed JSON (or the bytes,
- * with { raw: true }), with .etag. Throttled requests (429, 503) wait and try again, up to 4 times.
+ * with { raw: true }), with .etag. Throttled requests (429, 503) wait and try again, up to 4 times, and
+ * so does everything else meanwhile (see slow above).
  * send: the app's request (tests pass their own).
  */
 export async function graph(method, path, { body, headers = {}, level = 0, raw = false, send = call, tries = 4, timeout = 0 } = {}) {
@@ -76,13 +111,24 @@ export async function graph(method, path, { body, headers = {}, level = 0, raw =
   else if (typeof body === 'string') { data = b64(new TextEncoder().encode(body)); h['Content-Type'] ||= 'text/plain'; }
   else if (body !== undefined) { data = b64(new TextEncoder().encode(JSON.stringify(body))); h['Content-Type'] ||= 'application/json'; }
   for (let attempt = 0; ; attempt++) {
-    const asked = send({ cmd: 'graph', method, path, headers: h, body: data, level, ...(timeout ? { timeout } : {}) });
-    // (the app gives up after timeout seconds. Should it not, reading is given up on here; never a write,
-    // which could still arrive later, over a newer one)
-    const r = await (timeout && method === 'GET' ? inTime(asked, (timeout + 5) * 1000) : asked);
+    const answered = await myTurn();
+    const sent = Date.now();
+    let r;
+    try {
+      const asked = send({ cmd: 'graph', method, path, headers: h, body: data, level, ...(timeout ? { timeout } : {}) });
+      // (the app gives up after timeout seconds. Should it not, reading is given up on here; never a write,
+      // which could still arrive later, over a newer one)
+      r = await (timeout && method === 'GET' ? inTime(asked, (timeout + 5) * 1000) : asked);
+      const after = r?.headers?.['retry-after'];
+      if (r?.status === 429 || (r?.status === 503 && after)) refused(sent, retryDelay(after, sent >= slow.at ? slow.count : Math.max(0, slow.count - 1)));
+      else if (r?.status && r.status < 500 && !r.signIn && sent >= slow.at) { slow.count = 0; slow.until = 0; }
+    } finally { answered(); }
     if (r?.signIn) throw new GraphError(r.error || 'Sign in to Microsoft first.', { status: 401, signIn: true, level });
     const status = r?.status || 0;
-    if ((status === 429 || status === 503) && attempt < tries - 1) { await sleep(retryDelay(r.headers?.['retry-after'], attempt)); continue; }
+    if ((status === 429 || status === 503) && attempt < tries - 1) {
+      if (status === 503 && !r.headers?.['retry-after']) await sleep(retryDelay(null, attempt)); // (OneDrive in trouble, not asking for less)
+      continue; // (else: myTurn waits)
+    }
     const bytes = unb64(r?.body);
     if (status >= 200 && status < 300) {
       if (raw) return Object.assign(bytes, { etag: r.headers?.etag });

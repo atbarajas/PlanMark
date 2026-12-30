@@ -10348,6 +10348,26 @@ test('Microsoft Graph: waits when told to slow down, reads answers, asks to sign
   let st = 0;
   try { await graph('GET', '/me', { send: async () => ({ status: 429, headers: { 'retry-after': '0' } }) }); } catch (e) { st = e.status; }
   eq(st, 429, 'still throttled after 4 tries: an error');
+  // Everything waits when one is refused; then one goes first, and the rest follow its answer.
+  const { slowedDown } = await import('../src/msgraph.js');
+  await graph('GET', '/me', { send: async () => ({ status: 200, body: enc({}) }) });
+  eq(slowedDown(), null, 'an answer: no longer slowed down');
+  const times = []; let refuse = true; let going = 0; let most = 0;
+  const send = async (m) => {
+    times.push([m.path, Date.now()]);
+    if (refuse) { refuse = false; return { status: 429, headers: { 'retry-after': '1' } }; }
+    most = Math.max(most, ++going); await new Promise((r) => setTimeout(r, 60)); going--;
+    return { status: 200, body: enc({}) };
+  };
+  const t0 = Date.now();
+  const a = graph('GET', '/a', { send });
+  await new Promise((r) => setTimeout(r, 50));
+  ok(slowedDown().left > 500, 'it\'s known that Microsoft asked for a wait');
+  await Promise.all([a, graph('GET', '/b', { send }), graph('PUT', '/c', { body: 'x', send })]);
+  eq(times.length, 4, 'one refusal, then each once');
+  ok(times.slice(1).every(([, t]) => t - t0 >= 950), 'none was sent before the wait was over');
+  ok(times[2][1] - times[1][1] >= 50, 'the first was answered before the others went');
+  eq(slowedDown(), null, 'and it\'s over');
   // Needs a sign-in (or more access).
   let e1 = null;
   try { await graph('GET', '/me', { level: 2, send: async () => ({ status: 401, signIn: true, error: 'Sign in again.' }) }); } catch (e) { e1 = e; }
@@ -10439,7 +10459,10 @@ test('live session pictures: in files of their own, whole or not at all, in a fo
 });
 
 test('live sessions: what is wrong, in plain words', async () => {
-  const { sessionTrouble, driveIO, remoteRoot } = await import('../src/livedrive.js');
+  const { sessionTrouble, driveIO, remoteRoot, slowText } = await import('../src/livedrive.js');
+  eq(slowText(0, null), null, 'not slowed down: nothing to say');
+  ok(/about 25 seconds/.test(slowText(0, { since: 0, left: 21500 })) && /about 2 minutes/.test(slowText(0, { since: 0, left: 118000 })), 'how long Microsoft asked for');
+  eq(slowText(5000, { since: Date.now(), left: 9000 }), null, 'not said for a moment\'s wait');
   const { GraphError } = await import('../src/msgraph.js');
   const say = (status, o = {}) => sessionTrouble(new GraphError('Boo.', { status, ...o }), { remote: true });
   ok(/check OneDrive is running/.test(sessionTrouble(new Error('x'))), 'a synced folder: the OneDrive app');
