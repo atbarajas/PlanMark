@@ -39949,8 +39949,17 @@ async function signCore(tab, box, id, { set, reason, location, contact, lines, i
 // (its tab can't be closed and opened again while they're held).
 async function saveSignedAndReopen(signed, path, release, reopen = true) {
   const tab = active;
+  // Signing takes a while (the digital ID's question, a time stamp server): a coworker's save or a sync
+  // may have changed the file since it was checked. Asked again, and the version it may replace goes
+  // along, as in save(): the host refuses if the file is another one by the moment it's written.
+  if (path) {
+    const v = await checkDiskBeforeSave(path);
+    if (v === 'cancel') return false;
+    if (v === 'copy') path = null;
+  }
+  const expect = path ? state.overwriteStamp || state.fileStamp || null : null;
   busy('Saving…');
-  const r = await setHost({ cmd: 'save', data: await toBase64(signed), name: state.fileName, path, dir: docDir() });
+  const r = await setHost({ cmd: 'save', data: await toBase64(signed), name: state.fileName, path, dir: docDir(), ...(expect ? { expect } : {}) });
   if (!r) return false;
   const page = state.currentPage;
   discardRecovery(tab);

@@ -226,6 +226,7 @@ const box = (id, page, x, y, more = {}) => ({ id, type: 'rect', page, rect: [x, 
         await p.route('**/__host', async (route) => {
           const m = route.request().postDataJSON();
           if (m.cmd === 'save' && m.path === p.files[1]) p.bPosts++;
+          if (p.coworker?.(m)) fs.appendFileSync(p.files[0], '\n% a coworker\'s newer version'); // (saved on another computer just now)
           if (m.cmd === 'fileInfo' && !p.held && p.arm) { p.held = true; await gate; }
           await route.continue();
         });
@@ -304,6 +305,38 @@ const box = (id, page, x, y, more = {}) => ({ id, type: 'rect', page, rect: [x, 
         await p.evaluate(() => window.planmark.save()); await p.wait(300);
         const after = await p.saved(0);
         p.check(await p.sigs(0) === 1 && ['newA', 'later'].every((id) => after.some((i) => i.id === id)), 'a save after that keeps the signature and every markup', shape(after).map((x) => x.split('|')[0]).join());
+        await p.context().close();
+
+        // A coworker saves the file while it's being signed: asked, never just written over.
+        p = await start(`${what}, a coworker saves meanwhile`);
+        const slow = ask === 'box' ? 'signRaw' : 'tsa';
+        let n = 0;
+        p.coworker = (m) => m.cmd === slow && !n++;
+        await p[ask]();
+        await p.click(ok);
+        await p.waitForSelector('#conflictDlg[open]').then(() => p.check(true, 'it asks'), () => p.check(false, 'it asks'));
+        if (await p.$('#conflictDlg[open]')) await p.click('#conflictDlg button[value=cancel]');
+        await p.wait(1200);
+        const theirs = () => fs.readFileSync(p.files[0]).toString('latin1').endsWith('% a coworker\'s newer version');
+        p.check(theirs() && await p.sigs(0) === 0, 'Cancel leaves their version as it is');
+        p.check(await p.st((s) => s.dirty && s.items.some((i) => i.id === 'newA')), 'and yours is still open, with its unsaved change');
+        // The same, right at the moment it's written.
+        n = 0;
+        p.coworker = (m) => m.cmd === 'save' && !n++;
+        fs.utimesSync(p.files[0], 1.7e9, 1.7e9);
+        await p.st((s, f) => { s.fileStamp = f; }, { mtime: 1.7e12, size: fs.statSync(p.files[0]).size }).catch(() => {});
+        await p[ask]();
+        await p.click(ok);
+        await p.until(() => n || p.said.some((x) => /changed on disk/.test(x)));
+        await p.wait(1200);
+        p.check(theirs() && await p.sigs(0) === 0 && p.said.some((x) => /changed on disk just now/.test(x)), 'nor is it written over at the last moment, and that\'s said', p.said.at(-1));
+        // Overwrite, when asked for, signs it.
+        p.coworker = null;
+        await p[ask]();
+        await p.click(ok);
+        await p.click('#conflictDlg button[value=overwrite]');
+        await p.until(() => p.sigs(0));
+        await p.result(what);
         await p.context().close();
 
         // Cancelled when the file has changed: nothing is written, nothing stays locked.

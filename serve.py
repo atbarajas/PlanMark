@@ -139,6 +139,11 @@ def host_command(msg):
             return None  # no save panel in the browser
         p = inside(msg['path'])
         os.makedirs(os.path.dirname(p), exist_ok=True)
+        want = msg.get('expect')  # the version it may replace, as the apps check it
+        if want and os.path.isfile(p):
+            now = stamp(p)
+            if abs(now['mtime'] - want['mtime']) > 1 or now['size'] != want['size']:
+                raise ValueError(f'“{os.path.basename(p)}” was changed on disk just now (by a coworker or OneDrive), so nothing was written. Save again to choose what to do.')
         if cmd == 'save':
             keep_backup(p, bool(msg.get('forceBackup')))
         tmp = p + '.planmark-saving'
