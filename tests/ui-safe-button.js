@@ -11,13 +11,16 @@ const path = require('path');
   const browser = await chromium.launch();
   try {
     const sample = fs.readFileSync(path.join(__dirname, '../samples/sample-plan.pdf'));
-    for (const key of ['Enter', 'Space', 'Escape']) {
+    // (blue off: its blue button can't be pressed; no start: the browser starts on none of the buttons)
+    for (const [key, how] of [['Enter'], ['Space'], ['Escape'], ['Enter', 'blue off'], ['Space', 'blue off'], ['Enter', 'no start']]) {
       const page = await (await browser.newContext({ viewport: { width: 1400, height: 900 } })).newPage();
       await page.goto('http://127.0.0.1:8765/index.html');
       await page.waitForTimeout(800);
       if (await page.$('#recoverDlg[open]')) await page.click('#recoverDlg button[value=later]');
       // A PDF with a new markup, saved by a coworker meanwhile; then Save.
-      const file = path.join(dir, `${key}.pdf`);
+      const file = path.join(dir, `${key} ${how || ''}.pdf`);
+      if (how === 'blue off') await page.evaluate(() => { document.querySelector('#conflictDlg button.primary').disabled = true; });
+      if (how === 'no start') await page.evaluate(() => { const d = document.querySelector('#conflictDlg'); const show = d.showModal; d.showModal = () => { show.call(d); document.activeElement.blur(); }; });
       fs.writeFileSync(file, sample);
       await page.evaluate(([x, f]) => window.planmark.openBytes(new Uint8Array(x), f.split('/').pop(), { path: f }), [[...sample], file]);
       await page.waitForTimeout(500);
@@ -29,9 +32,10 @@ const path = require('path');
       await page.evaluate(() => { const d = document.querySelector('#conflictDlg'); d.addEventListener('close', () => { window.answered = d.returnValue; }, { once: true }); });
       await page.keyboard.press(key);
       await page.waitForTimeout(1200);
-      check(fs.readFileSync(file).equals(theirs), `${key} at "This file changed since you opened it": their version is still there`);
+      check(fs.readFileSync(file).equals(theirs), `${key}${how ? ` (${how})` : ''} at "This file changed since you opened it": their version is still there`);
       const v = await page.evaluate(() => window.answered);
-      check(key === 'Escape' ? v !== 'overwrite' && v !== 'copy' : v === 'copy', `${key} there: ${key === 'Escape' ? 'nothing is saved' : 'yours is saved as a copy'} (${v || 'closed'})`);
+      const none = key === 'Escape' || how === 'blue off';
+      check(none ? v !== 'overwrite' && v !== 'copy' : v === 'copy', `${key} there: ${none ? 'nothing is saved' : 'yours is saved as a copy'} (${v || 'closed'})`);
       await page.context().close();
     }
     // The recovery window, with a copy waiting (stand-in answers, so no real copy is touched).
