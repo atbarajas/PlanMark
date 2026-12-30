@@ -15535,6 +15535,15 @@ function showDialog(dlg) {
     dlg.addEventListener('close', () => resolve(dlg.returnValue), { once: true });
     dlg.returnValue = 'cancel';
     dlg.showModal();
+    // The browser starts on a window's first button. When that's the red one (Replace their version,
+    // Delete the copies), Return or Space would press it unread: start on the main button instead, or
+    // on Cancel if there's none to press. (Also when nothing was started on: a Mac setting may do that.)
+    const at = document.activeElement;
+    const first = dlg.querySelector('menu button');
+    if (first?.matches('.danger') && (at === first || at === dlg || !dlg.contains(at))) {
+      const can = (sel) => dlg.querySelector(`menu button${sel}:not(.danger, :disabled, [hidden])`);
+      (can('.primary') || can('[value=cancel]') || can(''))?.focus();
+    }
   });
 }
 // Return in a dialog's text box presses its main (highlighted) button, not the first one (Cancel).

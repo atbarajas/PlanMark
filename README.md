@@ -2484,7 +2484,7 @@ panel under **From other apps**.
 - **Changes by others (OneDrive, coworkers):** PlanMark notes the file's date and size when it opens
   and saves it.
   - If the file changed in the meantime, **Save** asks first: **Save a copy…** (then use Compare to
-    see what differs), **Replace their version**, or Cancel.
+    see what differs), **Replace their version**, or Cancel. Return presses the blue button, never the red one.
   - Coming back to PlanMark also checks. A bar at the top offers **Reload** (their version) or
     **Keep mine**.
   - If the file was moved or deleted, Save asks before writing it there again.
