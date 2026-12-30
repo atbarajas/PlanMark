@@ -3,11 +3,11 @@
 # a fork, and it runs on GitHub's own computers, never on one of ours.
 #
 # Never change this to pull_request_target, or give it secrets or permission to write: it runs code from
-# people nobody here knows. A pull request can also change this file and the tests, so a green check doesn't
-# mean the code is safe. That's why the owner still reads a change before merging it, and why
-# "Version and release files" uses main's copy of its script, not the pull request's.
+# people nobody here knows. A green check doesn't mean the code is safe: the owner still reads a change before
+# merging it. Which files a pull request may change is checked apart, by protected-files.yml.
 #
-# The names of the first two jobs are the ones to require in the rules for main (docs/release-setup.md).
+# The names of these jobs are the ones to require in the rules for main (docs/release-setup.md). GitHub counts a
+# skipped job as passed, so none of them has an "if".
 name: Pull request checks
 
 on:
@@ -27,11 +27,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: The checks on pull requests themselves
         run: python3 -I tools/pr-guard-test.py
+      - name: The release's own tools
+        run: python3 -I tools/release-test.py
       - name: Run the tests in Chrome
         env:
           PLANMARK_CHANNEL: chrome # (it's on GitHub's computers already)
@@ -45,20 +47,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0 (the pull request merged into main)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (the pull request merged into main)
         with:
           persist-credentials: false
-          fetch-depth: 2 # (and what it's merged from)
-      - name: What does it change?
-        env:
-          FROM: ${{ github.event.pull_request.head.repo.full_name == github.repository && 'own' || 'fork' }}
-        run: |
-          guard="$RUNNER_TEMP/pr-guard.py"
-          if ! git show HEAD^1:tools/pr-guard.py > "$guard"; then
-            [[ "$FROM" == own ]] || { echo "::error::The check itself can't be read from main."; exit 1; }
-            cp tools/pr-guard.py "$guard" # (the pull request that adds it)
-          fi
-          python3 -I "$guard" "$FROM"
+      - name: A version number, the same for both apps?
+        run: python3 -I tools/pr-guard.py version
       - name: Outside code as reviewed?
         run: tools/check-vendor.sh
 
@@ -71,10 +64,10 @@ jobs:
       LANG: en_US.UTF-8
       LC_ALL: en_US.UTF-8
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: ${{ env.DOTNET_SDK }}
       - name: Do they build? (nothing is kept)
