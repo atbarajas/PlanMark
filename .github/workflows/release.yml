@@ -290,13 +290,18 @@ jobs:
       !cancelled() && needs.check.result == 'success' &&
       (needs.release.result == 'success' || (needs.release.result == 'skipped' && needs.check.outputs.needed == 'false'))
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 65
     permissions:
       contents: write # (to publish the draft, which makes its tag; nothing else)
+      actions: read # (to see whether another release is running)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Wait for an earlier release # (so nothing newer comes out between looking and showing this one)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -I tools/github-release.py turn
       - name: Show it on the Releases page
         env:
           GITHUB_TOKEN: ${{ github.token }}

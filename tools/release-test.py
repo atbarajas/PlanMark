@@ -177,7 +177,7 @@ test('publish: GitHub gives no checksum, so the file itself is read', p, True, '
 
 
 # ---------- one release at a time ----------
-def turns(name, passes, says, *others, mine='2026-12-30T10:00:00Z', attempt_later=False):
+def turns(name, passes, says, *others, mine='2026-12-30T10:00:00Z'):
     GitHub.busy, GitHub.looks = 0, 0
     GitHub.runs = [dict(id=i, workflow_id=9, run_started_at=t, status=s, then=th, event=e, branch=b, html_url=f'run {i}') for i, t, s, th, e, b in
                    [(5, mine, 'in_progress', 'in_progress', 'push', 'main'), *others]]
@@ -193,9 +193,17 @@ turns('turn: gives up, changing nothing, if it never ends', False, 'Nothing was 
 turns('turn: a later one waits for this one, not the other way round', True, 'No earlier', (6, late, 'in_progress', 'in_progress', 'push', 'main'))
 turns('turn: an older run that\'s run again goes after this one', True, 'No earlier', (4, late, 'in_progress', 'in_progress', 'push', 'main'))
 turns('turn: started in the same second: the lower number first', True, 'Waiting', (4, '2026-12-30T10:00:00Z', 'queued', 'completed', 'push', 'main'))
+turns('turn: an older version\'s run, tried again while a newer one is going out, waits for that', True, 'Waiting', (6, late, 'in_progress', 'completed', 'push', 'main'), mine='2026-12-30T12:00:00Z')
 turns('turn: ended ones don\'t count', True, 'No earlier', (4, early, 'completed', 'completed', 'push', 'main'))
 turns('turn: a pull request can\'t hold a release up', True, 'No earlier', (4, early, 'in_progress', 'in_progress', 'pull_request', 'main'))
 
+
+# Every job that decides something about what's out, or changes it, waits for its turn first, also when it's run again by itself.
+flow = (HERE.parent / '.github/workflows/release.yml').read_text('utf-8')
+for job, does in (('check', 'sharepoint-release.py check'), ('release', 'sharepoint-release.py publish'), ('github-release', 'github-release.py publish')):
+    text = re.search(rf'^  {job}:\n((?:    .*\n|  *#.*\n|\n)*)', flow, re.M)[1]
+    result(f'turn: the job {job} waits before it does anything', -1 < text.find('github-release.py turn') < text.find(does) and 'actions: read' in text)
+result('turn: no other job changes what\'s out', flow.count(' publish "$V"') == 2)
 
 # ---------- a whole release, tried again (a made-up SharePoint, and a key made for this) ----------
 def whole():
