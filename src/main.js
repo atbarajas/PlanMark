@@ -1229,6 +1229,7 @@ function savedView() {
 let viewTimer = null;
 let viewHold = 0; // while a document opens, its scroll events aren't the user's
 function rememberView() {
+  if (paneVisit) return;
   if (Date.now() < viewHold) return;
   clearTimeout(viewTimer);
   viewTimer = setTimeout(saveView, 400);
@@ -1426,7 +1427,7 @@ const io = new IntersectionObserver((entries) => {
     if (s === active) overlayFresh(pv);
     else if (pv.overlayStale || pv.overlayZoom !== s.zoom) {
       const pane = panes.find((p) => p.session === s);
-      if (pane && split) runInPane(pane, () => overlayFresh(pv), true);
+      if (pane && split) runInPane(pane, () => overlayFresh(pv));
     }
   }
   scheduleRender(0);
@@ -1461,6 +1462,7 @@ function layout() {
     sizeLayers(pv);
     alignPageCanvas(pv);
   }
+  if (paneVisit) return;
   $('#zoomLabel').textContent = `${Math.round(state.zoom * 100)}%`;
   drawRulers();
 }
@@ -2668,7 +2670,7 @@ function scheduleDetail(delay = 120) {
     // both panes: the timer may go off after the other one came in front).
     const sharpen = () => { for (const pv of state.pages) if (pv.sharpCropped && pv.visible && pv.overlayZoom === state.zoom) renderOverlay(pv); };
     sharpen();
-    if (split && otherPane()?.session?.pdf) runInPane(otherPane(), sharpen, true);
+    if (split && otherPane()?.session?.pdf) runInPane(otherPane(), sharpen);
   }, delay);
 }
 
@@ -3266,7 +3268,7 @@ function zoomDrop() {
 // The same in both sides of a split view (Sync Split View zooms the other side along).
 function staleOverlaysBoth() {
   renderStaleOverlays();
-  if (split && otherPane()?.session?.pdf) runInPane(otherPane(), renderStaleOverlays, true);
+  if (split && otherPane()?.session?.pdf) runInPane(otherPane(), renderStaleOverlays);
 }
 // Pages whose markups were drawn for another zoom (or another layout), redrawn.
 function renderStaleOverlays() {
@@ -3275,19 +3277,33 @@ function renderStaleOverlays() {
 
 const single = () => state.viewMode === 'single';
 
-function widthZoom() {
-  const pages = single() ? [state.pages[state.currentPage]] : state.pages;
+// The side of a split a fit is worked out for: its pages, the sheet it's on, its view.
+const fitHere = () => ({ pages: state.pages, page: state.currentPage, el: viewer, single: single() });
+const roomFor = (s) => s.el.clientWidth - 60 > 100;
+function widthOn(s) {
+  const pages = s.single ? [s.pages[s.page]] : s.pages;
   const maxW = Math.max(...pages.map((pv) => pv.base.width));
-  const avail = viewer.clientWidth - 60;
-  return avail > 100 ? avail / maxW : 1;
+  return roomFor(s) ? (s.el.clientWidth - 60) / maxW : 1;
 }
-// Zoom that shows the whole current sheet.
-function pageZoom() {
-  const pv = state.pages[state.currentPage];
-  const aw = viewer.clientWidth - 60;
-  const ah = viewer.clientHeight - 60;
+function sheetOn(s) {
+  const pv = s.pages[s.page];
+  const aw = s.el.clientWidth - 60;
+  const ah = s.el.clientHeight - 60;
   return aw > 100 && ah > 100 ? Math.min(aw / pv.base.width, ah / pv.base.height) : 1;
 }
+// With Sync on both sides share one zoom, so a fit is one both their sheets fit at (a half-size set
+// beside the full-size one: each on its own would leave the bigger sheet cut off).
+function fitWith(zoomOn) {
+  const z = zoomOn(fitHere());
+  const o = syncedPane();
+  const pages = o && o.session.pages;
+  if (!pages?.length) return z;
+  const there = { pages, page: pages[state.currentPage] ? state.currentPage : o.session.currentPage, el: o.el, single: o.session.viewMode === 'single' };
+  return roomFor(there) && pages[there.page] ? Math.min(z, zoomOn(there)) : z;
+}
+const widthZoom = () => fitWith(widthOn);
+// Zoom that shows the whole current sheet.
+const pageZoom = () => fitWith(sheetOn);
 const initialZoom = () => (single() ? pageZoom() : widthZoom());
 let needsFit = false;
 function fitZoom() {
@@ -3328,6 +3344,7 @@ function fitPage() {
 }
 // The fit button in use stays highlighted while the view keeps fitting.
 function showFit() {
+  if (paneVisit) return;
   $('#zoomFit')?.classList.toggle('active', state.fit === 'width');
   $('#zoomPage')?.classList.toggle('active', state.fit === 'page');
 }
@@ -3355,7 +3372,8 @@ function refitPanes() {
   refitFrame = requestAnimationFrame(() => {
     for (const pane of panes) {
       if (!pane.session || pane.el.hidden) continue;
-      if (pane.session === active) refit(); else runInPane(pane, refit);
+      if (pane.session === active) refit();
+      else if (pane !== syncedPane()) runInPane(pane, refit); // (with Sync on it follows this side, never the other way round)
     }
   });
 }
@@ -3386,6 +3404,7 @@ function applyViewMode() {
   overlayFresh(state.pages[state.currentPage]);
   for (const pv of state.pages) pv.el.classList.toggle('shown', pv.index === state.currentPage);
   nearInView();
+  if (paneVisit) return;
   $('#viewMode').textContent = state.viewMode === 'single' ? 'Single page ▾' : 'Continuous ▾';
   updatePageNav();
   markCurrentSheet();
@@ -3464,6 +3483,10 @@ function setCurrentPage(i) {
   overlayFresh(state.pages[i]); // (before it shows: the page watcher comes after)
   if (i === state.currentPage) return;
   state.currentPage = i;
+  if (paneVisit) { // (the other side turned along with this one: only its pages)
+    if (single()) for (const pv of state.pages) pv.el.classList.toggle('shown', pv.index === i);
+    return;
+  }
   if (chest.sets && allTools().some((x) => x.tool.sequence?.pg)) seqTilesSoon(); // (a run that starts again on each page: this page's next number)
   if (single()) {
     finishEdit();
@@ -13275,6 +13298,7 @@ let thumbBusy = false;
 const thumbEl = (i) => document.querySelector(`#thumbs .thumb[data-index="${i}"]`);
 const mainBusy = () => state.pages.some((pv) => pv.task || (pv.visible && pv.renderedZoom !== state.zoom));
 function thumbFromPage(pv) {
+  if (state.pages[pv.index] !== pv) return; // (the other side's page: the thumbnails are of the document in front)
   const el = thumbEl(pv.index);
   if (!el || el.dataset.drawn || !pv.canvas?.width) return;
   const c = el.querySelector('canvas');
@@ -16818,7 +16842,7 @@ function setCountLabels(on) {
   store.set('countLabels', on);
   setCountLabelsOff(!on);
   renderAll();
-  if (split && otherPane()?.session?.pdf) runInPane(otherPane(), () => renderAll());
+  if (split && otherPane()?.session?.pdf) runInPane(otherPane(), () => renderOverlays());
   renderCats();
 }
 
@@ -30832,7 +30856,7 @@ function redrawOwnPage(pv) {
   if (!s) return; // (closed meanwhile)
   pv.overlayStale = true;
   const pane = panes.find((p) => p.session === s);
-  if (split && pane && pv.visible) runInPane(pane, () => overlayFresh(pv), true);
+  if (split && pane && pv.visible) runInPane(pane, () => overlayFresh(pv));
 }
 
 function svgNativeLinks(pv) {
@@ -34779,6 +34803,10 @@ const DOC_KEYS = [
   // open, switching tabs left the other PDF's list in front: pay items seemed gone, or the wrong list
   // was saved into a file. That was how the owner's pay data went missing.)
   'payItems', 'payItemsDirty', 'estimate', 'estimateDirty', 'assemblies',
+  // What's picked in it: two copies of a drawing hold markups with the same ids, so one PDF's selection
+  // would be good in the other too (and Delete would take that one's). Also the version on disk you said
+  // to save over: it's that file's.
+  'multi', 'csel', 'textSel', 'overwriteStamp',
   'saveAsName', 'saveAsFor', // the name Save As suggests for a redacted PDF, and the PDF it's for
 ];
 const blankDoc = () => ({
@@ -34790,6 +34818,7 @@ const blankDoc = () => ({
   crypt: null, fileStamp: null, editSeq: 0, autoSeq: 0, lastEditAt: 0, diskSeen: null, saveDir: null, sigs: [], diskBytes: null,
   viewMode: openViewMode(), fit: null, native: null, ocDefault: null, taking: [], sigLock: null, itemsAtOpen: undefined, takeEdits: null, looks: null,
   payItems: [], payItemsDirty: false, estimate: null, estimateDirty: false, assemblies: [],
+  multi: null, csel: null, textSel: null, overwriteStamp: null,
   saveAsName: '', saveAsFor: null,
 });
 const sessions = [];
@@ -34839,7 +34868,7 @@ function parkActive() {
   active.scroll = [viewer.scrollLeft, viewer.scrollTop];
 }
 
-// quiet: only for a moment (runInPane), the list and table as they are.
+// quiet: only for a moment (runInPane): what the window shows about the document in front stays as it is.
 function activate(s, quiet = false) {
   if (stView && stView.owner !== s && !quiet) closeStitchedView(); // (Stitched View belongs to its document)
   if (!quiet && s !== active && state.live?.pause) livePauseEnd(state.live); // (its wait covers only its own document)
@@ -34873,8 +34902,9 @@ function showInPane(pane, s) {
   pane.empty.hidden = !!get(s, 'pdf');
 }
 
-// Ends anything in progress (typing, drawing, aligning) before leaving a document.
-function quiesce() {
+// Before the view itself changes (its side, its size): a zoom or drag under way ends, and words being
+// typed go in. What's being drawn or measured, and a Modify command, carry on.
+function settleView() {
   zoomSettleNow();
   // (a pinch under way ends with its document or side: nothing of it carries on, or comes back)
   gestureForget();
@@ -34882,12 +34912,19 @@ function quiesce() {
   gestureStartZoom = null;
   saveView();
   finishEdit();
+  hideSnap();
+}
+// Ends anything in progress (typing, drawing, aligning) before leaving a document.
+function quiesce() {
+  settleView();
   endFlows();
+  clearTextSel();
+  // (clicks for one of this PDF's viewports: a copy of it has a viewport with the same id)
+  if (state.pickDatum || state.pickCoord) { state.pickDatum = null; state.pickCoord = null; setHint(state.tool); }
   // (a Modify command's lines and distances are this PDF's; a paste may be going to the other one)
   if (state.mod?.cmd !== 'pastebase') endMod();
   closeTextEditor();
   cancelAlign();
-  hideSnap();
   state.draft = null;
   finishDragNow();
 }
@@ -34895,6 +34932,7 @@ function quiesce() {
 function afterSwitch() {
   if (state.project?.tell) { const t = state.project.tell; state.project.tell = ''; setTimeout(() => { $('#hint').textContent = t; }, 0); } // (a new version came while it was behind)
   state.wsel = null;
+  if (state.tool !== 'selcontent') state.csel = null; // (part of the drawing is only picked while its tool is in use)
   if (state.taking?.length) takeQueued();
   autoTake(); // (other apps' markups not yet made PlanMark's: their turn may have come while it was behind)
   liveCatchUpTab(); // a live session's changes that came while this tab was behind
@@ -35323,27 +35361,30 @@ async function saveAll() {
   return true;
 }
 
-// Runs `fn` with the other pane's document temporarily active (used to keep panes in sync).
-// quiet: only to draw that side's pages (shared panels, the list and table, are left as they are).
-// (while it runs, paneVisit says the document in front is only visiting: see renderTableNow)
+// Runs `fn` with the other pane's document in front for a moment, only to lay out, scroll or draw that
+// side's pages. It isn't the document being worked in: the page box, scale list, zoom, thumbnails and
+// other panels go on showing that one, since their buttons act on it. Whatever writes to them and can
+// run in here leaves them alone while paneVisit is set (applyViewMode, setCurrentPage, layout, showFit).
 var paneVisit = 0;
-function runInPane(pane, fn, quiet = false) {
+function runInPane(pane, fn) {
   const s = pane?.session;
   if (!s || s === active || !s.pdf) return;
   const home = curPane;
   const prev = active;
   // (an edit under way here, a drag say, keeps its undo step: it's this document's, and is still to come)
   const keep = pending;
+  const out = listOut; // (what the Markups List's filters leave out is this document's too)
   paneVisit++;
   try {
     parkActive();
     curPane = pane;
-    activate(s, quiet);
+    activate(s, true);
     try { fn(); } finally {
       parkActive();
       curPane = home;
-      activate(prev, quiet);
+      activate(prev, true);
       pending = keep;
+      listOut = out;
     }
   } finally { paneVisit--; }
 }
@@ -35352,18 +35393,26 @@ function runInPane(pane, fn, quiet = false) {
 function setSplit(on, dir = splitDir) {
   if (on === split && (!on || dir === splitDir)) return;
   if (docLocked()) return;
+  // (by a key, with the mouse still down on a shape being drawn: it isn't thrown away)
+  if (drag && DRAFT_DRAGS.has(drag.kind)) { $('#hint').textContent = 'Let go of the mouse first, then change the split view.'; return; }
   if (on && dir !== splitDir) {
     splitDir = dir;
     store.set('splitDir', dir);
     if (split) { // already split: the two sides only change places on screen
-      quiesce();
+      settleView();
+      finishDragNow();
       showSplit();
       fitSides();
       return;
     }
   }
   menuChecksSoon();
-  quiesce();
+  // The document being worked in stays in front (unless it's an empty side that closes), so what's
+  // being drawn or measured in it carries on.
+  const stays = on || curPane === panes[0] || !!get(active, 'pdf');
+  if (stays) { settleView(); finishDragNow(); } else quiesce();
+  const was = viewer;
+  const step = pending;
   parkActive();
   split = on;
   showSplit();
@@ -35386,6 +35435,9 @@ function setSplit(on, dir = splitDir) {
     if (right && right !== active) { right.host.hidden = true; if (!get(right, 'pdf')) dropBlank(right); }
   }
   activate(active);
+  if (stays) pending = step;
+  // (its marks that clicks go to a callout's arrows, a count or a Modify command move to the side it's on now)
+  if (viewer !== was) for (const c of ['arrows', 'modpick']) if (was.classList.contains(c)) { was.classList.remove(c); viewer.classList.add(c); }
   afterSwitch();
   fitSides();
 }
@@ -35410,12 +35462,17 @@ function showSplit() {
       : 'Sync is off: each side zooms and pans on its own. Click to turn it on.';
 }
 
+// Each pane is now a different size: refit so whole sheets show, on both sides.
 function fitSides() {
-  // Each pane is now a different size: refit so whole sheets show (sync carries it across).
   if (state.pdf) fitPage();
-  runInPane(otherPane(), () => { applyViewMode(); renderOverlays(); renderVisiblePages(); });
-  // (an empty side has nothing to carry across)
-  if (!syncViews || !split || !state.pdf) runInPane(otherPane(), () => { if (state.pages.length) { state.zoom = pageZoom(); layout(); renderOverlays(); centerView(); renderVisiblePages(); } });
+  const alone = !syncedPane(); // (else it takes this side's zoom and place, just below)
+  runInPane(otherPane(), () => {
+    applyViewMode();
+    if (alone) { state.zoom = pageZoom(); state.fit = 'page'; layout(); }
+    renderOverlays();
+    if (alone) { if (single()) centerView(); else scrollToPage(state.currentPage); }
+    renderVisiblePages();
+  });
   syncOtherPane();
 }
 
@@ -35436,31 +35493,51 @@ if (typeof ResizeObserver !== 'undefined') {
   document.querySelectorAll('.viewer').forEach((v) => ro.observe(v));
 }
 
-// Mirrors the focused pane's zoom, page and scroll position in the other pane.
-let syncing = false;
+// The other side, while it follows this one: split, Sync on, and a PDF on both sides (else null).
+const syncedPane = () => { const o = !paneVisit && split && syncViews && state.pdf ? otherPane() : null; return o?.session?.pdf ? o : null; };
+// A spot on one sheet (PDF points) as the same spot on the other side's. Measured from the sheet's
+// corner (a PDF's zero can be anywhere). Sheets of the same shape in two sizes (a half-size set beside
+// the full-size one) are the same drawing bigger: the same share of the way across and up. A spot on
+// the sheet stays on the sheet (a shorter one has nothing that far up: its edge, not the next sheet).
+function sameSpot(pt, from, to) {
+  const [ax, ay, ax2, ay2] = from.pdfPage.view;
+  const [bx, by, bx2, by2] = to.pdfPage.view;
+  const kx = (bx2 - bx) / (ax2 - ax);
+  const ky = (by2 - by) / (ay2 - ay);
+  const k = Math.abs(kx / ky - 1) < 0.02 ? [kx, ky] : [1, 1];
+  const put = (v, a, a2, b, b2, f) => { const q = b + (v - a) * f; return v >= a && v <= a2 ? Math.min(b2, Math.max(b, q)) : q; };
+  return [put(pt[0], ax, ax2, bx, bx2, k[0]), put(pt[1], ay, ay2, by, by2, k[1])];
+}
+
+// Mirrors the focused pane's zoom, sheet and place on it in the other pane. (Never by scroll position:
+// with sheets of other sizes, or turned, the same number of pixels is another sheet or another spot.)
+// Only from the side in front to the other: never from a side being visited (runInPane).
+let syncing = false; // true: held for now (the rendering benchmark scrolls this side on its own)
 function syncOtherPane() {
-  if (!split || !syncViews || syncing) return;
-  const other = otherPane();
-  if (!other?.session?.pdf || !state.pdf) return;
+  const other = syncedPane();
+  if (!other || syncing) return;
   const z = state.zoom;
+  const fit = state.fit;
   const page = state.currentPage;
-  const [sl, st] = [viewer.scrollLeft, viewer.scrollTop];
-  const mode = state.viewMode;
   const at = viewAnchor();
-  syncing = true;
-  try {
-    runInPane(other, () => {
-      if (state.pages[page] && page !== state.currentPage) setCurrentPage(page);
-      // (this side's own limit: continuous view of a long set zooms in less far than single page)
-      const zz = Math.min(z, maxZoom());
-      if (Math.abs(state.zoom - zz) > 1e-4) { state.zoom = zz; layout(); renderOverlays(); }
-      // (the same layout: the same scroll; another view mode or a lower zoom: the same sheet and spot)
-      const same = state.viewMode === mode && Math.abs(zz - z) < 1e-4;
-      if (same || !putViewAnchor(at)) { viewer.scrollLeft = sl; viewer.scrollTop = st; }
-      freshenInSight();
-      renderVisiblePages();
-    });
-  } finally { syncing = false; }
+  const from = at && state.pages[at.page];
+  runInPane(other, () => {
+    // (one sheet at a time here, all of them there: the sheet in the middle of the view there)
+    const to = single() && at ? at.page : page;
+    const has = !!state.pages[to];
+    const mine = has ? null : viewAnchor(); // (no such sheet on this side: it stays where it is)
+    if (has && to !== state.currentPage) setCurrentPage(to);
+    // (this side's own limit: continuous view of a long set zooms in less far than single page)
+    const zz = Math.min(z, maxZoom());
+    state.fit = Math.abs(zz - z) < 1e-4 ? fit : null; // (the shared fit, not one of its own to go back to)
+    const zoomed = Math.abs(state.zoom - zz) > 1e-4;
+    if (zoomed) { state.zoom = zz; layout(); renderOverlays(); }
+    const there = at && state.pages[at.page];
+    if (there) putViewAnchor({ page: at.page, pt: sameSpot(at.pt, from, there) });
+    else if (zoomed) putViewAnchor(mine);
+    freshenInSight();
+    renderVisiblePages();
+  });
 }
 
 $('#btnSplit').onclick = () => setSplit(!split);
@@ -40009,9 +40086,16 @@ async function downloadImages(bytes, fmt, base, labels, sizes) {
 }
 
 // Returns true once the file is written.
+// The document in front when it's asked for is the one saved: no other can come to the front from here
+// until it's done or given up (the questions and the check of the file on disk take a moment, and what
+// follows reads the document in front).
 async function save(saveAs = false) {
-  if (!state.pdf) return false;
-  if (state.project?.old && !saveAs) return save(true); // (an earlier version: changes to it are a copy of your own)
+  if (!state.pdf || docLocked()) return false;
+  docJobStart('Saving…');
+  try { return await saveFront(saveAs); } finally { docJobEnd(); }
+}
+async function saveFront(saveAs) {
+  if (state.project?.old && !saveAs) return saveFront(true); // (an earlier version: changes to it are a copy of your own)
   if (state.project && !saveAs) {
     $('#hint').textContent = state.project.working ? 'Your checked-out copy goes into the project when you Check in (Projects panel). (Save As keeps a copy of your own.)'
       : 'Project drawings save themselves: your markups go to the project as you make them. (Save As keeps a copy of your own.)';
@@ -40035,9 +40119,8 @@ async function save(saveAs = false) {
   if (onDisk) {
     const v = await checkDiskBeforeSave(onDisk);
     if (v === 'cancel') return false;
-    if (v === 'copy') return save(true);
+    if (v === 'copy') return saveFront(true);
   }
-  if (docLocked()) return false;
   // What's come in from the session goes in too (if it can't be read just now, asked first).
   const savingTab = active;
   if (state.live?.host && !saveAs && !(await liveBeforeHostSave())) {
@@ -40049,7 +40132,6 @@ async function save(saveAs = false) {
   // (a redacted PDF is offered a name of its own; not once the redaction is undone or the pages change again)
   const redacted = saveAs && state.saveAsName && state.saveAsFor === state.baseBytes;
   const suggest = redacted ? state.saveAsName : state.fileName;
-  docJobStart('Saving…');
   busy('Saving…');
   try {
     const seq = state.editSeq;
@@ -40126,7 +40208,6 @@ async function save(saveAs = false) {
     if (err.name !== 'AbortError') { console.error(err); alert(`Couldn't save.\n\n${err.message || err}`); }
     return false;
   } finally {
-    docJobEnd();
     busy(null);
   }
 }
@@ -41005,13 +41086,13 @@ renderChest();
 // (stamp artwork ready, or drawn sharper: both panes, as the other may have asked for it)
 setAssetListener(() => {
   renderOverlays();
-  if (split && otherPane()?.session?.pdf) runInPane(otherPane(), () => renderOverlays(), true);
+  if (split && otherPane()?.session?.pdf) runInPane(otherPane(), () => renderOverlays());
   renderChest();
 });
 // A review stamp font come in (stampfonts.js): stamps drawn while it loaded, drawn again with it.
 setStampFontListener(() => {
   renderOverlays();
-  if (split && otherPane()?.session?.pdf) runInPane(otherPane(), () => renderOverlays(), true); // (the other pane's stamps too)
+  if (split && otherPane()?.session?.pdf) runInPane(otherPane(), () => renderOverlays()); // (the other pane's stamps too)
   renderChest();
   formPreviewAgain?.();
 });

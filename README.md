@@ -1513,6 +1513,13 @@ Every open PDF gets its own tab above the drawing.
   View, which shows a check mark while Sync is on). When it's on, zooming, panning and changing sheets on one side does the same on the other,
   which is handy for flipping between two revisions of a sheet. Turn it off to move each side on its
   own. The setting is remembered.
+  - Both sides show the same sheet and the same spot on it, also when the sheets are of different sizes
+    or one is turned. A half-size set beside the full-size one shows the same part of the drawing.
+  - Both sides have one zoom, so Fit page and Fit width pick one that fits the sheets on both sides.
+  - A sheet the other PDF doesn't have leaves that side where it is.
+- **Changing the split while you draw:** a shape or measurement you've started, and a Modify command,
+  carry on when you split, unsplit or switch between side by side and top and bottom.
+- **What you select stays with its PDF:** switching to another tab or side never carries a selection over.
 - Turning split view off puts every tab back in the one row at the top. Turning it on again puts
   them back on the sides they were on.
 - **One document per pane:** each pane shows a different document. To lay two versions of a sheet
