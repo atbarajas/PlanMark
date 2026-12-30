@@ -38953,7 +38953,11 @@ async function checkDiskNow() {
   const path = state.fileHandle?.path;
   if (state.live) return hideDiskBar(); // in a session the host saves it: that's expected
   if (!state.pdf || !path || state.fileHandle.createWritable || !state.fileStamp) return hideDiskBar();
+  const [tab, stamp] = [active, state.fileStamp];
   const now = await diskStamp(path);
+  // Meanwhile it was saved, saved as another file, or another document came to the front (coming back from
+  // the Save window starts this check too): the answer is about a file that's no longer the one here.
+  if (active !== tab || state.fileHandle?.path !== path || state.fileStamp !== stamp) return checkDiskNow();
   if (!now || sameStamp(state.fileStamp, now) || state.diskSeen === now.mtime) return hideDiskBar();
   $('#dkText').textContent = `“${state.fileName}” was changed outside PlanMark (${fmtWhen(now.mtime)})${state.dirty ? ': reloading drops your unsaved changes' : ''}.`;
   $('#diskBar').hidden = false;
