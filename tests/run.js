@@ -4106,7 +4106,8 @@ test('redaction: a box with no height or width takes nothing', async () => {
 test('redaction: text in fonts with no width list keeps its place (bold, Times, symbols), as does text whose font a graphics state sets', async () => {
   const words = 'some words WM that run right through the box and out again MWMW';
   for (const face of ['HelveticaBold', 'TimesRoman', 'TimesRomanBoldItalic', 'Courier', 'Symbol', 'ZapfDingbats']) {
-    const b = await redactFixture(`BT /F2 12 Tf 20 300 Td (${words}) Tj (END) Tj /F2 9 Tf 0 -20 Td (\\245\\260 \\222\\223 ${words} \\267 \\345\\341) Tj ET`, async ({ doc, res }) => {
+    const b = await redactFixture(`BT /F2 12 Tf 20 300 Td (${words}) Tj (END) Tj /F2 9 Tf 0 -20 Td (\\245\\260 \\222\\223 ${words} \\267 \\345\\341) Tj ET`, async ({ doc, pg, res }) => {
+      pg.setSize(600, 400); // (text past the edge of the sheet goes: these words need the room)
       res.lookup(PDFName.of('Font')).set(PDFName.of('F2'), (await doc.embedFont(StandardFonts[face])).ref);
     });
     await restStays(b, [120, 0, 180, 400], face);
@@ -4115,7 +4116,8 @@ test('redaction: text in fonts with no width list keeps its place (bold, Times, 
   await restStays(await redactFixture('BT /F2 12 Tf 100 300 Td (abc def abc def abc def abc def) Tj (abc) Tj ET', ({ ctx, res }) => {
     res.lookup(PDFName.of('Font')).set(PDFName.of('F2'), ctx.obj({ Type: 'Font', Subtype: 'TrueType', BaseFont: 'Arial', Encoding: 'WinAnsiEncoding', FirstChar: 97, LastChar: 102, Widths: [556, 556, 500, 556, 556, 278] }));
   }), [150, 0, 190, 400], 'no width for the space');
-  await restStays(await redactFixture(`/G1 gs BT 20 300 Td (${words}) Tj (END) Tj ET`, ({ ctx, res, font }) => {
+  await restStays(await redactFixture(`/G1 gs BT 20 300 Td (${words}) Tj (END) Tj ET`, ({ ctx, pg, res, font }) => {
+    pg.setSize(600, 400);
     res.set(PDFName.of('ExtGState'), ctx.obj({ G1: { Font: [font.ref, 12] } }));
   }), [120, 0, 180, 400], 'a graphics state\'s font');
 });
@@ -4204,6 +4206,171 @@ test('redaction: the words a box\'s edge cuts are named first', async () => {
   eq(await cut([235, 150, 400, 400]), ['0:DECK-CK', '0:W-W'], 'a word that loses its end, and a letter half in the box');
   eq(await cut([260, 240, 400, 280]), [], 'words wholly inside, or wholly outside: nothing to say');
   eq(await cut([235, 150, 400, 400], true), [], 'a mark made from a text selection takes what was selected');
+});
+
+// What a redaction leaves behind out of sight. Each fixture has SECRET somewhere a reader could dig it
+// out of the file, and KEEP where it must stay.
+const N1 = (k) => PDFName.of(k);
+const formOf = (ctx, content, box, Resources, more = {}) => ctx.register(ctx.stream(content, { Type: 'XObject', Subtype: 'Form', BBox: box, ...(Resources ? { Resources } : {}), ...more }));
+const blackOut = { approxWidth: standardWidth };
+const boxesOf = (pages) => new Map(Object.entries(pages).map(([i, rect]) => [+i, [{ rect, fill: [0, 0, 0] }]]));
+// Redacts with the safety check on, and looks through every byte of what comes out.
+async function nothingLeft(b, pages, what, keep = ['KEEP'], secret = 'SECRET') {
+  ok((await everything(b)).includes(secret), `${what}: the fixture has it`);
+  const out = await redactChecked(b, boxesOf(pages), blackOut);
+  const all = await everything(out.bytes);
+  ok(!all.includes(secret), `${what}: ${secret} is still in the file`);
+  const seen = joined(await pdfText(out.bytes));
+  for (const k of keep) ok(seen.includes(k), `${what}: ${k} went`);
+  return { ...out, all };
+}
+test('redaction leaves no copy: resources a page inherits from the page tree, and what another page shows of them stays', async () => {
+  const b = await redactFixture('/X0 Do', ({ doc, ctx, pg, res, font }) => {
+    const x = formOf(ctx, 'BT /F1 12 Tf 20 300 Td (KEEP) Tj 180 0 Td (SECRET) Tj ET', [0, 0, 400, 400], { Font: { F1: font.ref } });
+    const p2 = doc.addPage([400, 400]);
+    // Page 2 shows the same drawing's left half only.
+    p2.node.set(N1('Contents'), ctx.register(ctx.stream('q 0 0 150 400 re W n /X0 Do Q')));
+    res.set(N1('XObject'), ctx.obj({ X0: x }));
+    p2.node.delete(N1('Resources')); pg.node.delete(N1('Resources'));
+    ctx.lookup(pg.node.get(N1('Parent'))).set(N1('Resources'), res);
+  });
+  const { bytes, count } = await nothingLeft(b, { 0: [195, 290, 270, 320] }, 'inherited');
+  const text = await pdfText(bytes);
+  ok(text.every((page) => joined([page]).includes('KEEP')), 'both pages still show the rest');
+  eq([[...count.cleaned], [...count.again]], [[1], []], 'page 2 was cleaned too, and shows no other copy');
+});
+test('redaction leaves no copy: a drawing shown twice through its own window (as snapshots are)', async () => {
+  const text = 'BT /F1 12 Tf 20 300 Td (KEEP) Tj 180 0 Td (SECRET) Tj ET';
+  const shared = (second) => redactFixture(`q 0 0 400 400 re W n /X0 Do Q q ${second} /X0 Do Q`, ({ ctx, res, font }) => res.set(N1('XObject'), ctx.obj({ X0: formOf(ctx, text, [0, 0, 400, 400], { Font: { F1: font.ref } }) })));
+  await nothingLeft(await shared('1 0 0 1 0 -200 cm 0 200 150 200 re W n'), { 0: [195, 290, 270, 320] }, 'a square window');
+  await nothingLeft(await shared('1 0 0 1 0 -200 cm 0 200 m 150 200 l 60 400 l 0 400 l h W n'), { 0: [195, 290, 270, 320] }, 'a slanted one');
+  await nothingLeft(await shared('.7 .7 -.7 .7 200 -200 cm 0 280 150 60 re W n'), { 0: [195, 290, 270, 320] }, 'a turned one');
+  await nothingLeft(await shared('0 0 0 0 100 100 cm'), { 0: [195, 290, 270, 320] }, 'shown at no size');
+});
+test('redaction: a second copy in plain sight is what the page shows: it stays, and the pages are named', async () => {
+  const b = await redactFixture('/X0 Do', ({ doc, ctx, res, font }) => {
+    const x = formOf(ctx, 'BT /F1 12 Tf 20 300 Td (KEEP) Tj 180 0 Td (SECRET) Tj ET', [0, 0, 400, 400], { Font: { F1: font.ref } });
+    res.set(N1('XObject'), ctx.obj({ X0: x }));
+    const p2 = doc.addPage([400, 400]);
+    p2.node.set(N1('Resources'), ctx.obj({ XObject: { X0: x } }));
+    p2.node.set(N1('Contents'), ctx.register(ctx.stream('/X0 Do')));
+  });
+  const { bytes, count } = await redactChecked(b, boxesOf({ 0: [195, 290, 270, 320] }), blackOut);
+  const [one, two] = (await pdfText(bytes)).map((p) => joined([p]));
+  ok(!one.includes('SECRET') && one.includes('KEEP') && two.includes('SECRET'), 'gone from the page with the box, as it was on the other');
+  eq([...count.again], [1], 'and the page that still shows it is given');
+});
+test('redaction leaves no copy: drawings, patterns and letters listed but never drawn, on this page, in a drawing or on another page', async () => {
+  const text = 'BT /F1 12 Tf 20 300 Td (KEEP) Tj 180 0 Td (SECRET) Tj ET';
+  for (const where of ['page', 'form', 'other', 'commented']) {
+    const b = await redactFixture(where === 'form' ? '/X1 Do' : `${text}${where === 'commented' ? '\n(/Old Do) pop % /Old Do' : ''}`, ({ doc, ctx, res, font }) => {
+      const fonts = { Font: { F1: font.ref } };
+      const old = formOf(ctx, text, [0, 0, 400, 400], fonts);
+      if (where === 'form') res.set(N1('XObject'), ctx.obj({ X1: formOf(ctx, text, [0, 0, 400, 400], { ...fonts, XObject: { Old: old } }) }));
+      else if (where === 'other') {
+        res.set(N1('XObject'), ctx.obj({ Old: old }));
+        const p2 = doc.addPage([400, 400]);
+        p2.node.set(N1('Resources'), ctx.obj({ ...fonts, XObject: { Old: old } }));
+        p2.node.set(N1('Contents'), ctx.register(ctx.stream('BT /F1 12 Tf 20 300 Td (KEEP too) Tj ET')));
+      } else res.set(N1('XObject'), ctx.obj({ Old: old }));
+    });
+    await nothingLeft(b, { 0: [195, 290, 270, 320] }, where);
+  }
+});
+test('redaction takes text with no width or no size, which shows nothing but can be read out of the file', async () => {
+  for (const [what, set] of [['0 Tz', '/F1 12 Tf 0 Tz'], ['size 0', '/F1 0 Tf'], ['a flat matrix', '/F1 12 Tf 0 0 0 0 200 300 Tm']]) {
+    await nothingLeft(await redactFixture(`BT /F1 12 Tf 20 300 Td (KEEP) Tj ET q BT /F1 12 Tf 200 300 Td ${set} (SECRET) Tj ET Q BT /F1 12 Tf 20 100 Td (KEEP2) Tj ET`), { 0: [195, 290, 270, 320] }, what, ['KEEP', 'KEEP2']);
+  }
+  // The text after it stays where it was.
+  await restStays(await redactFixture('BT /F1 12 Tf 20 300 Td (left) Tj 0 Tz 10 Tc (SECRET) Tj 100 Tz 0 Tc (right and on through the box and out) Tj ET'), [60, 290, 100, 320], 'after no width');
+});
+test('redaction takes letters a PDF draws itself (Type 3) by where their ink is, not where they stand', async () => {
+  const t3 = (width) => ({ ctx, res }) => {
+    // "S" draws its square 200 points to the right of where it stands; "K" where it stands.
+    const glyph = (x) => ctx.register(ctx.stream(`${width} 0 ${x} 0 ${x + 700} 700 d1 ${x} 0 700 700 re f % ${x ? 'SECRETSHAPE' : 'plain'}`));
+    res.lookup(N1('Font')).set(N1('F2'), ctx.obj({ Type: 'Font', Subtype: 'Type3', FontBBox: [0, 0, 0, 0], FontMatrix: [0.001, 0, 0, 0.001, 0, 0], CharProcs: { S: glyph(20000), K: glyph(0) }, Encoding: { Type: 'Encoding', Differences: [75, 'K', 83, 'S'] }, FirstChar: 75, LastChar: 83, Widths: [1000, 0, 0, 0, 0, 0, 0, 0, width], Resources: {} }));
+  };
+  for (const width of [1000, 0]) {
+    const b = await redactFixture('BT /F2 10 Tf 20 300 Td (KKSKK) Tj ET BT /F1 12 Tf 20 200 Td (KEEP) Tj ET', t3(width));
+    await nothingLeft(b, { 0: [235, 290, 260, 320] }, `ink 200 points along, ${width} wide`, ['KEEP'], 'SECRETSHAPE');
+  }
+});
+test('redaction leaves no copy of a picture: the original pixels go also where only another part of it shows', async () => {
+  const side = 64;
+  const cv = Object.assign(document.createElement('canvas'), { width: side, height: side });
+  const g = cv.getContext('2d');
+  g.fillStyle = '#ffffff'; g.fillRect(0, 0, side, side);
+  g.fillStyle = '#ff0000'; g.fillRect(40, 0, 24, side); // (the right of it is what's secret)
+  g.fillStyle = '#0000ff'; g.fillRect(4, 4, 12, 56);
+  const png = new Uint8Array(await (await new Promise((r) => cv.toBlob(r))).arrayBuffer());
+  const place = 'q 200 0 0 200 0 200 cm /Im1 Do Q';
+  for (const [what, window] of [['a square window', '0 0 80 200 re W n'], ['a slanted one', '0 0 m 100 0 l 40 200 l 0 200 l h W n']]) {
+    const b = await redactFixture(`${place} q ${window} 200 0 0 200 0 0 cm /Im1 Do Q`, async ({ doc, ctx, res }) => { const im = await doc.embedPng(png); res.set(N1('XObject'), ctx.obj({ Im1: im.ref })); });
+    const { bytes } = await redactChecked(b, boxesOf({ 0: [120, 195, 205, 405] }), blackOut);
+    const d = await PDFDocument.load(bytes);
+    const reds = d.context.enumerateIndirectObjects().filter(([, o]) => o instanceof PDFRawStream && String(o.dict.get(N1('Subtype'))) === '/Image' && String(o.dict.get(N1('ColorSpace'))) === '/DeviceRGB').map(([, o]) => { const px = decodePDFRawStream(o).decode(); let r = 0; let bl = 0; for (let i = 0; i < px.length; i += 3) { if (px[i] > 200 && px[i + 1] < 60) r++; if (px[i + 2] > 200 && px[i] < 60) bl++; } return [r, bl > 0]; });
+    ok(reds.length >= 1 && reds.every(([r]) => r === 0), `${what}: secret pixels left: ${JSON.stringify(reds)}`);
+    ok(reds.some(([, blue]) => blue), `${what}: the part that shows is still there`);
+  }
+});
+test('redaction works on a page whose graphics state says it has no soft mask', async () => {
+  const b = await redactFixture('/G1 gs BT /F1 12 Tf 20 300 Td (KEEP) Tj 180 0 Td (SECRET) Tj ET', ({ ctx, res }) => res.set(N1('ExtGState'), ctx.obj({ G1: { Type: 'ExtGState', SMask: 'None' } })));
+  await nothingLeft(b, { 0: [195, 290, 270, 320] }, '/SMask /None');
+});
+test('redaction leaves nothing in what PlanMark keeps to unflatten markups', async () => {
+  const plain = await redactFixture('BT /F1 12 Tf 20 300 Td (KEEP) Tj ET');
+  const it = { id: 't1', type: 'text', page: 0, rect: [190, 280, 300, 320], text: 'SECRET', color: '#e03131', fontSize: 12, width: 1 };
+  const flat = await flattenItems(await exportPdf(plain, []), [it]);
+  const b = flat.bytes || flat;
+  const doc = await PDFDocument.load(b);
+  ok(doc.getPage(0).node.has(N1('PMFlat')), 'the flattened page keeps its record');
+  const { bytes } = await redactChecked(b, boxesOf({ 0: [180, 270, 310, 330] }), blackOut);
+  ok(!(await PDFDocument.load(bytes)).getPage(0).node.has(N1('PMFlat')), 'the record is gone');
+  const saved = await everything(await exportPdf(bytes, []));
+  ok(!saved.includes('SECRET') && !/534543524554/i.test(saved), 'and the words with it, after saving too');
+  ok(joined(await pdfText(bytes)).includes('KEEP'), 'the page stays');
+});
+test('redaction stops when a copy sits somewhere it can\'t clean, and the PDF is as it was', async () => {
+  const b = await redactFixture('/X0 Do', ({ doc, ctx, res, font }) => {
+    const x = formOf(ctx, 'BT /F1 12 Tf 20 300 Td (KEEP) Tj 180 0 Td (SECRET) Tj ET', [0, 0, 400, 400], { Font: { F1: font.ref } });
+    res.set(N1('XObject'), ctx.obj({ X0: x }));
+    doc.catalog.set(N1('SomeAppsData'), ctx.obj({ Drawing: x }));
+  });
+  const before = b.slice();
+  let said = '';
+  try { await redactChecked(b, boxesOf({ 0: [195, 290, 270, 320] }), blackOut); } catch (e) { said = e.message; }
+  ok(/^Nothing was redacted, and the PDF is as it was\..*copy of what you redacted/.test(said), said || 'it went ahead');
+  eq(b, before, 'not a byte changed');
+});
+test('redaction\'s check: what is only covered, not removed, stops it (text, lines, pictures, hidden text)', async () => {
+  // A redaction that does nothing, and one that only paints the boxes.
+  const nothing = async (bytes) => ({ bytes, count: { glyphs: 0, paths: 0, images: 0, annots: 0 } });
+  const paint = async (bytes, boxes) => {
+    const d = await PDFDocument.load(bytes);
+    for (const [i, list] of boxes) for (const { rect: [x, y, X, Y] } of list) d.getPage(i).drawRectangle({ x, y, width: X - x, height: Y - y, color: pdfLibAll.rgb(0, 0, 0) });
+    return { bytes: await d.save(), count: { glyphs: 0, paths: 0, images: 0, annots: 0 } };
+  };
+  const words = 'BT /F1 12 Tf 20 300 Td (KEEP) Tj ET';
+  const picture = async ({ doc, ctx, res }) => { const im = await doc.embedPng(await testImage(40, 40, 'image/png')); res.set(N1('XObject'), ctx.obj({ Im1: im.ref })); };
+  const box = [195, 290, 270, 320];
+  for (const [what, b] of [
+    ['text', await redactFixture(`${words} BT /F1 12 Tf 200 300 Td (SECRET) Tj ET`)],
+    ['invisible text', await redactFixture(`${words} BT 3 Tr /F1 12 Tf 200 300 Td (SECRET) Tj ET`)],
+    ['a line', await redactFixture(`${words} 200 300 m 260 312 l S`)],
+    ['a picture', await redactFixture(`${words} q 60 0 0 25 200 292 cm /Im1 Do Q`, picture)],
+  ]) {
+    for (const [how, redact] of [['nothing removed', nothing], ['only painted over', paint]]) {
+      let said = '';
+      try { await redactChecked(b, boxesOf({ 0: box }), { ...blackOut, redact }); } catch (e) { said = e.message; }
+      ok(/On page 1, .*under a box would have stayed in the file/.test(said), `${what}, ${how}: ${said || 'let through'}`);
+    }
+    ok((await redactChecked(b, boxesOf({ 0: box }), blackOut)).bytes, `${what}: the real one passes`);
+  }
+});
+test('redaction: text past the edge of the sheet goes with it; text only cropped off stays', async () => {
+  const b = await redactFixture('BT /F1 12 Tf 20 300 Td (KEEP) Tj 180 0 Td (SECRET) Tj 300 0 Td (SECRETOFF) Tj ET BT /F1 12 Tf 20 380 Td (CROPPED) Tj ET', ({ pg }) => pg.setCropBox(0, 0, 400, 350));
+  const { all } = await nothingLeft(b, { 0: [195, 290, 270, 320] }, 'off the sheet');
+  ok(all.includes('CROPPED'), 'what a crop hides can be shown again by taking the crop off, so it stays');
 });
 
 test('flattening a hidden layer keeps the settings the rest of the page uses', async () => {
