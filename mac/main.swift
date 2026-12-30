@@ -769,15 +769,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
             if let path = body["path"] as? String, !path.isEmpty {
                 guard let url = FileAccess.allowed(path, write: true) else { return replyHandler(nil, FileAccess.refused) }
                 // The version the page expects to replace: if the file changed since (a sync landed just
-                // now), nothing is written.
-                if let ex = body["expect"] as? [String: Any], let mt = (ex["mtime"] as? NSNumber)?.doubleValue, let sz = (ex["size"] as? NSNumber)?.doubleValue,
-                   let now = FileSafety.stamp(url), let nm = (now["mtime"] as? NSNumber)?.doubleValue, let ns = (now["size"] as? NSNumber)?.doubleValue,
-                   abs(nm - mt) > 1 || ns != sz {
-                    return replyHandler(nil, "“\(url.lastPathComponent)” was changed on disk just now (by a coworker or OneDrive), so nothing was written. Save again to choose what to do.")
-                }
+                // now), nothing is written. (Looked at again in write, right before the swap.)
+                if let no = FileSafety.changed(url, since: body["expect"]) { return replyHandler(nil, no) }
                 files.backUp(url, force: body["forceBackup"] as? Bool ?? false)
                 noteRecent(url)
-                write(data, to: url, replyHandler)
+                write(data, to: url, expect: body["expect"], replyHandler)
             } else {
                 askWhereToSave(name: body["name"] as? String ?? "Untitled.pdf", type: .pdf, in: body["dir"] as? String) { url in
                     guard let url else { return replyHandler(nil, nil) }
@@ -816,11 +812,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
                     // A linked workbook: not while Excel has it open, and only if it's still the version
                     // the page read (saved in Excel or synced just now: the page reads it again first).
                     if FileAccess.excelHasOpen(url) { return replyHandler(nil, "“\(url.lastPathComponent)” is open in Excel.") }
-                    if let ex = body["expect"] as? [String: Any], let mt = (ex["mtime"] as? NSNumber)?.doubleValue, let sz = (ex["size"] as? NSNumber)?.doubleValue,
-                       let now = FileSafety.stamp(url), let nm = (now["mtime"] as? NSNumber)?.doubleValue, let ns = (now["size"] as? NSNumber)?.doubleValue,
-                       abs(nm - mt) > 1 || ns != sz {
-                        return replyHandler(nil, "“\(url.lastPathComponent)” was changed on disk just now.")
-                    }
+                    if let no = FileSafety.changed(url, since: body["expect"]) { return replyHandler(nil, no) }
+                    return write(data, to: url, expect: body["expect"], replyHandler)
                 }
                 return write(data, to: url, replyHandler)
             }
@@ -1409,7 +1402,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
         }
     }
 
-    private func write(_ data: Data, to url: URL, _ reply: (Any?, String?) -> Void) {
+    // expect: the version it may replace. The file is looked at again once the new one is whole on the
+    // disk, right before the swap: a coworker's save or a sync can land while it's being written.
+    private func write(_ data: Data, to url: URL, expect: Any? = nil, _ reply: (Any?, String?) -> Void) {
         do {
             let fm = FileManager.default
             try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true) // e.g. a batch job's output folder
@@ -1429,6 +1424,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
                 try h.write(contentsOf: data)
                 try h.synchronize()
                 try h.close()
+                if let no = FileSafety.changed(url, since: expect) {
+                    try? fm.removeItem(at: tmp)
+                    return reply(nil, no)
+                }
                 if old != nil { _ = try fm.replaceItemAt(url, withItemAt: tmp) } else { try fm.moveItem(at: tmp, to: url) }
             } catch {
                 try? h.close()
@@ -2336,6 +2335,16 @@ final class FileSafety {
     static func stamp(_ url: URL) -> [String: Any]? {
         guard let a = try? FileManager.default.attributesOfItem(atPath: url.path), let d = a[.modificationDate] as? Date else { return nil }
         return ["mtime": (d.timeIntervalSince1970 * 1000).rounded(), "size": (a[.size] as? NSNumber)?.intValue ?? 0]
+    }
+    // Why the file can't be written over, if it isn't the version the page expects to replace any more
+    // (nil: it is, or the page didn't say which).
+    static func changed(_ url: URL, since expect: Any?) -> String? {
+        guard let ex = expect as? [String: Any], let mt = (ex["mtime"] as? NSNumber)?.doubleValue, let sz = (ex["size"] as? NSNumber)?.doubleValue,
+              let now = stamp(url), let nm = (now["mtime"] as? NSNumber)?.doubleValue, let ns = (now["size"] as? NSNumber)?.doubleValue,
+              abs(nm - mt) > 1 || ns != sz else { return nil }
+        let what = "“\(url.lastPathComponent)” was changed on disk just now"
+        if url.pathExtension.lowercased() == "xlsx" { return what + "." } // (a linked workbook: the page reads it again first)
+        return what + " (by a coworker or OneDrive), so nothing was written. Save again to choose what to do."
     }
     private func modDate(_ url: URL) -> Date? { (try? fm.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date }
 

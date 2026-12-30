@@ -1513,6 +1513,13 @@ Every open PDF gets its own tab above the drawing.
   View, which shows a check mark while Sync is on). When it's on, zooming, panning and changing sheets on one side does the same on the other,
   which is handy for flipping between two revisions of a sheet. Turn it off to move each side on its
   own. The setting is remembered.
+  - Both sides show the same sheet and the same spot on it, also when the sheets are of different sizes
+    or one is turned. A half-size set beside the full-size one shows the same part of the drawing.
+  - Both sides have one zoom, so Fit page and Fit width pick one that fits the sheets on both sides.
+  - A sheet the other PDF doesn't have leaves that side where it is.
+- **Changing the split while you draw:** a shape or measurement you've started, and a Modify command,
+  carry on when you split, unsplit or switch between side by side and top and bottom.
+- **What you select stays with its PDF:** switching to another tab or side never carries a selection over.
 - Turning split view off puts every tab back in the one row at the top. Turning it on again puts
   them back on the sides they were on.
 - **One document per pane:** each pane shows a different document. To lay two versions of a sheet
@@ -1555,9 +1562,13 @@ apps. They're standard PDF signatures (the kind Acrobat, Bluebeam and Foxit make
   - **Seal** (optional): any stamp in your Library (import your PE seal as a stamp), 1½–2½ in
     tall, just left of the signature box, on the signed page or on every page. It's stamped into
     the page before signing, so it's covered by the signature.
+  - PlanMark names the files (and the set) before it starts. They're the ones the Sign window offered, with
+    the set's pay items as they were then, even if you open another PDF or set meanwhile.
   - Each file is sealed, signed, checked and saved in turn. Files that are already locked, or
     password-protected without allowing markups, are skipped, and the summary lists them.
 - **Signing saves the file.** PlanMark checks the new signature before writing anything.
+  The PDF you started on is the one that's signed or time stamped: the tabs stay put until it's saved.
+  If a coworker saved the file while you were signing, PlanMark asks before replacing their version.
 - **Time stamp** (in the Sign window): a time stamp server (DigiCert to begin with; GlobalSign,
   Sectigo, SSL.com, or **Other server…** for your company's or certificate authority's address)
   confirms when you signed, instead of trusting your computer's clock, and keeps the signature

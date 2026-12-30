@@ -125,6 +125,12 @@ def session_io(msg):
         return {'size': os.path.getsize(p)}
     raise ValueError('Unknown session operation')
 
+def check_unchanged(p, want):
+    if want and os.path.isfile(p):
+        now = stamp(p)
+        if abs(now['mtime'] - want['mtime']) > 1 or now['size'] != want['size']:
+            raise ValueError(f'“{os.path.basename(p)}” was changed on disk just now (by a coworker or OneDrive), so nothing was written. Save again to choose what to do.')
+
 def host_command(msg):
     cmd = msg.get('cmd')
     if cmd == 'sessionIO':
@@ -139,11 +145,17 @@ def host_command(msg):
             return None  # no save panel in the browser
         p = inside(msg['path'])
         os.makedirs(os.path.dirname(p), exist_ok=True)
+        check_unchanged(p, msg.get('expect'))  # the version it may replace, as the apps check it
         if cmd == 'save':
             keep_backup(p, bool(msg.get('forceBackup')))
         tmp = p + '.planmark-saving'
         with open(tmp, 'wb') as f:
             f.write(base64.b64decode(msg['data']))
+        try:
+            check_unchanged(p, msg.get('expect'))  # again, right before the swap: it can change while this is written
+        except ValueError:
+            os.remove(tmp)
+            raise
         os.replace(tmp, p)
         WRITTEN[p] = os.stat(p).st_mtime_ns
         return {'path': p, 'name': os.path.basename(p), **stamp(p)}

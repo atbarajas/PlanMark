@@ -930,9 +930,25 @@ function docLocked() {
 function docJobStart(what) { docJobs++; docJob = what; }
 function docJobEnd() { docJobs = Math.max(0, docJobs - 1); if (!docJobs) { docJob = null; docIdleWaiters.splice(0).forEach((r) => r()); } }
 async function whenDocIdle() { while (docJobs) await new Promise((r) => docIdleWaiters.push(r)); }
-
-async function openBytesNow(bytes, name, handle, opts = {}) {
+// Holds the tabs until the function it returns is called (once: calling it again does nothing).
+function holdDoc(what) {
+  docJobStart(what);
+  let held = true;
+  return () => { if (held) { held = false; docJobEnd(); } };
+}
+// After a window of settings was open: the PDF it was opened for, in front again (one opened from
+// Finder or File Explorer meanwhile comes to the front). False, and said, if it can't be.
+async function backInFront(tab, undone) {
   await whenDocIdle();
+  if (active !== tab && sessions.includes(tab)) switchTo(tab);
+  if (active === tab && state.pdf) return true;
+  alert(`Another PDF came to the front, so ${undone}. Go back to the PDF and try again.`);
+  return false;
+}
+
+// (opts.held: the caller holds the tabs itself, so this goes ahead of any open that's waiting)
+async function openBytesNow(bytes, name, handle, opts = {}) {
+  if (!opts.held) await whenDocIdle();
   unhideRecent(handle?.path); // opened again: back on the recent lists
   // A tab brought over with unsaved changes opens even if this window has the file open already
   // (switching to that tab instead would lose them).
@@ -949,6 +965,17 @@ async function openBytesNow(bytes, name, handle, opts = {}) {
   const lap = (k) => { T[k] = Math.round(performance.now() - T.t0); };
   try {
     colorIdx = 0;
+    // The file as it is now, and its date and size. An open can wait (a save, a signature): bytes read
+    // before the file was written again are read once more, or the next save would put the old ones back
+    // over it, signature and all, and with today's date noted here nothing would be asked.
+    let stamp;
+    const fromDisk = handle?.path && !handle.createWritable;
+    if (fromDisk && !opts.recovered && !opts.edited) {
+      stamp = await diskStamp(handle.path);
+      if (stamp && stamp.size !== bytes.length) {
+        try { bytes = (await readPath(handle.path)).bytes; } catch { stamp = { mtime: 0, size: bytes.length }; } // (can't be: a save asks first)
+      }
+    }
     const asOnDisk = bytes;
     // An image opens as a new, unsaved PDF; Save offers the image's folder.
     let saveDir = null;
@@ -988,7 +1015,7 @@ async function openBytesNow(bytes, name, handle, opts = {}) {
     renderTabs();
     lap('shown');
     busy(null); // the drawing is up: what's left (checking for signatures) needn't hold it
-    if (handle?.path && !handle.createWritable) state.fileStamp = await diskStamp(handle.path);
+    if (handle?.path && !handle.createWritable) state.fileStamp = stamp || await diskStamp(handle.path);
     if (opts.recovered) { // (a recovery copy: it has unsaved changes from the start, and keeps its place in the recovery folder)
       if (opts.recovered.stamp) state.fileStamp = opts.recovered.stamp; // compare with the file as it was when you opened it
       session.recoverId = opts.recovered.id;
@@ -1229,6 +1256,7 @@ function savedView() {
 let viewTimer = null;
 let viewHold = 0; // while a document opens, its scroll events aren't the user's
 function rememberView() {
+  if (paneVisit) return;
   if (Date.now() < viewHold) return;
   clearTimeout(viewTimer);
   viewTimer = setTimeout(saveView, 400);
@@ -1426,7 +1454,7 @@ const io = new IntersectionObserver((entries) => {
     if (s === active) overlayFresh(pv);
     else if (pv.overlayStale || pv.overlayZoom !== s.zoom) {
       const pane = panes.find((p) => p.session === s);
-      if (pane && split) runInPane(pane, () => overlayFresh(pv), true);
+      if (pane && split) runInPane(pane, () => overlayFresh(pv));
     }
   }
   scheduleRender(0);
@@ -1461,6 +1489,7 @@ function layout() {
     sizeLayers(pv);
     alignPageCanvas(pv);
   }
+  if (paneVisit) return;
   $('#zoomLabel').textContent = `${Math.round(state.zoom * 100)}%`;
   drawRulers();
 }
@@ -2668,7 +2697,7 @@ function scheduleDetail(delay = 120) {
     // both panes: the timer may go off after the other one came in front).
     const sharpen = () => { for (const pv of state.pages) if (pv.sharpCropped && pv.visible && pv.overlayZoom === state.zoom) renderOverlay(pv); };
     sharpen();
-    if (split && otherPane()?.session?.pdf) runInPane(otherPane(), sharpen, true);
+    if (split && otherPane()?.session?.pdf) runInPane(otherPane(), sharpen);
   }, delay);
 }
 
@@ -3266,7 +3295,7 @@ function zoomDrop() {
 // The same in both sides of a split view (Sync Split View zooms the other side along).
 function staleOverlaysBoth() {
   renderStaleOverlays();
-  if (split && otherPane()?.session?.pdf) runInPane(otherPane(), renderStaleOverlays, true);
+  if (split && otherPane()?.session?.pdf) runInPane(otherPane(), renderStaleOverlays);
 }
 // Pages whose markups were drawn for another zoom (or another layout), redrawn.
 function renderStaleOverlays() {
@@ -3275,19 +3304,33 @@ function renderStaleOverlays() {
 
 const single = () => state.viewMode === 'single';
 
-function widthZoom() {
-  const pages = single() ? [state.pages[state.currentPage]] : state.pages;
+// The side of a split a fit is worked out for: its pages, the sheet it's on, its view.
+const fitHere = () => ({ pages: state.pages, page: state.currentPage, el: viewer, single: single() });
+const roomFor = (s) => s.el.clientWidth - 60 > 100;
+function widthOn(s) {
+  const pages = s.single ? [s.pages[s.page]] : s.pages;
   const maxW = Math.max(...pages.map((pv) => pv.base.width));
-  const avail = viewer.clientWidth - 60;
-  return avail > 100 ? avail / maxW : 1;
+  return roomFor(s) ? (s.el.clientWidth - 60) / maxW : 1;
 }
-// Zoom that shows the whole current sheet.
-function pageZoom() {
-  const pv = state.pages[state.currentPage];
-  const aw = viewer.clientWidth - 60;
-  const ah = viewer.clientHeight - 60;
+function sheetOn(s) {
+  const pv = s.pages[s.page];
+  const aw = s.el.clientWidth - 60;
+  const ah = s.el.clientHeight - 60;
   return aw > 100 && ah > 100 ? Math.min(aw / pv.base.width, ah / pv.base.height) : 1;
 }
+// With Sync on both sides share one zoom, so a fit is one both their sheets fit at (a half-size set
+// beside the full-size one: each on its own would leave the bigger sheet cut off).
+function fitWith(zoomOn) {
+  const z = zoomOn(fitHere());
+  const o = syncedPane();
+  const pages = o && o.session.pages;
+  if (!pages?.length) return z;
+  const there = { pages, page: pages[state.currentPage] ? state.currentPage : o.session.currentPage, el: o.el, single: o.session.viewMode === 'single' };
+  return roomFor(there) && pages[there.page] ? Math.min(z, zoomOn(there)) : z;
+}
+const widthZoom = () => fitWith(widthOn);
+// Zoom that shows the whole current sheet.
+const pageZoom = () => fitWith(sheetOn);
 const initialZoom = () => (single() ? pageZoom() : widthZoom());
 let needsFit = false;
 function fitZoom() {
@@ -3328,6 +3371,7 @@ function fitPage() {
 }
 // The fit button in use stays highlighted while the view keeps fitting.
 function showFit() {
+  if (paneVisit) return;
   $('#zoomFit')?.classList.toggle('active', state.fit === 'width');
   $('#zoomPage')?.classList.toggle('active', state.fit === 'page');
 }
@@ -3355,7 +3399,8 @@ function refitPanes() {
   refitFrame = requestAnimationFrame(() => {
     for (const pane of panes) {
       if (!pane.session || pane.el.hidden) continue;
-      if (pane.session === active) refit(); else runInPane(pane, refit);
+      if (pane.session === active) refit();
+      else if (pane !== syncedPane()) runInPane(pane, refit); // (with Sync on it follows this side, never the other way round)
     }
   });
 }
@@ -3386,6 +3431,7 @@ function applyViewMode() {
   overlayFresh(state.pages[state.currentPage]);
   for (const pv of state.pages) pv.el.classList.toggle('shown', pv.index === state.currentPage);
   nearInView();
+  if (paneVisit) return;
   $('#viewMode').textContent = state.viewMode === 'single' ? 'Single page ▾' : 'Continuous ▾';
   updatePageNav();
   markCurrentSheet();
@@ -3464,6 +3510,10 @@ function setCurrentPage(i) {
   overlayFresh(state.pages[i]); // (before it shows: the page watcher comes after)
   if (i === state.currentPage) return;
   state.currentPage = i;
+  if (paneVisit) { // (the other side turned along with this one: only its pages)
+    if (single()) for (const pv of state.pages) pv.el.classList.toggle('shown', pv.index === i);
+    return;
+  }
   if (chest.sets && allTools().some((x) => x.tool.sequence?.pg)) seqTilesSoon(); // (a run that starts again on each page: this page's next number)
   if (single()) {
     finishEdit();
@@ -13275,6 +13325,7 @@ let thumbBusy = false;
 const thumbEl = (i) => document.querySelector(`#thumbs .thumb[data-index="${i}"]`);
 const mainBusy = () => state.pages.some((pv) => pv.task || (pv.visible && pv.renderedZoom !== state.zoom));
 function thumbFromPage(pv) {
+  if (state.pages[pv.index] !== pv) return; // (the other side's page: the thumbnails are of the document in front)
   const el = thumbEl(pv.index);
   if (!el || el.dataset.drawn || !pv.canvas?.width) return;
   const c = el.querySelector('canvas');
@@ -16818,7 +16869,7 @@ function setCountLabels(on) {
   store.set('countLabels', on);
   setCountLabelsOff(!on);
   renderAll();
-  if (split && otherPane()?.session?.pdf) runInPane(otherPane(), () => renderAll());
+  if (split && otherPane()?.session?.pdf) runInPane(otherPane(), () => renderOverlays());
   renderCats();
 }
 
@@ -30832,7 +30883,7 @@ function redrawOwnPage(pv) {
   if (!s) return; // (closed meanwhile)
   pv.overlayStale = true;
   const pane = panes.find((p) => p.session === s);
-  if (split && pane && pv.visible) runInPane(pane, () => overlayFresh(pv), true);
+  if (split && pane && pv.visible) runInPane(pane, () => overlayFresh(pv));
 }
 
 function svgNativeLinks(pv) {
@@ -31350,7 +31401,7 @@ async function readPath(path) {
   return { bytes: await fetchHostFile(f), name: f.name };
 }
 
-async function writePath(path, bytes, { payLoss = false } = {}) {
+async function writePath(path, bytes, { payLoss = false, expect = null } = {}) {
   // A PDF written by a batch job is opened again first: one that doesn't open, or has no pages,
   // never replaces a file (the original stays as it was).
   if (/\.pdf$/i.test(path)) {
@@ -31366,7 +31417,7 @@ async function writePath(path, bytes, { payLoss = false } = {}) {
     try { const pd = await pdfjsLib.getDocument({ data: bytes.slice(), isEvalSupported: false }).promise; pages = pd.numPages; await pd.destroy(); } catch (err) { pages = err?.name === 'PasswordException' ? 1 : 0; } // a password-protected one can't be looked into here
     if (!pages) throw new Error(`The new “${baseName(path)}” didn't come out right, so the file wasn't changed.`);
   }
-  return setHost({ cmd: 'save', data: await toBase64(bytes), name: baseName(path), path });
+  return setHost({ cmd: 'save', data: await toBase64(bytes), name: baseName(path), path, ...(expect ? { expect } : {}) });
 }
 
 const isBexPath = (p) => !!p && p.toLowerCase().endsWith(`.${BEX_EXT}`);
@@ -31438,6 +31489,7 @@ async function bsiPass() {
     if (bsiDone.get(abs) === key) continue;
     if (sessions.some((s) => get(s, 'pdf') && norm(get(s, 'fileHandle')?.path) === abs)) { waiting++; continue; }
     try {
+      const was = await diskStamp(abs);
       const { bytes } = await readPath(abs);
       // The page's own name and its size as shown, for the .bex (Bluebeam writes both that way).
       if (f.vs.some((v) => !v.bex?.label || !v.bex?.w)) {
@@ -31455,13 +31507,27 @@ async function bsiPass() {
         await pdf.destroy();
       }
       const out = await writeBsiTags(bytes, f.pages);
-      if (out) { await writePath(abs, out); wrote++; }
+      // (saved or signed meanwhile: these bytes are the old ones, and would take that out again)
+      if (out && !sameStamp(was, await diskStamp(abs))) { waiting++; continue; }
+      if (out) { await writePath(abs, out, { expect: was }); wrote++; }
       bsiDone.set(abs, key);
     } catch (err) { console.warn('Bluebeam tags for', abs, err); }
   }
   if (dset !== set) return;
   if (wrote) $('#hint').textContent = `Sheet tags written into ${wrote} PDF${wrote === 1 ? '' : 's'} for Bluebeam${waiting ? ` (${waiting} open here: done when closed and the set is saved again)` : ''}.`;
   if (learned && isBexPath(set.path)) await saveSet();
+}
+
+// What a drawing set puts into its PDFs (the pay items to pick from) comes, when one is saved, signed
+// or time stamped, from a copy of the set made when that was started and handed along with it (`set`:
+// null when none was open). The set can be changed, read again or another one opened meanwhile; none of
+// that reaches the files being written, nor does this copy reach anything else written meanwhile.
+const copyOfSet = () => (dset ? structuredClone(dset) : null);
+// Runs fn (at once, nothing awaited in it) with `set` as the open set.
+function withSet(set, fn) {
+  const now = dset;
+  dset = set;
+  try { return fn(); } finally { dset = now; }
 }
 
 async function loadSet(path) {
@@ -34779,6 +34845,10 @@ const DOC_KEYS = [
   // open, switching tabs left the other PDF's list in front: pay items seemed gone, or the wrong list
   // was saved into a file. That was how the owner's pay data went missing.)
   'payItems', 'payItemsDirty', 'estimate', 'estimateDirty', 'assemblies',
+  // What's picked in it: two copies of a drawing hold markups with the same ids, so one PDF's selection
+  // would be good in the other too (and Delete would take that one's). Also the version on disk you said
+  // to save over: it's that file's.
+  'multi', 'csel', 'textSel', 'overwriteStamp',
   'saveAsName', 'saveAsFor', // the name Save As suggests for a redacted PDF, and the PDF it's for
 ];
 const blankDoc = () => ({
@@ -34790,6 +34860,7 @@ const blankDoc = () => ({
   crypt: null, fileStamp: null, editSeq: 0, autoSeq: 0, lastEditAt: 0, diskSeen: null, saveDir: null, sigs: [], diskBytes: null,
   viewMode: openViewMode(), fit: null, native: null, ocDefault: null, taking: [], sigLock: null, itemsAtOpen: undefined, takeEdits: null, looks: null,
   payItems: [], payItemsDirty: false, estimate: null, estimateDirty: false, assemblies: [],
+  multi: null, csel: null, textSel: null, overwriteStamp: null,
   saveAsName: '', saveAsFor: null,
 });
 const sessions = [];
@@ -34839,7 +34910,7 @@ function parkActive() {
   active.scroll = [viewer.scrollLeft, viewer.scrollTop];
 }
 
-// quiet: only for a moment (runInPane), the list and table as they are.
+// quiet: only for a moment (runInPane): what the window shows about the document in front stays as it is.
 function activate(s, quiet = false) {
   if (stView && stView.owner !== s && !quiet) closeStitchedView(); // (Stitched View belongs to its document)
   if (!quiet && s !== active && state.live?.pause) livePauseEnd(state.live); // (its wait covers only its own document)
@@ -34873,8 +34944,9 @@ function showInPane(pane, s) {
   pane.empty.hidden = !!get(s, 'pdf');
 }
 
-// Ends anything in progress (typing, drawing, aligning) before leaving a document.
-function quiesce() {
+// Before the view itself changes (its side, its size): a zoom or drag under way ends, and words being
+// typed go in. What's being drawn or measured, and a Modify command, carry on.
+function settleView() {
   zoomSettleNow();
   // (a pinch under way ends with its document or side: nothing of it carries on, or comes back)
   gestureForget();
@@ -34882,12 +34954,19 @@ function quiesce() {
   gestureStartZoom = null;
   saveView();
   finishEdit();
+  hideSnap();
+}
+// Ends anything in progress (typing, drawing, aligning) before leaving a document.
+function quiesce() {
+  settleView();
   endFlows();
+  clearTextSel();
+  // (clicks for one of this PDF's viewports: a copy of it has a viewport with the same id)
+  if (state.pickDatum || state.pickCoord) { state.pickDatum = null; state.pickCoord = null; setHint(state.tool); }
   // (a Modify command's lines and distances are this PDF's; a paste may be going to the other one)
   if (state.mod?.cmd !== 'pastebase') endMod();
   closeTextEditor();
   cancelAlign();
-  hideSnap();
   state.draft = null;
   finishDragNow();
 }
@@ -34895,6 +34974,7 @@ function quiesce() {
 function afterSwitch() {
   if (state.project?.tell) { const t = state.project.tell; state.project.tell = ''; setTimeout(() => { $('#hint').textContent = t; }, 0); } // (a new version came while it was behind)
   state.wsel = null;
+  if (state.tool !== 'selcontent') state.csel = null; // (part of the drawing is only picked while its tool is in use)
   if (state.taking?.length) takeQueued();
   autoTake(); // (other apps' markups not yet made PlanMark's: their turn may have come while it was behind)
   liveCatchUpTab(); // a live session's changes that came while this tab was behind
@@ -35323,27 +35403,30 @@ async function saveAll() {
   return true;
 }
 
-// Runs `fn` with the other pane's document temporarily active (used to keep panes in sync).
-// quiet: only to draw that side's pages (shared panels, the list and table, are left as they are).
-// (while it runs, paneVisit says the document in front is only visiting: see renderTableNow)
+// Runs `fn` with the other pane's document in front for a moment, only to lay out, scroll or draw that
+// side's pages. It isn't the document being worked in: the page box, scale list, zoom, thumbnails and
+// other panels go on showing that one, since their buttons act on it. Whatever writes to them and can
+// run in here leaves them alone while paneVisit is set (applyViewMode, setCurrentPage, layout, showFit).
 var paneVisit = 0;
-function runInPane(pane, fn, quiet = false) {
+function runInPane(pane, fn) {
   const s = pane?.session;
   if (!s || s === active || !s.pdf) return;
   const home = curPane;
   const prev = active;
   // (an edit under way here, a drag say, keeps its undo step: it's this document's, and is still to come)
   const keep = pending;
+  const out = listOut; // (what the Markups List's filters leave out is this document's too)
   paneVisit++;
   try {
     parkActive();
     curPane = pane;
-    activate(s, quiet);
+    activate(s, true);
     try { fn(); } finally {
       parkActive();
       curPane = home;
-      activate(prev, quiet);
+      activate(prev, true);
       pending = keep;
+      listOut = out;
     }
   } finally { paneVisit--; }
 }
@@ -35352,18 +35435,26 @@ function runInPane(pane, fn, quiet = false) {
 function setSplit(on, dir = splitDir) {
   if (on === split && (!on || dir === splitDir)) return;
   if (docLocked()) return;
+  // (by a key, with the mouse still down on a shape being drawn: it isn't thrown away)
+  if (drag && DRAFT_DRAGS.has(drag.kind)) { $('#hint').textContent = 'Let go of the mouse first, then change the split view.'; return; }
   if (on && dir !== splitDir) {
     splitDir = dir;
     store.set('splitDir', dir);
     if (split) { // already split: the two sides only change places on screen
-      quiesce();
+      settleView();
+      finishDragNow();
       showSplit();
       fitSides();
       return;
     }
   }
   menuChecksSoon();
-  quiesce();
+  // The document being worked in stays in front (unless it's an empty side that closes), so what's
+  // being drawn or measured in it carries on.
+  const stays = on || curPane === panes[0] || !!get(active, 'pdf');
+  if (stays) { settleView(); finishDragNow(); } else quiesce();
+  const was = viewer;
+  const step = pending;
   parkActive();
   split = on;
   showSplit();
@@ -35386,6 +35477,9 @@ function setSplit(on, dir = splitDir) {
     if (right && right !== active) { right.host.hidden = true; if (!get(right, 'pdf')) dropBlank(right); }
   }
   activate(active);
+  if (stays) pending = step;
+  // (its marks that clicks go to a callout's arrows, a count or a Modify command move to the side it's on now)
+  if (viewer !== was) for (const c of ['arrows', 'modpick']) if (was.classList.contains(c)) { was.classList.remove(c); viewer.classList.add(c); }
   afterSwitch();
   fitSides();
 }
@@ -35410,12 +35504,17 @@ function showSplit() {
       : 'Sync is off: each side zooms and pans on its own. Click to turn it on.';
 }
 
+// Each pane is now a different size: refit so whole sheets show, on both sides.
 function fitSides() {
-  // Each pane is now a different size: refit so whole sheets show (sync carries it across).
   if (state.pdf) fitPage();
-  runInPane(otherPane(), () => { applyViewMode(); renderOverlays(); renderVisiblePages(); });
-  // (an empty side has nothing to carry across)
-  if (!syncViews || !split || !state.pdf) runInPane(otherPane(), () => { if (state.pages.length) { state.zoom = pageZoom(); layout(); renderOverlays(); centerView(); renderVisiblePages(); } });
+  const alone = !syncedPane(); // (else it takes this side's zoom and place, just below)
+  runInPane(otherPane(), () => {
+    applyViewMode();
+    if (alone) { state.zoom = pageZoom(); state.fit = 'page'; layout(); }
+    renderOverlays();
+    if (alone) { if (single()) centerView(); else scrollToPage(state.currentPage); }
+    renderVisiblePages();
+  });
   syncOtherPane();
 }
 
@@ -35436,31 +35535,51 @@ if (typeof ResizeObserver !== 'undefined') {
   document.querySelectorAll('.viewer').forEach((v) => ro.observe(v));
 }
 
-// Mirrors the focused pane's zoom, page and scroll position in the other pane.
-let syncing = false;
+// The other side, while it follows this one: split, Sync on, and a PDF on both sides (else null).
+const syncedPane = () => { const o = !paneVisit && split && syncViews && state.pdf ? otherPane() : null; return o?.session?.pdf ? o : null; };
+// A spot on one sheet (PDF points) as the same spot on the other side's. Measured from the sheet's
+// corner (a PDF's zero can be anywhere). Sheets of the same shape in two sizes (a half-size set beside
+// the full-size one) are the same drawing bigger: the same share of the way across and up. A spot on
+// the sheet stays on the sheet (a shorter one has nothing that far up: its edge, not the next sheet).
+function sameSpot(pt, from, to) {
+  const [ax, ay, ax2, ay2] = from.pdfPage.view;
+  const [bx, by, bx2, by2] = to.pdfPage.view;
+  const kx = (bx2 - bx) / (ax2 - ax);
+  const ky = (by2 - by) / (ay2 - ay);
+  const k = Math.abs(kx / ky - 1) < 0.02 ? [kx, ky] : [1, 1];
+  const put = (v, a, a2, b, b2, f) => { const q = b + (v - a) * f; return v >= a && v <= a2 ? Math.min(b2, Math.max(b, q)) : q; };
+  return [put(pt[0], ax, ax2, bx, bx2, k[0]), put(pt[1], ay, ay2, by, by2, k[1])];
+}
+
+// Mirrors the focused pane's zoom, sheet and place on it in the other pane. (Never by scroll position:
+// with sheets of other sizes, or turned, the same number of pixels is another sheet or another spot.)
+// Only from the side in front to the other: never from a side being visited (runInPane).
+let syncing = false; // true: held for now (the rendering benchmark scrolls this side on its own)
 function syncOtherPane() {
-  if (!split || !syncViews || syncing) return;
-  const other = otherPane();
-  if (!other?.session?.pdf || !state.pdf) return;
+  const other = syncedPane();
+  if (!other || syncing) return;
   const z = state.zoom;
+  const fit = state.fit;
   const page = state.currentPage;
-  const [sl, st] = [viewer.scrollLeft, viewer.scrollTop];
-  const mode = state.viewMode;
   const at = viewAnchor();
-  syncing = true;
-  try {
-    runInPane(other, () => {
-      if (state.pages[page] && page !== state.currentPage) setCurrentPage(page);
-      // (this side's own limit: continuous view of a long set zooms in less far than single page)
-      const zz = Math.min(z, maxZoom());
-      if (Math.abs(state.zoom - zz) > 1e-4) { state.zoom = zz; layout(); renderOverlays(); }
-      // (the same layout: the same scroll; another view mode or a lower zoom: the same sheet and spot)
-      const same = state.viewMode === mode && Math.abs(zz - z) < 1e-4;
-      if (same || !putViewAnchor(at)) { viewer.scrollLeft = sl; viewer.scrollTop = st; }
-      freshenInSight();
-      renderVisiblePages();
-    });
-  } finally { syncing = false; }
+  const from = at && state.pages[at.page];
+  runInPane(other, () => {
+    // (one sheet at a time here, all of them there: the sheet in the middle of the view there)
+    const to = single() && at ? at.page : page;
+    const has = !!state.pages[to];
+    const mine = has ? null : viewAnchor(); // (no such sheet on this side: it stays where it is)
+    if (has && to !== state.currentPage) setCurrentPage(to);
+    // (this side's own limit: continuous view of a long set zooms in less far than single page)
+    const zz = Math.min(z, maxZoom());
+    state.fit = Math.abs(zz - z) < 1e-4 ? fit : null; // (the shared fit, not one of its own to go back to)
+    const zoomed = Math.abs(state.zoom - zz) > 1e-4;
+    if (zoomed) { state.zoom = zz; layout(); renderOverlays(); }
+    const there = at && state.pages[at.page];
+    if (there) putViewAnchor({ page: at.page, pt: sameSpot(at.pt, from, there) });
+    else if (zoomed) putViewAnchor(mine);
+    freshenInSight();
+    renderVisiblePages();
+  });
 }
 
 $('#btnSplit').onclick = () => setSplit(!split);
@@ -38557,7 +38676,7 @@ async function openFromHostNow(f) {
     return;
   }
   const twice = f.dirty && f.path && findOpen(f.path);
-  await openBytes(await fetchHostFile(f), f.name, f.path ? { path: f.path } : null, { keepBoth: !!f.dirty });
+  await openBytes(await fetchHostFile(f), f.name, f.path ? { path: f.path } : null, { keepBoth: !!f.dirty, edited: !!f.dirty });
   if (twice) $('#hint').textContent = `“${f.name}” was open here already: the one brought over, with its unsaved changes, is the new tab.`;
   // A tab moved here from another window with its unsaved changes.
   if (f.dirty && state.pdf && state.fileName === f.name) {
@@ -38598,27 +38717,29 @@ $('#fileInput').onchange = async (e) => {
 // The pay item numbers for Bluebeam's Pay Item column (a pick list), when the document has pay items
 // or a markup on one; otherwise null (no column).
 function payColumnFor(d = state) {
-  // (a parked sheet of the open set: the set's list, as payItems() gives for the showing one)
-  const inSet = d !== state && dset && d.fileHandle?.path && dset.sheets.some((sh) => sh.versions.some((v) => resolvePath(dset.path, v.file) === d.fileHandle.path));
-  const list = (d === state ? payItems() : inSet ? [...(dset.payItems || []), ...(d.payItems || [])] : d.payItems) || [];
+  // (a file of the open set: the set's list, as payItems() gives when one of its sheets is showing; also
+  // for a parked one, or one open at a page that isn't in the set)
+  const inSet = !(d === state && payOnSet()) && dset && d.fileHandle?.path && dset.sheets.some((sh) => sh.versions.some((v) => resolvePath(dset.path, v.file) === d.fileHandle.path));
+  const list = (inSet ? [...(dset.payItems || []), ...(d.payItems || [])] : d === state ? payItems() : d.payItems) || [];
   const used = d.items.filter((it) => it.payItem).map((it) => String(it.payItem));
   if (!list.length && !used.length) return null;
   const nos = [...new Set([...list.map((p) => String(p.no ?? '').trim()).filter(Boolean), ...used])];
   return nos.sort((a, b) => payCollate.compare(a, b));
 }
 // `d` is a document's state: `state` for the active one, or a parked session.
-const layerOpts = (d = state) => ({
+// `set`: the drawing set its pay items come from (the open one, or the copy a save or signature began with).
+const layerOpts = (d = state, set = dset) => ({
   layers: d.layers.map(({ name, visible, locked, print, export: exp }) => ({ name, visible, locked, print, export: exp })), layerStates: d.layerStatesTouched ? d.layerStates || [] : undefined, // the file's own /Configs stay unless you changed the states
   removeLayers: d.removedLayers, renameLayers: d.renamedLayers,
   outline: d.outlineDirty ? d.bookmarks : undefined, pageLabels: d.labelsDirty ? d.pageLabels : undefined,
   columns: d.columns,
   // (a formula column's value, worked out, for Bluebeam's Markups List)
   // (worked out from this document's own columns, measurements and pay items, whichever is in front)
-  columnValue: (c, it) => { const v = withDoc(d, () => colNumber(c, it)); return Number.isFinite(v) ? String(+v.toFixed(c.decimals ?? 2)) : ''; },
+  columnValue: (c, it) => { const v = withSet(set, () => withDoc(d, () => colNumber(c, it))); return Number.isFinite(v) ? String(+v.toFixed(c.decimals ?? 2)) : ''; },
   listView: d.listView || undefined,
   looks: d.looks || null, // (kept drawings of text boxes in fonts not on this computer)
   payItems: d.payItemsDirty ? d.payItems || [] : undefined,
-  payColumn: payColumnFor(d),
+  payColumn: withSet(set, () => payColumnFor(d)),
   estimate: d.estimateDirty ? d.estimate || null : undefined,
   assemblies: usedAssemblies(d),
   stitch: d.stitch || undefined,
@@ -38626,7 +38747,7 @@ const layerOpts = (d = state) => ({
   getFont: HOST ? fontFile : null, // installed fonts picked for fields made in PlanMark
 });
 const itemsToWrite = (d) => d.items.filter((it) => !(isTextBox(it) && it.type !== 'cloudplus' && !it.text && !it.leaders.length));
-const buildPdf = async (d = state) => exportPdf(await settleTaking(d), itemsToWrite(d), { getAsset, ...layerOpts(d) });
+const buildPdf = async (d = state, set = dset) => exportPdf(await settleTaking(d), itemsToWrite(d), { getAsset, ...layerOpts(d, set) });
 // A document as it is at this moment, on its own: changes made later, switching tabs, a save or a new
 // password don't reach it. (Pictures and the PDF's own bytes are never changed in place, so they're
 // shared, not copied.)
@@ -38650,15 +38771,15 @@ function withDoc(d, fn) {
 }
 // The same a little at a time (gentle.js), so PlanMark can be worked in while it's made. `snap`: from
 // captureDoc, as changes can come meanwhile.
-async function buildPdfGently(snap, pace) {
-  const opts = layerOpts(snap); // (now: the open drawing set's pay item numbers go in as they are)
+async function buildPdfGently(snap, pace, set) {
+  const opts = layerOpts(snap, set); // (now: the open drawing set's pay item numbers go in as they are)
   const base = snap.taking?.length ? (await takeForeign(snap.baseBytes, snap.taking.map((t) => t.ref), { exact: true })).bytes : snap.baseBytes;
   return exportPdf(base, itemsToWrite(snap), { getAsset, ...opts, pace });
 }
 // The bytes that go to disk: protected PDFs are encrypted again with their own settings.
 // (pace: made a little at a time; `d` is then a captureDoc)
-const fileBytes = async (d = state, pace = null) => {
-  const bytes = await (pace ? buildPdfGently(d, pace) : buildPdf(d));
+const fileBytes = async (d = state, pace = null, set = dset) => {
+  const bytes = await (pace ? buildPdfGently(d, pace, set) : buildPdf(d, set));
   // signed: add the changes after the signatures; (what pay data went in comes along: see payBuiltOk)
   const out = d.diskBytes ? await appendChanges(d.diskBytes, bytes, cryptPw(d.crypt)) : d.crypt ? await encryptPdf(bytes, d.crypt, pace) : bytes;
   if (out !== bytes && bytes.payWritten) out.payWritten = bytes.payWritten;
@@ -38772,8 +38893,8 @@ const midStroke = () => !!(drag || pending);
 // A good moment for a copy: still, and nothing else under way (a markup being drawn or dragged, a busy job).
 const autosaveMoment = () => !midStroke() && $('#busy').hidden && viewStill();
 // A job that can have the document in front half changed (being opened, its pages being changed): never
-// copied in the middle of. (A save only reads it, and its window can be left open for long.)
-const jobUnderWay = (s) => s === active && docJob !== 'Saving…' && (!!docJobs || !$('#busy').hidden);
+// copied in the middle of. (A save or signing only reads it, and its window can be left open for long.)
+const jobUnderWay = (s) => s === active && docJob !== 'Saving…' && docJob !== 'Signing…' && (!!docJobs || !$('#busy').hidden);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function autosaveTick() {
@@ -39491,6 +39612,7 @@ async function drawSignPreview() {
 
 async function signDialog(page, rect, field = null) {
   if (!state.pdf) return;
+  const tab = active; // the PDF the box is on: the one that's signed, whatever comes to the front meanwhile
   setTool('select');
   if (!(await allowed('sign'))) return;
   if (state.sigLock && !field) { alert(`This PDF is ${sigLockText(state.sigLock)}, so new signature fields can't be added.\n\nSign in one of its empty signature fields (Signatures panel › Sign here…).`); return; }
@@ -39498,6 +39620,7 @@ async function signDialog(page, rect, field = null) {
   if (!HOST && !state.fileHandle?.path) { alert('Save the PDF first, then sign it.'); return; }
   const last = store.get('signLast', {});
   try { await loadIds(last.id); } catch (err) { alert(`Signing needs the PlanMark app (Mac or Windows).\n\n${err.message}`); return; }
+  if (!(await backInFront(tab, 'nothing was signed'))) return;
   signBox = { page, rect, field };
   $('#sgReason').value = last.reason ?? '';
   $('#sgLocation').value = last.location ?? '';
@@ -39516,6 +39639,8 @@ async function signDialog(page, rect, field = null) {
   // Which files (a drawn box only: an existing field belongs to this PDF), and an optional seal.
   const openDocs = sessions.filter((x) => get(x, 'pdf'));
   const setFiles = dset ? batchSetFiles() : [];
+  const setName = dset?.name;
+  const set = copyOfSet(); // (with the files it offers: what's signed gets this set's pay items)
   const scopes = [['one', 'This PDF only']];
   if (!field && openDocs.length > 1) scopes.push(['tabs', `All open PDFs (${openDocs.length})`]);
   if (!field && setFiles.length > 1) scopes.push(['set', `Every sheet in the set “${dset.name}” (${setFiles.length} file${setFiles.length > 1 ? 's' : ''})`]);
@@ -39536,7 +39661,7 @@ async function signDialog(page, rect, field = null) {
   const ok = (await showDialog(dlg)) === 'ok';
   const box = signBox;
   signBox = null;
-  if (!ok) return;
+  if (!ok || !(await backInFront(tab, 'nothing was signed'))) return;
   const d = sigIds.find((x) => x.id === $('#sgId').value);
   if (!d) return;
   const show = { Name: $('#sgShowName').checked, Date: $('#sgShowDate').checked, Reason: $('#sgShowReason').checked, Location: $('#sgShowLocation').checked };
@@ -39554,13 +39679,14 @@ async function signDialog(page, rect, field = null) {
   const sealOpts = seal && { tool: seal, size: +$('#sgSealSize').value * 72, pages: $('#sgSealPages').value };
   store.set('signLast', { id: d.id, reason: $('#sgReason').value.trim(), location: $('#sgLocation').value.trim(), show, image: !!imgInfo, lock, tsa: $('#sgTsa').value, contact: $('#sgContact').value.trim(), format: $('#sgFormat').value, invisible: $('#sgInvisible').checked,
     seal: $('#sgSeal').value, sealSize: $('#sgSealSize').value, sealPages: $('#sgSealPages').value });
-  const opts = { lock, tsa, tsaState: {}, contact: $('#sgContact').value.trim(), format: $('#sgFormat').value,
+  const opts = { set, lock, tsa, tsaState: {}, contact: $('#sgContact').value.trim(), format: $('#sgFormat').value,
     invisible: !box.field && $('#sgInvisible').checked,
     reason: $('#sgReason').value.trim(), location: $('#sgLocation').value.trim(), lines: signLines(d),
     image: imgInfo ? { bytes: fromBase64Bytes(imgInfo.b64), kind: imgInfo.kind } : null,
   };
-  if (scope === 'one' && !sealOpts) { await signAndSave(box, d, opts); return; }
-  await batchSign(scope, box, d, opts, sealOpts);
+  if (scope === 'one' && !sealOpts) { await signAndSave(tab, box, d, opts); return; }
+  // (the PDFs and the set the window offered, whatever has been opened since)
+  await batchSign(tab, scope, box, d, opts, sealOpts, { openDocs, setFiles, setName });
 }
 
 // ---------- seal & sign many files ----------
@@ -39622,15 +39748,15 @@ function sealItem(pv, sigFrac, seal) {
   delete it.angle; delete it.aspect;
   return it;
 }
-async function batchSign(scope, box, d, opts, seal) {
+async function batchSign(startTab, scope, box, d, opts, seal, { openDocs, setFiles, setName }) {
+  if (active !== startTab) { alert('Another PDF came to the front, so nothing was signed. Go back to the PDF and try again.'); return; }
   const srcPv = state.pages[box.page];
   const frac = boxFractions(srcPv, box.rect);
   const srcPage = box.page;
-  const startTab = active;
   let jobs;
-  if (scope === 'one') jobs = [{ session: active }];
-  else if (scope === 'tabs') jobs = sessions.filter((x) => get(x, 'pdf')).map((x) => ({ session: x }));
-  else jobs = batchSetFiles().map((f) => ({ ...f, session: findOpen(f.path) }));
+  if (scope === 'one') jobs = [{ session: startTab }];
+  else if (scope === 'tabs') jobs = openDocs.filter((x) => sessions.includes(x)).map((x) => ({ session: x }));
+  else jobs = setFiles.map((f) => ({ ...f, session: findOpen(f.path) }));
   const n = jobs.length;
   if (seal?.tool.item.kind === 'form' && !(await formFontsIn(seal.tool.item))) return; // (the seal's size comes from them)
   // A review stamp as the seal: characters its font hasn't (a file's name, yours) said before it's
@@ -39652,19 +39778,29 @@ async function batchSign(scope, box, d, opts, seal) {
     if (miss.size && !confirm(`These characters aren't in the seal stamp's font and would show as “?” in the flattened, signed stamp: ${[...miss].join(' ')}\n\nSign anyway?`)) return;
     miss.forEach((c) => sealOk.add(c));
   }
-  if (n > 1 && !confirm(`Seal and sign ${n} files with “${d.name}”?\n\nEach one is ${seal ? 'stamped with the seal, ' : ''}signed and saved. Unsaved markups in open PDFs are included.${opts.lock !== 'none' ? '\n\nThey\'ll be locked or certified as chosen.' : ''}`)) return;
+  const names = jobs.map((job) => (job.path ? baseName(job.path) : get(job.session, 'fileName')));
+  const which = `${scope === 'set' ? `Drawing set “${setName}”:` : 'Open PDFs:'}\n${names.slice(0, 12).join('\n')}${n > 12 ? `\n…and ${n - 12} more` : ''}`;
+  if (n > 1 && !confirm(`Seal and sign ${n} files with “${d.name}”?\n\n${which}\n\nEach one is ${seal ? 'stamped with the seal, ' : ''}signed and saved. Unsaved markups in open PDFs are included.${opts.lock !== 'none' ? '\n\nThey\'ll be locked or certified as chosen.' : ''}`)) return;
   const done = []; const skipped = [];
   for (const [k, job] of jobs.entries()) {
     const label = job.path ? baseName(job.path) : get(job.session, 'fileName');
     busy(`Sealing and signing ${k + 1} of ${n}: ${label}…`);
     let opened = false;
+    let tab = job.session; // this file's own tab: nothing is stamped or signed in any other
+    let release = () => {};
     try {
-      if (job.session) switchTo(job.session);
-      else {
+      if (tab) {
+        while (docJobs) await whenDocIdle(); // (another one opening: the tabs stay put until it has)
+        if (!sessions.includes(tab)) { skipped.push(`${label}: closed meanwhile`); continue; }
+        switchTo(tab);
+      } else {
         const { bytes, name } = await readPath(job.path);
-        await openBytes(bytes, name, { path: job.path });
+        tab = (await openBytes(bytes, name, { path: job.path })).session;
+        if (!tab) { skipped.push(`${label}: couldn't be opened`); continue; }
         opened = true;
       }
+      if (active !== tab || !state.pdf) { skipped.push(`${label}: another PDF was in front`); continue; }
+      release = holdDoc('Sealing and signing…');
       await settledBase();
       if (state.crypt && !state.crypt.owner && !state.crypt.perms.annotate) { skipped.push(`${label}: password-protected, its settings don't allow signing`); continue; }
       if (state.sigLock) { skipped.push(`${label}: already ${sigLockText(state.sigLock)}`); continue; }
@@ -39694,14 +39830,16 @@ async function batchSign(scope, box, d, opts, seal) {
           remap: (items) => items.filter((it) => !ids.has(it.id)),
         }));
       }
-      const ok = await signCore({ page: sigPage, rect: job.session === startTab ? box.rect : boxOn(pv, frac), field: null }, d,
+      release(); // (signCore holds the tabs itself from its first step)
+      const ok = await signCore(tab, { page: sigPage, rect: job.session === startTab ? box.rect : boxOn(pv, frac), field: null }, d,
         { ...opts, reopen: !opened });
       if (ok) done.push(label); else skipped.push(`${label}: not saved`);
     } catch (err) {
       console.error(err);
       skipped.push(`${label}: ${err.message || err}`);
-      if (opened && active && !get(active, 'dirty')) closeTab(active);
-    }
+      release();
+      if (opened && sessions.includes(tab) && !get(tab, 'dirty')) closeTab(tab);
+    } finally { release(); }
   }
   busy(null);
   const back = sessions.find((x) => x === startTab) || sessions.find((x) => get(x, 'fileHandle')?.path === get(startTab, 'fileHandle')?.path);
@@ -39738,29 +39876,33 @@ $('#sgImportId').onclick = async () => {
   } catch (err) { alert(`Couldn't add the digital ID.\n\n${err.message}`); }
 };
 
-async function signAndSave(box, id, opts) {
+async function signAndSave(tab, box, id, opts) {
   try {
-    await signCore(box, id, opts);
+    await signCore(tab, box, id, opts);
   } catch (err) {
     console.error(err);
     alert(`Couldn't sign.\n\n${err.message || err}`);
   } finally { busy(null); }
 }
-// Signs the active document and saves it. reopen: false closes it afterwards (batch signing files
-// that weren't open). Returns true when signed and saved; throws on a problem.
-async function signCore(box, id, { reason, location, contact, lines, image, lock = 'none', reopen = true, tsa = null, tsaState = {}, format = 'pkcs7', invisible = false }) {
-  finishEdit();
-  endFlows();
-  let path = state.fileHandle?.path && !state.fileHandle.createWritable ? state.fileHandle.path : null;
-  if (path) {
-    const v = await checkDiskBeforeSave(path);
-    if (v === 'cancel') return false;
-    if (v === 'copy') path = null;
-  }
-  busy('Signing…');
-  {
+// Signs `tab`'s document (the one in front) and saves it. As in save(), no other can come to the front
+// from here until it's written: everything below reads the document in front. reopen: false closes it
+// afterwards (batch signing files that weren't open). Returns true when signed and saved; throws on a problem.
+async function signCore(tab, box, id, { set, reason, location, contact, lines, image, lock = 'none', reopen = true, tsa = null, tsaState = {}, format = 'pkcs7', invisible = false }) {
+  while (docJobs) await whenDocIdle();
+  if (active !== tab || !state.pdf) throw new Error('Another PDF came to the front, so nothing was signed.');
+  const release = holdDoc('Signing…');
+  try {
+    finishEdit();
+    endFlows();
+    let path = state.fileHandle?.path && !state.fileHandle.createWritable ? state.fileHandle.path : null;
+    if (path) {
+      const v = await checkDiskBeforeSave(path);
+      if (v === 'cancel') return false;
+      if (v === 'copy') path = null;
+    }
+    busy('Signing…');
     if (path && !payDataSaveOk()) return false; // (signed over the file itself: as a save, pay data kept)
-    const prev = await fileBytes(state); // the document as it is now, markups and all
+    const prev = await fileBytes(state, null, set); // the document as it is now, markups and all
     await checkBuilt(prev);
     if (!(await payBuiltOk(prev))) return false; // (the signature is added after it: this is what's signed)
     const prep = await prepareSignature(prev, { page: box.page, rect: box.rect, field: box.field, name: id.name, reason, location, look: { lines, image }, lock,
@@ -39798,25 +39940,43 @@ async function signCore(box, id, { reason, location, contact, lines, image, lock
     const chk = mine && await setHost({ cmd: 'verifySig', data: await toBase64(mine.signedBytes), cms: await toBase64(mine.cms) });
     if (!chk?.intact) throw new Error('The new signature didn\'t check out, so nothing was saved.');
     if (tsa && !tsaState.skip && !(await signatureTimestamp(mine.cms))?.ok) throw new Error('The time stamp didn\'t check out, so nothing was saved.');
-    return saveSignedAndReopen(signed, path, reopen);
-  }
+    return await saveSignedAndReopen(signed, path, release, reopen);
+  } finally { release(); }
 }
 
 // Saves a newly signed (or time stamped) file, and reopens it so everything from now on is added
-// after the signature. Returns true when saved.
-async function saveSignedAndReopen(signed, path, reopen = true) {
+// after the signature. Returns true when saved. `release`: lets the tabs go again, once it's written
+// (its tab can't be closed and opened again while they're held).
+async function saveSignedAndReopen(signed, path, release, reopen = true) {
+  const tab = active;
+  // Signing takes a while (the digital ID's question, a time stamp server): a coworker's save or a sync
+  // may have changed the file since it was checked. Asked again, and the version it may replace goes
+  // along, as in save(): the host refuses if the file is another one by the moment it's written.
+  if (path) {
+    const v = await checkDiskBeforeSave(path);
+    if (v === 'cancel') return false;
+    if (v === 'copy') path = null;
+  }
+  const expect = path ? state.overwriteStamp || state.fileStamp || null : null;
   busy('Saving…');
-  const r = await setHost({ cmd: 'save', data: await toBase64(signed), name: state.fileName, path, dir: docDir() });
+  const r = await setHost({ cmd: 'save', data: await toBase64(signed), name: state.fileName, path, dir: docDir(), ...(expect ? { expect } : {}) });
   if (!r) return false;
   const page = state.currentPage;
-  discardRecovery(active);
+  discardRecovery(tab);
   markDirty(false, true);
   const password = cryptPw(state.crypt); // (reopened with the same access: no asking again)
-  closeTab(active);
+  release();
+  while (docJobs) await whenDocIdle(); // (never left open as it was before: its next save would take the signature out)
+  closeTab(tab);
+  // Held again at once, before any open that's waiting (this same file from Finder, say) gets its turn:
+  // the signed version comes up first, and that one then finds it open.
+  const again = reopen ? holdDoc('Signing…') : null;
   busy(null);
   if (reopen) {
-    await openBytes(signed, r.name, { path: r.path }, { password });
-    goToPage(page);
+    try {
+      const { session } = await wnTrack(openBytesNow(signed, r.name, { path: r.path }, { password, held: true, keepBoth: true }));
+      if (session && session === active) goToPage(page);
+    } finally { again(); }
   }
   return true;
 }
@@ -39825,30 +39985,34 @@ async function saveSignedAndReopen(signed, path, reopen = true) {
 // whole PDF as it is now, markups and all, saved into the file like a signature.
 async function docTimestampDialog() {
   if (!state.pdf) return;
+  const tab = active; // the PDF that's time stamped, whatever comes to the front meanwhile
   setTool('select');
   if (!(await allowed('sign'))) return;
   if (state.sigLock?.p === 2 && markupsChanged()) { alert('This PDF allows only form fill-in and signing, and markups were changed. Undo them (or close without saving and reopen), then time stamp it.'); return; }
   if (!HOST && !state.fileHandle?.path) { alert('Save the PDF first, then time stamp it.'); return; }
+  const set = copyOfSet();
   const last = store.get('signLast', {});
   fillTsaMenu($('#dtTsa'), $('#dtTsaUrl'), last.docTsa ?? (last.tsa && last.tsa !== 'none' ? last.tsa : TSA_SERVERS[0].id), false);
-  if ((await showDialog($('#docTsDlg'))) !== 'ok') return;
+  if ((await showDialog($('#docTsDlg'))) !== 'ok' || !(await backInFront(tab, 'nothing was time stamped'))) return;
   const tsa = tsaPicked($('#dtTsa'), $('#dtTsaUrl'));
   if (!tsa) { alert('Type the time stamp server\'s address, or pick another server.'); return; }
   if (!checkTsaUrl(tsa)) return;
   rememberTsa($('#dtTsa'), $('#dtTsaUrl'));
   store.set('signLast', { ...store.get('signLast', {}), docTsa: $('#dtTsa').value });
-  finishEdit();
-  endFlows();
-  let path = state.fileHandle?.path && !state.fileHandle.createWritable ? state.fileHandle.path : null;
-  if (path) {
-    const v = await checkDiskBeforeSave(path);
-    if (v === 'cancel') return;
-    if (v === 'copy') path = null;
-  }
+  if (active !== tab) return void alert('Another PDF came to the front, so nothing was time stamped. Go back to the PDF and try again.');
+  const release = holdDoc('Signing…'); // (as in signCore)
   try {
+    finishEdit();
+    endFlows();
+    let path = state.fileHandle?.path && !state.fileHandle.createWritable ? state.fileHandle.path : null;
+    if (path) {
+      const v = await checkDiskBeforeSave(path);
+      if (v === 'cancel') return;
+      if (v === 'copy') path = null;
+    }
     busy('Preparing…');
     if (path && !payDataSaveOk()) return;
-    const prev = await fileBytes(state);
+    const prev = await fileBytes(state, null, set);
     await checkBuilt(prev);
     if (!(await payBuiltOk(prev))) return; // (the time stamp is added after it)
     const prep = await prepareDocTimestamp(prev, { password: cryptPw(state.crypt) });
@@ -39858,11 +40022,11 @@ async function docTimestampDialog() {
     busy('Checking the time stamp…');
     const mine = (await readSignatures(stamped, cryptPw(state.crypt))).find((g) => g.signed && g.docTimestamp && g.revisionEnd === stamped.length);
     if (!mine || !(await documentTimestamp(mine.cms, mine.signedBytes)).ok) throw new Error('The time stamp didn\'t check out, so nothing was saved.');
-    await saveSignedAndReopen(stamped, path);
+    await saveSignedAndReopen(stamped, path, release);
   } catch (err) {
     console.error(err);
     alert(`Couldn't time stamp the PDF.\n\n${err.message || err}`);
-  } finally { busy(null); }
+  } finally { release(); busy(null); }
 }
 $('#btnDocTs').onclick = docTimestampDialog;
 
@@ -40009,9 +40173,16 @@ async function downloadImages(bytes, fmt, base, labels, sizes) {
 }
 
 // Returns true once the file is written.
+// The document in front when it's asked for is the one saved: no other can come to the front from here
+// until it's done or given up (the questions and the check of the file on disk take a moment, and what
+// follows reads the document in front).
 async function save(saveAs = false) {
-  if (!state.pdf) return false;
-  if (state.project?.old && !saveAs) return save(true); // (an earlier version: changes to it are a copy of your own)
+  if (!state.pdf || docLocked()) return false;
+  docJobStart('Saving…');
+  try { return await saveFront(saveAs, copyOfSet()); } finally { docJobEnd(); }
+}
+async function saveFront(saveAs, set) {
+  if (state.project?.old && !saveAs) return saveFront(true, set); // (an earlier version: changes to it are a copy of your own)
   if (state.project && !saveAs) {
     $('#hint').textContent = state.project.working ? 'Your checked-out copy goes into the project when you Check in (Projects panel). (Save As keeps a copy of your own.)'
       : 'Project drawings save themselves: your markups go to the project as you make them. (Save As keeps a copy of your own.)';
@@ -40035,9 +40206,8 @@ async function save(saveAs = false) {
   if (onDisk) {
     const v = await checkDiskBeforeSave(onDisk);
     if (v === 'cancel') return false;
-    if (v === 'copy') return save(true);
+    if (v === 'copy') return saveFront(true, set);
   }
-  if (docLocked()) return false;
   // What's come in from the session goes in too (if it can't be read just now, asked first).
   const savingTab = active;
   if (state.live?.host && !saveAs && !(await liveBeforeHostSave())) {
@@ -40049,11 +40219,10 @@ async function save(saveAs = false) {
   // (a redacted PDF is offered a name of its own; not once the redaction is undone or the pages change again)
   const redacted = saveAs && state.saveAsName && state.saveAsFor === state.baseBytes;
   const suggest = redacted ? state.saveAsName : state.fileName;
-  docJobStart('Saving…');
   busy('Saving…');
   try {
     const seq = state.editSeq;
-    let bytes = await fileBytes();
+    let bytes = await fileBytes(state, null, set);
     if (window.__tamperSave) bytes = await window.__tamperSave(bytes); // (tests: a fault in saving, see tests/ui-pay-safe.js)
     await checkBuilt(bytes);
     if (!(await payBuiltOk(bytes))) return false;
@@ -40126,7 +40295,6 @@ async function save(saveAs = false) {
     if (err.name !== 'AbortError') { console.error(err); alert(`Couldn't save.\n\n${err.message || err}`); }
     return false;
   } finally {
-    docJobEnd();
     busy(null);
   }
 }
@@ -41005,13 +41173,13 @@ renderChest();
 // (stamp artwork ready, or drawn sharper: both panes, as the other may have asked for it)
 setAssetListener(() => {
   renderOverlays();
-  if (split && otherPane()?.session?.pdf) runInPane(otherPane(), () => renderOverlays(), true);
+  if (split && otherPane()?.session?.pdf) runInPane(otherPane(), () => renderOverlays());
   renderChest();
 });
 // A review stamp font come in (stampfonts.js): stamps drawn while it loaded, drawn again with it.
 setStampFontListener(() => {
   renderOverlays();
-  if (split && otherPane()?.session?.pdf) runInPane(otherPane(), () => renderOverlays(), true); // (the other pane's stamps too)
+  if (split && otherPane()?.session?.pdf) runInPane(otherPane(), () => renderOverlays()); // (the other pane's stamps too)
   renderChest();
   formPreviewAgain?.();
 });
