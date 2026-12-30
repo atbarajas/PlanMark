@@ -1,0 +1,191 @@
+// UI check: adding revisions to a drawing set stamps every old one SUPERSEDED, and only old ones: one
+// at a time, several at once, a new set with several, an older one added later, as their own files or
+// in one PDF. Also ⋯ › Stamp old revisions, and that a failed save changes nothing.
+// Run with serve.py running: node tests/ui-set-revisions.js
+const { chromium } = require('playwright');
+const fs = require('fs');
+const path = require('path');
+
+// A small PDF: one page per [sheet number, revision].
+function pdf(pages) {
+  const o = [null, '<</Type/Catalog/Pages 2 0 R>>', `<</Type/Pages/Count ${pages.length}/Kids[${pages.map((_, i) => `${3 + i * 2} 0 R`).join(' ')}]>>`];
+  const F = 3 + pages.length * 2;
+  pages.forEach(([n, r], i) => {
+    const s = `BT /F 18 Tf 500 40 Td (SHEET ${n}) Tj 0 -20 Td (${r === '' ? '' : `REV ${r}`}) Tj ET 100 100 300 200 re S`;
+    o.push(`<</Type/Page/Parent 2 0 R/MediaBox[0 0 792 612]/Resources<</Font<</F ${F} 0 R>>>>/Contents ${4 + i * 2} 0 R>>`, `<</Length ${s.length}>>stream\n${s}\nendstream`);
+  });
+  o.push('<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>');
+  let b = '%PDF-1.4\n';
+  const at = [];
+  for (let i = 1; i < o.length; i++) { at.push(b.length); b += `${i} 0 obj\n${o[i]}\nendobj\n`; }
+  const st = b.length;
+  return `${b}xref\n0 ${o.length}\n0000000000 65535 f \n${at.map((v) => `${String(v).padStart(10, '0')} 00000 n \n`).join('')}trailer<</Size ${o.length}/Root 1 0 R>>\nstartxref\n${st}\n%%EOF`;
+}
+
+let failed = 0;
+const same = (a, b, what) => { const ok = JSON.stringify(a) === JSON.stringify(b); console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}${ok ? '' : `\n     got  ${JSON.stringify(a)}\n     want ${JSON.stringify(b)}`}`); if (!ok) failed++; };
+
+(async () => {
+  const root = fs.mkdtempSync(path.join(__dirname, '.tmp-set-'));
+  const browser = await chromium.launch();
+  async function open(name, set, files = {}) {
+    const dir = path.join(root, name);
+    fs.mkdirSync(dir);
+    for (const [f, p] of Object.entries(files)) fs.writeFileSync(path.join(dir, f), pdf(p), 'latin1');
+    const setPath = path.join(dir, 'S.planmarkset');
+    const page = await (await browser.newContext({ viewport: { width: 1400, height: 900 } })).newPage();
+    page.setDefaultTimeout(15000);
+    const said = [];
+    page.on('pageerror', (e) => { console.log(`page error (${name}):`, e.message); failed++; });
+    page.on('dialog', (d) => { said.push(d.message()); return d.accept(d.type() === 'prompt' ? d.defaultValue() || 'S' : undefined); });
+    if (set) { fs.writeFileSync(setPath, JSON.stringify(set)); await page.addInitScript((p) => localStorage.setItem('planmark.recentSets', JSON.stringify([p])), setPath); }
+    await page.goto('http://127.0.0.1:8765/index.html');
+    await page.waitForTimeout(800);
+    if (await page.$('#recoverDlg[open]')) await page.click('#recoverDlg button[value="later"]');
+    await page.evaluate((s) => { window.__devSetPath = s; }, setPath);
+    await page.click('[data-ltab="sets"]');
+    const t = { page, dir, setPath, said, first: !set };
+    if (set) await page.click('#dsRecent li[data-path] .rcn');
+    // Add drawings (the first time: New set). before(): changes in the window before Add.
+    t.add = async (files, before) => {
+      const paths = Object.entries(files).map(([f, p]) => { const q = path.join(dir, f); fs.writeFileSync(q, pdf(p), 'latin1'); return q; });
+      await page.evaluate((f) => { window.__devPick = () => f; document.querySelector('#hint').textContent = ''; }, paths);
+      await page.click(t.first ? '#dsNew' : '#dsAdd');
+      t.first = false;
+      await page.waitForSelector('#addDlg[open]');
+      await page.uncheck('#daReport', { force: true }).catch(() => {});
+      await before?.();
+      const n = said.length;
+      await page.click('#addDlg button[value="ok"]');
+      while (!/^Added/.test(await page.$eval('#hint', (h) => h.textContent)) && said.length === n) await page.waitForTimeout(50);
+      await page.waitForTimeout(300);
+    };
+    // Every version in the set file: [number, rev, page, stamps on its page in the PDF on disk], oldest first.
+    t.state = async () => {
+      const out = [];
+      for (const s of JSON.parse(fs.readFileSync(setPath, 'utf8')).sheets) for (const v of s.versions) {
+        const bytes = [...fs.readFileSync(path.join(dir, v.file))];
+        out.push([s.number, v.rev, v.page, await page.evaluate(async ([b, pn]) => {
+          const { importPdf } = await import('/src/pdfio.js');
+          return (await importPdf(new Uint8Array(b), () => '#000')).items.filter((i) => i.superseded && i.page === pn).length;
+        }, [bytes, v.page])]);
+      }
+      return out;
+    };
+    return t;
+  }
+  const r = (n, ...revs) => Object.fromEntries(revs.map((v) => [`${n} Rev ${v}.pdf`, [[n, v]]]));
+  const merge = (t) => () => t.page.check('#daMerge');
+  const cases = {
+    one: async () => {
+      const t = await open('one');
+      await t.add(r('C-101', 0)); await t.add(r('C-101', 1));
+      same(await t.state(), [['C-101', '0', 0, 1], ['C-101', '1', 0, 0]], 'one new revision: the old one is stamped');
+    },
+    two: async () => {
+      const t = await open('two');
+      await t.add(r('C-101', 0)); await t.add(r('C-101', 2, 1));
+      same(await t.state(), [['C-101', '0', 0, 1], ['C-101', '1', 0, 1], ['C-101', '2', 0, 0]], 'two at once: both old ones are stamped');
+    },
+    twoMerged: async () => {
+      const t = await open('twoMerged');
+      await t.add(r('C-101', 0)); await t.add(r('C-101', 1, 2), merge(t));
+      same(await t.state(), [['C-101', '0', 2, 1], ['C-101', '1', 1, 1], ['C-101', '2', 0, 0]], 'two at once in one PDF: newest on top, both old ones stamped');
+    },
+    fresh: async () => {
+      const t = await open('fresh');
+      let adds;
+      await t.add({ ...r('C-101', 0, 1), 'C-102.pdf': [['C-102', '']], 'copy C-102.pdf': [['C-102', '']] }, async () => {
+        adds = await t.page.$eval('#daRows tr:nth-child(2) [data-f="sheetId"]', (s) => s.selectedOptions[0].textContent);
+        same(await t.page.$eval('#daSummary', (e) => /1 new revision, 3 new sheets/.test(e.textContent) && /same number: C-102/.test(e.textContent)), true, 'the line under the table says what will happen');
+        same(await t.page.$eval('#daOld', (e) => e.hidden), false, 'the revision options show in a new set with revisions');
+      });
+      same(adds, 'Same sheet as C-101 Rev 0 (in this list)', 'a new set: the later revision goes with the first');
+      same(await t.state(), [['C-101', '0', 0, 1], ['C-101', '1', 0, 0], ['C-102', '', 0, 0], ['C-102', '', 0, 0]], 'a new set with both revisions: one sheet, the old one stamped; no guess without revisions');
+    },
+    typed: async () => {
+      const t = await open('typed');
+      await t.add({ 'a.pdf': [['C-102', '']], 'b.pdf': [['C-102', '']] }, async () => {
+        for (const [i, v] of [[1, 'A'], [2, 'B']]) { await t.page.fill(`#daRows tr:nth-child(${i}) [data-f="rev"]`, v); await t.page.press(`#daRows tr:nth-child(${i}) [data-f="rev"]`, 'Tab'); }
+      });
+      same(await t.state(), [['C-102', 'A', 0, 1], ['C-102', 'B', 0, 0]], 'revisions typed in: they become one sheet');
+    },
+    late: async () => {
+      const t = await open('late');
+      await t.add(r('C-101', 2)); await t.add(r('C-101', 1));
+      same(await t.state(), [['C-101', '1', 0, 1], ['C-101', '2', 0, 0]], 'an older one added later is stamped, the current one is not');
+    },
+    lateMerged: async () => {
+      const t = await open('lateMerged');
+      await t.add(r('C-101', 2)); await t.add(r('C-101', 1), merge(t));
+      same(await t.state(), [['C-101', '1', 1, 1], ['C-101', '2', 0, 0]], 'an older one in one PDF: behind the current page');
+    },
+    rollover: async () => {
+      const t = await open('rollover');
+      await t.add(r('C-101', 'Z'));
+      await t.add({ 'next.pdf': [['C-101', '']] });
+      same(await t.state(), [['C-101', 'Z', 0, 1], ['C-101', 'AA', 0, 0]], 'after Rev Z comes Rev AA: Z is stamped');
+    },
+    mixed: async () => {
+      const t = await open('mixed');
+      await t.add(r('C-101', 2)); await t.add(r('C-101', 'A', 1));
+      same(await t.state(), [['C-101', 'A', 0, 1], ['C-101', '1', 0, 1], ['C-101', '2', 0, 0]], 'A and 1 added to Rev 2: 2 stays current, not stamped');
+    },
+    shared: async () => {
+      const set = { planmarkSet: 1, name: 'S', sheets: ['A-1', 'B-1'].map((n) => ({ id: n, number: n, title: '', versions: [{ id: `${n}v`, file: 'both.pdf', page: 0, rev: '0' }] })) };
+      const t = await open('shared', set, { 'both.pdf': [['A-1', 0]] });
+      await t.add(r('A-1', 1));
+      same(await t.state(), [['A-1', '0', 0, 0], ['A-1', '1', 0, 0], ['B-1', '0', 0, 0]], 'a page two sheets use is not stamped while one still has it as current');
+      await t.add(r('B-1', 1));
+      same((await t.state()).map((x) => x[3]), [1, 0, 1, 0], 'and is stamped once neither has');
+    },
+    reused: async () => {
+      const set = { planmarkSet: 1, name: 'S', sheets: [{ id: 'A', number: 'A-1', title: '', versions: [{ id: 'v1', file: 'a.pdf', page: 0, rev: '1' }, { id: 'v2', file: 'b.pdf', page: 0, rev: '2' }] }] };
+      const t = await open('reused', set, { 'a.pdf': [['A-1', 1]] });
+      await t.add({ 'b.pdf': [['A-1', 2]] }, async () => {
+        await t.page.check('#daRows [data-f="include"]');
+        await t.page.fill('#daRows [data-f="rev"]', '0');
+        await t.page.press('#daRows [data-f="rev"]', 'Tab');
+      });
+      same((await t.state()).map((x) => [x[1], x[3]]), [['0', 0], ['1', 0], ['2', 0]], "the current sheet's own page added again as an older revision is not stamped");
+    },
+    off: async () => {
+      const t = await open('off');
+      await t.add(r('C-101', 0)); await t.add(r('C-101', 1), () => t.page.uncheck('#daStamp'));
+      same(await t.state(), [['C-101', '0', 0, 0], ['C-101', '1', 0, 0]], 'stamp switched off: none');
+      const go = async () => { await t.page.click('#dsMore'); await t.page.evaluate(() => { document.querySelector('#hint').textContent = ''; }); await t.page.click('#ctxMenu >> text=Stamp old revisions'); await t.page.waitForFunction(() => /tamped/.test(document.querySelector('#hint').textContent)); };
+      await go();
+      same(await t.state(), [['C-101', '0', 0, 1], ['C-101', '1', 0, 0]], 'Stamp old revisions stamps the old one only');
+      await go();
+      same((await t.state())[0][3], 1, 'and never twice');
+    },
+    fails: async () => {
+      const t = await open('fails');
+      await t.add(r('C-101', 0));
+      const old = fs.readFileSync(path.join(t.dir, 'C-101 Rev 0.pdf'));
+      const list = fs.readFileSync(t.setPath, 'utf8');
+      let saves = 0;
+      await t.page.route('**/__host', (route) => {
+        const m = route.request().postDataJSON();
+        if (m.cmd === 'save' && ++saves === 3) return route.fulfill({ json: { error: 'The disk is full.' } });
+        return route.continue();
+      });
+      const add = r('C-101', 1, 2);
+      await t.add(add);
+      same([saves > 3, /disk is full[\s\S]*as they were/.test(t.said.at(-1))], [true, true], 'a failed save says so, and that nothing changed');
+      same([old.equals(fs.readFileSync(path.join(t.dir, 'C-101 Rev 0.pdf'))), fs.readFileSync(t.setPath, 'utf8') === list], [true, true], 'the PDF already stamped and the set are put back');
+      same(Object.entries(add).every(([f, p]) => fs.readFileSync(path.join(t.dir, f), 'latin1') === pdf(p)), true, 'and so are the new PDFs');
+      await t.page.unroute('**/__host');
+      await t.add(add);
+      same((await t.state()).map((x) => x[3]), [1, 1, 0], 'adding them again then works');
+    },
+  };
+  try {
+    const only = process.argv.slice(2);
+    const list = Object.entries(cases).filter(([k]) => !only.length || only.includes(k));
+    // Four at a time: each has its own page, folder and set.
+    await Promise.all([0, 1, 2, 3].map(async () => { for (let c; (c = list.shift());) try { await c[1](); } catch (e) { failed++; console.log(`FAIL ${c[0]}: ${e.message}`); } }));
+  } finally { await browser.close(); fs.rmSync(root, { recursive: true, force: true }); }
+  console.log(failed ? `${failed} failed` : 'All passed.');
+  process.exit(failed ? 1 : 0);
+})();

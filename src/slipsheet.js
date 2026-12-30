@@ -6,22 +6,10 @@
 //
 // The pure parts live here (matching, the new page order, where each markup goes) so the tests can
 // check them without the app; main.js reads the files, shows the dialog and does the page edit.
-import { sheetKey } from './sets.js';
+import { sheetKey, revOrder } from './sets.js';
 import { uid } from './geometry.js';
 
-// Which of two revision marks is later: numbers by value (2 < 10), sub-revisions after their number
-// (1 < 1.1 < 1A < 2), letters in order (A < B), a number after a letter (B < 0: "issued for
-// construction" after the lettered issues), blank first. "Rev 2", "Rev-2" and "Rev. 2" are 2.
-export function revOrder(a, b) {
-  const s = (v) => String(v ?? '').trim().replace(/^rev(ision)?\.?[\s-]*/i, '');
-  const x = s(a);
-  const y = s(b);
-  if (!x || !y) return (x ? 1 : 0) - (y ? 1 : 0);
-  const nx = /^\d/.test(x); // (starts with a number: 1, 1.1, 1A)
-  const ny = /^\d/.test(y);
-  if (nx !== ny) return nx ? 1 : -1;
-  return x.localeCompare(y, undefined, { numeric: true, sensitivity: 'base' });
-}
+export { revOrder }; // (kept in sets.js: drawing sets order revisions the same way)
 
 // current: one entry per page of the open PDF, { number, old } (old: already stamped SUPERSEDED, so a
 // second slip sheet replaces the sheet in use, not the one behind it).

@@ -7,7 +7,7 @@ import {
 import { pageTextItems, searchItems, searchText, subQuad, widthFrac, findReplaceText, findReplaceRuns } from './textsearch.js';
 import {
   SET_EXT, BEX_EXT, parseBex, serializeBex, bexPageTags, newSet, parseSet, serializeSet, currentVersion, dirOf, baseName, resolvePath, relativePath, compareSheets, disciplineOf, disciplineRank,
-  nextRev, pageRuns, detectSheet, bookmarksByPage, regionText, ruleCategory, duplicateCatLetters, CAT_TEMPLATES, sheetTypeOf, compareTagValues, matchToSheets, pageMapper, pageMatrix, alignSheets, moveItem, supersededStamp, sheetKey, stripRevSuffix, sheetFromFileName,
+  nextRev, pageRuns, detectSheet, bookmarksByPage, regionText, ruleCategory, duplicateCatLetters, CAT_TEMPLATES, sheetTypeOf, compareTagValues, matchToSheets, pairIncoming, planRevisions, oldRevisionPages, currentPages, pageKey, pageMapper, pageMatrix, alignSheets, moveItem, supersededStamp, sheetKey, stripRevSuffix, sheetFromFileName,
 } from './sets.js';
 import { appIconShape, appIconUrl, iconHex } from './appicon.js';
 import { matchSlipSheet, slipOrder, slipRemap } from './slipsheet.js';
@@ -33002,6 +33002,7 @@ $('#dsMore').onclick = (e) => showMenu(e.currentTarget.getBoundingClientRect(), 
   ['Delete empty categories', deleteEmptyCategories],
   ['Set options…', () => setOptionsDialog()],
   ['Set scale for all sheets…', () => setsSetScale(setOrder())],
+  ['Stamp old revisions “SUPERSEDED”…', () => stampOldRevisions()],
   ['Re-read sheet numbers & titles', () => rereadSheets()],
   [store.get('setReuseTab', true) ? 'Open each sheet in its own tab' : 'Switch sheets in the same tab', () => {
     const on = !store.get('setReuseTab', true);
@@ -33065,13 +33066,15 @@ async function addDrawingsDialog() {
     ...(v.source ? [`${resolvePath(dset.path, v.source)}#${v.sourcePage ?? 0}`] : [])])));
   matchToSheets(dset, rows);
   for (const r of rows) if (known.has(`${r.path}#${r.page}`)) { r.include = false; r.already = true; }
+  pairIncoming(rows);
   // A new revision keeps its sheet's category; the rest can be set here, for many pages at once.
   const catOfSheet = (id) => dset.sheets.find((x) => x.id === id)?.category || '';
-  for (const r of rows) r.category ??= r.sheetId && r.sheetId !== 'new' ? catOfSheet(r.sheetId) : '';
+  const isNew = (r) => !r.sheetId || r.sheetId === 'new' || r.sheetId.startsWith('row:'); // (row: goes with another new page here)
+  for (const r of rows) r.category ??= isNew(r) ? '' : catOfSheet(r.sheetId);
   // Set options › Categories: new sheets go where the rules say (shown here, so they can be changed).
   const rules = dset.autoCat ? dset.catRules || [] : [];
   const byRule = (r) => { const c = ruleCategory(r.number, rules); if (c && !r.category) { r.category = c; r.byRule = true; } };
-  for (const r of rows) if (r.sheetId === 'new' || !r.sheetId) byRule(r);
+  for (const r of rows) if (isNew(r)) byRule(r);
   const extraCats = []; // made here with New category…, before they're in the set
   const catNames = () => [...new Set([...(dset.categories || []), ...extraCats, ...rows.map((r) => r.category).filter(Boolean)])];
   const fillCatList = (pick) => {
@@ -33079,7 +33082,8 @@ async function addDrawingsDialog() {
     const cur = pick ?? (sel.value === NEW_CAT ? '' : sel.value);
     sel.innerHTML = catOptions(catNames(), cur, ['', UNCAT]);
   };
-  const sheetOpts = (sel) => `<option value="new" ${sel === 'new' ? 'selected' : ''}>New sheet</option>${[...dset.sheets].sort(compareSheets).map((s) => `<option value="${esc(s.id)}" ${s.id === sel ? 'selected' : ''}>${esc(s.number)} ${esc(s.title || '')} (Rev ${esc(currentVersion(s).rev || '–')})</option>`).join('')}`;
+  const pageName = (q) => `${q.number || baseName(q.path)}${q.rev ? ` Rev ${q.rev}` : ''}`;
+  const sheetOpts = (r, sel = r.sheetId) => `<option value="new" ${sel === 'new' ? 'selected' : ''}>New sheet</option>${rows.filter((q) => q !== r && (sel === `row:${q.id}` || (q.sheetId === 'new' && q.include && r.number && sheetKey(q.number) === sheetKey(r.number)))).map((q) => `<option value="row:${esc(q.id)}" ${sel === `row:${q.id}` ? 'selected' : ''}>Same sheet as ${esc(pageName(q))} (in this list)</option>`).join('')}${[...dset.sheets].sort(compareSheets).map((s) => `<option value="${esc(s.id)}" ${s.id === sel ? 'selected' : ''}>${esc(s.number)} ${esc(s.title || '')} (Rev ${esc(currentVersion(s).rev || '–')})</option>`).join('')}`;
   const draw = () => {
     $('#daRows').innerHTML = rows.map((r) => `<tr data-row="${esc(r.id)}" class="${esc(r.include ? '' : 'off')}">
       <td><input type="checkbox" data-f="include" ${r.include ? 'checked' : ''} tabindex="-1"></td>
@@ -33087,7 +33091,7 @@ async function addDrawingsDialog() {
       <td><input data-f="number" value="${esc(r.number)}" size="8"></td>
       <td><input data-f="title" value="${esc(r.title)}"></td>
       <td><select data-f="category" tabindex="-1">${catOptions(catNames(), r.category || '', ['', UNCAT])}</select></td>
-      <td><select data-f="sheetId" tabindex="-1">${sheetOpts(r.sheetId)}</select></td>
+      <td><select data-f="sheetId" tabindex="-1">${sheetOpts(r)}</select></td>
       <td><input data-f="rev" value="${esc(r.rev)}" size="4"></td></tr>`).join('');
     summary();
   };
@@ -33100,16 +33104,31 @@ async function addDrawingsDialog() {
     for (const el of tr.querySelectorAll('[data-f]')) {
       const f = el.dataset.f;
       if (f === 'include') el.checked = r.include;
-      else if (f === 'sheetId') { if (el.value !== r.sheetId) el.innerHTML = sheetOpts(r.sheetId); }
+      else if (f === 'sheetId') el.innerHTML = sheetOpts(r);
       else if (el.value.trim() !== (r[f] ?? '')) el.value = r[f] ?? '';
     }
     summary();
   };
   const summary = () => {
     const n = rows.filter((r) => r.include);
-    const revs = n.filter((r) => r.sheetId !== 'new').length;
-    $('#daSummary').textContent = `${n.length} page${n.length === 1 ? '' : 's'}: ${revs} new revision${revs === 1 ? '' : 's'}, ${n.length - revs} new sheet${n.length - revs === 1 ? '' : 's'}`;
+    const plan = planRevisions(dset, n);
+    const made = new Set(plan.filter((p) => !p.sheet).map((p) => p.key)).size;
+    const revs = n.length - made;
+    const parts = [`${n.length} page${n.length === 1 ? '' : 's'}: ${revs} new revision${revs === 1 ? '' : 's'}, ${made} new sheet${made === 1 ? '' : 's'}`];
+    const older = plan.filter((p) => p.older);
+    if (older.length) parts.push(`Goes behind the current revision, as an older one: ${older.map((p) => pageName(p.r)).join(', ')}`);
+    const over = plan.filter((p) => p.over);
+    if (over.length) parts.push(`Goes in front, as the newer one: ${over.map((p) => `${pageName(p.r)} (over Rev ${p.over})`).join(', ')}`);
+    // New pages with one number that aren't one sheet: said, as neither would be marked superseded.
+    const byNum = new Map();
+    for (const p of plan) if (!p.sheet && sheetKey(p.r.number)) { const k = sheetKey(p.r.number); if (!byNum.has(k)) byNum.set(k, { number: p.r.number, keys: new Set() }); byNum.get(k).keys.add(p.key); }
+    const twice = [...byNum.values()].filter((x) => x.keys.size > 1).map((x) => x.number);
+    if (twice.length) parts.push(`Listed as separate sheets with the same number: ${twice.join(', ')}. If they're revisions of one sheet, choose “Same sheet as…” under Adds to`);
+    $('#daSummary').textContent = `${parts.join('. ')}${parts.length > 1 ? '.' : ''}`;
+    $('#daOld').hidden = !dset.sheets.length && !revs;
   };
+  // The new pages that are one sheet are worked out again after a change (ones you chose stay).
+  const pair = () => { pairIncoming(rows); for (const q of rows) update(q); };
   $('#daRows').onchange = (e) => {
     const r = rows.find((x) => x.id === e.target.closest('tr').dataset.row);
     const f = e.target.dataset.f;
@@ -33119,14 +33138,19 @@ async function addDrawingsDialog() {
       return;
     }
     r[f] = e.target.type === 'checkbox' ? e.target.checked : e.target.value.trim();
-    if (f === 'number') { r.revDetected = !!r.rev; matchToSheets(dset, [r]); if (r.byRule || !r.category) { r.category = ''; r.byRule = false; if (r.sheetId === 'new' || !r.sheetId) byRule(r); } }
+    if (f === 'number') { r.revDetected = !!r.rev; r.sheetFixed = false; matchToSheets(dset, [r]); if (r.byRule || !r.category) { r.category = ''; r.byRule = false; if (isNew(r)) byRule(r); } }
     if (f === 'category') r.byRule = false;
-    if (f === 'sheetId' && r.sheetId !== 'new' && !r.revDetected) r.rev = nextRev(currentVersion(dset.sheets.find((s) => s.id === r.sheetId)).rev);
+    if (f === 'sheetId') {
+      r.sheetFixed = true;
+      // Pages that went with this one follow it (it's not a new sheet of its own any more).
+      if (r.sheetId !== 'new') for (const q of rows) if (q !== r && q.sheetId === `row:${r.id}`) q.sheetId = r.sheetId === `row:${q.id}` ? 'new' : r.sheetId;
+    }
+    if (f === 'sheetId' && !isNew(r) && !r.revDetected) r.rev = nextRev(currentVersion(dset.sheets.find((s) => s.id === r.sheetId)).rev);
     if (f === 'rev') r.revDetected = true;
-    if (f === 'sheetId' && r.sheetId !== 'new' && !r.category) r.category = catOfSheet(r.sheetId);
+    if (f === 'sheetId' && !isNew(r) && !r.category) r.category = catOfSheet(r.sheetId);
     if (f === 'category') fillCatList();
-    if (f === 'number' && r.byRule) { fillCatList(); draw(); return; } // the rule's category may be new to the lists
-    update(r);
+    if (f === 'number' && r.byRule) { pairIncoming(rows); fillCatList(); draw(); return; } // the rule's category may be new to the lists
+    if (f === 'category' || f === 'title') update(r); else pair();
   };
   $('#daCatAll').onchange = (e) => {
     if (e.target.value !== NEW_CAT) return;
@@ -33149,7 +33173,6 @@ async function addDrawingsDialog() {
   };
   fillCatList('');
   $('#daDate').value = today();
-  $('#daOld').hidden = !dset.sheets.length;
   const ro = dset.revOpts || {};
   $('#daCarry').checked = ro.carry ?? true;
   $('#daStamp').checked = ro.stamp ?? true;
@@ -33167,42 +33190,111 @@ async function addDrawingsDialog() {
   });
 }
 
+// A set's PDF, read to be changed; and its new bytes after. (docs.pdf is destroyed by the caller.)
+async function loadSetPdf(path) {
+  const { bytes } = await readPath(path);
+  const res = await importPdf(bytes, () => '#1c62b9');
+  (res.assets || []).forEach(addAsset);
+  const pdf = await pdfjsLib.getDocument({ data: res.bytes.slice(), isEvalSupported: false }).promise;
+  const signed = (await readSignatures(bytes)).some((g) => g.signed);
+  return { bytes: res.bytes, items: res.items.map(normalizeItem), pdf, crypt: res.crypt, name: baseName(path), disk: signed ? bytes : null, was: bytes, looks: res.looks };
+}
+async function setPdfBytes(d) {
+  if (d.crypt && !d.crypt.owner && !d.crypt.perms.annotate) throw new Error(`${d.name} is password-protected and its security settings don't allow markups.`);
+  const out = await exportPdf(d.bytes, d.items, { getAsset, looks: d.looks });
+  // A signed sheet keeps its signatures: the changes are added at the end of the file.
+  return d.disk ? appendChanges(d.disk, out) : d.crypt ? encryptPdf(out, d.crypt) : out;
+}
+// Says so (and returns true) if one of these PDFs is open with unsaved changes.
+function openUnsaved(paths, then) {
+  for (const p of paths) {
+    const s = findOpen(p);
+    if (s && get(s, 'dirty')) { alert(`“${get(s, 'fileName')}” is open with unsaved changes.\n\nSave or close it first, then ${then}.`); return true; }
+  }
+  return false;
+}
+// Tabs showing files that were just changed show them as they are now.
+async function reloadOpen(paths) {
+  for (const p of paths) {
+    const s = findOpen(p);
+    if (!s) continue;
+    const pg = get(s, 'currentPage');
+    closeTab(s);
+    const { bytes, name } = await readPath(p);
+    await openBytes(bytes, name, { path: p });
+    goToPage(pg);
+  }
+}
+
+// ⋯ › Stamp old revisions: every old revision in the set that has no SUPERSEDED stamp yet gets one (a
+// Bluebeam set's, or ones added with the stamp off). One PDF that can't be done doesn't stop the rest.
+async function stampOldRevisions() {
+  if (!dset) return;
+  const old = oldRevisionPages(dset, (v) => resolvePath(dset.path, v.file));
+  const total = [...old.values()].reduce((n, s) => n + s.size, 0);
+  if (!total) { alert('This set has no old revisions to stamp.'); return; }
+  if (openUnsaved(old.keys(), 'stamp the old revisions again')) return;
+  if (!confirm(`Stamp the old revisions in this set “SUPERSEDED”?\n\nThe set has ${total} old revision${total === 1 ? '' : 's'}. The stamp is saved in ${old.size === 1 ? 'its PDF' : 'their PDFs'}. Ones already stamped, and current sheets, stay as they are.`)) return;
+  const done = [];
+  const problems = [];
+  let n = 0;
+  for (const [path, pages] of old) {
+    busy(`Stamping ${baseName(path)}…`);
+    let d = null;
+    try {
+      d = await loadSetPdf(path);
+      let add = 0;
+      for (const page of pages) {
+        if (page >= d.pdf.numPages || d.items.some((it) => it.superseded && it.page === page)) continue;
+        d.items.push({ ...supersededStamp(await d.pdf.getPage(page + 1), page), author: me(), created: nowIso() });
+        add++;
+      }
+      if (!add) continue;
+      await writePath(path, await setPdfBytes(d));
+      done.push(path);
+      n += add;
+    } catch (err) { console.warn('Stamp old revisions', path, err); problems.push(`${baseName(path)}: ${err.message || err}`); } finally { d?.pdf.destroy(); }
+  }
+  try { await reloadOpen(done); } finally { busy(null); }
+  $('#hint').textContent = n ? `Stamped ${n} old revision${n === 1 ? '' : 's'} “SUPERSEDED”.` : problems.length ? 'No old revisions were stamped.' : 'Every old revision was already stamped.';
+  if (problems.length) alert(`These couldn't be stamped and weren't changed:\n\n${problems.join('\n')}`);
+}
+
 async function applyDrawings(rows, opts) {
   if (!rows.length) return;
   // Documents we'll rewrite: stop if one is open with unsaved changes, and reload open ones after.
-  const docs = new Map(); // path -> { bytes, items, pdf }
+  const docs = new Map(); // path -> what loadSetPdf gives
   const touched = new Set();
-  const loadDoc = async (path) => {
-    if (!docs.has(path)) {
-      const { bytes } = await readPath(path);
-      const res = await importPdf(bytes, () => '#1c62b9');
-      (res.assets || []).forEach(addAsset);
-      const pdf = await pdfjsLib.getDocument({ data: res.bytes.slice(), isEvalSupported: false }).promise;
-      const signed = (await readSignatures(bytes)).some((g) => g.signed);
-      docs.set(path, { bytes: res.bytes, items: res.items.map(normalizeItem), pdf, crypt: res.crypt, name: baseName(path), disk: signed ? bytes : null, looks: res.looks });
-    }
-    return docs.get(path);
-  };
-  const plan = rows.map((r) => {
-    const sheet = r.sheetId === 'new' ? null : dset.sheets.find((s) => s.id === r.sheetId);
-    return { r, sheet, prev: sheet ? currentVersion(sheet) : null };
-  });
+  const loadDoc = async (path) => { if (!docs.has(path)) docs.set(path, await loadSetPdf(path)); return docs.get(path); };
   // Same-PDF mode (like slip-sheeting): a new revision's page goes in front of the old one, in the old
   // sheet's PDF; the old page stays behind it, stamped. The new file itself is left as it is.
-  const merge = opts.place === 'merge';
-  const mergeInto = ({ r, prev }) => merge && prev && resolvePath(dset.path, prev.file) !== r.path;
-  const willTouch = new Set(plan.flatMap((p) => (p.prev ? (mergeInto(p) ? [resolvePath(dset.path, p.prev.file)] : [
-    ...(opts.carry ? [p.r.path] : []), ...(opts.stamp ? [resolvePath(dset.path, p.prev.file)] : []),
-  ]) : [])));
-  for (const p of willTouch) {
-    const s = findOpen(p);
-    if (s && get(s, 'dirty')) { alert(`“${get(s, 'fileName')}” is open with unsaved changes.\n\nSave or close it first, then add the drawings again.`); return; }
-  }
+  // (Several revisions of one sheet: oldest first, so each one supersedes the one before it.)
+  const plan = planRevisions(dset, rows, { merge: opts.place === 'merge', path: (v) => resolvePath(dset.path, v.file) });
+  const willTouch = new Set(plan.flatMap((p) => (!p.next ? [] : p.into ? [p.into]
+    : p.older ? (opts.stamp ? [p.r.path] : []) : [...(opts.carry ? [p.r.path] : []), ...(opts.stamp ? [p.next] : [])])));
+  if (openUnsaved(willTouch, 'add the drawings again')) return;
+  // All or nothing: if a PDF or the set can't be saved, the PDFs already changed and the set's list go
+  // back to how they were, so no sheet is stamped without its new revision in the set (or the reverse).
+  const set0 = dset;
+  const before = JSON.stringify({ sheets: dset.sheets, categories: dset.categories, view: dset.view });
+  const written = [];
+  let saved = false;
+  const undoAll = async () => {
+    const stuck = [];
+    // (payLoss: the markups carried onto a new sheet go again, pay items on them too.)
+    for (const path of written.splice(0)) try { await writePath(path, docs.get(path).was, { payLoss: true }); } catch (e) { console.error(e); stuck.push(baseName(path)); }
+    const b = JSON.parse(before);
+    set0.sheets = b.sheets;
+    for (const k of ['categories', 'view']) if (b[k]) set0[k] = b[k]; else delete set0[k];
+    renderSetPanel();
+    return stuck.length ? `\n\nThese PDFs were changed and couldn't be put back: ${stuck.join(', ')}.` : '\n\nNothing was added, and your PDFs are as they were.';
+  };
   busy('Updating the set…');
   let carried = 0;
   let added = 0;
   let newSheets = 0;
   let merged = 0;
+  let behind = 0;
   let lined = 0;
   const report = []; // what the revision report lists, one entry per page added
   const date = opts.date;
@@ -33217,24 +33309,46 @@ async function applyDrawings(rows, opts) {
   const pageSrc = (d) => (d.src ||= Array.from({ length: d.pdf.numPages }, (_, i) => ({ pdf: d.pdf, i })));
   const pageOf = (d, i) => { const q = pageSrc(d)[i]; return q.pdf.getPage(q.i + 1); };
   try {
-    if (merge) {
-      // Check every PDF that will get a page before changing anything.
-      for (const p of plan) {
-        if (!mergeInto(p)) continue;
-        const d = await loadDoc(resolvePath(dset.path, p.prev.file));
-        if (d.disk) throw new Error(`${d.name} is digitally signed. Adding a page would break its signature, so add the drawings as their own files instead.`);
-        if (d.crypt && !d.crypt.owner && !d.crypt.perms.assemble) throw new Error(`${d.name} is password-protected and its security settings don't allow pages to be added.`);
-      }
+    // Check every PDF that will get a page before changing anything.
+    for (const p of plan) {
+      if (!p.into) continue;
+      const d = await loadDoc(p.into);
+      if (d.disk) throw new Error(`${d.name} is digitally signed. Adding a page would break its signature, so add the drawings as their own files instead.`);
+      if (d.crypt && !d.crypt.owner && !d.crypt.perms.assemble) throw new Error(`${d.name} is password-protected and its security settings don't allow pages to be added.`);
     }
+    const made = new Map(); // new sheets, by the plan's key
+    // Puts r's page into `old` (the PDF at `file`) as page `at`; everything from there on moves down.
+    const putPage = async (old, file, at, r, ver, plan1) => {
+      const nd = await loadDoc(r.path);
+      const src = pageSrc(nd)[r.page];
+      old.bytes = (await pageOps.insertFrom(old.bytes, at, await pageOps.extractPages(nd.bytes, [r.page]))).bytes;
+      pageSrc(old).splice(at, 0, src);
+      for (const it of old.items) if (it.page >= at) it.page++;
+      const path = resolvePath(dset.path, file);
+      for (const sh of dset.sheets) for (const v of sh.versions) {
+        if (v !== ver && v.page >= at && resolvePath(dset.path, v.file) === path) v.page++;
+      }
+      for (const q of plan.slice(plan.indexOf(plan1) + 1)) if (q.r.path === path && q.r.page >= at) q.r.page++;
+      Object.assign(ver, { file, page: at, source: relativePath(dset.path, r.path), sourcePage: r.page });
+      // The new sheet's own markups come along.
+      const own = nd.items.filter((it) => it.page === r.page);
+      for (const it of own) old.items.push({ ...clone(it), id: uid(), page: at });
+      touched.add(path);
+      merged++;
+      return own;
+    };
+    const old1 = new Set(); // the revisions that were superseded here: stamped once they're all in place
     for (const plan1 of plan) {
-      const { r, sheet: existing, prev } = plan1;
-      let sheet = existing;
+      const { r, key, older, at: at0 } = plan1;
+      let sheet = plan1.sheet || made.get(key);
+      const prev = sheet && !older ? currentVersion(sheet) : null;
       if (!sheet) {
         sheet = { id: uid(), number: r.number || `Sheet ${dset.sheets.length + 1}`, title: r.title, versions: [] };
         dset.sheets.push(sheet);
+        made.set(key, sheet);
         newSheets++;
-      } else if (r.title) sheet.title = r.title;
-      for (const [id, val] of Object.entries(r.tags || {})) setSheetTag(sheet, id, val);
+      } else if (r.title && !older) sheet.title = r.title;
+      if (!older) for (const [id, val] of Object.entries(r.tags || {})) setSheetTag(sheet, id, val);
       const cat = (r.category || '').trim();
       if (cat && cat !== UNCAT) {
         sheet.category = cat;
@@ -33244,34 +33358,36 @@ async function applyDrawings(rows, opts) {
         orderCatsByRules();
       }
       const ver = { id: uid(), file: relativePath(dset.path, r.path), page: r.page, rev: r.rev, date, added: nowIso() };
-      sheet.versions.push(ver);
       added++;
+      if (older) {
+        // An earlier revision than the current one: into the history behind it, stamped. The current
+        // sheet stays as it is.
+        const newer = sheet.versions[at0];
+        sheet.versions.splice(at0, 0, ver);
+        ver.superseded = true;
+        behind++;
+        if (plan1.into) await putPage(await loadDoc(plan1.into), newer.file, newer.page + 1, r, ver, plan1);
+        old1.add(ver);
+        continue;
+      }
+      sheet.versions.push(ver);
       if (!prev) { report.push({ sheet, ver }); continue; }
       const rep1 = { sheet, ver, prev, carried: 0, carriedItems: [] };
       report.push(rep1);
       prev.superseded = true;
+      old1.add(prev);
       const prevPath = resolvePath(dset.path, prev.file);
       // The new drawing was saved over the old file: the old sheet (and its markups) is already gone,
-      // so there's nothing to stamp or carry, and stamping would mark the new sheet SUPERSEDED.
+      // so there's nothing to carry (nor to stamp: that page is the current sheet now).
       if (prevPath === r.path && prev.page === r.page) continue;
       const old = await loadDoc(prevPath);
       const from = `${sheet.number} Rev ${prev.rev || '?'}`;
-      if (mergeInto(plan1)) {
-        const nd = await loadDoc(r.path);
+      if (plan1.into) {
         const at = prev.page;
-        const newPage = await nd.pdf.getPage(r.page + 1);
         const oldPage = await pageOf(old, at);
-        // Put the new page in front of the old one; everything from there on moves down a page.
-        old.bytes = (await pageOps.insertFrom(old.bytes, at, await pageOps.extractPages(nd.bytes, [r.page]))).bytes;
-        pageSrc(old).splice(at, 0, { pdf: nd.pdf, i: r.page });
-        for (const it of old.items) if (it.page >= at) it.page++;
-        for (const sh of dset.sheets) for (const v of sh.versions) {
-          if (v !== ver && v.page >= at && resolvePath(dset.path, v.file) === prevPath) v.page++;
-        }
-        Object.assign(ver, { file: prev.file, page: at, source: relativePath(dset.path, r.path), sourcePage: r.page });
-        // The new sheet's own markups come along, then the old sheet's are carried onto it.
-        const own = nd.items.filter((it) => it.page === r.page);
-        for (const it of own) old.items.push({ ...clone(it), id: uid(), page: at });
+        const newPage = await pageOf(await loadDoc(r.path), r.page);
+        // The new page goes in front of the old one, then the old sheet's markups are carried onto it.
+        const own = await putPage(old, prev.file, at, r, ver, plan1);
         const { al, T, cmpT } = await lineUp(oldPage, newPage);
         Object.assign(rep1, { oldPage, newPage, T: cmpT, al: opts.align && opts.carry ? al : null });
         if (opts.carry) {
@@ -33284,11 +33400,6 @@ async function applyDrawings(rows, opts) {
             if (it.type !== 'viewport') { carried++; rep1.carried++; rep1.carriedItems.push(c); }
           }
         }
-        if (opts.stamp && !old.items.some((it) => it.superseded && it.page === at + 1)) {
-          old.items.push({ ...supersededStamp(oldPage, at + 1), author: me(), created: nowIso() });
-        }
-        touched.add(prevPath);
-        merged++;
         continue;
       }
       const oldPage = await pageOf(old, prev.page);
@@ -33309,37 +33420,42 @@ async function applyDrawings(rows, opts) {
           touched.add(r.path);
         }
       }
-      if (opts.stamp && !old.items.some((it) => it.superseded && it.page === prev.page)) {
-        old.items.push({ ...supersededStamp(oldPage, prev.page), author: me(), created: nowIso() });
-        touched.add(prevPath);
+    }
+    // Stamped last, when it's known which pages are in use: a page that's any sheet's current revision
+    // (one page for two sheets, a file saved over) never is.
+    if (opts.stamp) {
+      const pathOf = (v) => resolvePath(dset.path, v.file);
+      const current = currentPages(dset, pathOf);
+      for (const v of old1) {
+        if (current.has(pageKey(v, pathOf))) continue;
+        const d = await loadDoc(pathOf(v));
+        if (d.items.some((it) => it.superseded && it.page === v.page)) continue;
+        d.items.push({ ...supersededStamp(await pageOf(d, v.page), v.page), author: me(), created: nowIso() });
+        touched.add(pathOf(v));
       }
     }
-    for (const path of touched) {
-      const d = docs.get(path);
-      if (d.crypt && !d.crypt.owner && !d.crypt.perms.annotate) throw new Error(`${d.name} is password-protected and its security settings don't allow markups.`);
-      const out = await exportPdf(d.bytes, d.items, { getAsset, looks: d.looks });
-      // A signed sheet keeps its signatures: the changes are added at the end of the file.
-      await writePath(path, d.disk ? await appendChanges(d.disk, out) : d.crypt ? await encryptPdf(out, d.crypt) : out);
+    // Every PDF is made first, so one that can't be stops this before any file is changed.
+    const outs = [];
+    for (const path of touched) outs.push([path, await setPdfBytes(docs.get(path))]);
+    for (const [path, out] of outs) { await writePath(path, out); written.push(path); }
+    if (!(await saveSet())) { // (someone else changed the set, and you opened theirs instead)
+      const note = await undoAll();
+      busy(null);
+      alert(`The drawings weren't added, as the set wasn't saved.${note}`);
+      return;
     }
-    await saveSet();
+    saved = true;
     const reportPath = opts.report && report.length ? await writeRevisionReport(report, date) : null;
     // Reload tabs showing files we changed.
-    for (const p of touched) {
-      const s = findOpen(p);
-      if (!s) continue;
-      const pg = get(s, 'currentPage');
-      closeTab(s);
-      const { bytes, name } = await readPath(p);
-      await openBytes(bytes, name, { path: p });
-      goToPage(pg);
-    }
+    await reloadOpen(touched);
     busy(null);
     renderSetPanel();
     const parts = [`Added ${added} drawing${added === 1 ? '' : 's'}`];
     if (newSheets) parts.push(`${newSheets} new sheet${newSheets === 1 ? '' : 's'}`);
     if (added - newSheets) parts.push(`${added - newSheets} revision${added - newSheets === 1 ? '' : 's'}`);
     if (carried) parts.push(`carried ${carried} markup${carried === 1 ? '' : 's'} forward`);
-    if (merged) parts.push(`${merged} put in front of the old sheet in its PDF`);
+    if (behind) parts.push(`${behind} older revision${behind === 1 ? '' : 's'} put behind the current one`);
+    if (merged) parts.push(`${merged} put with the old sheet in its PDF`);
     if (lined) parts.push(`lined up ${lined} sheet${lined === 1 ? '' : 's'} whose drawing had moved`);
     if (reportPath) {
       const { bytes, name } = await readPath(reportPath);
@@ -33349,7 +33465,8 @@ async function applyDrawings(rows, opts) {
     $('#hint').textContent = `${parts.join(', ')}.`;
   } catch (err) {
     console.error(err);
-    alert(`Couldn't finish updating the set.\n\n${err.message || err}`);
+    const note = saved ? '\n\nThe drawings were added to the set.' : await undoAll();
+    alert(`Couldn't finish updating the set.\n\n${err.message || err}${note}`);
   } finally {
     busy(null);
     for (const d of docs.values()) d.pdf.destroy();

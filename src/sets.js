@@ -273,6 +273,120 @@ export function matchToSheets(set, rows) {
   return rows;
 }
 
+// Which of two revision marks is later: numbers by value (2 < 10), sub-revisions after their number
+// (1 < 1.1 < 1A < 2), letters in order (A < B, Z < AA), a number after a letter (B < 0: "issued for
+// construction" after the lettered issues), blank first. "Rev 2", "Rev-2" and "Rev. 2" are 2.
+export function revOrder(a, b) {
+  const s = (v) => String(v ?? '').trim().replace(/^rev(ision)?\.?[\s-]*/i, '');
+  const x = s(a);
+  const y = s(b);
+  if (!x || !y) return (x ? 1 : 0) - (y ? 1 : 0);
+  const nx = /^\d/.test(x); // (starts with a number: 1, 1.1, 1A)
+  const ny = /^\d/.test(y);
+  if (nx !== ny) return nx ? 1 : -1;
+  if (/^[a-z]+$/i.test(x) && /^[a-z]+$/i.test(y) && x.length !== y.length) return x.length - y.length; // (Z, then AA)
+  return x.localeCompare(y, undefined, { numeric: true, sensitivity: 'base' });
+}
+
+const revKind = (rev) => { const s = String(rev ?? '').trim().replace(/^rev(ision)?\.?[\s-]*/i, ''); return !s ? '' : /^\d/.test(s) ? 'number' : 'letter'; };
+
+// Where a revision goes in a sheet's history (oldest first): the end, unless it's an earlier one.
+// Letters against numbers can be either way round ("A" after "0"), so that alone doesn't make it
+// earlier: it's compared with the nearest one of its own kind. mixed: letters come before numbers.
+export function revSlot(versions, rev, mixed = false) {
+  const kind = revKind(rev);
+  let at = versions.length;
+  if (!kind) return at;
+  for (let i = versions.length - 1; i >= 0; i--) {
+    const k = revKind(versions[i].rev);
+    if (!k || (k !== kind && !mixed)) continue;
+    if (revOrder(rev, versions[i].rev) >= 0) break;
+    at = i;
+  }
+  return at;
+}
+
+// Pages added together that are revisions of one new sheet: the same number, each with a different
+// revision read off it. They point at the first one ("row:<id>") instead of being sheets of their own.
+// Without revisions to tell them apart they stay separate (a number can be misread).
+export function pairIncoming(rows) {
+  const roots = new Map(); // number -> { id, revs }
+  const revKey = (r) => String(r.rev ?? '').trim().toUpperCase();
+  for (const r of rows) if (r.sheetId?.startsWith('row:') && !r.sheetFixed) r.sheetId = 'new';
+  for (const r of rows) {
+    if (r.sheetId !== 'new' || r.sheetFixed || r.include === false || !r.revDetected || !r.rev || !sheetKey(r.number)) continue;
+    const g = roots.get(sheetKey(r.number));
+    if (!g) { roots.set(sheetKey(r.number), { id: r.id, revs: new Set([revKey(r)]) }); continue; }
+    if (g.revs.has(revKey(r))) continue;
+    g.revs.add(revKey(r));
+    r.sheetId = `row:${g.id}`;
+  }
+  return rows;
+}
+
+// The order pages go into the set, and what each one does to the files. Several revisions of one sheet
+// go in oldest first, so each is superseded by the next. path(v): a version's PDF. Returns, per page:
+//   { r, key, sheet,   key: which sheet (its id, or the first of the new pages it goes with); sheet: null if new
+//     at,              its place in the sheet's versions
+//     older,           an earlier revision than the current one: it goes behind it
+//     over,            the current revision it goes in front of, when one is a letter and one a number
+//     next,            the PDF of the revision it replaces (or goes behind), if any
+//     into }           merge: the PDF its page is put in, null when it stays a file of its own
+export function planRevisions(set, rows, { merge = false, path = (v) => v.file } = {}) {
+  const byId = new Map(rows.map((r) => [r.id, r]));
+  const keyOf = (r) => {
+    const seen = new Set();
+    let q = r;
+    while (q.sheetId?.startsWith('row:') && !seen.has(q.id)) {
+      seen.add(q.id);
+      const to = byId.get(q.sheetId.slice(4));
+      if (!to) return q.sheetId; // (that page was left out: the rest still go together)
+      q = to;
+    }
+    return !q.sheetId || q.sheetId === 'new' || q.sheetId.startsWith('row:') ? `row:${q.id}` : q.sheetId;
+  };
+  const groups = new Map();
+  for (const r of rows) { const k = keyOf(r); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(r); }
+  const out = [];
+  for (const [key, list] of groups) {
+    const sheet = set.sheets.find((s) => s.id === key) || null;
+    const vers = (sheet?.versions || []).map((v) => ({ rev: v.rev, path: path(v) }));
+    const sorted = list.map((r, i) => ({ r, i })).sort((a, b) => revOrder(a.r.rev, b.r.rev) || a.i - b.i);
+    // Letters and numbers added together: letters are the earlier ones, for all of them.
+    const kinds = new Set(list.map((r) => revKind(r.rev)));
+    const mixed = kinds.has('letter') && kinds.has('number');
+    for (const { r } of sorted) {
+      const at = revSlot(vers, r.rev, mixed);
+      const older = at < vers.length;
+      const top = vers[vers.length - 1];
+      const over = !older && top && !mixed && revKind(r.rev) && revKind(top.rev) && revKind(r.rev) !== revKind(top.rev) ? top.rev : null;
+      const next = (older ? vers[at] : vers[vers.length - 1])?.path || null;
+      const into = merge && next && next !== r.path ? next : null;
+      vers.splice(at, 0, { rev: r.rev, path: into || r.path });
+      out.push({ r, key, sheet, at, older, over, next, into });
+    }
+  }
+  return out;
+}
+
+// The pages that are some sheet's current revision. None of them may be stamped SUPERSEDED, whatever
+// else in the set points at the same page.
+export const pageKey = (v, path = (x) => x.file) => `${path(v)}#${v.page || 0}`;
+export const currentPages = (set, path) => new Set(set.sheets.map((s) => pageKey(currentVersion(s), path)));
+
+// Old revisions of sheets in the set, by PDF: what "Stamp old revisions" stamps. A page that's also
+// some sheet's current revision (a file saved over, or used twice) is never one.
+export function oldRevisionPages(set, path = (v) => v.file) {
+  const current = currentPages(set, path);
+  const out = new Map();
+  for (const s of set.sheets) for (const v of s.versions.slice(0, -1)) {
+    if (current.has(pageKey(v, path))) continue;
+    if (!out.has(path(v))) out.set(path(v), new Set());
+    out.get(path(v)).add(v.page || 0);
+  }
+  return out;
+}
+
 // ---------- carrying markups forward ----------
 
 // Maps PDF points on one page to the same spot (as a fraction of the page) on another, so markups land
