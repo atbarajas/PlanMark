@@ -946,8 +946,9 @@ async function backInFront(tab, undone) {
   return false;
 }
 
+// (opts.held: the caller holds the tabs itself, so this goes ahead of any open that's waiting)
 async function openBytesNow(bytes, name, handle, opts = {}) {
-  await whenDocIdle();
+  if (!opts.held) await whenDocIdle();
   unhideRecent(handle?.path); // opened again: back on the recent lists
   // A tab brought over with unsaved changes opens even if this window has the file open already
   // (switching to that tab instead would lose them).
@@ -964,6 +965,17 @@ async function openBytesNow(bytes, name, handle, opts = {}) {
   const lap = (k) => { T[k] = Math.round(performance.now() - T.t0); };
   try {
     colorIdx = 0;
+    // The file as it is now, and its date and size. An open can wait (a save, a signature): bytes read
+    // before the file was written again are read once more, or the next save would put the old ones back
+    // over it, signature and all, and with today's date noted here nothing would be asked.
+    let stamp;
+    const fromDisk = handle?.path && !handle.createWritable;
+    if (fromDisk && !opts.recovered && !opts.edited) {
+      stamp = await diskStamp(handle.path);
+      if (stamp && stamp.size !== bytes.length) {
+        try { bytes = (await readPath(handle.path)).bytes; } catch { stamp = { mtime: 0, size: bytes.length }; } // (can't be: a save asks first)
+      }
+    }
     const asOnDisk = bytes;
     // An image opens as a new, unsaved PDF; Save offers the image's folder.
     let saveDir = null;
@@ -1003,7 +1015,7 @@ async function openBytesNow(bytes, name, handle, opts = {}) {
     renderTabs();
     lap('shown');
     busy(null); // the drawing is up: what's left (checking for signatures) needn't hold it
-    if (handle?.path && !handle.createWritable) state.fileStamp = await diskStamp(handle.path);
+    if (handle?.path && !handle.createWritable) state.fileStamp = stamp || await diskStamp(handle.path);
     if (opts.recovered) { // (a recovery copy: it has unsaved changes from the start, and keeps its place in the recovery folder)
       if (opts.recovered.stamp) state.fileStamp = opts.recovered.stamp; // compare with the file as it was when you opened it
       session.recoverId = opts.recovered.id;
@@ -38649,7 +38661,7 @@ async function openFromHostNow(f) {
     return;
   }
   const twice = f.dirty && f.path && findOpen(f.path);
-  await openBytes(await fetchHostFile(f), f.name, f.path ? { path: f.path } : null, { keepBoth: !!f.dirty });
+  await openBytes(await fetchHostFile(f), f.name, f.path ? { path: f.path } : null, { keepBoth: !!f.dirty, edited: !!f.dirty });
   if (twice) $('#hint').textContent = `“${f.name}” was open here already: the one brought over, with its unsaved changes, is the new tab.`;
   // A tab moved here from another window with its unsaved changes.
   if (f.dirty && state.pdf && state.fileName === f.name) {
@@ -39610,6 +39622,7 @@ async function signDialog(page, rect, field = null) {
   // Which files (a drawn box only: an existing field belongs to this PDF), and an optional seal.
   const openDocs = sessions.filter((x) => get(x, 'pdf'));
   const setFiles = dset ? batchSetFiles() : [];
+  const setName = dset?.name;
   const scopes = [['one', 'This PDF only']];
   if (!field && openDocs.length > 1) scopes.push(['tabs', `All open PDFs (${openDocs.length})`]);
   if (!field && setFiles.length > 1) scopes.push(['set', `Every sheet in the set “${dset.name}” (${setFiles.length} file${setFiles.length > 1 ? 's' : ''})`]);
@@ -39654,7 +39667,8 @@ async function signDialog(page, rect, field = null) {
     image: imgInfo ? { bytes: fromBase64Bytes(imgInfo.b64), kind: imgInfo.kind } : null,
   };
   if (scope === 'one' && !sealOpts) { await signAndSave(tab, box, d, opts); return; }
-  await batchSign(scope, box, d, opts, sealOpts);
+  // (the PDFs and the set the window offered, whatever has been opened since)
+  await batchSign(tab, scope, box, d, opts, sealOpts, { openDocs, setFiles, setName });
 }
 
 // ---------- seal & sign many files ----------
@@ -39716,15 +39730,15 @@ function sealItem(pv, sigFrac, seal) {
   delete it.angle; delete it.aspect;
   return it;
 }
-async function batchSign(scope, box, d, opts, seal) {
+async function batchSign(startTab, scope, box, d, opts, seal, { openDocs, setFiles, setName }) {
+  if (active !== startTab) { alert('Another PDF came to the front, so nothing was signed. Go back to the PDF and try again.'); return; }
   const srcPv = state.pages[box.page];
   const frac = boxFractions(srcPv, box.rect);
   const srcPage = box.page;
-  const startTab = active;
   let jobs;
-  if (scope === 'one') jobs = [{ session: active }];
-  else if (scope === 'tabs') jobs = sessions.filter((x) => get(x, 'pdf')).map((x) => ({ session: x }));
-  else jobs = batchSetFiles().map((f) => ({ ...f, session: findOpen(f.path) }));
+  if (scope === 'one') jobs = [{ session: startTab }];
+  else if (scope === 'tabs') jobs = openDocs.filter((x) => sessions.includes(x)).map((x) => ({ session: x }));
+  else jobs = setFiles.map((f) => ({ ...f, session: findOpen(f.path) }));
   const n = jobs.length;
   if (seal?.tool.item.kind === 'form' && !(await formFontsIn(seal.tool.item))) return; // (the seal's size comes from them)
   // A review stamp as the seal: characters its font hasn't (a file's name, yours) said before it's
@@ -39746,7 +39760,9 @@ async function batchSign(scope, box, d, opts, seal) {
     if (miss.size && !confirm(`These characters aren't in the seal stamp's font and would show as “?” in the flattened, signed stamp: ${[...miss].join(' ')}\n\nSign anyway?`)) return;
     miss.forEach((c) => sealOk.add(c));
   }
-  if (n > 1 && !confirm(`Seal and sign ${n} files with “${d.name}”?\n\nEach one is ${seal ? 'stamped with the seal, ' : ''}signed and saved. Unsaved markups in open PDFs are included.${opts.lock !== 'none' ? '\n\nThey\'ll be locked or certified as chosen.' : ''}`)) return;
+  const names = jobs.map((job) => (job.path ? baseName(job.path) : get(job.session, 'fileName')));
+  const which = `${scope === 'set' ? `Drawing set “${setName}”:` : 'Open PDFs:'}\n${names.slice(0, 12).join('\n')}${n > 12 ? `\n…and ${n - 12} more` : ''}`;
+  if (n > 1 && !confirm(`Seal and sign ${n} files with “${d.name}”?\n\n${which}\n\nEach one is ${seal ? 'stamped with the seal, ' : ''}signed and saved. Unsaved markups in open PDFs are included.${opts.lock !== 'none' ? '\n\nThey\'ll be locked or certified as chosen.' : ''}`)) return;
   const done = []; const skipped = [];
   for (const [k, job] of jobs.entries()) {
     const label = job.path ? baseName(job.path) : get(job.session, 'fileName');
@@ -39756,8 +39772,9 @@ async function batchSign(scope, box, d, opts, seal) {
     let release = () => {};
     try {
       if (tab) {
-        await whenDocIdle(); // (another one opening: the tabs stay put until it has)
-        if (sessions.includes(tab)) switchTo(tab);
+        while (docJobs) await whenDocIdle(); // (another one opening: the tabs stay put until it has)
+        if (!sessions.includes(tab)) { skipped.push(`${label}: closed meanwhile`); continue; }
+        switchTo(tab);
       } else {
         const { bytes, name } = await readPath(job.path);
         tab = (await openBytes(bytes, name, { path: job.path })).session;
@@ -39853,7 +39870,7 @@ async function signAndSave(tab, box, id, opts) {
 // from here until it's written: everything below reads the document in front. reopen: false closes it
 // afterwards (batch signing files that weren't open). Returns true when signed and saved; throws on a problem.
 async function signCore(tab, box, id, { reason, location, contact, lines, image, lock = 'none', reopen = true, tsa = null, tsaState = {}, format = 'pkcs7', invisible = false }) {
-  if (docJobs) await whenDocIdle();
+  while (docJobs) await whenDocIdle();
   if (active !== tab || !state.pdf) throw new Error('Another PDF came to the front, so nothing was signed.');
   const release = holdDoc('Signing…');
   try {
@@ -39922,12 +39939,17 @@ async function saveSignedAndReopen(signed, path, release, reopen = true) {
   markDirty(false, true);
   const password = cryptPw(state.crypt); // (reopened with the same access: no asking again)
   release();
-  if (docJobs) await whenDocIdle(); // (never left open as it was before: its next save would take the signature out)
+  while (docJobs) await whenDocIdle(); // (never left open as it was before: its next save would take the signature out)
   closeTab(tab);
+  // Held again at once, before any open that's waiting (this same file from Finder, say) gets its turn:
+  // the signed version comes up first, and that one then finds it open.
+  const again = reopen ? holdDoc('Signing…') : null;
   busy(null);
   if (reopen) {
-    await openBytes(signed, r.name, { path: r.path }, { password });
-    goToPage(page);
+    try {
+      const { session } = await wnTrack(openBytesNow(signed, r.name, { path: r.path }, { password, held: true, keepBoth: true }));
+      if (session && session === active) goToPage(page);
+    } finally { again(); }
   }
   return true;
 }

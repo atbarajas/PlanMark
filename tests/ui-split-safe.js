@@ -287,6 +287,25 @@ const box = (id, page, x, y, more = {}) => ({ id, type: 'rect', page, rect: [x, 
         p.check(was.equals(fs.readFileSync(third)), 'the one just opened isn\'t signed');
         await p.context().close();
 
+        // The same PDF opened again (from Finder) while it's being signed: its bytes are the old ones.
+        p = await start(`${what}, opened again meanwhile`);
+        await p[ask]();
+        p.arm = true;
+        await p.click(ok);
+        await p.until(() => p.held);
+        const old = [...fs.readFileSync(p.files[0])];
+        const opened = p.evaluate(([x, f]) => window.planmark.openBytes(new Uint8Array(x), f.split('/').pop(), { path: f }).then(() => true), [old, p.files[0]]);
+        p.go();
+        await p.until(() => p.sigs(0));
+        await opened; await p.wait(1200);
+        const front = await p.st((s) => [s.fileName, s.sigs.length, s.items.some((i) => i.id === 'newA')]);
+        p.check(/-1\.pdf/.test(front[0]) && front[1] === 1 && front[2], 'the signed one is what\'s open', front);
+        await p.evaluate((it) => window.planmark.addItemForTest(it), box('later', 0, 600, 200));
+        await p.evaluate(() => window.planmark.save()); await p.wait(300);
+        const after = await p.saved(0);
+        p.check(await p.sigs(0) === 1 && ['newA', 'later'].every((id) => after.some((i) => i.id === id)), 'a save after that keeps the signature and every markup', shape(after).map((x) => x.split('|')[0]).join());
+        await p.context().close();
+
         // Cancelled when the file has changed: nothing is written, nothing stays locked.
         p = await start(`${what}, cancelled`);
         fs.appendFileSync(p.files[0], '\n% changed');
@@ -318,34 +337,66 @@ const box = (id, page, x, y, more = {}) => ({ id, type: 'rect', page, rect: [x, 
       await p.context().close();
     }])),
 
-    // A set's file that can't be opened is skipped: the PDF left in front isn't signed in its place.
-    async 'set with a bad file'() {
-      const p = await app('set', [copyOf('A'), copyOf('B')]);
-      const bad = path.join(root, 'bad.pdf');
-      fs.writeFileSync(bad, 'not a PDF');
-      const set = path.join(root, 'S.planmarkset');
-      const sheet = (number, f) => ({ id: number, number, title: '', versions: [{ id: `v${number}`, file: path.basename(f), page: 0, rev: '0' }] });
-      fs.writeFileSync(set, JSON.stringify({ planmarkSet: 1, name: 'S', sheets: [sheet('C-1', p.files[0]), sheet('C-2', bad)] }));
-      await p.evaluate((q) => { localStorage.setItem('planmark.recentSets', JSON.stringify([q])); localStorage.setItem('planmark.signLast', JSON.stringify({ tsa: 'none' })); }, set);
-      const saves = [];
-      await p.route('**/__host', async (route) => { const m = route.request().postDataJSON(); if (m.cmd === 'save') saves.push(path.basename(m.path || 'none')); await route.continue(); });
-      await p.evaluate(async (q) => { const dev = async (m) => (await (await fetch('/__host', { method: 'POST', body: JSON.stringify(m) })).json()).result; if (!(await dev({ cmd: 'idList' })).length) await dev({ cmd: 'idCreate', name: 'Test Engineer' }); window.__devSetPath = q; document.querySelector('[data-ltab="sets"]').click(); }, set);
-      await p.wait(400);
-      await p.evaluate(() => (document.querySelector('#dsRecent li[data-path] .rcn') || document.querySelector('#dsOpen')).click());
-      await p.wait(800);
+    // Signing a drawing set: the set the window named, and each file's signed version afterwards.
+    ...Object.fromEntries(['with a bad file', 'another set opened meanwhile', 'a file opened again meanwhile', 'another PDF opened meanwhile'].map((what) => [`sign a set (${what})`, async () => {
+      const p = await app(`set, ${what}`, [copyOf('A'), copyOf('B')]);
+      const dir = fs.mkdtempSync(path.join(root, 'set-'));
+      const file = async (n, word) => { const f = path.join(dir, `${n}.pdf`); fs.writeFileSync(f, word ? Buffer.from(await p.evaluate(makePdf, copyOf(word))) : 'not a PDF'); return f; };
+      const setOf = (name, files) => {
+        const f = path.join(dir, `${name}.planmarkset`);
+        fs.writeFileSync(f, JSON.stringify({ planmarkSet: 1, name, sheets: files.map((q, i) => ({ id: `${name}${i}`, number: `C-${i + 1}`, title: '', versions: [{ id: `v${name}${i}`, file: path.relative(dir, q), page: 0, rev: '0' }] })) }));
+        return f;
+      };
+      const second = await file('second', what === 'with a bad file' ? '' : 'C');
+      const [setA, setB] = [setOf('Bridge', [p.files[0], second]), setOf('Culvert', [await file('third', 'D'), await file('fourth', 'E')])];
+      const openHost = (f) => p.evaluate(async (q) => { const r = await (await fetch('/__host', { method: 'POST', body: JSON.stringify({ cmd: 'fileToken', path: q }) })).json(); await window.planmarkHost.open(r.result); }, f);
+      const saves = []; let again;
+      await p.route('**/__host', async (route) => {
+        const m = route.request().postDataJSON();
+        if (m.cmd === 'save') {
+          saves.push(path.basename(m.path || 'none'));
+          if (what === 'a file opened again meanwhile' && m.path === second && !again) {
+            again = p.evaluate(([x, f]) => window.planmark.openBytes(new Uint8Array(x), 'second.pdf', { path: f }).then(() => true), [[...fs.readFileSync(second)], second]);
+            await p.wait(200);
+          }
+        }
+        await route.continue();
+      });
+      await p.evaluate(async () => {
+        const dev = async (m) => (await (await fetch('/__host', { method: 'POST', body: JSON.stringify(m) })).json()).result;
+        if (!(await dev({ cmd: 'idList' })).length) await dev({ cmd: 'idCreate', name: 'Test Engineer' });
+        localStorage.setItem('planmark.signLast', JSON.stringify({ tsa: 'none' }));
+      });
+      await openHost(setA); await p.wait(500);
       await p.side(1);
       await p.cmd('sign');
       const [x, y] = [await p.at(100, 200), await p.at(260, 140)];
       await p.mouse.move(x.x, x.y); await p.mouse.down(); await p.mouse.move(y.x, y.y, { steps: 5 }); await p.mouse.up();
       await p.waitForSelector('#signDlg[open]');
       await p.selectOption('#sgTsa', 'none');
-      await p.selectOption('#sgScope', 'set');
+      const tabs = what === 'another PDF opened meanwhile';
+      await p.selectOption('#sgScope', tabs ? 'tabs' : 'set');
+      if (what === 'another set opened meanwhile') { await openHost(setB); await p.wait(500); }
+      if (tabs) { await openHost(second); await p.wait(500); }
       await p.click('#sgOk');
-      for (let i = 0; i < 150 && !p.said.some((t) => /^Sealed and signed/.test(t)); i++) await p.wait(100);
-      p.check(/signed 1 of 2/.test(p.said.at(-1)) && /bad\.pdf/.test(p.said.at(-1)), 'one is signed, and the bad file is said not to be', p.said.at(-1));
-      p.check(saves.join() === path.basename(p.files[0]), 'only the good file is written, once', saves);
+      for (let i = 0; i < 200 && !p.said.some((t) => /^Sealed and signed/.test(t)); i++) await p.wait(100);
+      const asked = p.said.find((t) => /^Seal and sign/.test(t)) || '';
+      const want = tabs ? p.files.map((f) => path.basename(f)) : what === 'with a bad file' ? [path.basename(p.files[0])] : [path.basename(p.files[0]), 'second.pdf'];
+      p.check(saves.join() === want.join(), 'only the files the window offered are written', saves);
+      p.check(tabs ? want.every((f) => asked.includes(f)) && !asked.includes('second.pdf') : asked.includes('“Bridge”') && asked.includes('second.pdf'), 'the question before it says which files', asked.replace(/\n+/g, ' / '));
+      p.check(p.said.at(-1).includes(`signed ${want.length} of 2`) && (what !== 'with a bad file' || /bad|second\.pdf/.test(p.said.at(-1))), 'and what was done is said', p.said.at(-1).replace(/\n+/g, ' / '));
+      if (again) {
+        await again; await p.wait(1200);
+        await p.evaluate((f) => window.planmark.openBytes(new Uint8Array(1), 'second.pdf', { path: f }), second); // (open already: comes to the front)
+        const front = await p.st((s) => [s.fileName, s.sigs.length]);
+        p.check(front.join() === 'second.pdf,1', 'the file opened again shows its signature', front);
+        await p.evaluate((it) => window.planmark.addItemForTest(it), box('later', 0, 600, 200));
+        await p.evaluate(() => window.planmark.save()); await p.wait(300);
+        const n = await p.evaluate(async (b) => (await (await import('/src/sign.js')).readSignatures(new Uint8Array(b))).filter((g) => g.signed).length, [...fs.readFileSync(second)]);
+        p.check(n === 1, 'and a save after that keeps it', n);
+      }
       await p.context().close();
-    },
+    }])),
 
     async 'sizes'() {
       const small = { sheets: [[1224, 792]], items: [] };
