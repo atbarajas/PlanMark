@@ -338,7 +338,7 @@ const box = (id, page, x, y, more = {}) => ({ id, type: 'rect', page, rect: [x, 
     }])),
 
     // Signing a drawing set: the set the window named, and each file's signed version afterwards.
-    ...Object.fromEntries(['with a bad file', 'another set opened meanwhile', 'this PDF only, another set opened meanwhile', 'time stamp, another set opened meanwhile', 'a file opened again meanwhile', 'another PDF opened meanwhile'].map((what) => [`sign a set (${what})`, async () => {
+    ...Object.fromEntries(['with a bad file', 'another set opened meanwhile', 'this PDF only, another set opened meanwhile', 'time stamp, another set opened meanwhile', 'another set still loading', 'its set changed and opened again', 'a Bluebeam set, just opened', 'a file opened again meanwhile', 'another PDF opened meanwhile'].map((what) => [`sign a set (${what})`, async () => {
       const paid = (word) => { const c = copyOf(word); c.items[0].payItem = '101'; return c; };
       const p = await app(`set, ${what}`, [paid('A'), copyOf('B')]);
       const dir = fs.mkdtempSync(path.join(root, 'set-'));
@@ -353,8 +353,30 @@ const box = (id, page, x, y, more = {}) => ({ id, type: 'rect', page, rect: [x, 
       const [setA, setB] = [setOf('Bridge', [p.files[0], second], ['101', '102']), setOf('Culvert', [await file('third', 'D'), second], ['101', '900'])];
       const openHost = (f) => p.evaluate(async (q) => { const r = await (await fetch('/__host', { method: 'POST', body: JSON.stringify({ cmd: 'fileToken', path: q }) })).json(); await window.planmarkHost.open(r.result); }, f);
       const saves = []; let again;
+      let go; const gate = new Promise((ok) => { go = ok; });
+      let bex; const tokens = new Set();
+      if (/Bluebeam set/.test(what)) {
+        bex = path.join(dir, 'Bridge.bex');
+        fs.writeFileSync(bex, await p.evaluate(async ([f, q]) => {
+          const S = await import('/src/sets.js');
+          return S.serializeBex(S.parseSet(f), { setPath: q, bexPath: q });
+        }, [fs.readFileSync(setA, 'utf8'), bex]));
+        // Writing the sheet tags a Bluebeam set puts in its PDFs: the file read before it's signed, written after.
+        await p.route('**/__file/*', async (route) => {
+          const res = await route.fetch();
+          if (p.slow && !p.slowed && (await res.body()).equals(p.slow)) { p.slowed = true; await gate; }
+          await route.fulfill({ response: res });
+        });
+      }
       await p.route('**/__host', async (route) => {
         const m = route.request().postDataJSON();
+        if (what === 'another set still loading' && m.cmd === 'fileToken' && m.path === setB) { p.loading = true; await gate; }
+        if (m.cmd === 'save' && what === 'its set changed and opened again' && !saves.length) {
+          const j = JSON.parse(fs.readFileSync(setA, 'utf8'));
+          j.payItems = [{ no: '101', unit: 'EA', price: 1 }, { no: '950', unit: 'EA', price: 1 }];
+          fs.writeFileSync(setA, JSON.stringify(j));
+          openHost(setA); await p.wait(600);
+        }
         if (m.cmd === 'save') {
           saves.push(path.basename(m.path || 'none'));
           if (what === 'a file opened again meanwhile' && m.path === second && !again) {
@@ -369,8 +391,11 @@ const box = (id, page, x, y, more = {}) => ({ id, type: 'rect', page, rect: [x, 
         if (!(await dev({ cmd: 'idList' })).length) await dev({ cmd: 'idCreate', name: 'Test Engineer' });
         localStorage.setItem('planmark.signLast', JSON.stringify({ tsa: 'none' }));
       });
-      await openHost(setA); await p.wait(500);
+      if (bex) p.slow = fs.readFileSync(second);
+      await openHost(bex || setA); await p.wait(bex ? 1200 : 500);
+      if (bex) p.check(p.slowed, 'its tags are being worked out');
       await p.side(1);
+      if (what === 'another set still loading') { p.evaluate((t) => window.planmarkHost.open({ path: t, name: 'Culvert' }), setB); await p.wait(400); p.check(p.loading, 'the other set is being read'); }
       // Bluebeam's Pay Item list in a saved file.
       const choices = (f) => p.evaluate(async (b) => {
         const { PDFDocument, PDFName } = await import('/vendor/pdf-lib.esm.min.js');
@@ -399,7 +424,7 @@ const box = (id, page, x, y, more = {}) => ({ id, type: 'rect', page, rect: [x, 
         for (let i = 0; i < 100 && !saves.length; i++) await p.wait(100);
         await p.wait(1500);
         p.check(await choices(p.files[0]) === '101,102', 'the file keeps its own set\'s pay items to pick from', await choices(p.files[0]));
-        p.check(await setShown() === 'Culvert', 'the other set opens once it\'s done', await setShown());
+        p.check(await setShown() === 'Culvert', 'the other set is open', await setShown());
         await p.context().close();
         return;
       }
@@ -410,7 +435,7 @@ const box = (id, page, x, y, more = {}) => ({ id, type: 'rect', page, rect: [x, 
       await p.selectOption('#sgTsa', 'none');
       const tabs = what === 'another PDF opened meanwhile';
       await p.selectOption('#sgScope', tabs ? 'tabs' : 'set');
-      if (/another set/.test(what)) { openHost(setB); await p.wait(700); }
+      if (what === 'another set still loading') { go(); await p.wait(700); } else if (/another set/.test(what)) { openHost(setB); await p.wait(700); }
       if (tabs) { await openHost(second); await p.wait(500); }
       await p.click('#sgOk');
       for (let i = 0; i < 200 && !p.said.some((t) => /^Sealed and signed/.test(t)); i++) await p.wait(100);
@@ -419,8 +444,13 @@ const box = (id, page, x, y, more = {}) => ({ id, type: 'rect', page, rect: [x, 
       p.check(saves.join() === want.join(), 'only the files the window offered are written', saves);
       p.check(tabs ? want.every((f) => asked.includes(f)) && !asked.includes('second.pdf') : asked.includes('“Bridge”') && asked.includes('second.pdf'), 'the question before it says which files', asked.replace(/\n+/g, ' / '));
       p.check(p.said.at(-1).includes(`signed ${want.length} of 2`) && (what !== 'with a bad file' || /bad|second\.pdf/.test(p.said.at(-1))), 'and what was done is said', p.said.at(-1).replace(/\n+/g, ' / '));
+      if (bex) {
+        go(); await p.wait(1500);
+        const n = await p.evaluate(async (b) => (await (await import('/src/sign.js')).readSignatures(new Uint8Array(b))).filter((g) => g.signed).length, [...fs.readFileSync(second)]);
+        p.check(n === 1, 'the signed file isn\'t written over with the tags', n);
+      }
       if (!tabs) for (const f of saves.map((n) => (n === 'second.pdf' ? second : p.files[0]))) p.check(await choices(f) === '101,102', `${path.basename(f)} keeps its own set's pay items to pick from`, await choices(f));
-      if (/another set/.test(what)) { await p.wait(800); p.check(await setShown() === 'Culvert', 'the other set opens once it\'s done', await setShown()); }
+      if (/another set/.test(what)) { await p.wait(800); p.check(await setShown() === 'Culvert', 'the other set is open', await setShown()); }
       if (again) {
         await again; await p.wait(1200);
         await p.evaluate((f) => window.planmark.openBytes(new Uint8Array(1), 'second.pdf', { path: f }), second); // (open already: comes to the front)

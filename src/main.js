@@ -31401,7 +31401,7 @@ async function readPath(path) {
   return { bytes: await fetchHostFile(f), name: f.name };
 }
 
-async function writePath(path, bytes, { payLoss = false } = {}) {
+async function writePath(path, bytes, { payLoss = false, expect = null } = {}) {
   // A PDF written by a batch job is opened again first: one that doesn't open, or has no pages,
   // never replaces a file (the original stays as it was).
   if (/\.pdf$/i.test(path)) {
@@ -31417,7 +31417,7 @@ async function writePath(path, bytes, { payLoss = false } = {}) {
     try { const pd = await pdfjsLib.getDocument({ data: bytes.slice(), isEvalSupported: false }).promise; pages = pd.numPages; await pd.destroy(); } catch (err) { pages = err?.name === 'PasswordException' ? 1 : 0; } // a password-protected one can't be looked into here
     if (!pages) throw new Error(`The new “${baseName(path)}” didn't come out right, so the file wasn't changed.`);
   }
-  return setHost({ cmd: 'save', data: await toBase64(bytes), name: baseName(path), path });
+  return setHost({ cmd: 'save', data: await toBase64(bytes), name: baseName(path), path, ...(expect ? { expect } : {}) });
 }
 
 const isBexPath = (p) => !!p && p.toLowerCase().endsWith(`.${BEX_EXT}`);
@@ -31489,6 +31489,7 @@ async function bsiPass() {
     if (bsiDone.get(abs) === key) continue;
     if (sessions.some((s) => get(s, 'pdf') && norm(get(s, 'fileHandle')?.path) === abs)) { waiting++; continue; }
     try {
+      const was = await diskStamp(abs);
       const { bytes } = await readPath(abs);
       // The page's own name and its size as shown, for the .bex (Bluebeam writes both that way).
       if (f.vs.some((v) => !v.bex?.label || !v.bex?.w)) {
@@ -31506,7 +31507,9 @@ async function bsiPass() {
         await pdf.destroy();
       }
       const out = await writeBsiTags(bytes, f.pages);
-      if (out) { await writePath(abs, out); wrote++; }
+      // (saved or signed meanwhile: these bytes are the old ones, and would take that out again)
+      if (out && !sameStamp(was, await diskStamp(abs))) { waiting++; continue; }
+      if (out) { await writePath(abs, out, { expect: was }); wrote++; }
       bsiDone.set(abs, key);
     } catch (err) { console.warn('Bluebeam tags for', abs, err); }
   }
@@ -31515,22 +31518,25 @@ async function bsiPass() {
   if (learned && isBexPath(set.path)) await saveSet();
 }
 
-// The open set stays put, as the tabs do, while a PDF is saved or signed (its pay items go into the
-// file), and from the Sign or Time stamp window until everything is signed: another one opened
-// meanwhile (from Finder, say) comes up after that.
-let setHolds = 0;
-const setWaiters = [];
-async function holdingSet(fn) {
-  setHolds++;
-  try { return await fn(); } finally { setHolds--; if (!setHolds) setWaiters.splice(0).forEach((r) => r()); }
+// What a drawing set puts into its PDFs (the pay items to pick from) comes, while one is saved, signed
+// or time stamped, from a copy of the set as it was when that was started: from the Sign window to the
+// last file signed. The set can be changed, read again or another one opened meanwhile; none of that
+// reaches the files being written.
+let setKept = null; // { set, uses } (set: null when none was open)
+async function keepingSet(fn) {
+  setKept ||= { set: dset ? structuredClone(dset) : null, uses: 0 }; // (part of one already going on: the same copy)
+  setKept.uses++;
+  try { return await fn(); } finally { if (!--setKept.uses) setKept = null; }
 }
-async function whenSetFree(path) {
-  if (setHolds) $('#hint').textContent = `“${baseName(path)}” opens when the signing is done.`;
-  while (setHolds || docJobs) await (docJobs ? whenDocIdle() : new Promise((r) => setWaiters.push(r)));
+// Runs fn (at once, nothing awaited in it) with that copy as the open set.
+function withKeptSet(fn) {
+  if (!setKept) return fn();
+  const now = dset;
+  dset = setKept.set;
+  try { return fn(); } finally { dset = now; }
 }
 
 async function loadSet(path) {
-  if (path !== dset?.path) await whenSetFree(path); // (the same one read again: its newer version)
   const stamp = await diskStamp(path); // before reading: a change made meanwhile counts as unseen
   const { bytes } = await readPath(path);
   endSetSearch(); // (the set before's)
@@ -38734,11 +38740,11 @@ const layerOpts = (d = state) => ({
   columns: d.columns,
   // (a formula column's value, worked out, for Bluebeam's Markups List)
   // (worked out from this document's own columns, measurements and pay items, whichever is in front)
-  columnValue: (c, it) => { const v = withDoc(d, () => colNumber(c, it)); return Number.isFinite(v) ? String(+v.toFixed(c.decimals ?? 2)) : ''; },
+  columnValue: (c, it) => { const v = withKeptSet(() => withDoc(d, () => colNumber(c, it))); return Number.isFinite(v) ? String(+v.toFixed(c.decimals ?? 2)) : ''; },
   listView: d.listView || undefined,
   looks: d.looks || null, // (kept drawings of text boxes in fonts not on this computer)
   payItems: d.payItemsDirty ? d.payItems || [] : undefined,
-  payColumn: payColumnFor(d),
+  payColumn: withKeptSet(() => payColumnFor(d)),
   estimate: d.estimateDirty ? d.estimate || null : undefined,
   assemblies: usedAssemblies(d),
   stitch: d.stitch || undefined,
@@ -39609,7 +39615,7 @@ async function drawSignPreview() {
   }
 }
 
-const signDialog = (page, rect, field = null) => holdingSet(() => signDialogNow(page, rect, field));
+const signDialog = (page, rect, field = null) => keepingSet(() => signDialogNow(page, rect, field));
 async function signDialogNow(page, rect, field) {
   if (!state.pdf) return;
   const tab = active; // the PDF the box is on: the one that's signed, whatever comes to the front meanwhile
@@ -39973,7 +39979,7 @@ async function saveSignedAndReopen(signed, path, release, reopen = true) {
 
 // A document time stamp (Signatures panel › Time stamp…): a time stamp server's signature over the
 // whole PDF as it is now, markups and all, saved into the file like a signature.
-const docTimestampDialog = () => holdingSet(docTimestampNow);
+const docTimestampDialog = () => keepingSet(docTimestampNow);
 async function docTimestampNow() {
   if (!state.pdf) return;
   const tab = active; // the PDF that's time stamped, whatever comes to the front meanwhile
@@ -40169,7 +40175,7 @@ async function downloadImages(bytes, fmt, base, labels, sizes) {
 async function save(saveAs = false) {
   if (!state.pdf || docLocked()) return false;
   docJobStart('Saving…');
-  try { return await saveFront(saveAs); } finally { docJobEnd(); }
+  try { return await keepingSet(() => saveFront(saveAs)); } finally { docJobEnd(); }
 }
 async function saveFront(saveAs) {
   if (state.project?.old && !saveAs) return saveFront(true); // (an earlier version: changes to it are a copy of your own)
