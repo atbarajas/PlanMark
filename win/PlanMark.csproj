@@ -26,6 +26,8 @@
     <!-- English-only framework messages: a slightly smaller download. Trimming unused parts of .NET was
          tried (43 MB instead of 75) but crashed in Windows: WinForms doesn't support it. -->
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <!-- the list of exact packages (packages.lock.json, win/build.sh) covers both kinds of PC -->
+    <RuntimeIdentifiers Condition="'$(RestorePackagesWithLockFile)' == 'true'">win-x64;win-arm64</RuntimeIdentifiers>
   </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Include="shim.js" LogicalName="PlanMark.shim.js" />

@@ -78,8 +78,11 @@ node tests/ui-live-pictures.js stuck  # some take one part at a time: see the to
 
 - anything under `.github/`, `tools/sharepoint-release.py`, `tools/sign-update.sh`, `tools/site-settings.sh`,
   `src/site.json`, and the updaters (`mac/update.swift`, `win/Install.cs`);
-- how the apps are built: `mac/build.sh`, `mac/Info.plist`, `win/build.sh`, `win/PlanMark.csproj`;
+- how the apps are built: `mac/build.sh`, `mac/Info.plist`, `win/build.sh`, `win/PlanMark.csproj`, `win/packages.lock.json`;
+- anything in `vendor/` or `mac/vendor/`: compare it with the original project's own release first, then
+  `tools/check-vendor.sh --write`;
 - what AI tools are told: `AGENTS.md`, `CLAUDE.md`, `.claude/`, `.mcp.json`;
+- `tools/pr-guard.py`, which stops all of these from a fork (its test: `python3 -I tools/pr-guard-test.py`);
 - signing in, passwords, digital signatures and redaction;
 - what's saved in PDFs or in a live session's folder;
 - a new library, or code taken from another project (say where it's from and its license);

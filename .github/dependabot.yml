@@ -1,0 +1,11 @@
+# Once a month, GitHub suggests newer versions of the ready-made steps the workflows use, in one pull
+# request. They're pinned to exact commits, so without this they'd never get a fix. The owner decides.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      github-actions:
+        patterns: ['*']

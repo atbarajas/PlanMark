@@ -21,7 +21,7 @@ if command -v xcrun >/dev/null; then
   cp mac/icon.swift "$WORK/main.swift"
   xcrun swiftc -O "$WORK/main.swift" mac/appicon.swift -o "$WORK/icon"
   for s in 16 20 24 32 40 48 64 256; do "$WORK/icon" "$WORK/i$s.png" win $s; done
-  python3 - "$WORK" win/PlanMark.ico <<'PY'
+  python3 -I - "$WORK" win/PlanMark.ico <<'PY'
 import struct, sys, os
 work, out = sys.argv[1], sys.argv[2]
 sizes = [16, 20, 24, 32, 40, 48, 64, 256]
@@ -37,12 +37,17 @@ PY
 fi
 
 sed -i '' "s#<Version>.*</Version>#<Version>$VERSION</Version>#" win/PlanMark.csproj
+# On GitHub, only the exact packages in win/packages.lock.json (their versions and SHA-512) go in. After changing
+# a package, make that list again with the .NET SDK version in .github/workflows/release.yml:
+#   dotnet restore win/PlanMark.csproj -p:RuntimeIdentifier=win-x64 --force-evaluate -p:RestorePackagesWithLockFile=true
+LOCKED=()
+[[ -n "${GITHUB_ACTIONS:-}" ]] && LOCKED=(-p:RestorePackagesWithLockFile=true -p:RestoreLockedMode=true)
 mkdir -p dist/windows
 for arch in "${ARCHES[@]}"; do
   echo "Compiling for Windows ${arch}…"
   OUT="dist/windows/PlanMark-$VERSION-$arch"
   rm -rf "$OUT"
-  "$DOTNET" publish win/PlanMark.csproj -c Release -r "win-$arch" -o "$OUT" -p:DebugType=none -v quiet -nologo
+  "$DOTNET" publish win/PlanMark.csproj -c Release -r "win-$arch" -o "$OUT" -p:DebugType=none -v quiet -nologo ${LOCKED[@]+"${LOCKED[@]}"}
   mkdir -p "$OUT/web"
   cp -R index.html styles.css src vendor logo.png "$OUT/web/"
   cp win/LICENSE-pdfium.txt "$OUT/web/vendor/"
