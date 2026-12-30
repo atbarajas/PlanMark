@@ -1563,7 +1563,7 @@ apps. They're standard PDF signatures (the kind Acrobat, Bluebeam and Foxit make
     tall, just left of the signature box, on the signed page or on every page. It's stamped into
     the page before signing, so it's covered by the signature.
   - PlanMark names the files (and the set) before it starts. They're the ones the Sign window offered, even
-    if you open another PDF or set meanwhile.
+    if you open another PDF meanwhile. Another set you open then comes up once the signing is done.
   - Each file is sealed, signed, checked and saved in turn. Files that are already locked, or
     password-protected without allowing markups, are skipped, and the summary lists them.
 - **Signing saves the file.** PlanMark checks the new signature before writing anything.

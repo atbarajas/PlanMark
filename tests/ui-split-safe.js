@@ -338,17 +338,19 @@ const box = (id, page, x, y, more = {}) => ({ id, type: 'rect', page, rect: [x, 
     }])),
 
     // Signing a drawing set: the set the window named, and each file's signed version afterwards.
-    ...Object.fromEntries(['with a bad file', 'another set opened meanwhile', 'a file opened again meanwhile', 'another PDF opened meanwhile'].map((what) => [`sign a set (${what})`, async () => {
-      const p = await app(`set, ${what}`, [copyOf('A'), copyOf('B')]);
+    ...Object.fromEntries(['with a bad file', 'another set opened meanwhile', 'this PDF only, another set opened meanwhile', 'time stamp, another set opened meanwhile', 'a file opened again meanwhile', 'another PDF opened meanwhile'].map((what) => [`sign a set (${what})`, async () => {
+      const paid = (word) => { const c = copyOf(word); c.items[0].payItem = '101'; return c; };
+      const p = await app(`set, ${what}`, [paid('A'), copyOf('B')]);
       const dir = fs.mkdtempSync(path.join(root, 'set-'));
-      const file = async (n, word) => { const f = path.join(dir, `${n}.pdf`); fs.writeFileSync(f, word ? Buffer.from(await p.evaluate(makePdf, copyOf(word))) : 'not a PDF'); return f; };
-      const setOf = (name, files) => {
+      const file = async (n, word) => { const f = path.join(dir, `${n}.pdf`); fs.writeFileSync(f, word ? Buffer.from(await p.evaluate(makePdf, paid(word))) : 'not a PDF'); return f; };
+      // (the second file's sheet is its second page: it opens at the first, which isn't in the set)
+      const setOf = (name, files, nos) => {
         const f = path.join(dir, `${name}.planmarkset`);
-        fs.writeFileSync(f, JSON.stringify({ planmarkSet: 1, name, sheets: files.map((q, i) => ({ id: `${name}${i}`, number: `C-${i + 1}`, title: '', versions: [{ id: `v${name}${i}`, file: path.relative(dir, q), page: 0, rev: '0' }] })) }));
+        fs.writeFileSync(f, JSON.stringify({ planmarkSet: 1, name, payItems: nos.map((no) => ({ no, desc: `Item ${no}`, unit: 'EA', price: 1 })), sheets: files.map((q, i) => ({ id: `${name}${i}`, number: `C-${i + 1}`, title: '', versions: [{ id: `v${name}${i}`, file: path.relative(dir, q), page: i, rev: '0' }] })) }));
         return f;
       };
       const second = await file('second', what === 'with a bad file' ? '' : 'C');
-      const [setA, setB] = [setOf('Bridge', [p.files[0], second]), setOf('Culvert', [await file('third', 'D'), await file('fourth', 'E')])];
+      const [setA, setB] = [setOf('Bridge', [p.files[0], second], ['101', '102']), setOf('Culvert', [await file('third', 'D'), second], ['101', '900'])];
       const openHost = (f) => p.evaluate(async (q) => { const r = await (await fetch('/__host', { method: 'POST', body: JSON.stringify({ cmd: 'fileToken', path: q }) })).json(); await window.planmarkHost.open(r.result); }, f);
       const saves = []; let again;
       await p.route('**/__host', async (route) => {
@@ -369,6 +371,38 @@ const box = (id, page, x, y, more = {}) => ({ id, type: 'rect', page, rect: [x, 
       });
       await openHost(setA); await p.wait(500);
       await p.side(1);
+      // Bluebeam's Pay Item list in a saved file.
+      const choices = (f) => p.evaluate(async (b) => {
+        const { PDFDocument, PDFName } = await import('/vendor/pdf-lib.esm.min.js');
+        const d = await PDFDocument.load(new Uint8Array(b)); const N = PDFName.of;
+        for (const e of d.catalog.lookup(N('BSIAnnotColumns'))?.asArray() || []) { const c = d.context.lookup(e); if (c.lookup(N('Name')).decodeText() === 'Pay Item') return c.lookup(N('Items')).asArray().map((o) => o.decodeText()).join(); }
+        return 'none';
+      }, [...fs.readFileSync(f)]);
+      const setShown = () => p.evaluate(() => document.querySelector('[data-lpanel="sets"]')?.innerText || document.body.innerText).then((t) => (/Culvert/.test(t) ? 'Culvert' : /Bridge/.test(t) ? 'Bridge' : ''));
+      const alone = /this PDF only/.test(what);
+      if (/^time stamp/.test(what) || alone) {
+        if (alone) {
+          await p.cmd('sign');
+          const [x, y] = [await p.at(100, 200), await p.at(260, 140)];
+          await p.mouse.move(x.x, x.y); await p.mouse.down(); await p.mouse.move(y.x, y.y, { steps: 5 }); await p.mouse.up();
+          await p.waitForSelector('#signDlg[open]');
+          await p.selectOption('#sgTsa', 'none');
+        } else {
+          await p.cmd('signatures');
+          await p.evaluate(() => document.querySelector('#btnDocTs').click());
+          await p.waitForSelector('#docTsDlg[open]');
+          await p.selectOption('#dtTsa', 'custom');
+          await p.fill('#dtTsaUrl', 'http://tsa.test');
+        }
+        openHost(setB); await p.wait(700);
+        await p.click(alone ? '#sgOk' : '#docTsDlg button[value=ok]');
+        for (let i = 0; i < 100 && !saves.length; i++) await p.wait(100);
+        await p.wait(1500);
+        p.check(await choices(p.files[0]) === '101,102', 'the file keeps its own set\'s pay items to pick from', await choices(p.files[0]));
+        p.check(await setShown() === 'Culvert', 'the other set opens once it\'s done', await setShown());
+        await p.context().close();
+        return;
+      }
       await p.cmd('sign');
       const [x, y] = [await p.at(100, 200), await p.at(260, 140)];
       await p.mouse.move(x.x, x.y); await p.mouse.down(); await p.mouse.move(y.x, y.y, { steps: 5 }); await p.mouse.up();
@@ -376,7 +410,7 @@ const box = (id, page, x, y, more = {}) => ({ id, type: 'rect', page, rect: [x, 
       await p.selectOption('#sgTsa', 'none');
       const tabs = what === 'another PDF opened meanwhile';
       await p.selectOption('#sgScope', tabs ? 'tabs' : 'set');
-      if (what === 'another set opened meanwhile') { await openHost(setB); await p.wait(500); }
+      if (/another set/.test(what)) { openHost(setB); await p.wait(700); }
       if (tabs) { await openHost(second); await p.wait(500); }
       await p.click('#sgOk');
       for (let i = 0; i < 200 && !p.said.some((t) => /^Sealed and signed/.test(t)); i++) await p.wait(100);
@@ -385,6 +419,8 @@ const box = (id, page, x, y, more = {}) => ({ id, type: 'rect', page, rect: [x, 
       p.check(saves.join() === want.join(), 'only the files the window offered are written', saves);
       p.check(tabs ? want.every((f) => asked.includes(f)) && !asked.includes('second.pdf') : asked.includes('“Bridge”') && asked.includes('second.pdf'), 'the question before it says which files', asked.replace(/\n+/g, ' / '));
       p.check(p.said.at(-1).includes(`signed ${want.length} of 2`) && (what !== 'with a bad file' || /bad|second\.pdf/.test(p.said.at(-1))), 'and what was done is said', p.said.at(-1).replace(/\n+/g, ' / '));
+      if (!tabs) for (const f of saves.map((n) => (n === 'second.pdf' ? second : p.files[0]))) p.check(await choices(f) === '101,102', `${path.basename(f)} keeps its own set's pay items to pick from`, await choices(f));
+      if (/another set/.test(what)) { await p.wait(800); p.check(await setShown() === 'Culvert', 'the other set opens once it\'s done', await setShown()); }
       if (again) {
         await again; await p.wait(1200);
         await p.evaluate((f) => window.planmark.openBytes(new Uint8Array(1), 'second.pdf', { path: f }), second); // (open already: comes to the front)

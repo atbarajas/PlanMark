@@ -31515,7 +31515,22 @@ async function bsiPass() {
   if (learned && isBexPath(set.path)) await saveSet();
 }
 
+// The open set stays put, as the tabs do, while a PDF is saved or signed (its pay items go into the
+// file), and from the Sign or Time stamp window until everything is signed: another one opened
+// meanwhile (from Finder, say) comes up after that.
+let setHolds = 0;
+const setWaiters = [];
+async function holdingSet(fn) {
+  setHolds++;
+  try { return await fn(); } finally { setHolds--; if (!setHolds) setWaiters.splice(0).forEach((r) => r()); }
+}
+async function whenSetFree(path) {
+  if (setHolds) $('#hint').textContent = `“${baseName(path)}” opens when the signing is done.`;
+  while (setHolds || docJobs) await (docJobs ? whenDocIdle() : new Promise((r) => setWaiters.push(r)));
+}
+
 async function loadSet(path) {
+  if (path !== dset?.path) await whenSetFree(path); // (the same one read again: its newer version)
   const stamp = await diskStamp(path); // before reading: a change made meanwhile counts as unseen
   const { bytes } = await readPath(path);
   endSetSearch(); // (the set before's)
@@ -38702,9 +38717,10 @@ $('#fileInput').onchange = async (e) => {
 // The pay item numbers for Bluebeam's Pay Item column (a pick list), when the document has pay items
 // or a markup on one; otherwise null (no column).
 function payColumnFor(d = state) {
-  // (a parked sheet of the open set: the set's list, as payItems() gives for the showing one)
-  const inSet = d !== state && dset && d.fileHandle?.path && dset.sheets.some((sh) => sh.versions.some((v) => resolvePath(dset.path, v.file) === d.fileHandle.path));
-  const list = (d === state ? payItems() : inSet ? [...(dset.payItems || []), ...(d.payItems || [])] : d.payItems) || [];
+  // (a file of the open set: the set's list, as payItems() gives when one of its sheets is showing; also
+  // for a parked one, or one open at a page that isn't in the set)
+  const inSet = !(d === state && payOnSet()) && dset && d.fileHandle?.path && dset.sheets.some((sh) => sh.versions.some((v) => resolvePath(dset.path, v.file) === d.fileHandle.path));
+  const list = (inSet ? [...(dset.payItems || []), ...(d.payItems || [])] : d === state ? payItems() : d.payItems) || [];
   const used = d.items.filter((it) => it.payItem).map((it) => String(it.payItem));
   if (!list.length && !used.length) return null;
   const nos = [...new Set([...list.map((p) => String(p.no ?? '').trim()).filter(Boolean), ...used])];
@@ -39593,7 +39609,8 @@ async function drawSignPreview() {
   }
 }
 
-async function signDialog(page, rect, field = null) {
+const signDialog = (page, rect, field = null) => holdingSet(() => signDialogNow(page, rect, field));
+async function signDialogNow(page, rect, field) {
   if (!state.pdf) return;
   const tab = active; // the PDF the box is on: the one that's signed, whatever comes to the front meanwhile
   setTool('select');
@@ -39956,7 +39973,8 @@ async function saveSignedAndReopen(signed, path, release, reopen = true) {
 
 // A document time stamp (Signatures panel › Time stamp…): a time stamp server's signature over the
 // whole PDF as it is now, markups and all, saved into the file like a signature.
-async function docTimestampDialog() {
+const docTimestampDialog = () => holdingSet(docTimestampNow);
+async function docTimestampNow() {
   if (!state.pdf) return;
   const tab = active; // the PDF that's time stamped, whatever comes to the front meanwhile
   setTool('select');
