@@ -57,7 +57,7 @@ agree it fits: a big one nobody asked for may be closed, even if it works.
 - **AI tools are fine.** Point yours at [AGENTS.md](AGENTS.md) first (Claude Code finds it by itself). Say that
   you used one, and read and try the result yourself before you send it.
 - **Some files are the owner's only.** A check stops a change from a fork that touches the version number, what
-  builds, signs or updates PlanMark, outside code (`vendor/`), `.github/`, or what AI tools are told. The check says
+  builds, signs or updates PlanMark, outside code (`vendor/`), `tools/`, `.github/`, or what AI tools are told. The check says
   which file it is. If your change needs one of them, leave it out and say so in the pull request.
 
 ### What happens next

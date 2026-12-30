@@ -1,0 +1,16 @@
+940a44894ffe94933e0694ec0e5bf4ce42d906dc5d5d59d574d0bee8d2b20572  bblanchon.pdfium.win32.158.0.8125.nupkg
+5672fe1d974c88b7b3420bf7b1bd633a5622ed5a9488242ccf9644e9415ff8b8  microsoft.aspnetcore.app.runtime.win-arm64.8.0.34.nupkg
+c968d893eaf83b68a1cec2765a639ffa2d0df2f765f2fa675dc8234b76ef3493  microsoft.aspnetcore.app.runtime.win-x64.8.0.34.nupkg
+27b57f027a576f41e52aba2aed5f06c28f07acbb4e5ac1a4bd30823c57a6e2ef  microsoft.bcl.cryptography.9.0.23.nupkg
+ee9ae4ff0d2123d8acd59f6db9a51f0ec0883c5b23dcb926f96d10238c1707ae  microsoft.net.illink.tasks.8.0.34.nupkg
+c6b667282bc766f23bf40c43df1450f2299dbdbb63047ea753ce5f272aaa4669  microsoft.netcore.app.host.win-arm64.8.0.34.nupkg
+8ce8729f8acad25ec331e810a31fd54761cc76d9c073bcd65bc2cbe4eb4e9eee  microsoft.netcore.app.host.win-x64.8.0.34.nupkg
+6c166c2eaac753fee6fb1dc25782de213d9cc1edd94396cfd1e79c03700a8e7e  microsoft.netcore.app.runtime.win-arm64.8.0.34.nupkg
+8924cfef40729b5e5eb75112146626c0b81e45d29436917d32c311c3f795d205  microsoft.netcore.app.runtime.win-x64.8.0.34.nupkg
+ef128016dd1e51c59178c827ed5b8aa3322c57afa8675d930f8109505542ad74  microsoft.web.webview2.1.0.2903.40.nupkg
+90b18f2cf7d7a23f5b0bfe2b86d8dda45881481f677ce36eccaf6e9ab50b6b4b  microsoft.windows.sdk.net.ref.10.0.19041.57.nupkg
+5989566e437b7f1b1d9bb3c3ff4118a6b7306de6e58edff6d342afa9bfe032c0  microsoft.windowsdesktop.app.ref.8.0.34.nupkg
+db0de0809b23452e26b304b128c42dacbd5a79a1100d11eaeee685484c9b8eec  microsoft.windowsdesktop.app.runtime.win-arm64.8.0.34.nupkg
+3f522c10d9fd93f42035bfb9ad8ee8300ad8b634c5d00e409bff99dfbcec548f  microsoft.windowsdesktop.app.runtime.win-x64.8.0.34.nupkg
+5eb2462c3246b1e29142dfff05eca39da71124db82c84065fcc9150bde5f2251  system.formats.asn1.9.0.23.nupkg
+fe1b22b6418e268a0c50985200da82e897260a22de9f583055ad26c5ca5834db  system.security.cryptography.pkcs.9.0.23.nupkg

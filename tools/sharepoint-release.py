@@ -11,7 +11,8 @@ Run by GitHub's release (.github/workflows/release.yml), never by hand:
       one folder before any second copy), every file downloaded again and checked, then older versions out.
 
 One version, one build. A release's record, PlanMark-<version>.release.json in each folder, says which commit
-it was built from and the SHA-256 of each file. It's signed like an installer (PlanMark-<version>.release.json.sig,
+it was built from, the SHA-256 of each file, and those of the public build that goes with it (tools/github-release.py
+shows only that one). It's signed like an installer (PlanMark-<version>.release.json.sig,
 a note signed with the update key) and counts only if that signature checks out against the key PlanMark trusts:
 nothing unsigned in SharePoint ever decides what gets signed or kept. The signed record goes into every folder
 before any file it describes. Once one exists, the version is never built again: a retry, even from a later
@@ -305,6 +306,8 @@ def read_records(lib, folders, version, pem):
         try:
             rec = json.loads(bytes(data))
             assert rec['version'] == version and all(re.fullmatch(r'[0-9a-f]{64}', x['sha256']) for x in rec['files'].values())
+            assert not rec.get('public') or re.fullmatch(r'[0-9a-f]{40}', rec['commit'])
+            assert all(re.fullmatch(r'[0-9a-f]{64}', h) and RELEASE_FILE.match(n) for n, h in rec.get('public', {}).items())
         except Exception:
             bad[f['path']] = 'signed, but not a release record for this version'
             continue
@@ -394,6 +397,21 @@ def outputs(**kv):
             out.write(f'{k}={v}\n')
 
 
+def public_sums(version):
+    """{name: SHA-256} of this run's public build, from the job that made it (SUMS, as sha256sum writes it)."""
+    found = re.findall(r'^([0-9a-f]{64})  (\S+)$', os.environ.get('SUMS', ''), re.M)
+    sums = {n: h for h, n in found}
+    if len(found) != 3 or set(sums) != {name_of(k, version) for k in SUFFIX}:
+        fail('No checksums of the three files of the public build.')
+    return sums
+
+
+def tell_public(record):
+    """For the job that shows the public build: which one the signed record says belongs to this release."""
+    if record and record.get('public'):
+        outputs(commit=record['commit'], public=', '.join(f'{h} {n}' for n, h in sorted(record['public'].items())))
+
+
 def look(cfg, lib, version, pem, local_sha=None):
     folders = listings(cfg, lib, version)
     record, data, sig, bad = read_records(lib, folders, version, pem)
@@ -407,6 +425,7 @@ def check(version):
     lib = Library(cfg, sign_in(cfg))
     folders, record, _, _, bad, _, needed, build = look(cfg, lib, version, pem)
     outputs(needed=str(needed).lower(), build=str(build).lower())
+    tell_public(record)
     if not needed:
         print(f'{version} is in every folder already, with its signed record, and checks out.')
         remove_older(lib, folders, version)
@@ -445,6 +464,7 @@ def publish(version):
                 if p := note_problem(os.path.basename(path), local_sha[k], s.read(), pem):
                     fail(f'{os.path.basename(path)} wasn\'t signed right: {p}.')
         record = {'version': version, 'commit': os.environ.get('GITHUB_SHA', ''), 'run': os.environ.get('GITHUB_RUN_ID', ''),
+                  'public': public_sums(version),
                   'files': {k: {'name': os.path.basename(p), 'sha256': local_sha[k], 'size': os.path.getsize(p)} for k, p in local.items()}}
         with open(rec_path, 'w') as out:
             json.dump(record, out, indent=1, sort_keys=True)
@@ -511,6 +531,7 @@ def publish(version):
             fail(f'{path}/{name_of(k, version)} doesn\'t check out after uploading: {problem or "not the recorded build"}. Nothing old was removed.')
     print('Every file and record downloaded again and checked.')
     remove_older(lib, folders, version)
+    tell_public(final)
     print(f'PlanMark {version} is released.')
 
 
