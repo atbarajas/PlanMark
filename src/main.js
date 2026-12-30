@@ -9690,7 +9690,13 @@ const fmtMoney = (n) => n.toLocaleString(undefined, { style: 'currency', currenc
 const payOnSet = () => !!(dset && (!state.pdf || activeSheet()));
 const payItems = () => (payOnSet() ? (dset.payItems ||= []) : (state.payItems ||= []));
 function savePayItems(list) {
-  if (payOnSet()) { dset.payItems = list; saveSetQuietly(); } else { state.payItems = list; state.payItemsDirty = true; markDirty(true); }
+  if (!list.length && !payItems().length) return; // (there were none, and there are none: OK in an empty window)
+  if (payOnSet()) {
+    dset.payItems = list;
+    // (all taken out on purpose, unlike a set that never had any: its PDFs' pick lists are emptied too)
+    if (list.length) delete dset.payItemsEmptied; else dset.payItemsEmptied = true;
+    saveSetQuietly();
+  } else { state.payItems = list; state.payItemsDirty = true; markDirty(true); }
 }
 // For the pay item pull-downs: by item number, 2 before 10 and 12A after 12 (then by name).
 const payCollate = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
@@ -38715,13 +38721,17 @@ $('#fileInput').onchange = async (e) => {
 };
 
 // The pay item numbers for Bluebeam's Pay Item column (a pick list), when the document has pay items
-// or a markup on one; otherwise null (no column).
+// or a markup on one; otherwise null (none: the file's list is emptied), or undefined (as the file has it).
 function payColumnFor(d = state) {
   // (a file of the open set: the set's list, as payItems() gives when one of its sheets is showing; also
   // for a parked one, or one open at a page that isn't in the set)
   const inSet = !(d === state && payOnSet()) && dset && d.fileHandle?.path && dset.sheets.some((sh) => sh.versions.some((v) => resolvePath(dset.path, v.file) === d.fileHandle.path));
   const list = (inSet ? [...(dset.payItems || []), ...(d.payItems || [])] : d === state ? payItems() : d.payItems) || [];
   const used = d.items.filter((it) => it.payItem).map((it) => String(it.payItem));
+  // No pay items known here (they may be a drawing set's that isn't open): what the file's list offers
+  // stays, with any item used here added (exportPdf). Emptied on purpose, here or in its set: there too.
+  const emptied = d.payItemsDirty || ((inSet || (d === state && payOnSet())) && dset.payItemsEmptied);
+  if (!list.length && !emptied) return undefined;
   if (!list.length && !used.length) return null;
   const nos = [...new Set([...list.map((p) => String(p.no ?? '').trim()).filter(Boolean), ...used])];
   return nos.sort((a, b) => payCollate.compare(a, b));
