@@ -954,6 +954,7 @@ async function openBytesNow(bytes, name, handle, opts = {}) {
   // (switching to that tab instead would lose them).
   const already = !opts.keepBoth && findOpen(handle?.path);
   if (already) { switchTo(already); return { session: already }; }
+  const before = active; // (the PDF in front now: back in front if this one doesn't open)
   newTabSession();
   const session = active;
   docJobStart('Opening…');
@@ -1046,7 +1047,14 @@ async function openBytesNow(bytes, name, handle, opts = {}) {
     }
     if (!state.pdf) curPane.empty.hidden = false;
     release();
-    if (!state.pdf && sessions.length > 1) closeTab(active); // drop the empty tab
+    // Not opened: the PDF that was in front comes back (and the empty tab goes), not the start screen
+    // over it. (At once, unless the caller still holds the tabs.)
+    const back = () => {
+      if (active !== session || state.pdf || before === session || !sessions.includes(before)) return;
+      switchTo(before);
+      if (active !== session) dropBlank(session); // (switchTo leaves it: it was still the one in front then)
+    };
+    if (docJobs) whenDocIdle().then(back); else back();
     // (a recovery copy that had come up before something after it failed is recovered all the same)
     return { session: null, cancelled: !!err.quiet, recovered: !!opts.recovered && session.recoverId === opts.recovered.id && sessions.includes(session) };
   } finally {
@@ -11525,7 +11533,8 @@ const mcpTools = {
     }
     if (!HOST) throw new Error('Opening files by path needs the PlanMark app.');
     const { bytes, name } = await readPath(path);
-    await openBytes(bytes, name, { path });
+    const res = await openBytes(bytes, name, { path });
+    if (!res.session) throw new Error(res.cancelled ? `“${name}” needs a password, and it wasn't entered, so the file isn't open.` : `“${name}” couldn't be opened.`);
     return { id: active.id, name: state.fileName, pages: state.pages.length };
   },
   switch_document: async (args) => { mcpDoc(args); return { id: active.id, name: state.fileName }; },
