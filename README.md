@@ -1351,6 +1351,8 @@ right-click › Open With › PlanMark, or make PlanMark the default in Get Info
     "Adds to".
   - **An older revision added later** (Rev 1 when the set has Rev 2) goes behind the current sheet,
     stamped. The current sheet stays current. The line under the table says so before you add it.
+    A lettered revision added to a numbered one (A after 0), or the reverse, counts as the newer one,
+    and the line says that too. Added together, letters count as earlier than numbers.
   - **Where a new revision goes** (remembered):
     - **its own file** (the set points to the new PDF); or
     - **in front of the old sheet, in the same PDF**, like slip-sheeting: the new page is put

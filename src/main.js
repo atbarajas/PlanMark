@@ -7,7 +7,7 @@ import {
 import { pageTextItems, searchItems, searchText, subQuad, widthFrac, findReplaceText, findReplaceRuns } from './textsearch.js';
 import {
   SET_EXT, BEX_EXT, parseBex, serializeBex, bexPageTags, newSet, parseSet, serializeSet, currentVersion, dirOf, baseName, resolvePath, relativePath, compareSheets, disciplineOf, disciplineRank,
-  nextRev, pageRuns, detectSheet, bookmarksByPage, regionText, ruleCategory, duplicateCatLetters, CAT_TEMPLATES, sheetTypeOf, compareTagValues, matchToSheets, pairIncoming, planRevisions, revSlot, oldRevisionPages, pageMapper, pageMatrix, alignSheets, moveItem, supersededStamp, sheetKey, stripRevSuffix, sheetFromFileName,
+  nextRev, pageRuns, detectSheet, bookmarksByPage, regionText, ruleCategory, duplicateCatLetters, CAT_TEMPLATES, sheetTypeOf, compareTagValues, matchToSheets, pairIncoming, planRevisions, oldRevisionPages, currentPages, pageKey, pageMapper, pageMatrix, alignSheets, moveItem, supersededStamp, sheetKey, stripRevSuffix, sheetFromFileName,
 } from './sets.js';
 import { appIconShape, appIconUrl, iconHex } from './appicon.js';
 import { matchSlipSheet, slipOrder, slipRemap } from './slipsheet.js';
@@ -33117,6 +33117,8 @@ async function addDrawingsDialog() {
     const parts = [`${n.length} page${n.length === 1 ? '' : 's'}: ${revs} new revision${revs === 1 ? '' : 's'}, ${made} new sheet${made === 1 ? '' : 's'}`];
     const older = plan.filter((p) => p.older);
     if (older.length) parts.push(`Goes behind the current revision, as an older one: ${older.map((p) => pageName(p.r)).join(', ')}`);
+    const over = plan.filter((p) => p.over);
+    if (over.length) parts.push(`Goes in front, as the newer one: ${over.map((p) => `${pageName(p.r)} (over Rev ${p.over})`).join(', ')}`);
     // New pages with one number that aren't one sheet: said, as neither would be marked superseded.
     const byNum = new Map();
     for (const p of plan) if (!p.sheet && sheetKey(p.r.number)) { const k = sheetKey(p.r.number); if (!byNum.has(k)) byNum.set(k, { number: p.r.number, keys: new Set() }); byNum.get(k).keys.add(p.key); }
@@ -33335,15 +33337,10 @@ async function applyDrawings(rows, opts) {
       merged++;
       return own;
     };
-    const stampPage = (d, path, pdfPage, page) => {
-      if (!opts.stamp || d.items.some((it) => it.superseded && it.page === page)) return;
-      d.items.push({ ...supersededStamp(pdfPage, page), author: me(), created: nowIso() });
-      touched.add(path);
-    };
+    const old1 = new Set(); // the revisions that were superseded here: stamped once they're all in place
     for (const plan1 of plan) {
-      const { r, key, older } = plan1;
+      const { r, key, older, at: at0 } = plan1;
       let sheet = plan1.sheet || made.get(key);
-      const at0 = sheet ? revSlot(sheet.versions, r.rev) : 0;
       const prev = sheet && !older ? currentVersion(sheet) : null;
       if (!sheet) {
         sheet = { id: uid(), number: r.number || `Sheet ${dset.sheets.length + 1}`, title: r.title, versions: [] };
@@ -33370,8 +33367,7 @@ async function applyDrawings(rows, opts) {
         ver.superseded = true;
         behind++;
         if (plan1.into) await putPage(await loadDoc(plan1.into), newer.file, newer.page + 1, r, ver, plan1);
-        const path = plan1.into || r.path;
-        if (opts.stamp && !(path === plan1.next && ver.page === newer.page)) { const d = await loadDoc(path); stampPage(d, path, await pageOf(d, ver.page), ver.page); }
+        old1.add(ver);
         continue;
       }
       sheet.versions.push(ver);
@@ -33379,9 +33375,10 @@ async function applyDrawings(rows, opts) {
       const rep1 = { sheet, ver, prev, carried: 0, carriedItems: [] };
       report.push(rep1);
       prev.superseded = true;
+      old1.add(prev);
       const prevPath = resolvePath(dset.path, prev.file);
       // The new drawing was saved over the old file: the old sheet (and its markups) is already gone,
-      // so there's nothing to stamp or carry, and stamping would mark the new sheet SUPERSEDED.
+      // so there's nothing to carry (nor to stamp: that page is the current sheet now).
       if (prevPath === r.path && prev.page === r.page) continue;
       const old = await loadDoc(prevPath);
       const from = `${sheet.number} Rev ${prev.rev || '?'}`;
@@ -33403,7 +33400,6 @@ async function applyDrawings(rows, opts) {
             if (it.type !== 'viewport') { carried++; rep1.carried++; rep1.carriedItems.push(c); }
           }
         }
-        stampPage(old, prevPath, oldPage, at + 1);
         continue;
       }
       const oldPage = await pageOf(old, prev.page);
@@ -33424,7 +33420,19 @@ async function applyDrawings(rows, opts) {
           touched.add(r.path);
         }
       }
-      stampPage(old, prevPath, oldPage, prev.page);
+    }
+    // Stamped last, when it's known which pages are in use: a page that's any sheet's current revision
+    // (one page for two sheets, a file saved over) never is.
+    if (opts.stamp) {
+      const pathOf = (v) => resolvePath(dset.path, v.file);
+      const current = currentPages(dset, pathOf);
+      for (const v of old1) {
+        if (current.has(pageKey(v, pathOf))) continue;
+        const d = await loadDoc(pathOf(v));
+        if (d.items.some((it) => it.superseded && it.page === v.page)) continue;
+        d.items.push({ ...supersededStamp(await pageOf(d, v.page), v.page), author: me(), created: nowIso() });
+        touched.add(pathOf(v));
+      }
     }
     // Every PDF is made first, so one that can't be stops this before any file is changed.
     const outs = [];

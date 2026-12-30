@@ -7877,6 +7877,13 @@ test('revisions added together: one sheet when their revisions differ, oldest fi
 test('an older revision added later goes behind the current one; letters against numbers count as newer', () => {
   const v = (...revs) => revs.map((rev) => ({ rev }));
   eq([sets.revSlot(v('0', '2'), '1'), sets.revSlot(v('0', '2'), '3'), sets.revSlot(v('0', '2'), '2'), sets.revSlot(v('B'), 'A')], [1, 2, 2, 0]);
+  eq([sets.revSlot(v('Z'), 'AA'), sets.revSlot(v('AA'), 'Z'), sets.revSlot(v('ZZ'), 'AAA'), sets.revSlot(v('Z'), sets.nextRev('Z'))], [1, 0, 1, 1], 'after Z comes AA');
+  eq([sets.revSlot(v('2', 'A'), '1'), sets.revSlot(v('0', '2', 'A'), '1'), sets.revSlot(v('2', 'A'), '3')], [0, 1, 2], 'compared with the nearest of its own kind');
+  const set = sets.newSet('S');
+  set.sheets.push({ id: 's', number: 'C-1', versions: [{ file: 'a.pdf', page: 0, rev: '2' }] });
+  const plan = (...revs) => sets.planRevisions(set, revs.map((rev, i) => ({ id: `r${i}`, rev, path: `${rev}.pdf`, page: 0, sheetId: 's' }))).map((p) => [p.r.rev, p.at, p.older, p.over]);
+  eq(plan('A', '1'), [['A', 0, true, null], ['1', 1, true, null]], 'A and 1 added to Rev 2: both behind it');
+  eq(plan('A'), [['A', 1, false, '2']], 'A alone: in front, and said so');
   eq([sets.revSlot(v('0'), 'A'), sets.revSlot(v('A'), '0'), sets.revSlot(v('2'), ''), sets.revSlot(v(''), '1')], [1, 1, 1, 1]);
 });
 

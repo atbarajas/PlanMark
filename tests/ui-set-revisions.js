@@ -28,9 +28,10 @@ const same = (a, b, what) => { const ok = JSON.stringify(a) === JSON.stringify(b
 (async () => {
   const root = fs.mkdtempSync(path.join(__dirname, '.tmp-set-'));
   const browser = await chromium.launch();
-  async function open(name, set) {
+  async function open(name, set, files = {}) {
     const dir = path.join(root, name);
     fs.mkdirSync(dir);
+    for (const [f, p] of Object.entries(files)) fs.writeFileSync(path.join(dir, f), pdf(p), 'latin1');
     const setPath = path.join(dir, 'S.planmarkset');
     const page = await (await browser.newContext({ viewport: { width: 1400, height: 900 } })).newPage();
     page.setDefaultTimeout(15000);
@@ -118,6 +119,35 @@ const same = (a, b, what) => { const ok = JSON.stringify(a) === JSON.stringify(b
       const t = await open('lateMerged');
       await t.add(r('C-101', 2)); await t.add(r('C-101', 1), merge(t));
       same(await t.state(), [['C-101', '1', 1, 1], ['C-101', '2', 0, 0]], 'an older one in one PDF: behind the current page');
+    },
+    rollover: async () => {
+      const t = await open('rollover');
+      await t.add(r('C-101', 'Z'));
+      await t.add({ 'next.pdf': [['C-101', '']] });
+      same(await t.state(), [['C-101', 'Z', 0, 1], ['C-101', 'AA', 0, 0]], 'after Rev Z comes Rev AA: Z is stamped');
+    },
+    mixed: async () => {
+      const t = await open('mixed');
+      await t.add(r('C-101', 2)); await t.add(r('C-101', 'A', 1));
+      same(await t.state(), [['C-101', 'A', 0, 1], ['C-101', '1', 0, 1], ['C-101', '2', 0, 0]], 'A and 1 added to Rev 2: 2 stays current, not stamped');
+    },
+    shared: async () => {
+      const set = { planmarkSet: 1, name: 'S', sheets: ['A-1', 'B-1'].map((n) => ({ id: n, number: n, title: '', versions: [{ id: `${n}v`, file: 'both.pdf', page: 0, rev: '0' }] })) };
+      const t = await open('shared', set, { 'both.pdf': [['A-1', 0]] });
+      await t.add(r('A-1', 1));
+      same(await t.state(), [['A-1', '0', 0, 0], ['A-1', '1', 0, 0], ['B-1', '0', 0, 0]], 'a page two sheets use is not stamped while one still has it as current');
+      await t.add(r('B-1', 1));
+      same((await t.state()).map((x) => x[3]), [1, 0, 1, 0], 'and is stamped once neither has');
+    },
+    reused: async () => {
+      const set = { planmarkSet: 1, name: 'S', sheets: [{ id: 'A', number: 'A-1', title: '', versions: [{ id: 'v1', file: 'a.pdf', page: 0, rev: '1' }, { id: 'v2', file: 'b.pdf', page: 0, rev: '2' }] }] };
+      const t = await open('reused', set, { 'a.pdf': [['A-1', 1]] });
+      await t.add({ 'b.pdf': [['A-1', 2]] }, async () => {
+        await t.page.check('#daRows [data-f="include"]');
+        await t.page.fill('#daRows [data-f="rev"]', '0');
+        await t.page.press('#daRows [data-f="rev"]', 'Tab');
+      });
+      same((await t.state()).map((x) => [x[1], x[3]]), [['0', 0], ['1', 0], ['2', 0]], "the current sheet's own page added again as an older revision is not stamped");
     },
     off: async () => {
       const t = await open('off');
