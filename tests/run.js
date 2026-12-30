@@ -7690,6 +7690,40 @@ test('revision numbering', async () => {
   eq(['', '0', '3', 'A', 'Z', 'P2'].map(sets.nextRev), ['1', '1', '4', 'B', 'AA', 'P3']);
 });
 
+test('revisions added together: one sheet when their revisions differ, oldest first, each one after the last', () => {
+  const set = sets.newSet('S');
+  set.sheets.push({ id: 's1', number: 'C-101', title: '', versions: [{ id: 'v0', file: 'a.pdf', page: 0, rev: '0' }] });
+  const row = (id, number, rev, path, more = {}) => ({ id, number, rev, revDetected: !!rev, path, page: 0, sheetId: 'new', ...more });
+  // A new sheet's revisions go together; the same number without revisions to tell apart doesn't.
+  const rows = [row('a', 'C-201', '1', '1.pdf'), row('b', 'c 201', '2', '2.pdf'), row('c', 'C-201', '2', '3.pdf'), row('d', 'C-300', '', '4.pdf'), row('e', 'C-300', '', '5.pdf')];
+  eq(sets.pairIncoming(rows).map((r) => r.sheetId), ['new', 'row:a', 'new', 'new', 'new'], 'paired by number and different revisions');
+  rows[1].number = 'C-202';
+  eq(sets.pairIncoming(rows).map((r) => r.sheetId), ['new', 'new', 'row:a', 'new', 'new'], 'worked out again after a number changes');
+  rows[2].sheetId = 'new'; rows[2].sheetFixed = true;
+  eq(sets.pairIncoming(rows)[2].sheetId, 'new', 'your own choice stays');
+  // Rev 2 listed before Rev 1: 1 goes in first, so both 0 and 1 end up behind 2.
+  const plan = (rs, o) => sets.planRevisions(set, rs, o).map((p) => [p.r.rev, p.key, p.older, p.next, p.into]);
+  const two = [row('a', 'C-101', '2', '2.pdf', { sheetId: 's1' }), row('b', 'C-101', '1', '1.pdf', { sheetId: 's1' })];
+  eq(plan(two), [['1', 's1', false, 'a.pdf', null], ['2', 's1', false, '1.pdf', null]]);
+  eq(plan(two, { merge: true }), [['1', 's1', false, 'a.pdf', 'a.pdf'], ['2', 's1', false, 'a.pdf', 'a.pdf']], 'one PDF: all in the old one');
+  // A page that others go with is left out: they still go together.
+  eq(new Set(plan([row('b', 'X', '1', '1.pdf', { sheetId: 'row:z' }), row('c', 'X', '2', '2.pdf', { sheetId: 'row:z' })]).map((p) => p[1])).size, 1);
+});
+
+test('an older revision added later goes behind the current one; letters against numbers count as newer', () => {
+  const v = (...revs) => revs.map((rev) => ({ rev }));
+  eq([sets.revSlot(v('0', '2'), '1'), sets.revSlot(v('0', '2'), '3'), sets.revSlot(v('0', '2'), '2'), sets.revSlot(v('B'), 'A')], [1, 2, 2, 0]);
+  eq([sets.revSlot(v('0'), 'A'), sets.revSlot(v('A'), '0'), sets.revSlot(v('2'), ''), sets.revSlot(v(''), '1')], [1, 1, 1, 1]);
+});
+
+test('old revisions to stamp: never a page that is some sheet\'s current revision', () => {
+  const set = sets.newSet('S');
+  set.sheets.push({ id: '1', number: 'A', versions: [{ file: 'a.pdf', page: 0 }, { file: 'a.pdf', page: 1 }, { file: 'b.pdf', page: 0 }] },
+    { id: '2', number: 'B', versions: [{ file: 'c.pdf', page: 0 }, { file: 'c.pdf', page: 0 }] }, // saved over
+    { id: '3', number: 'C', versions: [{ file: 'a.pdf', page: 1 }] });
+  eq([...sets.oldRevisionPages(set)].map(([f, s]) => [f, [...s]]), [['a.pdf', [0]]]);
+});
+
 test('the SUPERSEDED stamp: across the whole sheet, bottom left to top right as shown (also on a turned sheet), saved and still marked (never added twice)', async () => {
   for (const rotate of [0, 90]) {
     const bytes = await sheetPdf({ rotate });

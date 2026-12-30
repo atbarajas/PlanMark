@@ -1292,6 +1292,8 @@ right-click › Open With › PlanMark, or make PlanMark the default in Get Info
   (list or thumbnails). Click it, or right-click the sheet › **Revisions**, to open any revision.
   While a superseded revision is open, a bar over the drawing says so, with **Open current** and
   **Compare** (overlays it on the current revision).
+- **⋯ › Stamp old revisions “SUPERSEDED”…** stamps every old revision in the set that isn't stamped
+  yet, such as those in a set made in Bluebeam. Current sheets aren't touched.
 - **Arranging the list** (saved in the set):
   - **Group:** by **Category** (your own: Layout, Electrical, Details…), by **Discipline** (the
     sheet number's letters), or **None**. Click a group's heading to fold it.
@@ -1337,6 +1339,12 @@ right-click › Open With › PlanMark, or make PlanMark the default in Get Info
     are a click away).
   - Each page is matched to an existing sheet by number (a new revision) or becomes a new sheet.
     You can fix numbers, re-pair, or untick pages in the table before adding.
+  - **Several revisions of one sheet at once** go in as one sheet, the latest on top and every older
+    one stamped, also in a new set. PlanMark tells them apart by their revisions. If it can't read
+    those, it says the number is listed twice: type the revisions, or choose **Same sheet as…** under
+    "Adds to".
+  - **An older revision added later** (Rev 1 when the set has Rev 2) goes behind the current sheet,
+    stamped. The current sheet stays current. The line under the table says so before you add it.
   - **Where a new revision goes** (remembered):
     - **its own file** (the set points to the new PDF); or
     - **in front of the old sheet, in the same PDF**, like slip-sheeting: the new page is put
@@ -1354,7 +1362,7 @@ right-click › Open With › PlanMark, or make PlanMark the default in Get Info
         notes, dimensions); on scans with no text it matches the linework. A sheet that didn't
         move is left alone, and if PlanMark can't tell, markups go to the same spot on the page
         as before;
-    - **stamp the old sheet SUPERSEDED**: big red outlined letters in a frame, corner to corner across the whole sheet (bottom left to top right), see-through so the drawing still reads, with the new rev and date.
+    - **stamp the old sheet SUPERSEDED**: big red outlined letters in a frame, corner to corner across the whole sheet (bottom left to top right), see-through so the drawing still reads.
     - **make a revision report** (on by default): a PDF saved next to the set, "<Set> Revision
       Report <date>.pdf", that opens when it's done. Page 1 lists every sheet added: old and new
       revision, how many areas changed, how many markups came along, whether the drawing moved
