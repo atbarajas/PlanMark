@@ -22431,6 +22431,25 @@ async function liveInfo(root, extra = {}) {
   } catch { return null; }
 }
 
+// Changes session.json: make(what it says now) gives what to write (null: nothing). One that Microsoft refuses
+// isn't sent again as it is: someone else may have written there meanwhile, so it's read again first.
+// Returns { info: what it said, wrote, err: why it isn't written, or isn't known to be }.
+async function liveChangeInfo(root, make) {
+  const from = Date.now();
+  for (;;) {
+    const info = await liveInfo(root, { patience: LIVE_SOON });
+    const next = info && make(info);
+    if (!next) return { info, wrote: false };
+    try {
+      await liveIO('write', `${root}/session.json`, { text: `${JSON.stringify(next, null, 2)}\n`, patience: LIVE_SOON, tries: 1 });
+      return { info, wrote: true };
+    } catch (err) {
+      if (![429, 503].includes(err?.status) || err.code === 'slowedDown' || Date.now() - from > LIVE_SOON) return { info, wrote: false, err };
+      if (!slowedDown()) await new Promise((r) => setTimeout(r, 1000));
+    }
+  }
+}
+
 // A journal read from an offset, in pieces the app hands back (each ends at a line end): the text and
 // the exact byte offset reached.
 // eof: the end of the file was reached (false: more is left, for next time). all: read to the end
@@ -22596,11 +22615,16 @@ let liveLeftoverTimer = 0;
 function liveKeepWriting(L) {
   if (!L || !liveUnsent(L)) return;
   livePendingKeep(L);
-  L.leftSince ||= Date.now();
+  L.leftFor ||= 0; // ms it has been tried for
   liveLeftovers.add(L);
-  liveLeftoverTimer ||= setInterval(() => {
+  if (liveLeftoverTimer) return;
+  let at = Date.now();
+  liveLeftoverTimer = setInterval(() => {
+    const since = Math.max(0, Math.min(60000, Date.now() - at)); // (more: the computer was asleep)
+    at = Date.now();
     for (const x of liveLeftovers) {
-      if (Date.now() - x.leftSince > 10 * 60000) {
+      if (!(isRemote(x.dir) && slowedDown())) x.leftFor += since; // (while Microsoft makes it wait it isn't tried, so that doesn't count)
+      if (x.leftFor > 10 * 60000) {
         liveLeftovers.delete(x);
         console.warn('Live session: gave up writing the last changes', x.file);
         alert('Some of your last live-session changes couldn\'t be written to the shared folder in ten minutes, so the others don\'t have them. If the PDF is still open here, they\'re in it: save a copy (File › Save As) so they aren\'t lost. If the session is still on, joining it again from this PDF sends them too.');
@@ -23637,7 +23661,7 @@ async function livePoll(tab, L, catchUp = false, force = false) {
 // The host puts session.json right: the session is going on, with this host. One write at a time; ending it
 // waits for this one (it mustn't come through after the end).
 function liveStillOn(L, root) {
-  L.puttingRight ||= liveIO('write', `${root}/session.json`, { text: `${JSON.stringify(L.info, null, 2)}\n`, patience: LIVE_SOON })
+  L.puttingRight ||= liveIO('write', `${root}/session.json`, { text: `${JSON.stringify(L.info, null, 2)}\n`, patience: LIVE_SOON, tries: 1 })
     .catch(() => { L.doubt = true; }).finally(() => { L.puttingRight = null; });
 }
 
@@ -24074,13 +24098,14 @@ async function liveEndHosted(tab, L, stopIt) {
     await Promise.race([liveDrain(L).then((ok) => ok && liveSendPictures(L)), new Promise((r) => setTimeout(r, LIVE_STUCK))]);
     left = liveUnsentText(L);
     await L.puttingRight;
-    const now = await liveInfo(root, { patience: LIVE_SOON });
-    other = !!now && (now.id !== L.info.id ? !now.ended : now.hostClient !== L.client && hostGen(now) >= hostGen(L.info));
-    if (now && !other) {
-      wrote = now.id !== L.info.id || await liveIO('write', `${root}/session.json`, { text: `${JSON.stringify({ ...L.info, ending: { token, by: L.client, at: nowIso() } }, null, 2)}\n`, patience: LIVE_SOON }).then(() => true, async () => {
-        const is = await liveInfo(root, { patience: LIVE_SOON }); // (written after all, only the answer lost?)
-        return is?.ending?.token === token && is.hostClient === L.client;
-      });
+    const r = await liveChangeInfo(root, (now) => {
+      other = now.id !== L.info.id ? !now.ended : now.hostClient !== L.client && hostGen(now) >= hostGen(L.info);
+      return other || now.id !== L.info.id ? null : { ...L.info, ending: { token, by: L.client, at: nowIso() } };
+    });
+    wrote = r.wrote || (!!r.info && !other && r.info.id !== L.info.id);
+    if (r.err) {
+      const is = await liveInfo(root, { patience: LIVE_SOON }); // (written after all, only the answer lost?)
+      wrote = is?.ending?.token === token && is.hostClient === L.client;
     }
     if (!wrote) L.doubt = true; // (a write with no answer may still come through later: see liveFinishEnding)
   }); } finally { docJobEnd(); if (!wrote || left) L.ending = false; }
@@ -24121,7 +24146,6 @@ const liveEndOf = (x) => ({ c: x.c, u: x.u, stamp: x.stamp, got: x.got, noPictur
 // Returns whether it says so now.
 const liveFinishing = new Map(); // session id → the try under way
 function liveFinishEnding(id) {
-  const patience = LIVE_SOON; // (written soon after it's read, or not at all this time: never late, over something newer)
   if (liveFinishing.has(id)) return liveFinishing.get(id);
   const job = (async () => {
     const rec = hostingOf(id);
@@ -24129,21 +24153,26 @@ function liveFinishEnding(id) {
     const { at, doubt, wroteAt, ...end } = rec.end;
     if (Date.now() - at > 30 * 86400000) { hostingSet(id, null); return true; } // (its folder is long gone)
     if (isRemote(rec.root) && rec.level) setRootLevel(rec.root, rec.level);
-    const info = await liveInfo(rec.root, { patience });
+    const { c, u, ...what } = end;
+    const mine = (x) => x.id === id && x.hostClient === end.c;
+    const done = (x) => !!(x.ended && x.committed);
+    const { info, wrote, err } = await liveChangeInfo(rec.root, (now) => {
+      if (!mine(now) || done(now) || !hostingOf(id)) return null;
+      const { ending, ...rest } = now;
+      return { ...rest, ended: true, committed: true, endedAt: new Date(at).toISOString(), ...what };
+    });
     if (!info) return false;
-    if (info.id !== id || info.hostClient !== end.c) {
+    if (!mine(info)) {
       if (hostingOf(id)?.end) hostingSet(id, null);
       if (info.id === id) setTimeout(() => alert(`${info.host} took over hosting the live session on “${info.file || 'the PDF'}” before your ending of it got through, so it's still on. Your PDF is saved.`), 0);
       return 'theirs';
     } // (replaced, or another host's now: theirs to end)
-    if (info.ended && info.committed && (!doubt || Date.now() - (wroteAt || at) > LIVE_HERE)) { liveForget(id); hostingSet(id, null); return true; }
+    if (done(info) && (!doubt || Date.now() - (wroteAt || at) > LIVE_HERE)) { liveForget(id); hostingSet(id, null); return true; }
     if (!hostingOf(id)) return true; // (a new one is being started there)
-    const { ending, ...rest } = info;
-    const { c, u, ...what } = end;
     // (an earlier write that got no answer may still come through, after this one: looked at again then)
     const again = (x) => { if (hostingOf(id)) hostingSet(id, { ...rec, end: { ...rec.end, doubt: true, wroteAt: Date.now(), ...x } }); };
-    if (!(info.ended && info.committed)) {
-      try { await liveIO('write', `${rec.root}/session.json`, { text: `${JSON.stringify({ ...rest, ended: true, committed: true, endedAt: new Date(at).toISOString(), ...what }, null, 2)}\n`, patience }); } catch { again(); return false; }
+    if (err) { again(); return false; }
+    if (wrote) {
       liveForget(id);
       if (doubt) again(); else hostingSet(id, null);
     }
@@ -24184,7 +24213,7 @@ async function leaveLive() {
   }
   await liveSend(L, [{ k: 'leave' }]);
   stopIt(); // (lines still waiting keep being written)
-  $('#hint').textContent = liveUnsent(L) ? 'You left the live session. Some of your last changes are still waiting to be written to the shared folder: keep PlanMark open a moment.' : 'You left the live session. Your changes are in it; the host saves them into the PDF.';
+  $('#hint').textContent = liveUnsent(L) ? 'You left the live session. Some of your last changes are still waiting to be written to the shared folder: keep PlanMark open a moment.' + (isRemote(L.dir) && slowText() ? ` ${slowText()}` : '') : 'You left the live session. Your changes are in it; the host saves them into the PDF.';
 }
 
 // Brought to the front: what came in for this tab while it was behind.

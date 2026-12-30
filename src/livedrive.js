@@ -56,7 +56,7 @@ export async function driveIO(op, path, extra = {}, opts = {}) {
   const timeout = /\/pic-[^/]*$/.test(path) ? 120 : 30;
   // (nor does it sit through a long wait Microsoft asks for: it's tried again too, and nothing is sent meanwhile)
   const patience = extra.patience ?? 30000;
-  const g = (method, p, o = {}) => (opts.graph || graph)(method, p, { level: levelOf(path), timeout, patience, ...o });
+  const g = (method, p, o = {}) => (opts.graph || graph)(method, p, { level: levelOf(path), timeout, patience, ...(extra.tries ? { tries: extra.tries } : {}), ...o });
   const addr = graphAddr(path);
   try {
     if (op === 'list') {

@@ -3,7 +3,7 @@
 // request without an answer, refuse it, or do it and lose the answer. Two browsers stand in for two
 // computers. Real computers, sign-ins and networks are tried by hand.
 // Run with `python3 serve.py` going, then: node tests/ui-live-onedrive.js. Exits 1 on a failure.
-// (one part alone, so parts can run side by side: node tests/ui-live-onedrive.js changes | hosthung | guesthung | offline | lost | force | vanish | carryon | switch | outage | endlater | former | newhost | unsentpic | unsentline | displaced | displacedback | invited | sheets | slowdown | slowend | cancelend | slowfinish1 | slowfinish2)
+// (one part alone, so parts can run side by side: node tests/ui-live-onedrive.js changes | hosthung | guesthung | offline | lost | force | vanish | carryon | switch | outage | endlater | former | newhost | unsentpic | unsentline | displaced | displacedback | invited | sheets | slowdown | slowend | cancelend | slowfinish1 | slowfinish2 | leftlong | gaveup | lateend1 | lateend2)
 const { chromium } = require('playwright');
 const fs = require('fs');
 const path = require('path');
@@ -680,6 +680,52 @@ const until = async (fn, ms = 15000) => { for (const t = Date.now(); Date.now() 
         if (p === 'slowfinish1') await later('A', 601000); else await start('A', { fresh: false });
         check(await until(ended, 70000), 'then it\'s written that it ended');
         check(await until(async () => !(await live('B')) && said.B.length > 0, 45000) && /with your changes in it/.test(said.B[0]), 'and the guest is told their changes are in', said.B[0]);
+      });
+    }
+
+    // ---- M-02: a guest leaves with changes unsent, and Microsoft has asked for fifteen minutes ----
+    await part('leftlong', async () => {
+      const no = { who: 'B', how: 429, after: 900 };
+      faults = [no];
+      await add('B', 'late1'); await picture('B', 'pic1');
+      await until(() => no.hit > 0);
+      await cmd('B', 'liveSession'); await page.B.click('#lvLeave');
+      check(await until(async () => !(await live('B')), 45000), 'the guest leaves');
+      check(/still waiting to be written.*about 15 minutes/.test(await text('B', '#hint')), 'and is told how long it takes', await text('B', '#hint'));
+      said.B.length = 0;
+      await later('B', 660000); await wait(12000);
+      check(!said.B.length, 'eleven minutes on: not given up on', said.B[0]);
+      faults = [];
+      await later('B', 245000);
+      check(await until(async () => (await has('A', 'late1')) === 1 && (await has('A', 'pic1')) === 1, 30000), 'fifteen minutes on: it all gets there, once');
+      check(!said.B.length, 'with nothing said to be lost', said.B[0]);
+    });
+    // ---- the same with no internet: given up on after ten minutes of trying, not for a computer asleep ----
+    await part('gaveup', async () => {
+      faults = [{ who: 'B', how: 'offline' }];
+      await add('B', 'late1');
+      await cmd('B', 'liveSession'); await page.B.click('#lvLeave');
+      await until(async () => !(await live('B')), 45000);
+      said.B.length = 0;
+      await later('B', 3600000); await wait(6000);
+      check(!said.B.length, 'an hour asleep doesn\'t count as trying', said.B[0]);
+      for (let k = 0; k < 14 && !said.B.length; k++) { await later('B', 60000); await wait(5200); }
+      check(/couldn't be written to the shared folder in ten minutes/.test(said.B[0]), 'ten minutes of trying: it\'s said', said.B[0]);
+    });
+    // ---- the host's ending is refused, and someone else takes over hosting before it's sent again ----
+    for (const [p, body] of [['lateend1', /"ending": \{/], ['lateend2', /"committed": true/]]) {
+      await part(p, async () => {
+        await add('A', 'h1'); await until(() => both('h1'));
+        const no = { who: 'A', method: 'PUT', path: ROOTINFO, body, how: 429, after: 3 };
+        faults = [no];
+        await end();
+        check(await until(() => no.hit > 0, 40000), 'the host\'s ending is refused');
+        await leave(SAMHOSTS);
+        faults = [];
+        await wait(9000);
+        const now = (await infos()).find((i) => i.hostClient === SAM);
+        check(!!now && !now.ended, 'someone else\'s hosting isn\'t written over', JSON.stringify((await infos()).map((i) => [i.host, !!i.ending, !!i.ended])));
+        check(await until(() => said.A.some((t) => /took over hosting/.test(t)), 20000), 'and the host is told', said.A.at(-1));
       });
     }
 
