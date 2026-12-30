@@ -1,0 +1,18 @@
+# Who has to look at a change to these files. GitHub asks them by itself on a pull request, and can be told
+# not to merge without them (docs/release-setup.md). The last line that matches a file counts.
+# tools/pr-guard.py has the full list of what only the owner changes.
+*                          @atbarajas
+/.github/                  @atbarajas
+/tools/                    @atbarajas
+/vendor/                   @atbarajas
+/mac/                      @atbarajas
+/win/                      @atbarajas
+/tests/suite.js            @atbarajas
+/src/site.json             @atbarajas
+/serve.py                  @atbarajas
+/SECURITY.md               @atbarajas
+/docs/release-setup.md     @atbarajas
+AGENTS.md                  @atbarajas
+CLAUDE.md                  @atbarajas
+.claude/                   @atbarajas
+.mcp.json                  @atbarajas

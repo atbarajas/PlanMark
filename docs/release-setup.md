@@ -9,25 +9,28 @@ from, downloads them again to check them, and only then removes the older versio
 Nothing is released until it's merged into `main`, and only the repository's owner merges: that merge is
 the approval. The signing key and the Microsoft sign-in belong to a GitHub environment called
 `production` that only `main` may use, so nothing running on another branch (a changed workflow or build
-script included) can sign or upload anything. The apps are built in a job that has neither the key nor
-the sign-in; the key is handed only to the short job that signs what was built.
+script included) can sign or upload anything. The apps are built in jobs that have neither the key nor
+the sign-in; the key is handed only to the short job that signs what was built. The public copy and the
+company's are built on separate computers, and only the second gets the company's settings.
 
 It takes about 25 minutes, by someone who is a Microsoft 365 admin and owns the GitHub repository.
 Nothing here goes in a chat or in the code: the key and IDs go only into Microsoft Entra and GitHub's
 settings pages.
 
-**It needs GitHub Pro** (or Team) on the account that owns the repository: GitHub offers environments with
-their own secrets and branch rules in private repositories only on those plans.
+A public repository can do all of this on any GitHub plan. A private one needs GitHub Pro (or Team) for
+environments with their own secrets and branch rules.
 
-## 1. A production environment in GitHub
+## 1. Two environments in GitHub
 
-In the repository: **Settings › Environments › New environment**, name it `production`.
+In the repository: **Settings › Environments › New environment**. Make two: `production` (the signing key and
+the uploads) and `company-build` (the company's settings).
 
-1. **Deployment branches and tags**: choose **Selected branches and tags**, add `main`, and nothing else.
-2. If **Required reviewers** is offered, tick it and add yourself: each release then also waits for your
-   click on the run's page. (GitHub offers it for private repositories only on some plans; without it,
-   merging into `main` is the approval.)
-3. **Settings › Branches** (or Rules): protect `main` so changes reach it only by a pull request you merge.
+1. In both, **Deployment branches and tags**: choose **Selected branches and tags**, add `main`, and nothing else.
+2. In `production`, tick **Required reviewers** and add yourself: a release then waits for your click on the
+   run's page, twice: before it looks at what's out already, and before it signs and uploads. If you're the only
+   one, leave **Prevent self-review** off, or you'd lock yourself out. Without this, merging into `main` is the
+   approval.
+3. Protect `main`: see section 6.
 
 ## 2. An uploader app in Microsoft Entra
 
@@ -68,9 +71,9 @@ Microsoft has no page for this, so it's two requests in Graph Explorer:
    A response with `"roles": ["write"]` means it worked. The app can now add and remove files in
    that site's libraries, and nothing else in Microsoft 365: no other site, OneDrive, mail or Teams.
 
-## 4. The key and the folders, in the production environment
+## 4. The key, the folders and the company's settings, in the environments
 
-**Settings › Environments › production** (not the repository-wide secrets, which every branch can use):
+**Settings › Environments › production** (nothing goes in the repository-wide secrets, which every branch can use):
 
 1. **Environment secrets › Add secret**. Name: `UPDATE_SIGNING_KEY`. Value: the update signing key,
    copied on the release Mac with `pbcopy < ~/.planmark/update-signing-key.pem` and pasted in.
@@ -92,8 +95,8 @@ Microsoft has no page for this, so it's two requests in Graph Explorer:
    (the Windows zips). Older versions are removed only for the kinds a folder gets. A folder that should
    stop getting updates is just taken out of the list.
 
-3. **Repository secrets** (Settings › Secrets and variables › Actions › **Secrets** tab, not the
-   environment's): add `PLANMARK_SITE` (this JSON, on one line), the company's own settings that each build writes into
+3. In the other environment, **Settings › Environments › company-build**, add the secret `PLANMARK_SITE` (this
+   JSON, on one line): the company's own settings, that its build writes into
    `web/src/site.json` (`tools/site-settings.sh`), so they stay out of the public code:
    ```json
    { "msClientId": "<PlanMark's Application (client) ID, for coworkers' Microsoft sign-in>",
@@ -104,12 +107,12 @@ Microsoft has no page for this, so it's two requests in Graph Explorer:
    ```
    Folders are written from the top of a synced OneDrive or SharePoint folder, with `/` between names.
    A release stops if this secret is missing. Only the company's build has these settings: the copy on
-   GitHub's Releases page and the Mac test builds are made without them. For a build on your own Mac, put the same JSON in
-   `site.local.json` in the repository's top folder (it's never committed).
+   GitHub's Releases page and the Mac test builds are made without them. For a build on your own Mac, put the
+   same JSON in `site.local.json` in the repository's top folder (it's never committed).
 
-4. **Repository secrets** again: add `COMPANY_BUILD_KEY`, a long random password that the release encrypts
-   the company's build with while it passes from one job to the next. On a Mac, `openssl rand -hex 32 | pbcopy`
-   makes one and copies it. Nobody needs to remember it: to change it, put in a new one.
+4. `COMPANY_BUILD_KEY`, in **both** environments with the same value (one job locks with it, another unlocks): a
+   long random password that the release encrypts the company's build with while it passes from one job to the
+   next. On a Mac, `openssl rand -hex 32 | pbcopy` makes one and copies it. Nobody needs to remember it: to change it, put in a new one.
    If a release has stopped partway, don't change it before that release is finished. If it was changed,
    use **Re-run all jobs**, not **Re-run failed jobs**: the build kept from before is locked with the old one.
 
@@ -120,10 +123,12 @@ the version number on, the release starts by itself (**Actions › Release**, ab
 
 1. **check**: the version must be newer than any in the folders; if it's in every folder already and
    checks out, it stops there (and removes older versions, if any are left).
-2. **build**: the Mac and Windows apps, unsigned, with no key and no sign-in: a public copy, and the
-   company's, which is encrypted before it leaves the job.
-3. **release**: signs them, checks each signature against the key PlanMark trusts, uploads (each
-   installer before its .sig), downloads every file again and checks it, then removes the older version.
+2. **build-public** and **build-company**: the Mac and Windows apps, unsigned, with no key and no sign-in, side by
+   side on separate computers. The public copy is checked to have no company settings in it; the company's is
+   encrypted before it leaves its job. Both first check the outside code (`tools/check-vendor.sh`).
+3. **release**: checks that it got exactly what the build job made, signs the installers, checks each signature
+   against the key PlanMark trusts, uploads (each installer before its .sig), downloads every file again and
+   checks it, then removes the older version.
 
 To try again or repair a release: **Actions › Release › Run workflow**, on `main`. It uploads only what
 isn't there and good already.
@@ -141,3 +146,29 @@ fixes its build for good: even if every installer is later deleted, the version 
 the recorded files, never rebuilt. (A start broken off before any copy of the record was complete, signature
 and all, is begun again.) Older records are removed
 with older versions.
+
+## 6. The rules for main, and changes from other people
+
+**Settings › Rules › Rulesets**, a ruleset for the default branch, with nobody on its bypass list:
+
+- **Restrict deletions** and **Block force pushes**.
+- **Require a pull request before merging**, with **Require conversation resolution before merging**.
+- **Require status checks to pass**, with these two, from GitHub Actions: `Tests` and `Version and release files`.
+
+**One person can't approve their own pull request** on GitHub. So with one maintainer, leave **Required approvals**
+at 0 and **Require review from Code Owners** off: nobody else can merge anyway, and that person's merge is the
+approval. Before giving anyone else write access, turn on both, with **Dismiss stale pull request approvals when new
+commits are pushed**. From then on a second person has to approve the owner's own changes too.
+
+**Settings › Actions › General**: **Require approval for all external contributors**, **Read repository contents and
+packages permissions**, and **Allow GitHub Actions to create and approve pull requests** off. Don't connect a
+computer of your own as a runner: a stranger's code would run on it.
+
+What the checks do for a change from a fork (`tools/pr-guard.py`): it can't pass if it touches the version, what
+builds, signs or updates PlanMark, outside code, or what AI tools are told. The owner makes such a change on a branch
+here. A pull request can change its own checks, so read what it changes under `.github/` before allowing them to run,
+and all of it before merging.
+
+**A Mac test build** (**Actions › Mac test build**) can be started by hand for any branch of this repository, by
+someone with write access. It has no secrets, but it's an app like any other once it's installed: only install one of
+code that's been reviewed.

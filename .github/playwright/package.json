@@ -1,0 +1,8 @@
+{
+  "name": "planmark-pr-checks",
+  "description": "The browser driver that the pull request checks use, at an exact version (package-lock.json). Not part of PlanMark.",
+  "private": true,
+  "dependencies": {
+    "playwright": "1.63.0"
+  }
+}

@@ -950,6 +950,7 @@
       <h3>Apply redactions</h3>
       <p id="rdSummary"></p>
       <p class="hint">Everything under the boxes is <b>removed</b>: text, linework and image pixels, plus comments and form fields over them, the page thumbnails and any hidden copy of the text on those pages. Then the boxes are filled in. You can undo until you close the file; the saved file doesn't hold what was removed.</p>
+      <p id="rdCut" role="status" hidden></p>
       <label>Text on the boxes <input id="rdText" placeholder="optional, e.g. REDACTED" style="width:200px"></label>
       <label class="check"><input type="checkbox" id="rdMarkups" checked> Also delete PlanMark markups that touch the boxes<span id="rdTouched"></span></label>
       <label class="check"><input type="checkbox" id="rdHidden" checked> Also remove hidden information</label>
@@ -974,7 +975,7 @@
     <form method="dialog">
       <h3>Recover unsaved work?</h3>
       <p class="hint">PlanMark didn't close normally last time. It kept copies of these documents with the changes you hadn't saved:</p>
-      <ul id="rcList" class="rclist"></ul>
+      <ul id="recoverList"></ul>
       <p class="hint">Reopened documents show as edited: save them to keep the changes. If you choose Not now, PlanMark asks again next time.</p>
       <menu><button value="delete" class="danger">Delete the copies</button><span class="spacer"></span><button value="later" formnovalidate>Not now</button><button value="ok" class="primary">Reopen them</button></menu>
     </form>
@@ -2265,7 +2266,7 @@
   </dialog>
   <dialog id="setPdfDlg">
     <form method="dialog">
-      <h3 id="spTitle">Export set as one PDF</h3>
+      <h3 id="spdTitle">Export set as one PDF</h3>
       <p class="muted">Sheets in the order the Sets panel shows.</p>
       <label>Sheets <select id="spWhich"></select></label>
       <label>Revisions <select id="spRevs"></select></label>

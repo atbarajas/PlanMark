@@ -7,7 +7,7 @@
 # and reaches main only when the owner merges it: that merge is the approval. The signing key and the
 # Microsoft sign-in belong to the "production" environment, which only main may use (Settings ›
 # Environments › production › Deployment branches), so nothing running on another branch can sign or
-# upload anything. The apps are built before the key is anywhere near them, in a job that has neither.
+# upload anything. The apps are built before the key is anywhere near them, in jobs that have neither.
 #
 # Set up once: docs/release-setup.md. A version already released and checking out is left alone, and a
 # version older than one already in the folders is refused, so running it again is harmless:
@@ -33,6 +33,11 @@ concurrency: # one release at a time, and never stopped halfway
 # In a public repository anyone can read a run's log and download its artifacts. So the company's settings
 # are secrets (GitHub hides those in logs; plain variables are printed), the company's build leaves its job
 # only encrypted, and the public copy is a separate build without those settings.
+#
+# The ready-made steps ("uses:") are pinned to exact commits, as a version tag can be moved to other code.
+env:
+  DOTNET_SDK: 11.0.101 # (exactly this one builds the Windows app: win/packages.lock.json goes with it)
+
 jobs:
   # Is this version newer than what's out, and is it out already? (no key here: only the sign-in)
   check:
@@ -48,7 +53,7 @@ jobs:
       needed: ${{ steps.check.outputs.needed }}
       build: ${{ steps.check.outputs.build }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
       - name: Version
@@ -66,11 +71,13 @@ jobs:
           RELEASE_CONFIG: ${{ secrets.RELEASE_CONFIG }}
         run: |
           [[ -n "$RELEASE_CONFIG" ]] || { echo "::error::Release setup isn't finished: no RELEASE_CONFIG in the production environment. See docs/release-setup.md."; exit 1; }
-          python3 tools/sharepoint-release.py check "${{ steps.v.outputs.version }}"
+          python3 -I tools/sharepoint-release.py check "${{ steps.v.outputs.version }}"
 
-  # The apps, not signed: no key and no sign-in in this job. Only for a new release: one already begun is
+  # The apps, not signed: no key and no sign-in in these jobs. Only for a new release: one already begun is
   # finished with its own recorded files, never built again (tools/sharepoint-release.py).
-  build:
+  # The public copy and the company's are built on separate, fresh computers, so nothing left behind by one
+  # build can reach the other. This one has no secrets at all.
+  build-public:
     needs: check
     if: needs.check.outputs.build == 'true'
     runs-on: macos-latest
@@ -78,60 +85,40 @@ jobs:
     env:
       LANG: en_US.UTF-8
       LC_ALL: en_US.UTF-8
+    outputs:
+      sums: ${{ steps.sums.outputs.sums }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: actions/setup-dotnet@v4
+      - name: Outside code as reviewed?
+        run: tools/check-vendor.sh
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         with:
-          dotnet-version: '8.0.x'
-      - name: Company settings set?
-        env:
-          PLANMARK_SITE: ${{ secrets.PLANMARK_SITE }}
-          COMPANY_BUILD_KEY: ${{ secrets.COMPANY_BUILD_KEY }}
-        run: |
-          # The company's sign-in IDs and update folders (tools/site-settings.sh). A release without them
-          # would still update, but new installs couldn't find the shared folder or sign in by themselves.
-          [[ -n "$PLANMARK_SITE" ]] || { echo "::error::No PLANMARK_SITE secret (Settings › Secrets and variables › Actions › Secrets). See docs/release-setup.md."; exit 1; }
-          # (a random password of its own, so nobody can work it out from what's known about the company)
-          [[ ${#COMPANY_BUILD_KEY} -ge 32 ]] || { echo "::error::No COMPANY_BUILD_KEY secret, or it's shorter than 32 characters (Settings › Secrets and variables › Actions › Secrets). See docs/release-setup.md."; exit 1; }
-      # The public copy first: the same code with no company settings, for the Releases page.
+          dotnet-version: ${{ env.DOTNET_SDK }}
       - name: Build the public Mac and Windows apps
+        run: |
+          dotnet new globaljson --sdk-version "$DOTNET_SDK" --roll-forward disable --force # (that one, not a newer one that's there)
+          PLANMARK_UNSIGNED=1 mac/build.sh --dmg
+          PLANMARK_UNSIGNED=1 DOTNET="$(command -v dotnet)" win/build.sh
+      - name: All built, and generic?
+        id: sums
         env:
           V: ${{ needs.check.outputs.version }}
         run: |
-          PLANMARK_UNSIGNED=1 mac/build.sh --dmg
-          PLANMARK_UNSIGNED=1 DOTNET="$(command -v dotnet)" win/build.sh
           mkdir public
           mv "dist/PlanMark-$V.dmg" "dist/windows/PlanMark-$V-x64.zip" "dist/windows/PlanMark-$V-arm64.zip" public/
-          rm -rf dist
-      - name: Build the company's Mac and Windows apps
-        env:
-          PLANMARK_SITE: ${{ secrets.PLANMARK_SITE }}
-        run: |
-          PLANMARK_UNSIGNED=1 mac/build.sh --dmg
-          PLANMARK_UNSIGNED=1 DOTNET="$(command -v dotnet)" win/build.sh
-      - name: All built? Then encrypt the company's
-        env:
-          V: ${{ needs.check.outputs.version }}
-          COMPANY_BUILD_KEY: ${{ secrets.COMPANY_BUILD_KEY }}
-        run: |
+          cd public
           # (an old bash can give up partway without failing, so each file is checked here)
-          for f in {dist,public}/"PlanMark-$V.dmg" {dist/windows,public}/"PlanMark-$V-x64.zip" {dist/windows,public}/"PlanMark-$V-arm64.zip"; do
+          for f in "PlanMark-$V.dmg" "PlanMark-$V-x64.zip" "PlanMark-$V-arm64.zip"; do
             [[ -s "$f" ]] || { echo "::error::$f wasn't built."; exit 1; }
             ls -l "$f"
           done
-          tar -cf company.tar "dist/PlanMark-$V.dmg" "dist/windows/PlanMark-$V-x64.zip" "dist/windows/PlanMark-$V-arm64.zip"
-          openssl enc -aes-256-cbc -md sha256 -pbkdf2 -iter 200000 -salt -pass env:COMPANY_BUILD_KEY -in company.tar -out company.enc
-          [[ -s company.enc ]] || { echo "::error::The company's build wasn't encrypted."; exit 1; }
-      - uses: actions/upload-artifact@v4
-        with:
-          name: release-company
-          path: company.enc
-          if-no-files-found: error
-          retention-days: 3
-          compression-level: 0
-      - uses: actions/upload-artifact@v4
+          sums="$(shasum -a 256 "PlanMark-$V.dmg" "PlanMark-$V-x64.zip" "PlanMark-$V-arm64.zip")"
+          cd ..
+          tools/check-generic.sh "public/PlanMark-$V.dmg" "public/PlanMark-$V-x64.zip" "public/PlanMark-$V-arm64.zip"
+          { echo "sums<<END"; echo "$sums"; echo "END"; } >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release-public
           path: public
@@ -139,13 +126,75 @@ jobs:
           retention-days: 3
           compression-level: 0
 
+  # The company's copy, with its sign-in IDs and update folders in it. Its two secrets belong to the
+  # company-build environment, which only main may use. The signing key isn't there.
+  build-company:
+    needs: check
+    if: needs.check.outputs.build == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 60
+    environment: company-build
+    env:
+      LANG: en_US.UTF-8
+      LC_ALL: en_US.UTF-8
+    outputs:
+      sum: ${{ steps.encrypt.outputs.sum }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Outside code as reviewed?
+        run: tools/check-vendor.sh
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+        with:
+          dotnet-version: ${{ env.DOTNET_SDK }}
+      - name: Company settings set?
+        env:
+          PLANMARK_SITE: ${{ secrets.PLANMARK_SITE }}
+          COMPANY_BUILD_KEY: ${{ secrets.COMPANY_BUILD_KEY }}
+        run: |
+          # The company's sign-in IDs and update folders (tools/site-settings.sh). A release without them
+          # would still update, but new installs couldn't find the shared folder or sign in by themselves.
+          [[ -n "$PLANMARK_SITE" ]] || { echo "::error::No PLANMARK_SITE secret in the company-build environment. See docs/release-setup.md."; exit 1; }
+          # (a random password of its own, so nobody can work it out from what's known about the company)
+          [[ ${#COMPANY_BUILD_KEY} -ge 32 ]] || { echo "::error::No COMPANY_BUILD_KEY secret in the company-build environment, or it's shorter than 32 characters. See docs/release-setup.md."; exit 1; }
+      - name: Build the company's Mac and Windows apps
+        env:
+          PLANMARK_SITE: ${{ secrets.PLANMARK_SITE }}
+        run: |
+          dotnet new globaljson --sdk-version "$DOTNET_SDK" --roll-forward disable --force # (that one, not a newer one that's there)
+          PLANMARK_UNSIGNED=1 mac/build.sh --dmg
+          PLANMARK_UNSIGNED=1 DOTNET="$(command -v dotnet)" win/build.sh
+      - name: All built? Then encrypt them
+        id: encrypt
+        env:
+          V: ${{ needs.check.outputs.version }}
+          COMPANY_BUILD_KEY: ${{ secrets.COMPANY_BUILD_KEY }}
+        run: |
+          for f in "dist/PlanMark-$V.dmg" "dist/windows/PlanMark-$V-x64.zip" "dist/windows/PlanMark-$V-arm64.zip"; do
+            [[ -s "$f" ]] || { echo "::error::$f wasn't built."; exit 1; }
+            ls -l "$f"
+          done
+          COPYFILE_DISABLE=1 tar -cf company.tar "dist/PlanMark-$V.dmg" "dist/windows/PlanMark-$V-x64.zip" "dist/windows/PlanMark-$V-arm64.zip"
+          openssl enc -aes-256-cbc -md sha256 -pbkdf2 -iter 200000 -salt -pass env:COMPANY_BUILD_KEY -in company.tar -out company.enc
+          [[ -s company.enc ]] || { echo "::error::The company's build wasn't encrypted."; exit 1; }
+          echo "sum=$(shasum -a 256 company.enc | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-company
+          path: company.enc
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+
   # Sign what was built, record it, upload it, check it again, then remove the older version. (Finishing a
   # release begun earlier: copy its recorded files where they're missing instead.)
   release:
-    needs: [check, build]
+    needs: [check, build-public, build-company]
     if: >-
       !cancelled() && needs.check.result == 'success' && needs.check.outputs.needed == 'true' &&
-      (needs.build.result == 'success' || (needs.build.result == 'skipped' && needs.check.outputs.build == 'false'))
+      ((needs.build-public.result == 'success' && needs.build-company.result == 'success') ||
+      (needs.build-public.result == 'skipped' && needs.build-company.result == 'skipped' && needs.check.outputs.build == 'false'))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: production
@@ -153,10 +202,10 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         if: needs.check.outputs.build == 'true'
         with:
           name: release-company
@@ -164,8 +213,14 @@ jobs:
         if: needs.check.outputs.build == 'true'
         env:
           COMPANY_BUILD_KEY: ${{ secrets.COMPANY_BUILD_KEY }}
+          SUM: ${{ needs.build-company.outputs.sum }}
+          V: ${{ needs.check.outputs.version }}
         run: |
+          # Exactly the file that build job made, holding exactly the three installers and nothing else.
+          [[ "$SUM" =~ ^[0-9a-f]{64}$ && "$(sha256sum company.enc | cut -d' ' -f1)" == "$SUM" ]] || { echo "::error::The company's build isn't the one that was made in this run."; exit 1; }
           openssl enc -d -aes-256-cbc -md sha256 -pbkdf2 -iter 200000 -pass env:COMPANY_BUILD_KEY -in company.enc -out company.tar
+          want="$(printf '%s\n' "dist/PlanMark-$V.dmg" "dist/windows/PlanMark-$V-x64.zip" "dist/windows/PlanMark-$V-arm64.zip")"
+          [[ "$(tar -tf company.tar)" == "$want" && "$(tar -tvf company.tar | grep -c '^-')" == 3 ]] || { echo "::error::The company's build holds something else than the three installers."; exit 1; }
           tar -xf company.tar
           rm company.enc company.tar
       - name: Sign, and put it in SharePoint
@@ -185,21 +240,21 @@ jobs:
           if [[ "$BUILT" == true ]]; then
             tools/sign-update.sh "dist/PlanMark-$V.dmg" "dist/windows/PlanMark-$V-x64.zip" "dist/windows/PlanMark-$V-arm64.zip"
           fi
-          python3 tools/sharepoint-release.py publish "$V"
+          python3 -I tools/sharepoint-release.py publish "$V"
 
   # A download page for people outside the company (the repository's Releases page): the public
   # build of the version that just went to SharePoint, with no company settings in it. Coworkers' apps never look here: they keep updating
   # from SharePoint. No key and no Microsoft sign-in in this job; it may only add a release to this
   # repository. A version already on the page is left alone, so running the release again is harmless.
   github-release:
-    needs: [check, release]
+    needs: [check, build-public, release]
     if: ${{ !cancelled() && needs.release.result == 'success' && needs.check.outputs.build == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: write # (to add the release and its tag; nothing else)
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: release-public
           path: files
@@ -207,7 +262,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           V: ${{ needs.check.outputs.version }}
+          SUMS: ${{ needs.build-public.outputs.sums }}
         run: |
+          # (exactly the files that build job made and checked)
+          [[ "$(grep -c . <<< "$SUMS")" == 3 ]] || { echo "::error::No checksums from the public build."; exit 1; }
+          (cd files && sha256sum -c <<< "$SUMS")
           if gh release view "v$V" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "PlanMark $V is on the Releases page already."; exit 0
           fi

@@ -5,6 +5,8 @@
 # mac/Info.plist (the drawing report's "build" says which commit it is).
 # It isn't signed by Apple either: the first time, macOS asks before opening it (System Settings ›
 # Privacy & Security › Open Anyway, or right-click PlanMark › Open).
+# A pull request never starts it, and it has no secrets. Someone with write access can run it for any branch
+# here. Only install a build of code that's been reviewed: it has the same access to a Mac as any other app.
 name: Mac test build
 
 on:
@@ -25,9 +27,11 @@ jobs:
     runs-on: macos-latest # (GitHub's standard Mac; this account refused macos-14)
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - name: Outside code as reviewed?
+        run: tools/check-vendor.sh
       - name: Updater timing test
         run: |
           xcrun swiftc -parse-as-library -swift-version 5 mac/update.swift mac/tests/update-timing.swift -o "$RUNNER_TEMP/update-timing"
@@ -38,7 +42,7 @@ jobs:
       - name: Name
         id: name
         run: echo "dmg=$(basename dist/PlanMark-test-build-*.dmg .dmg)" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ${{ steps.name.outputs.dmg }}
           path: dist/PlanMark-test-build-*.dmg
