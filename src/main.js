@@ -38715,13 +38715,16 @@ $('#fileInput').onchange = async (e) => {
 };
 
 // The pay item numbers for Bluebeam's Pay Item column (a pick list), when the document has pay items
-// or a markup on one; otherwise null (no column).
+// or a markup on one; otherwise null (no column), or undefined (as the file has it).
 function payColumnFor(d = state) {
   // (a file of the open set: the set's list, as payItems() gives when one of its sheets is showing; also
   // for a parked one, or one open at a page that isn't in the set)
   const inSet = !(d === state && payOnSet()) && dset && d.fileHandle?.path && dset.sheets.some((sh) => sh.versions.some((v) => resolvePath(dset.path, v.file) === d.fileHandle.path));
   const list = (inSet ? [...(dset.payItems || []), ...(d.payItems || [])] : d === state ? payItems() : d.payItems) || [];
   const used = d.items.filter((it) => it.payItem).map((it) => String(it.payItem));
+  // No pay items known here (they may be a drawing set's that isn't open): what the file's list offers
+  // stays, with any item used here added (exportPdf). Emptied here on purpose: it's emptied there too.
+  if (!list.length && !d.payItemsDirty) return undefined;
   if (!list.length && !used.length) return null;
   const nos = [...new Set([...list.map((p) => String(p.no ?? '').trim()).filter(Boolean), ...used])];
   return nos.sort((a, b) => payCollate.compare(a, b));
