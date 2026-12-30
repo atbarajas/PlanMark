@@ -70,7 +70,8 @@ export function retryDelay(retryAfter, attempt) {
 // (since: the first refusal of this run, at: the latest, count: how many waits in a row, line: those
 // waiting, first: the one sent, and not answered yet, ring: wakes the line)
 const slow = { until: 0, since: 0, at: 0, count: 0, line: [], first: null, ring: () => {}, bell: null };
-const FIRST_WAIT = 10000; // ms the others wait for its answer
+const FIRST_WAIT = 150000; // ms the others wait for its answer, at most: it's one at a time however slow Microsoft is, and the app
+// itself gives up on a request in two minutes (so this is only for an answer that never comes)
 const PATIENCE = 5 * 60000;
 const newBell = () => { const was = slow.ring; slow.bell = new Promise((r) => { slow.ring = r; }); was(); };
 newBell();

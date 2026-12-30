@@ -10369,6 +10369,35 @@ test('Microsoft Graph: waits when told to slow down, reads answers, asks to sign
   ok(times.slice(1).every(([, t]) => t - t0 >= 950), 'none was sent before the wait was over');
   ok(times[2][1] - times[1][1] >= 50, 'the first was answered before the others went');
   eq(slowedDown(), null, 'and it\'s over');
+  // The first one is slow to be answered: nothing else goes out meanwhile (but not for ever, should its answer be lost).
+  {
+    const clock = Date.now;
+    let slowTo = null; const went = []; let first = true;
+    const slowSend = (m) => {
+      went.push(m.path);
+      if (first) { first = false; return Promise.resolve({ status: 429, headers: { 'retry-after': '0.05' } }); }
+      return went.length === 2 ? new Promise((r) => { slowTo = r; }) : Promise.resolve({ status: 200, body: enc({}) });
+    };
+    try {
+      const p1 = graph('GET', '/first', { send: slowSend });
+      while (!slowTo) await new Promise((r) => setTimeout(r, 20));
+      const p2 = graph('GET', '/second', { send: slowSend });
+      const p3 = graph('PUT', '/third', { body: 'x', send: slowSend, patience: 30000 }).catch((e) => e);
+      for (const s of [11, 25, 60, 110]) { Date.now = () => clock() + s * 1000; await new Promise((r) => setTimeout(r, 1100)); eq(went.join(' '), '/first /first', `${s} s without an answer: still only that one`); }
+      eq((await p3).code, 'slowedDown', 'one that waits only 30 s gave up, and wasn\'t sent');
+      slowTo({ status: 200, body: enc({}) });
+      await Promise.all([p1, p2]);
+      eq(went.join(' '), '/first /first /second', 'answered: the next one goes');
+      // Its answer never comes, though the app gives up on a request after two minutes.
+      Date.now = clock; first = true; went.length = 0; slowTo = null;
+      graph('GET', '/first', { send: slowSend });
+      while (!slowTo) await new Promise((r) => setTimeout(r, 20));
+      const p4 = graph('GET', '/second', { send: slowSend });
+      Date.now = () => clock() + 160000;
+      await p4;
+      eq(went.join(' '), '/first /first /second', 'lost: the next goes after two and a half minutes');
+    } finally { Date.now = clock; }
+  }
   // Others keep asking, and are refused each time: one waiting still gets its turn, in order.
   let stop = false; const order = [];
   const no = async (m) => { order.push(m.path); return { status: 429, headers: { 'retry-after': '0.03' } }; };
