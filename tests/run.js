@@ -52,7 +52,7 @@ import * as cad from '../src/cad.js';
 import * as sess from '../src/session.js';
 import { COPY, pickForCopy } from '../src/recovery.js';
 import { toPayUnit, payUnitKnown, payUnitKind, parseLength } from '../src/units.js';
-import { PDFDocument, StandardFonts, PDFName, PDFString, PDFHexString, PDFRef, PDFArray, PDFRawStream, decodePDFRawStream, PDFParser, PDFStreamWriter } from '../vendor/pdf-lib.esm.min.js';
+import { PDFDocument, StandardFonts, PDFName, PDFString, PDFHexString, PDFRef, PDFArray, PDFDict, PDFRawStream, decodePDFRawStream, PDFParser, PDFStreamWriter } from '../vendor/pdf-lib.esm.min.js';
 import * as pdfLibAll from '../vendor/pdf-lib.esm.min.js';
 import { layoutSheets, imposePdf } from '../src/printlayout.js';
 import { quickMark, QUICK_MARKS, quickHeight } from '../src/quickmarks.js';
@@ -1905,6 +1905,9 @@ test('custom columns: written as Bluebeam\'s (its Markups List shows them), and 
   const od = await PDFDocument.load(out);
   const ref = od.catalog.get(N('BSIAnnotColumns'));
   ok(ref instanceof PDFRef, 'an indirect array, as Bluebeam needs');
+  // (seen in Revu 21: a column that's an object of its own doesn't show in its Markups List)
+  const inArray = (d) => d.context.lookup(d.catalog.get(N('BSIAnnotColumns'))).asArray().every((x) => x instanceof PDFDict);
+  ok(inArray(od), 'each column right in the array, as Bluebeam needs');
   const defs = od.context.lookup(ref).asArray().map((r) => od.context.lookup(r));
   eq(defs.map((d) => [txt(d.lookup(N('Name'))), String(d.get(N('Subtype')))]), [['Status', '/Choice'], ['Cost', '/Number'], ['Due', '/Date'], ['Done', '/Checkmark']]);
   eq(defs[0].lookup(N('Items')).asArray().map(txt), ['Open', 'Closed']);
@@ -1912,6 +1915,18 @@ test('custom columns: written as Bluebeam\'s (its Markups List shows them), and 
   const byId = (id) => annots.find((d) => d.get(N('NM'))?.decodeText?.() === id);
   eq(byId('c1').lookup(N('BSIColumnData')).asArray().map(txt), ['Open', '12.5', 'D:20261205000000', 'True']);
   eq(byId('c2').lookup(N('BSIColumnData')).asArray().map(txt), ['', '', '', '']);
+  // A file saved by PlanMark up to 2026.12.22, each column an object of its own: put right by the next save.
+  const older = await PDFDocument.load(out);
+  const list = older.context.lookup(older.catalog.get(N('BSIAnnotColumns')));
+  list.asArray().forEach((x, i) => list.set(i, older.context.register(x)));
+  const olderBytes = await older.save();
+  ok(!inArray(await PDFDocument.load(olderBytes)), 'the older file is as it was then');
+  const olderIn = await importPdf(olderBytes, color);
+  const fixed = await PDFDocument.load(await exportPdf(olderIn.bytes, olderIn.items, { columns: olderIn.columns }));
+  ok(inArray(fixed), 'an older file\'s columns are put right');
+  const fixedDefs = fixed.context.lookup(fixed.catalog.get(N('BSIAnnotColumns'))).asArray();
+  eq(fixedDefs.map((d) => txt(d.lookup(N('Name')))), ['Status', 'Cost', 'Due', 'Done'], 'the same columns, none twice');
+  eq(fixedDefs[0].lookup(N('Items')).asArray().map(txt), ['Open', 'Closed'], 'with their choices');
   // Filled in and cleared in Bluebeam's Markups List: Bluebeam's values win.
   byId('c1').set(N('BSIColumnData'), od.context.obj(['Closed', '', 'D:20270110000000', 'True'].map((v) => PDFString.of(v))));
   byId('c2').set(N('BSIColumnData'), od.context.obj(['Open', '99', '', ''].map((v) => PDFString.of(v))));
