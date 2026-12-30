@@ -19345,9 +19345,10 @@ function showStamps() {
 const cmdPages = () => (pageSel.size > 1 ? [...pageSel].sort((a, b) => a - b) : [state.currentPage]);
 function arrangeSel(how) { const l = selectedItems(); if (l.length) reorder(l, how); }
 function alignSel(how) { const l = selectedItems(); if (l.length > 1) alignItems(l, how, state.pages[l[0].page]); }
-document.addEventListener('keyup', (e) => {
-  if (e.key === ' ') { spaceDown = false; viewer.classList.remove('space'); }
-});
+const spaceUp = () => { spaceDown = false; viewer.classList.remove('space'); };
+document.addEventListener('keyup', (e) => { if (e.key === ' ') spaceUp(); });
+// (Space let go in another window: that window hears of it, not this one)
+addEventListener('blur', spaceUp);
 
 // ---------- edit the PDF's own text ----------
 //
