@@ -30,6 +30,8 @@ OWNER_ONLY = {
         'mac/update.swift', 'mac/icon.swift', 'mac/appicon.swift', 'mac/tests/**', 'win/Install.cs', 'win/app.manifest',
         '**/*.csproj', '**/*.vbproj', '**/*.fsproj', '**/*.props', '**/*.targets', '**/*.sln', '**/*.slnx', '**/*.rsp', '**/global.json',
         '**/nuget.config', '**/packages.lock.json', '**/dotnet-tools.json', '**/Makefile', '**/*.entitlements',
+        # (dotnet loads PlanMark.csproj.user by itself, and settings left in its working folders)
+        '**/*.user', '**/*.pubxml', '**/obj/**', '**/bin/**',
     ],
     'one company\'s settings': ['src/site.json', '**/site.local.json'],
     # (a script beside another, or in the folder it's run from, can be loaded in place of Python's own)
@@ -56,6 +58,9 @@ LOOK_CLOSELY = {
     'what the page may ask of the apps': ['mac/main.swift', 'win/Commands.cs', 'win/shim.js', 'win/FileSafety.cs', 'mac/mcp.swift', 'win/Mcp.cs'],
     'the license': ['LICENSE', 'THIRD-PARTY-NOTICES.md'],
 }
+# The build tools pick up some files in these folders just because they're there. So anything here that isn't
+# ordinary code counts as part of the build, also a kind nobody thought of above.
+APP_FOLDERS, ORDINARY = ('win/', 'mac/'), ('.cs', '.js', '.swift', '.ico')
 PLIST, CSPROJ = 'mac/Info.plist', 'win/PlanMark.csproj'
 
 
@@ -155,6 +160,8 @@ def check(folder, fork):
             if mode in ('120000', '160000'):
                 out.append(('error' if fork else 'warning', f'{path} is a link to somewhere else, not a file.'))
             why = reasons(path, OWNER_ONLY)
+            if not why and plain(path).startswith(APP_FOLDERS) and not plain(path).endswith(ORDINARY):
+                why = ['building, signing and updating PlanMark']
             if why:
                 out.append(('error', f'{path}: only the owner changes {why[0]}.') if fork
                            else ('warning', f'{path} is part of {why[0]}. Read it with extra care before merging.'))

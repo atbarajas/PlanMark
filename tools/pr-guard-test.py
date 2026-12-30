@@ -91,8 +91,12 @@ for path in ['.github/workflows/release.yml', '.github/workflows/new.yml', '.git
              'mac/update.swift', 'win/Install.cs', 'mac/icon.swift', 'mac/appicon.swift', 'mac/vendor/libpdfium.dylib', 'vendor/pdf.js', 'vendor/new/x.js',
              'site.local.json', 'src/site.json', 'win/Directory.Build.props', 'win/x.targets', 'global.json', 'win/NuGet.Config', 'win/packages.lock.json',
              'package.json', 'node_modules/playwright/index.js', 'tests/suite.js', 'tests/index.html', 'serve.py', 'Start PlanMark.command', '.gitattributes', '.gitignore',
-             'AGENTS.md', 'src/AGENTS.md', 'CLAUDE.local.md', '.claude/settings.json', 'src/.claude/skills/x/SKILL.md', '.mcp.json', '.cursor/rules/x.mdc', '.vscode/tasks.json', 'SECURITY.md']:
+             'AGENTS.md', 'src/AGENTS.md', 'CLAUDE.local.md', '.claude/settings.json', 'src/.claude/skills/x/SKILL.md', '.mcp.json', '.cursor/rules/x.mdc', '.vscode/tasks.json', 'SECURITY.md',
+             'win/PlanMark.csproj.user', 'WIN/planmark.CSPROJ.User', 'other/x.csproj.user', 'win/pdfium-check/pdfium-check.csproj.user', 'win/obj/project.assets.json',
+             'win/obj/x.cs', 'win/Properties/PublishProfiles/x.pubxml', 'win/x.editorconfig', 'win/new.kind', 'win/noending', 'mac/new.kind']:
     test(f'fork: {path} is stopped', {path: 'changed\n'}, 'fork', False, 'only the owner changes')
+test('fork: ordinary Windows and Mac code passes', {'win/Clip.cs': 'b\n', 'win/New.cs': 'x\n', 'mac/printers.swift': 'b\n'}, 'fork', True, not_says='::error')
+test('own: a .csproj.user passes with a warning', {'win/PlanMark.csproj.user': 'x\n'}, 'own', True, 'extra care')
 test('fork: deleting a release file is stopped', {'mac/build.sh': None}, 'fork', False, 'mac/build.sh')
 test('fork: moving a protected file away is stopped', {'vendor/pdf.js': None, 'src/pdf.js': 'a\n'}, 'fork', False, 'vendor/pdf.js')
 test('fork: a link is stopped', {'src/x.js': ('/etc/passwd',)}, 'fork', False, 'is a link')
