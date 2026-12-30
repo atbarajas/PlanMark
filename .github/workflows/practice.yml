@@ -19,7 +19,7 @@ jobs:
       - run: |
           dotnet new globaljson --sdk-version "$DOTNET_SDK" --roll-forward disable --force
           export NUGET_PACKAGES="$RUNNER_TEMP/nuget"
-          for a in x64 arm64; do dotnet restore win/PlanMark.csproj -r win-$a -p:Configuration=Release -v quiet -nologo -p:RestorePackagesWithLockFile=true -p:RestoreLockedMode=true; done
+          for a in x64 arm64; do dotnet restore win/PlanMark.csproj -p:RuntimeIdentifier=win-$a -p:Configuration=Release -v quiet -nologo -p:RestorePackagesWithLockFile=true -p:RestoreLockedMode=true; done
           tools/check-nuget.sh "$NUGET_PACKAGES"
   look:
     if: github.event.pull_request.head.repo.full_name == github.repository

@@ -52,7 +52,7 @@ for arch in "${ARCHES[@]}"; do
   OUT="dist/windows/PlanMark-$VERSION-$arch"
   rm -rf "$OUT"
   if [[ -n "${GITHUB_ACTIONS:-}" ]]; then
-    "$DOTNET" restore win/PlanMark.csproj -r "win-$arch" -p:Configuration=Release -v quiet -nologo "${LOCKED[@]}"
+    "$DOTNET" restore win/PlanMark.csproj "-p:RuntimeIdentifier=win-$arch" -p:Configuration=Release -v quiet -nologo "${LOCKED[@]}"
     tools/check-nuget.sh "$NUGET_PACKAGES"
   fi
   "$DOTNET" publish win/PlanMark.csproj -c Release -r "win-$arch" -o "$OUT" -p:Version="$VERSION" -p:DebugType=none -v quiet -nologo ${LOCKED[@]+--no-restore "${LOCKED[@]}"}
