@@ -29,6 +29,18 @@ sealed class FileSafety
         catch { return null; }
     }
 
+    // Refuses to write over a file that isn't the version the page expects to replace any more (nothing to
+    // compare if the page didn't say which).
+    public static void CheckUnchanged(string path, JsonNode expect)
+    {
+        if (expect is not JsonObject ex || Stamp(path) is not Dictionary<string, object> now) return;
+        var mt = (double?)ex["mtime"]; var sz = (double?)ex["size"];
+        if (mt == null || sz == null || (Math.Abs(Convert.ToDouble(now["mtime"]) - mt.Value) <= 1 && Convert.ToDouble(now["size"]) == sz.Value)) return;
+        var what = $"\"{Path.GetFileName(path)}\" was changed on disk just now";
+        if (string.Equals(Path.GetExtension(path), ".xlsx", StringComparison.OrdinalIgnoreCase)) throw new HostError(what + "."); // (a linked workbook: the page reads it again first)
+        throw new HostError(what + " (by a coworker or OneDrive), so nothing was written. Save again to choose what to do.");
+    }
+
     static DateTime? ModDate(string path) { try { return File.Exists(path) ? File.GetLastWriteTimeUtc(path) : null; } catch { return null; } }
 
     public void NoteWritten(string path) { if (ModDate(path) is DateTime d) written[Canon(path)] = d; }

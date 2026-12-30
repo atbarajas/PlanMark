@@ -8,6 +8,8 @@
 const { chromium } = require('playwright');
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
+const { execFileSync } = require('child_process');
 
 const URL = 'http://127.0.0.1:8765/index.html';
 let failed = 0;
@@ -28,6 +30,28 @@ const makePdf = async ({ sheets, items }) => {
   return [...await exportPdf(await d.save(), items, {})];
 };
 const box = (id, page, x, y, more = {}) => ({ id, type: 'rect', page, rect: [x, y, x + 60, y + 40], color: '#ff0000', width: 2, opacity: 1, layer: '', subject: id, ...more });
+
+// A coworker's version of this file that lands while PlanMark is writing its own: after the first look at
+// the file (the backup is made then), before the swap. The half-made file is a pipe put there beforehand,
+// so serve.py waits in the middle of writing it until it's read here. (mkfifo: a Mac or Linux.)
+async function landsWhileWritten(file) {
+  const theirs = '\n% a coworker\'s newer version';
+  const pipe = `${file}.planmark-saving`;
+  const real = fs.realpathSync(file);
+  const backups = path.join(process.env.PLANMARK_SUPPORT || path.join(__dirname, '..', '.planmark-support'), 'Backups',
+    `${path.basename(real, path.extname(real))} - ${crypto.createHash('sha256').update(real).digest('hex').slice(0, 10)}`);
+  execFileSync('mkfifo', [pipe]);
+  const started = () => fs.existsSync(backups) && fs.readdirSync(backups).some((f) => f.endsWith('.pdf'));
+  for (let i = 0; i < 100 && !started(); i++) await new Promise((ok) => setTimeout(ok, 100));
+  const reached = started();
+  if (reached) {
+    fs.appendFileSync(file, theirs);
+    await fs.promises.readFile(pipe); // (lets the writing finish)
+    await new Promise((ok) => setTimeout(ok, 500));
+  } else fs.unlinkSync(pipe);
+  // (written over, what's there is the pipe itself: not a file to read)
+  return { reached, kept: () => fs.statSync(file).isFile() && fs.readFileSync(file).toString('latin1').endsWith(theirs) };
+}
 
 (async () => {
   const b = await chromium.launch();
@@ -209,6 +233,28 @@ const box = (id, page, x, y, more = {}) => ({ id, type: 'rect', page, rect: [x, 
       await p.context().close();
     },
 
+    // A coworker's version that lands while the new one is being written: not replaced either.
+    'save, a coworker saves while it is written': async () => {
+      const p = await app('save, a coworker saves while it is written', [copyOf('A'), copyOf('B')], { alike: true });
+      await p.side(1);
+      await p.evaluate((it) => window.planmark.addItemForTest(it), box('newA', 0, 500, 100));
+      const landed = landsWhileWritten(p.files[0]);
+      const saved = p.evaluate(() => window.planmark.save()).catch(() => false);
+      const now = await landed;
+      p.check(now.reached, 'the new file was being written when theirs came in');
+      p.check(await saved !== true && now.kept(), 'their version is the one in the file');
+      await p.wait(500);
+      p.check(p.said.some((x) => /changed on disk just now/.test(x)), 'and that\'s said', p.said.at(-1));
+      p.check(!fs.existsSync(`${p.files[0]}.planmark-saving`), 'no half-made file is left behind');
+      p.check(await p.st((s) => s.dirty && s.items.some((i) => i.id === 'newA')), 'yours is still open, with its unsaved change');
+      if (now.kept()) {
+        const again = p.evaluate(() => window.planmark.save());
+        await p.click('#conflictDlg button[value=overwrite]');
+        p.check(await again === true && (await p.saved(0)).some((i) => i.id === 'newA'), 'saving again asks, and Overwrite saves it');
+      }
+      await p.context().close();
+    },
+
     // Signing and time stamping write over the file as Save does: held to the PDF they were started on.
     ...Object.fromEntries([['sign', 'box', '#sgOk'], ['time stamp', 'stamp', '#docTsDlg button[value=ok]'], ['sign all open']].map(([what, ask, ok]) => [`${what} (held to its PDF)`, async () => {
       const start = async (name) => {
@@ -337,6 +383,19 @@ const box = (id, page, x, y, more = {}) => ({ id, type: 'rect', page, rect: [x, 
         await p.click('#conflictDlg button[value=overwrite]');
         await p.until(() => p.sigs(0));
         await p.result(what);
+        await p.context().close();
+
+        // And while the signed file is being written, after the first look at theirs.
+        p = await start(`${what}, a coworker saves while it's written`);
+        await p[ask]();
+        const landed = landsWhileWritten(p.files[0]);
+        await p.click(ok);
+        const mid = await landed;
+        await p.until(() => p.said.some((x) => /changed on disk/.test(x)) || !mid.kept());
+        p.check(mid.reached, 'the signed file was being written when theirs came in');
+        p.check(mid.kept() && await p.sigs(0) === 0, 'a version that lands while the signed one is written is kept');
+        p.check(p.said.some((x) => /changed on disk just now/.test(x)), 'and that\'s said', p.said.at(-1));
+        p.check(!fs.existsSync(`${p.files[0]}.planmark-saving`) && await p.st((s) => s.dirty && s.items.some((i) => i.id === 'newA')), 'nothing is left behind, and yours is still open');
         await p.context().close();
 
         // Cancelled when the file has changed: nothing is written, nothing stays locked.

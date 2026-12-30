@@ -147,16 +147,11 @@ static class Commands
                 {
                     path = PathRules.Allowed(path, write: true) ?? throw new HostError(PathRules.Refused);
                     // The version the page expects to replace: if the file changed since (a sync landed
-                    // just now), nothing is written.
-                    if (b["expect"] is JsonObject ex && FileSafety.Stamp(path) is Dictionary<string, object> now)
-                    {
-                        var mt = (double?)ex["mtime"]; var sz = (double?)ex["size"];
-                        if (mt != null && sz != null && (Math.Abs(Convert.ToDouble(now["mtime"]) - mt.Value) > 1 || Convert.ToDouble(now["size"]) != sz.Value))
-                            throw new HostError($"\"{Path.GetFileName(path)}\" was changed on disk just now (by a coworker or OneDrive), so nothing was written. Save again to choose what to do.");
-                    }
+                    // just now), nothing is written. (Looked at again in Write, right before the swap.)
+                    FileSafety.CheckUnchanged(path, b["expect"]);
                     app.Files.BackUp(path, B(b, "forceBackup"));
                     app.Recents.Add(path);
-                    return Write(app, data, path);
+                    return Write(app, data, path, b["expect"]);
                 }
                 var to = Dialogs.SaveAs(doc, S(b, "name", "Untitled.pdf"), "pdf", S(b, "dir"));
                 if (to == null) return null;
@@ -209,12 +204,8 @@ static class Commands
                         // A linked workbook: not while Excel has it open, and only if it's still the version
                         // the page read (saved in Excel or synced just now: the page reads it again first).
                         if (PathRules.ExcelHasOpen(to0)) throw new HostError($"\"{Path.GetFileName(to0)}\" is open in Excel.");
-                        if (b["expect"] is JsonObject ex && FileSafety.Stamp(to0) is Dictionary<string, object> now)
-                        {
-                            var mt = (double?)ex["mtime"]; var sz = (double?)ex["size"];
-                            if (mt != null && sz != null && (Math.Abs(Convert.ToDouble(now["mtime"]) - mt.Value) > 1 || Convert.ToDouble(now["size"]) != sz.Value))
-                                throw new HostError($"\"{Path.GetFileName(to0)}\" was changed on disk just now.");
-                        }
+                        FileSafety.CheckUnchanged(to0, b["expect"]);
+                        return Write(app, data, to0, b["expect"]);
                     }
                     return Write(app, data, to0);
                 }
@@ -598,7 +589,9 @@ static class Commands
     }
 
     // Writes the whole file next to the old one, then swaps it in: a failed save never leaves half a file.
-    static JsonNode Write(AppHost app, byte[] data, string path)
+    // expect: the version it may replace. The file is looked at again once the new one is whole on the
+    // disk, right before the swap: a coworker's save or a sync can land while it's being written.
+    static JsonNode Write(AppHost app, byte[] data, string path, JsonNode expect = null)
     {
         try
         {
@@ -612,6 +605,7 @@ static class Commands
             }
             try
             {
+                FileSafety.CheckUnchanged(path, expect);
                 if (File.Exists(path))
                 {
                     try { File.Replace(tmp, path, null, true); }
@@ -619,7 +613,12 @@ static class Commands
                     {
                         // Replace can fail after taking the old file away: then the new one simply goes in.
                         if (!File.Exists(path)) File.Move(tmp, path);
-                        else { File.Copy(tmp, path, true); File.Delete(tmp); } // e.g. a network drive without Replace
+                        else // e.g. a network drive without Replace
+                        {
+                            FileSafety.CheckUnchanged(path, expect); // (or it was being changed just then)
+                            File.Copy(tmp, path, true);
+                            File.Delete(tmp);
+                        }
                     }
                 }
                 else File.Move(tmp, path);
