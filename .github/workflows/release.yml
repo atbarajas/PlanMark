@@ -24,11 +24,10 @@ on:
   workflow_dispatch: # (Run workflow, on the Actions page: to try again or repair, from main only)
 
 permissions:
-  contents: read # reads the code; only the github-release job may add to the Releases page
+  contents: read # reads the code; only public-draft and github-release may add to the Releases page
 
-concurrency: # one release at a time, and never stopped halfway
-  group: release
-  cancel-in-progress: false
+# One release at a time, and never stopped halfway: each run first waits for the ones that started before it
+# (tools/github-release.py turn). Not with "concurrency", as any other workflow could name the same group.
 
 # In a public repository anyone can read a run's log and download its artifacts. So the company's settings
 # are secrets (GitHub hides those in logs; plain variables are printed), the company's build leaves its job
@@ -43,26 +42,28 @@ jobs:
   check:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 65
     environment: production
     permissions:
       contents: read
+      actions: read # (to see whether another release is running)
       id-token: write # GitHub's sign-in token for this job, which Microsoft trusts instead of a password
     outputs:
       version: ${{ steps.v.outputs.version }}
       needed: ${{ steps.check.outputs.needed }}
       build: ${{ steps.check.outputs.build }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Wait for an earlier release
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -I tools/github-release.py turn
       - name: Version
         id: v
         run: |
-          v=$(sed -n '/<key>CFBundleShortVersionString<\/key>/{n;s#.*<string>\(.*\)</string>.*#\1#p;}' mac/Info.plist)
-          w=$(sed -n 's#.*<Version>\(.*\)</Version>.*#\1#p' win/PlanMark.csproj)
-          [[ "$v" =~ ^[0-9]+(\.[0-9]+)*$ ]] || { echo "::error::No version number in mac/Info.plist."; exit 1; }
-          [[ "$v" == "$w" ]] || { echo "::error::The Mac app is $v but the Windows app is $w."; exit 1; }
+          v="$(python3 -I tools/pr-guard.py version)" # (read the same way as in the checks on a pull request)
           echo "PlanMark $v"
           echo "version=$v" >> "$GITHUB_OUTPUT"
       - name: Already released?
@@ -88,12 +89,12 @@ jobs:
     outputs:
       sums: ${{ steps.sums.outputs.sums }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Outside code as reviewed?
         run: tools/check-vendor.sh
-      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: ${{ env.DOTNET_SDK }}
       - name: Build the public Mac and Windows apps
@@ -118,7 +119,7 @@ jobs:
           cd ..
           tools/check-generic.sh "public/PlanMark-$V.dmg" "public/PlanMark-$V-x64.zip" "public/PlanMark-$V-arm64.zip"
           { echo "sums<<END"; echo "$sums"; echo "END"; } >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-public
           path: public
@@ -140,12 +141,12 @@ jobs:
     outputs:
       sum: ${{ steps.encrypt.outputs.sum }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Outside code as reviewed?
         run: tools/check-vendor.sh
-      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: ${{ env.DOTNET_SDK }}
       - name: Company settings set?
@@ -155,9 +156,11 @@ jobs:
         run: |
           # The company's sign-in IDs and update folders (tools/site-settings.sh). A release without them
           # would still update, but new installs couldn't find the shared folder or sign in by themselves.
+          # So nothing is built unless they're all there and make sense.
           [[ -n "$PLANMARK_SITE" ]] || { echo "::error::No PLANMARK_SITE secret in the company-build environment. See docs/release-setup.md."; exit 1; }
           # (a random password of its own, so nobody can work it out from what's known about the company)
           [[ ${#COMPANY_BUILD_KEY} -ge 32 ]] || { echo "::error::No COMPANY_BUILD_KEY secret in the company-build environment, or it's shorter than 32 characters. See docs/release-setup.md."; exit 1; }
+          tools/site-settings.sh --check
       - name: Build the company's Mac and Windows apps
         env:
           PLANMARK_SITE: ${{ secrets.PLANMARK_SITE }}
@@ -179,7 +182,7 @@ jobs:
           openssl enc -aes-256-cbc -md sha256 -pbkdf2 -iter 200000 -salt -pass env:COMPANY_BUILD_KEY -in company.tar -out company.enc
           [[ -s company.enc ]] || { echo "::error::The company's build wasn't encrypted."; exit 1; }
           echo "sum=$(shasum -a 256 company.enc | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-company
           path: company.enc
@@ -187,25 +190,53 @@ jobs:
           retention-days: 3
           compression-level: 0
 
+  # The public build, kept in a draft on the Releases page that only the owner sees, before anything is released.
+  # So a release that stops later on can always be finished with these very files (tools/github-release.py).
+  public-draft:
+    needs: [check, build-public, build-company]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # (to add the draft; nothing else)
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-public
+          path: files
+      - name: Put it in a draft
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          V: ${{ needs.check.outputs.version }}
+          SUMS: ${{ needs.build-public.outputs.sums }}
+        run: python3 -I tools/github-release.py draft "$V" files
+
   # Sign what was built, record it, upload it, check it again, then remove the older version. (Finishing a
   # release begun earlier: copy its recorded files where they're missing instead.)
   release:
-    needs: [check, build-public, build-company]
+    needs: [check, build-company, public-draft]
     if: >-
       !cancelled() && needs.check.result == 'success' && needs.check.outputs.needed == 'true' &&
-      ((needs.build-public.result == 'success' && needs.build-company.result == 'success') ||
-      (needs.build-public.result == 'skipped' && needs.build-company.result == 'skipped' && needs.check.outputs.build == 'false'))
+      ((needs.build-company.result == 'success' && needs.public-draft.result == 'success') ||
+      (needs.build-company.result == 'skipped' && needs.public-draft.result == 'skipped' && needs.check.outputs.build == 'false'))
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 80
     environment: production
     permissions:
       contents: read
+      actions: read # (to see whether another release is running)
       id-token: write
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - name: Wait for an earlier release # (again: this job can be run again by itself)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -I tools/github-release.py turn
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: needs.check.outputs.build == 'true'
         with:
           name: release-company
@@ -242,44 +273,25 @@ jobs:
           fi
           python3 -I tools/sharepoint-release.py publish "$V"
 
-  # A download page for people outside the company (the repository's Releases page): the public
-  # build of the version that just went to SharePoint, with no company settings in it. Coworkers' apps never look here: they keep updating
-  # from SharePoint. No key and no Microsoft sign-in in this job; it may only add a release to this
-  # repository. A version already on the page is left alone, so running the release again is harmless.
+  # A download page for people outside the company (the repository's Releases page): once the version is in
+  # SharePoint, its draft is shown to everyone. Coworkers' apps never look here: they keep updating from
+  # SharePoint. No key and no Microsoft sign-in in this job; it may only change this repository's releases. It
+  # also looks when SharePoint was finished in an earlier run, so running the release again finishes this too.
   github-release:
-    needs: [check, build-public, release]
-    if: ${{ !cancelled() && needs.release.result == 'success' && needs.check.outputs.build == 'true' }}
+    needs: [check, release]
+    if: >-
+      !cancelled() && needs.check.result == 'success' &&
+      (needs.release.result == 'success' || (needs.release.result == 'skipped' && needs.check.outputs.needed == 'false'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
-      contents: write # (to add the release and its tag; nothing else)
+      contents: write # (to publish the draft, which makes its tag; nothing else)
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          name: release-public
-          path: files
-      - name: Add it to the Releases page
+          persist-credentials: false
+      - name: Show it on the Releases page
         env:
-          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
           V: ${{ needs.check.outputs.version }}
-          SUMS: ${{ needs.build-public.outputs.sums }}
-        run: |
-          # (exactly the files that build job made and checked)
-          [[ "$(grep -c . <<< "$SUMS")" == 3 ]] || { echo "::error::No checksums from the public build."; exit 1; }
-          (cd files && sha256sum -c <<< "$SUMS")
-          if gh release view "v$V" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "PlanMark $V is on the Releases page already."; exit 0
-          fi
-          cat > notes.md <<EOF
-          PlanMark $V for Mac and Windows. What's new is listed in the app (Help › What's New in PlanMark).
-
-          - **Mac:** PlanMark-$V.dmg. Open it and drag PlanMark onto Applications.
-          - **Windows:** PlanMark-$V-x64.zip (most PCs) or PlanMark-$V-arm64.zip (ARM PCs). Unzip it and run PlanMark.exe.
-
-          PlanMark isn't signed by Apple or Microsoft, so the first time you open it your computer asks
-          first (Mac: System Settings › Privacy & Security › Open Anyway; Windows: More info › Run anyway).
-          Provided as is, with no warranty: see LICENSE.
-          EOF
-          gh release create "v$V" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "PlanMark $V" --notes-file notes.md \
-            "files/PlanMark-$V.dmg" "files/PlanMark-$V-x64.zip" "files/PlanMark-$V-arm64.zip"
-
+        run: python3 -I tools/github-release.py publish "$V"

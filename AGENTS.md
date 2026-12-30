@@ -76,20 +76,22 @@ node tests/ui-live-pictures.js stuck  # some take one part at a time: see the to
 
 ## Ask the owner first
 
-- anything under `.github/`, `tools/sharepoint-release.py`, `tools/sign-update.sh`, `tools/site-settings.sh`,
-  `src/site.json`, and the updaters (`mac/update.swift`, `win/Install.cs`);
-- how the apps are built: `mac/build.sh`, `mac/Info.plist`, `win/build.sh`, `win/PlanMark.csproj`, `win/packages.lock.json`;
+- anything under `.github/` or `tools/`, `src/site.json`, and the updaters (`mac/update.swift`, `win/Install.cs`);
+- how the apps are built: `mac/build.sh`, `mac/Info.plist`, `win/build.sh`, `win/PlanMark.csproj`, `win/packages.lock.json`,
+  `win/packages.sha256`;
 - anything in `vendor/` or `mac/vendor/`: compare it with the original project's own release first, then
   `tools/check-vendor.sh --write`;
 - what AI tools are told: `AGENTS.md`, `CLAUDE.md`, `.claude/`, `.mcp.json`;
-- `tools/pr-guard.py`, which stops all of these from a fork (its test: `python3 -I tools/pr-guard-test.py`);
+- `tools/pr-guard.py`, which stops all of these from a fork (its test: `python3 -I tools/pr-guard-test.py`; the
+  release's own tools: `python3 -I tools/release-test.py`);
 - signing in, passwords, digital signatures and redaction;
 - what's saved in PDFs or in a live session's folder;
 - a new library, or code taken from another project (say where it's from and its license);
 - removing something people use, or a change across many parts of the app.
 
 Never use `pull_request_target` in a workflow, and never give secrets or permission to write to anything that runs on
-a pull request.
+a pull request. The one exception is `protected-files.yml`, which runs only main's own code: never have it check out,
+build or run anything from a pull request.
 
 ## Finished means
 

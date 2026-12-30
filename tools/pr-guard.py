@@ -1,16 +1,18 @@
 # Checks what a pull request changes, before anyone merges it (.github/workflows/pr-checks.yml):
 #
 #   python3 -I tools/pr-guard.py fork|own [repository folder]
+#   python3 -I tools/pr-guard.py version    prints the version in the files here (a release asks this too)
 #
 # "fork": it comes from someone's own copy. It may not change the version number, what builds, signs or
 # updates PlanMark, outside code, this check, or what AI tools are told. The owner makes such a change on a
 # branch of this repository. "own": it comes from a branch here. Those changes are pointed out instead.
 #
-# The folder has GitHub's test merge checked out: main is its first parent, the pull request its second.
+# The folder's HEAD is the pull request merged into main: main is its first parent, the pull request its second.
 # When something can't be read, the check fails. It never runs anything from the pull request.
 # A check on what's sent in, not a lock: the owner still reads a change before merging it.
 # Tested by tools/pr-guard-test.py.
 import fnmatch
+import os
 import plistlib
 import re
 import subprocess
@@ -22,11 +24,11 @@ import xml.etree.ElementTree as ET
 # "**/name" is that name in any folder, "folder/**" everything in it.
 OWNER_ONLY = {
     'the checks, forms and releases on GitHub': [
-        '.github/**', 'tools/pr-guard*', 'tests/suite.js', 'tests/index.html', 'CODEOWNERS', 'docs/CODEOWNERS',
+        '.github/**', 'tools/**', 'tests/suite.js', 'tests/index.html', 'CODEOWNERS', 'docs/CODEOWNERS',
         'SECURITY.md', 'docs/SECURITY.md', 'docs/release-setup.md',
     ],
     'building, signing and updating PlanMark': [
-        '**/*.sh', '**/*.command', '**/*.bat', '**/*.cmd', '**/*.ps1', 'tools/sharepoint-release.py', 'mac/Info.plist',
+        '**/*.sh', '**/*.zsh', '**/*.ksh', '**/*.fish', '**/*.command', '**/*.bat', '**/*.cmd', '**/*.ps1', 'mac/Info.plist',
         'mac/update.swift', 'mac/icon.swift', 'mac/appicon.swift', 'mac/tests/**', 'win/Install.cs', 'win/app.manifest',
         '**/*.csproj', '**/*.vbproj', '**/*.fsproj', '**/*.props', '**/*.targets', '**/*.sln', '**/*.slnx', '**/*.rsp', '**/global.json',
         '**/nuget.config', '**/packages.lock.json', '**/dotnet-tools.json', '**/Makefile', '**/*.entitlements',
@@ -37,7 +39,7 @@ OWNER_ONLY = {
     # (a script beside another, or in the folder it's run from, can be loaded in place of Python's own)
     'scripts that run on the owner\'s or GitHub\'s computers': ['serve.py', '**/*.py', '**/*.pyc', '**/*.pth'],
     'outside code and what installs it': [
-        'vendor/**', 'mac/vendor/**', 'win/LICENSE-pdfium.txt', 'tools/vendor-checksums.txt', '**/node_modules/**',
+        'vendor/**', 'mac/vendor/**', 'win/LICENSE-pdfium.txt', '**/node_modules/**',
         '**/package.json', '**/package-lock.json', '**/npm-shrinkwrap.json', '**/yarn.lock', '**/pnpm-lock.yaml',
         '**/.npmrc', '**/requirements*.txt', '**/*.dylib', '**/*.dll', '**/*.so', '**/*.exe', '**/*.node', '**/*.wasm',
     ],
@@ -48,7 +50,7 @@ OWNER_ONLY = {
     'what AI tools are told': [
         '**/AGENTS*.md', '**/CLAUDE*.md', '**/GEMINI*.md', '**/SKILL.md', '**/.mcp.json', '**/.claude/**', '**/.agents/**',
         '**/.codex/**', '**/.cursor/**', '**/.cursorrules', '**/.gemini/**', '**/.windsurf/**', '**/.windsurfrules',
-        '**/.clinerules', '**/.clinerules/**', '**/.aider*',
+        '**/.clinerules', '**/.clinerules/**', '**/.aider*', '**/.opencode/**', '**/opencode.json*', '**/.roo/**', '**/.continue/**',
     ],
 }
 # Allowed, and pointed out, as a mistake there does more harm than elsewhere.
@@ -66,6 +68,14 @@ PLIST, CSPROJ = 'mac/Info.plist', 'win/PlanMark.csproj'
 
 class Unreadable(Exception):
     pass
+
+
+class Once(dict):
+    """The keys of a plist, each of them once: the Mac takes one of two, and it might not be the one read here."""
+    def __setitem__(self, key, value):
+        if key in self:
+            raise Unreadable(f'{PLIST} has {key} twice')
+        super().__setitem__(key, value)
 
 
 def git(folder, *args):
@@ -95,7 +105,7 @@ def reasons(path, groups):
 
 
 def changes(folder):
-    """Every changed path, with its new mode. A moved file is both its old path and its new one."""
+    """Every changed path, with its old and new mode. A moved file is both its old path and its new one."""
     parents = git(folder, 'rev-list', '--parents', '-n', '1', 'HEAD').decode().split()[1:]
     if len(parents) != 2:
         raise Unreadable('this isn\'t a pull request merged into main (it needs two parents)')
@@ -104,21 +114,33 @@ def changes(folder):
         raise Unreadable('git\'s list of changes isn\'t in the form expected')
     found = []
     for head, name in zip(fields[::2], fields[1::2]):
-        m = re.fullmatch(rb':\d{6} (\d{6}) [0-9a-f]+ [0-9a-f]+ [A-Z]', head)
+        m = re.fullmatch(rb':(\d{6}) (\d{6}) [0-9a-f]+ [0-9a-f]+ [A-Z]', head)
         if not m:
             raise Unreadable('git\'s list of changes isn\'t in the form expected')
-        found.append((name.decode('utf-8', 'surrogateescape'), m[1].decode()))
+        found.append((name.decode('utf-8', 'surrogateescape'), m[1].decode(), m[2].decode()))
     if not found:
         raise Unreadable('no changes found')
     return found
 
 
 def versions(folder, commit):
-    """The version numbers themselves: the Mac app's two and the Windows app's."""
+    """The version numbers themselves: the Mac app's two and the Windows app's. No commit: from the files."""
+    def read(path):
+        if commit:
+            return git(folder, 'show', f'{commit}:{path}')
+        with open(os.path.join(folder, path), 'rb') as f:
+            return f.read()
     try:
-        plist = plistlib.loads(git(folder, 'show', f'{commit}:{PLIST}'))
-        project = ET.fromstring(git(folder, 'show', f'{commit}:{CSPROJ}'))
-        windows = [(e.text or '').strip() for e in project.iter() if e.tag.split('}')[-1] == 'Version']
+        plist = plistlib.loads(read(PLIST), dict_type=Once)
+        project = ET.fromstring(read(CSPROJ))
+        tag = lambda e: e.tag.split('}')[-1]
+        windows = []
+        for group in project.iter():  # (a <Version> inside a <PackageReference> is that package's)
+            for e in group if tag(group) == 'PropertyGroup' else []:
+                if tag(e) == 'Version':
+                    if group not in list(project) or group.attrib or e.attrib or len(e):
+                        raise Unreadable(f'{CSPROJ} has a version number that only counts sometimes')
+                    windows.append((e.text or '').strip())
         got = {'CFBundleShortVersionString': plist['CFBundleShortVersionString'], 'CFBundleVersion': plist['CFBundleVersion']}
     except Unreadable:
         raise
@@ -156,10 +178,12 @@ def check(folder, fork):
     out = []
     try:
         changed = changes(folder)
-        for path, mode in changed:
+        for path, before, mode in changed:
             if mode in ('120000', '160000'):
                 out.append(('error' if fork else 'warning', f'{path} is a link to somewhere else, not a file.'))
             why = reasons(path, OWNER_ONLY)
+            if not why and '100755' in (before, mode):
+                why = ['files that are programs']
             if not why and plain(path).startswith(APP_FOLDERS) and not plain(path).endswith(ORDINARY):
                 why = ['building, signing and updating PlanMark']
             if why:
@@ -179,7 +203,22 @@ def check(folder, fork):
     return out
 
 
+def version():
+    try:
+        now = versions('.', None)
+        problem, _ = check_version(now, now)
+    except Unreadable as e:
+        problem = str(e)
+    if problem:
+        print(f'::error::{shown(problem)}.', file=sys.stderr)
+        return 1
+    print(now['Windows Version'])
+    return 0
+
+
 def main(args):
+    if args == ['version']:
+        return version()
     if not args or args[0] not in ('fork', 'own') or len(args) > 2:
         print('::error::Usage: pr-guard.py fork|own [repository folder]')
         return 2

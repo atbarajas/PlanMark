@@ -1,0 +1,37 @@
+# Which files does a pull request change, and may it? (tools/pr-guard.py)
+#
+# GitHub always runs this from main, never as a pull request has it. That's what pull_request_target means, and
+# it's safe only as long as nothing from the pull request is run: its changes are fetched as data into a
+# repository without a working folder (tools/pr-merge.sh), and main's own script looks at them. So never check
+# out, build, install or test a pull request here (pr-checks.yml does that), and never give this secrets or
+# permission to write.
+#
+# "Protected files" is one of the names to require in the rules for main (docs/release-setup.md).
+name: Protected files
+
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, synchronize, reopened, edited] # (edited: also when it's pointed at main later on)
+
+permissions:
+  contents: read
+
+jobs:
+  protected-files:
+    name: Protected files
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (main, not the pull request)
+        with:
+          ref: main
+          persist-credentials: false
+      - name: What does it change?
+        env:
+          FROM: ${{ github.event.pull_request.head.repo.full_name == github.repository && 'own' || 'fork' }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          tools/pr-merge.sh "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$(git rev-parse HEAD)" "$NUMBER" "$HEAD" "$RUNNER_TEMP/change"
+          python3 -I tools/pr-guard.py "$FROM" "$RUNNER_TEMP/change"

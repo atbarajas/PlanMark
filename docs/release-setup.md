@@ -106,7 +106,8 @@ Microsoft has no page for this, so it's two requests in Graph Explorer:
      "updateHelpWindows": "<what Help › Check for Updates says when it can't find the folder>" }
    ```
    Folders are written from the top of a synced OneDrive or SharePoint folder, with `/` between names.
-   A release stops if this secret is missing. Only the company's build has these settings: the copy on
+   A release stops before anything is built if this secret is missing, isn't filled in, or has a mistake in it such
+   as text where a list belongs (`tools/site-settings.sh --check`; only `updateHelpWindows` may be left out). Only the company's build has these settings: the copy on
    GitHub's Releases page and the Mac test builds are made without them. For a build on your own Mac, put the
    same JSON in `site.local.json` in the repository's top folder (it's never committed).
 
@@ -121,17 +122,22 @@ Microsoft has no page for this, so it's two requests in Graph Explorer:
 Merge the release into `main` (a pull request from the working branch, merged on github.com). If it moves
 the version number on, the release starts by itself (**Actions › Release**, about 20 minutes):
 
-1. **check**: the version must be newer than any in the folders; if it's in every folder already and
+1. **check**: it waits for an earlier release that's still running. The version must be newer than any in the folders; if it's in every folder already and
    checks out, it stops there (and removes older versions, if any are left).
 2. **build-public** and **build-company**: the Mac and Windows apps, unsigned, with no key and no sign-in, side by
    side on separate computers. The public copy is checked to have no company settings in it; the company's is
    encrypted before it leaves its job. Both first check the outside code (`tools/check-vendor.sh`).
-3. **release**: checks that it got exactly what the build job made, signs the installers, checks each signature
+3. **public-draft**: the public copy goes into a draft on the Releases page, with the checksums of its files. Only
+   people with write access see it.
+4. **release**: checks that it got exactly what the build job made, signs the installers, checks each signature
    against the key PlanMark trusts, uploads (each installer before its .sig), downloads every file again and
    checks it, then removes the older version.
+5. **github-release**: checks the draft's three files, and shows it to everyone.
 
 To try again or repair a release: **Actions › Release › Run workflow**, on `main`. It uploads only what
-isn't there and good already.
+isn't there and good already. The public copy waits in its draft for as long as that takes, and is never built
+again. If only the last step fails, open the draft on the **Releases** page: its files are the right ones, and
+**Publish release** there does the same.
 
 **One version is one build.** Before any file goes up, a record of the release
 (`PlanMark-<version>.release.json`: the commit it was built from and each file's SHA-256) goes into every
@@ -153,7 +159,9 @@ with older versions.
 
 - **Restrict deletions** and **Block force pushes**.
 - **Require a pull request before merging**, with **Require conversation resolution before merging**.
-- **Require status checks to pass**, with these two, from GitHub Actions: `Tests` and `Version and release files`.
+- **Require status checks to pass**, with these four, from GitHub Actions: `Tests`, `Version and release files`,
+  `Mac and Windows apps` and `Protected files`. Tick **Require branches to be up to date before merging** too, so
+  the checks have seen what's in main now.
 
 **One person can't approve their own pull request** on GitHub. So with one maintainer, leave **Required approvals**
 at 0 and **Require review from Code Owners** off: nobody else can merge anyway, and that person's merge is the
@@ -166,8 +174,9 @@ computer of your own as a runner: a stranger's code would run on it.
 
 What the checks do for a change from a fork (`tools/pr-guard.py`): it can't pass if it touches the version, what
 builds, signs or updates PlanMark, outside code, or what AI tools are told. The owner makes such a change on a branch
-here. A pull request can change its own checks, so read what it changes under `.github/` before allowing them to run,
-and all of it before merging.
+here. That check is `Protected files`. GitHub runs it from main, whatever the pull request says, and without waiting for
+anyone. The other three run what the pull request has in it. So look at `Protected files` first: if it's red, don't
+allow the others to run. And read all of a change before merging it.
 
 **A Mac test build** (**Actions › Mac test build**) can be started by hand for any branch of this repository, by
 someone with write access. It has no secrets, but it's an app like any other once it's installed: only install one of
