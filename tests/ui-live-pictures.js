@@ -184,7 +184,7 @@ function sync() {
     await wait(1500);
     said.A.length = said.B.length = 0;
     await end();
-    await until(() => page.A.locator('#busy').isVisible());
+    await until(async () => /Riley/.test(await page.A.locator('#busyText').textContent())); // ("Asking for everyone's last changes…" comes first)
     check(/Riley/.test(await page.A.locator('#busyText').textContent()), 'ending waits for the others', await page.A.locator('#busyText').textContent());
     await wait(4000);
     check(await inSession('A'), 'still on while a change is on its way');

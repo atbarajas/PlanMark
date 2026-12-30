@@ -68,10 +68,11 @@ export function retryDelay(retryAfter, attempt) {
 // one at a time, in the order they came (one refused again goes to the back), until one is let through.
 // Each waits only so long in all (patience); then it's given up on, and is never sent.
 // (since: the first refusal of this run, at: the latest, count: how many waits in a row, line: those
-// waiting, first: the one sent, and not answered yet, ring: wakes the line)
-const slow = { until: 0, since: 0, at: 0, count: 0, line: [], first: null, ring: () => {}, bell: null };
-const FIRST_WAIT = 150000; // ms the others wait for its answer, at most: it's one at a time however slow Microsoft is, and the app
-// itself gives up on a request in two minutes (so this is only for an answer that never comes)
+// waiting, first: whether one is sent and not finished yet, ring: wakes the line)
+// The others wait for that one to finish in the app, with no limit here: a big download can take many minutes
+// (its time starts again when Microsoft passes it on to another address). The app always answers, if only to
+// say that it gave up, and each one waiting has its own patience.
+const slow = { until: 0, since: 0, at: 0, count: 0, line: [], first: false, ring: () => {}, bell: null };
 const PATIENCE = 5 * 60000;
 const newBell = () => { const was = slow.ring; slow.bell = new Promise((r) => { slow.ring = r; }); was(); };
 newBell();
@@ -92,7 +93,7 @@ function refused(sent, ms) {
   slow.until = Math.max(slow.until, now + ms);
 }
 // Waits for its turn, at most patience ms (then it throws, with nothing sent). Returns { waited: ms, answered: what
-// to call once this request is answered, or has failed }.
+// to call once the app is done with this request: answered, or failed }.
 async function myTurn(patience) {
   if (!slow.count && !slow.line.length) return { waited: 0, answered: () => {} };
   const me = {};
@@ -106,14 +107,11 @@ async function myTurn(patience) {
       const mine = Math.min(patience, patience - (now - from));
       if (left <= 0 && !slow.count) return { waited: now - from, answered: () => {} };
       if (mine <= 0 || left > mine) throw new GraphError(`Microsoft asked PlanMark to slow down (too many requests to OneDrive). Try again in ${waitWords(Math.max(left, 1000))}.`, { status: 429, code: 'slowedDown' });
-      const f = slow.first;
-      const busy = f ? FIRST_WAIT - Math.abs(now - f.at) : 0;
-      if (left <= 0 && busy <= 0 && slow.line[0] === me) {
-        const first = { at: now };
-        slow.first = first;
-        return { waited: now - from, answered: () => { if (slow.first === first) slow.first = null; newBell(); } };
+      if (left <= 0 && !slow.first && slow.line[0] === me) {
+        slow.first = true;
+        return { waited: now - from, answered: () => { slow.first = false; newBell(); } };
       }
-      await Promise.race([slow.bell, sleep(Math.max(20, Math.min(1000, mine, left > 0 ? left : busy > 0 ? busy : 1000)))]);
+      await Promise.race([slow.bell, sleep(Math.max(20, Math.min(1000, mine, left > 0 ? left : 1000)))]);
     }
   } finally { slow.line.splice(slow.line.indexOf(me), 1); newBell(); }
 }
@@ -138,16 +136,18 @@ export async function graph(method, path, { body, headers = {}, level = 0, raw =
     const turn = await myTurn(patience - waited);
     waited += turn.waited;
     const sent = Date.now();
-    let r;
-    try {
-      const asked = send({ cmd: 'graph', method, path, headers: h, body: data, level, ...(timeout ? { timeout } : {}) });
-      // (the app gives up after timeout seconds. Should it not, reading is given up on here; never a write,
-      // which could still arrive later, over a newer one)
-      r = await (timeout && method === 'GET' ? inTime(asked, (timeout + 5) * 1000) : asked);
-      const after = r?.headers?.['retry-after'];
-      if (r?.status === 429 || (r?.status === 503 && after)) refused(sent, retryDelay(after, sent >= slow.at ? slow.count : Math.max(0, slow.count - 1)));
-      else if (r?.status && r.status < 500 && !r.signIn && sent >= slow.at) { slow.count = 0; slow.until = 0; }
-    } finally { turn.answered(); }
+    const asked = (async () => {
+      try {
+        const r = await send({ cmd: 'graph', method, path, headers: h, body: data, level, ...(timeout ? { timeout } : {}) });
+        const after = r?.headers?.['retry-after'];
+        if (r?.status === 429 || (r?.status === 503 && after)) refused(sent, retryDelay(after, sent >= slow.at ? slow.count : Math.max(0, slow.count - 1)));
+        else if (r?.status && r.status < 500 && !r.signIn && sent >= slow.at) { slow.count = 0; slow.until = 0; }
+        return r;
+      } finally { turn.answered(); } // (also when reading was given up on below: it's still under way until now)
+    })();
+    // (the app gives up after timeout seconds. Should it not, reading is given up on here; never a write,
+    // which could still arrive later, over a newer one)
+    const r = await (timeout && method === 'GET' ? inTime(asked, (timeout + 5) * 1000) : asked);
     if (r?.signIn) throw new GraphError(r.error || 'Sign in to Microsoft first.', { status: 401, signIn: true, level });
     const status = r?.status || 0;
     if ((status === 429 || status === 503) && attempt < tries - 1) {
