@@ -3,6 +3,46 @@
 // Plain words, written for the people using PlanMark, not for programmers.
 
 export const WHATS_NEW = {
+  '2026.12.23': {
+    title: 'PlanMark 2026.12.23',
+    intro: 'Two PDFs side by side or one above the other from the bottom bar, a safety check in Redact, recovery copies you can count on, and Pay Item columns that show in Bluebeam.',
+    groups: [
+      { head: 'Split view', short: 'new buttons in the bottom bar, and one PDF above the other.', items: [
+        'The bar under the drawing has buttons for one view, side by side, top and bottom, and Sync. In a narrow window they step aside. Split View is still at the top.',
+        'Sync goes by the sheet and the spot on it, so it lines up a half-size set with the full-size one, and sheets that are turned.',
+        'Changing the split keeps a line, measurement or count you haven\'t finished.',
+        'Fixed: with two PDFs open, some things done in one could reach the other, such as the scale list, Delete with several markups selected, Save and signing.',
+      ] },
+      { head: 'Redaction', short: 'checks that nothing outside your boxes moved.', items: [
+        'Before a redacted PDF is made, PlanMark checks every letter it can read outside the boxes. If one would move or go, nothing is redacted and it tells you which page.',
+        'The Apply redactions window names words that a box\'s edge would cut in two.',
+        'Fixed: text inside deeply nested stamps, or hidden by a stamp\'s own edge, could stay in the file under the black box. If you redacted a PDF that has flattened stamps or snapshots with an older version, redact it again from the original.',
+      ] },
+      { head: 'Recovering unsaved work', short: 'copies are made in time, for every open PDF.', items: [
+        'Recovery copies are now made even while you work without a pause, and for every PDF you\'ve changed, not only the one in front.',
+        '\u201cRecover unsaved work?\u201d lists each copy with its name, time and place, and says so if one couldn\'t be brought back. Its copy is kept.',
+        'A PDF that doesn\'t open, such as after a cancelled password, no longer covers the drawing you had open.',
+      ] },
+      { head: 'Pay items in Bluebeam', short: 'the columns now show there.', items: [
+        'Fixed: the Pay Item column and your custom columns didn\'t show in Bluebeam\'s Markups List. Save a PDF again in this version to put its columns right.',
+        'Fixed: saving a sheet while its drawing set was closed shortened Bluebeam\'s Pay Item list to the items used in that PDF.',
+      ] },
+      { head: 'Drawing sets', short: 'every old revision is stamped SUPERSEDED.', items: [
+        'Add several revisions of a sheet at once, or an older one later, and only the latest stays unstamped.',
+        'For sets you already have: Sets panel \u203a \u22ef \u203a Stamp old revisions \u201cSUPERSEDED\u201d\u2026 stamps the old ones that were missed.',
+      ] },
+      { head: 'Working with others', short: 'a coworker\'s newer version is harder to replace by accident.', items: [
+        'Signing and time stamping check for a newer version again just before they write, as Save does, and ask you first.',
+        'Warnings about replacing or deleting work no longer open with the red button ready to press.',
+      ] },
+      { head: 'Drawing tools', short: 'no longer stuck after you switch windows.', items: [
+        'Fixed: letting go of Space in another window could leave the drawing tools only moving the page.',
+      ] },
+      { head: 'If your Mac asks for your password', short: 'choose Always Allow.', items: [
+        'If you\'ve signed in to Microsoft in PlanMark, macOS may ask again after this update. Check that the box names PlanMark (it asks about \u201cPlanMark Microsoft sign-in\u201d), type your Mac password and choose Always Allow.',
+      ] },
+    ],
+  },
   '2026.12.22': {
     title: 'PlanMark 2026.12.22',
     intro: 'Redaction marks just where you drag and clears hidden information too, and live sessions keep track of changes that haven\'t been sent. If you use live sessions, everyone in the session should update.',
