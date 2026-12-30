@@ -17,6 +17,7 @@ import { proposeViews, textLines, viewTitles } from '../src/viewscales.js';
 import { pageTextItems, searchItems, findReplaceText, findReplaceRuns } from '../src/textsearch.js';
 import { borderDash, symbolPieces, primitives, primsTouch, stampFrame, setTextRuns, textRuns, LINE_TYPES, subjectOf, primPoints, textBoxGeometry, textBoxOutline, textBoxHeightShare, textBoxLeaders, textBoxLeaderLines, dimPlace, dimGeom, draftPoints } from '../src/shapes.js';
 import { applyRedactions } from '../src/redact.js';
+import { pageLetters, movedLetters, redactChecked, cutWords } from '../src/textcheck.js';
 import { initFonts, standardWidth, textWidth } from '../src/fonts.js';
 import * as pageOps from '../src/pages.js';
 import { batesSettings, formatBates, batesPlan, batesRange, withBatesSlot, withoutBates, usesBates, batesFileOrder } from '../src/bates.js';
@@ -4018,6 +4019,145 @@ test('fonts whose glyph places can\'t be trusted (mixed-length CMaps, vertical m
   });
   const farAll = await everything((await redactBox(far, [330, 95, 360, 110])).bytes);
   ok(!/82a082a282a4/i.test(farAll) && !farAll.includes('\x82\xa0'), 'jumped 240 pt to the right, under the box: gone');
+});
+
+// The rest of a page after a redaction: its letters as PDF.js reads them (not the code that redacts).
+const lettersOf = async (bytes) => { const d = await pdfjsLib.getDocument({ data: bytes.slice(), isEvalSupported: false }).promise; const all = await pageLetters(d, 0); d.destroy(); return all; };
+const spell1 = (list) => list.map((g) => g.ch).join('');
+// Redacts `rect` and checks that the letters away from it are where they were, and that none is left in it.
+async function restStays(bytes, rect, what) {
+  const inBox = (g, by) => { const xs = g.quad.map((p) => p[0]); const ys = g.quad.map((p) => p[1]); return Math.max(...xs) > rect[0] + by && Math.min(...xs) < rect[2] - by && Math.max(...ys) > rect[1] + by && Math.min(...ys) < rect[3] - by; };
+  const was = await lettersOf(bytes);
+  const out = await redactBox(bytes, rect);
+  const now = await lettersOf(out.bytes);
+  const away = was.filter((g) => !inBox(g, -0.01));
+  ok(away.length && was.length > away.length, `${what}: there's text in the box and outside it`);
+  eq(spell1(movedLetters(away, now, 0.05)), '', `${what}: text outside the box moved or gone`);
+  eq(spell1(now.filter((g) => inBox(g, 0.1))), '', `${what}: text left in the box`);
+  return { was, now, out };
+}
+test('redaction: lines shown with the \' and " operators keep their places', async () => {
+  const { now } = await restStays(await redactFixture(`q 20 0 0 20 20 40 cm BI /W 4 /H 1 /BPC 8 /CS /G ID a'"( EI Q
+    BT /F1 12 Tf 14 TL 20 350 Td (Schedule) Tj (Pipe size) ' (it's \\) ' and \\( " ok) ' <4142> '
+    (a long row that runs through the box and out the other side) ' (next row) ' 180 0 Td (IN) Tj -180 0 Td
+    2 1 (a wide row that runs through the box and out) " (the row after) ' (end) Tj ET`), [150, 0, 210, 400], 'rows');
+  ok(spell1(now).includes('therowafterend'), 'the last rows are there');
+});
+test('redaction: "0 0 Td" still goes back to the start of the line', async () => {
+  const { now } = await restStays(await redactFixture('BT /F1 12 Tf 20 300 Td (left) Tj 0 0 Td (over) Tj 0 -20 Td (row two) Tj 0 0 Td (again) Tj 200 0 Td (GONE) Tj 0 0 Td (GONE) Tj -200 -20 Td 0 0 TD (last) Tj ET'), [200, 0, 300, 400], '0 0 Td');
+  const x = (s) => now[spell1(now).indexOf(s)].x;
+  eq([x('left'), x('over'), x('row'), x('again'), x('last')], [20, 20, 20, 20, 20], 'each starts at the left');
+});
+test('redaction: a box with no height or width takes nothing', async () => {
+  const b = await redactFixture('BT /F1 12 Tf 20 300 Td (edge text) Tj ET 20 303 m 200 303 l S');
+  for (const rect of [[10, 303, 300, 303], [30, 290, 30, 320], [30, 303, 30, 303]]) {
+    const { bytes, count } = await redactBox(b, rect);
+    eq([spell1(await lettersOf(bytes)), count.glyphs, count.paths], ['edgetext', 0, 0], rect.join());
+  }
+  const both = await applyRedactions(b, new Map([[0, [{ rect: [10, 303, 300, 303], fill: [1, 0, 0] }, { rect: [48, 290, 90, 320], fill: [0, 0, 1] }]]]), { approxWidth: standardWidth });
+  eq(spell1(await lettersOf(both.bytes)), 'edge', 'with a real box beside it, only that one takes');
+});
+test('redaction: text in fonts with no width list keeps its place (bold, Times, symbols), as does text whose font a graphics state sets', async () => {
+  const words = 'some words WM that run right through the box and out again MWMW';
+  for (const face of ['HelveticaBold', 'TimesRoman', 'TimesRomanBoldItalic', 'Courier', 'Symbol', 'ZapfDingbats']) {
+    const b = await redactFixture(`BT /F2 12 Tf 20 300 Td (${words}) Tj (END) Tj /F2 9 Tf 0 -20 Td (\\245\\260 \\222\\223 ${words} \\267 \\345\\341) Tj ET`, async ({ doc, res }) => {
+      res.lookup(PDFName.of('Font')).set(PDFName.of('F2'), (await doc.embedFont(StandardFonts[face])).ref);
+    });
+    await restStays(b, [120, 0, 180, 400], face);
+  }
+  // A width list that leaves the space out: it has no width then.
+  await restStays(await redactFixture('BT /F2 12 Tf 100 300 Td (abc def abc def abc def abc def) Tj (abc) Tj ET', ({ ctx, res }) => {
+    res.lookup(PDFName.of('Font')).set(PDFName.of('F2'), ctx.obj({ Type: 'Font', Subtype: 'TrueType', BaseFont: 'Arial', Encoding: 'WinAnsiEncoding', FirstChar: 97, LastChar: 102, Widths: [556, 556, 500, 556, 556, 278] }));
+  }), [150, 0, 190, 400], 'no width for the space');
+  await restStays(await redactFixture(`/G1 gs BT 20 300 Td (${words}) Tj (END) Tj ET`, ({ ctx, res, font }) => {
+    res.set(PDFName.of('ExtGState'), ctx.obj({ G1: { Font: [font.ref, 12] } }));
+  }), [120, 0, 180, 400], 'a graphics state\'s font');
+});
+test('redaction: text goes from drawings nested 20 deep, and from one whose own edge hides it', async () => {
+  const form = (ctx, content, box, resources) => ctx.register(ctx.stream(content, { Type: 'XObject', Subtype: 'Form', BBox: box, Resources: resources }));
+  const text = 'BT /F1 12 Tf 20 300 Td (seen) Tj 190 0 Td (SECRET) Tj ET';
+  const deep = await redactFixture('/X0 Do', ({ ctx, res, font }) => {
+    let r = form(ctx, text, [0, 0, 400, 400], { Font: { F1: font.ref } });
+    for (let i = 0; i < 20; i++) r = form(ctx, '/X0 Do', [0, 0, 400, 400], { XObject: { X0: r } });
+    res.set(PDFName.of('XObject'), ctx.obj({ X0: r }));
+  });
+  ok(!(await everything((await restStays(deep, [200, 280, 300, 320], '20 deep')).out.bytes)).includes('SECRET'), 'gone from the file');
+  const cropped = await redactFixture('/X0 Do', ({ ctx, res, font }) => res.set(PDFName.of('XObject'), ctx.obj({ X0: form(ctx, text, [0, 0, 150, 400], { Font: { F1: font.ref } }) })));
+  await restStays(cropped, [200, 280, 300, 320], 'hidden by its edge');
+  // Deeper than it goes through: it stops, rather than leave something under the box.
+  const deeper = await redactFixture('/X0 Do', ({ ctx, res, font }) => {
+    let r = form(ctx, text, [0, 0, 400, 400], { Font: { F1: font.ref } });
+    for (let i = 0; i < 80; i++) r = form(ctx, '/X0 Do', [0, 0, 400, 400], { XObject: { X0: r } });
+    res.set(PDFName.of('XObject'), ctx.obj({ X0: r }));
+  });
+  let said = '';
+  try { await redactBox(deeper, [200, 280, 300, 320]); } catch (e) { said = e.message; }
+  ok(/nested too deep/.test(said), `too deep: ${said}`);
+});
+test('redaction: letters outside the Windows set, in fonts with no width list, take their own room (built-in, Mac and named codes)', async () => {
+  const f2 = (BaseFont, Encoding) => ({ ctx, res }) => res.lookup(PDFName.of('Font')).set(PDFName.of('F2'), ctx.obj({ Type: 'Font', Subtype: 'Type1', BaseFont, ...(Encoding ? { Encoding } : {}) }));
+  const named = { Type: 'Encoding', Differences: [128, 'dotlessi', 'lslash', 'fi', 'breve', 'caron', 'ring', 'Lslash', 'hungarumlaut'] };
+  for (const [face, codes, enc] of [
+    ['Helvetica', '\\365\\370\\256\\306\\317'], ['Times-Roman', '\\365\\370\\256\\306\\317'],
+    ['Helvetica', '\\365\\336\\337\\371\\377', 'MacRomanEncoding'], ['Times-Bold', '\\365\\336\\337\\371\\377', 'MacRomanEncoding'],
+    ['Helvetica', '\\200\\201\\202\\203\\204\\205\\206\\207', named], ['Times-Italic', '\\200\\201\\202\\203\\204\\205\\206\\207', named],
+  ]) await restStays(await redactFixture(`BT /F2 12 Tf 100 300 Td (${codes.repeat(3)}) Tj (END after) Tj ET`, f2(face, enc)), [130, 0, 150, 400], `${face}, ${enc?.Type || enc || 'built in'}`);
+});
+test('redaction: text written down the page keeps its place, spaced out, close together or moved along', async () => {
+  const down = ({ ctx, res }) => {
+    const cid = { Registry: PDFString.of('Adobe'), Ordering: PDFString.of('Identity'), Supplement: 0 };
+    const uni = ctx.register(ctx.stream('/CIDInit /ProcSet findresource begin 12 dict begin begincmap 1 begincodespacerange <0000> <ffff> endcodespacerange 1 beginbfrange <0020> <007e> <0020> endbfrange endcmap end end'));
+    const desc = ctx.register(ctx.obj({ Type: 'FontDescriptor', FontName: 'Arial', Flags: 32, FontBBox: [0, -200, 1000, 900], ItalicAngle: 0, Ascent: 900, Descent: -200, CapHeight: 700, StemV: 80 }));
+    const kid = ctx.register(ctx.obj({ Type: 'Font', Subtype: 'CIDFontType2', BaseFont: 'Arial', CIDSystemInfo: cid, DW: 1000, FontDescriptor: desc }));
+    res.lookup(PDFName.of('Font')).set(PDFName.of('F2'), ctx.obj({ Type: 'Font', Subtype: 'Type0', BaseFont: 'Arial', Encoding: 'Identity-V', ToUnicode: uni, DescendantFonts: [kid] }));
+  };
+  const h = (s) => `<${[...s].map((c) => c.charCodeAt(0).toString(16).padStart(4, '0')).join('')}>`;
+  const all = 'ABCDEFGHIJKLMNOPQRSTUV';
+  const ys = {};
+  for (const [what, ops] of [['plain', `${h(all)} Tj`], ['Tc 3', `3 Tc ${h(all)} Tj`], ['Tc -3', `-3 Tc ${h(all)} Tj`], ['TJ', `[${h('ABCD')} 500 ${h('EFGH')} -300 ${h('IJKLMNOPQRST')}] TJ`]]) {
+    const { was } = await restStays(await redactFixture(`BT /F2 12 Tf 100 380 Td ${ops} ET`, down), [0, 200, 400, 260], what);
+    ys[what] = [was[1].y, was[4].y].map(Math.round);
+  }
+  // (where the PDF standard puts the second and the fifth letter: 12 down each, spacing added going up)
+  eq(ys, { plain: [368, 332], 'Tc 3': [371, 344], 'Tc -3': [365, 320], TJ: [368, 326] }, 'read where they are drawn');
+});
+test('redaction\'s check reads fonts drawn by the PDF itself (Type 3) too', async () => {
+  const b = await redactFixture('BT /F2 12 Tf 100 300 Td (aaaaaaaa) Tj /F1 12 Tf (END) Tj ET', ({ ctx, res }) => {
+    res.lookup(PDFName.of('Font')).set(PDFName.of('F2'), ctx.obj({ Type: 'Font', Subtype: 'Type3', FontBBox: [0, 0, 750, 750], FontMatrix: [0.001, 0, 0, 0.001, 0, 0], CharProcs: { a: ctx.register(ctx.stream('1000 0 0 0 750 750 d1 0 0 750 750 re f')) }, Encoding: { Type: 'Encoding', Differences: [97, 'a'] }, FirstChar: 97, LastChar: 97, Widths: [1000], Resources: {} }));
+  });
+  await restStays(b, [130, 0, 150, 400], 'Type 3');
+  const boxes = new Map([[0, [{ rect: [130, 0, 150, 400], fill: [0, 0, 0] }]]]);
+  ok((await redactChecked(b, boxes, { approxWidth: standardWidth })).count.glyphs === 3, 'redacted, and checked');
+  eq((await cutWords(b, boxes)).length, 1, 'the word at the edge is found');
+});
+// A font whose codes are one or two bytes long, by a CMap of its own: the redaction can't tell where
+// each letter is, so it takes the whole string.
+const mixedFont = ({ ctx, res }) => {
+  const cmap = ctx.register(ctx.stream('/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /Mixed def /CMapType 1 def 2 begincodespacerange <00> <7f> <8000> <ffff> endcodespacerange 1 begincidrange <20> <7e> 1 endcidrange endcmap end end', { Type: 'CMap', CMapName: 'Mixed', CIDSystemInfo: { Registry: PDFString.of('Adobe'), Ordering: PDFString.of('Identity'), Supplement: 0 } }));
+  const uni = ctx.register(ctx.stream('/CIDInit /ProcSet findresource begin 12 dict begin begincmap 1 begincodespacerange <00> <7f> endcodespacerange 1 beginbfrange <20> <7e> <0020> endbfrange endcmap end end'));
+  const kid = ctx.register(ctx.obj({ Type: 'Font', Subtype: 'CIDFontType2', BaseFont: 'Arial', CIDSystemInfo: { Registry: PDFString.of('Adobe'), Ordering: PDFString.of('Identity'), Supplement: 0 }, DW: 600, FontDescriptor: ctx.register(ctx.obj({ Type: 'FontDescriptor', FontName: 'Arial', Flags: 32, FontBBox: [0, -200, 1000, 900], ItalicAngle: 0, Ascent: 900, Descent: -200, CapHeight: 700, StemV: 80 })) }));
+  res.lookup(PDFName.of('Font')).set(PDFName.of('F2'), ctx.obj({ Type: 'Font', Subtype: 'Type0', BaseFont: 'Arial', Encoding: cmap, ToUnicode: uni, DescendantFonts: [kid] }));
+};
+test('redaction\'s check: text outside the boxes that would move or go stops it, and the page is named', async () => {
+  const b = await redactFixture('BT /F2 12 Tf 20 300 Td (PLAN AND PROFILE) Tj ET BT /F1 12 Tf 20 40 Td (fine) Tj 180 0 Td (GONE) Tj ET', mixedFont);
+  const marks = (rect) => new Map([[0, [{ rect, fill: [0, 0, 0] }]]]);
+  const opts = { approxWidth: standardWidth };
+  const try1 = async (rect, more = {}) => { try { return await redactChecked(b, marks(rect), { ...opts, ...more }); } catch (e) { return e.message; } };
+  const good = await try1([190, 30, 300, 60]);
+  ok(good.bytes && good.count.glyphs === 4, `text elsewhere on the page: redacted (${good.message || good})`);
+  ok(/On sheet C-2, .*outside the boxes.*PROFILE/.test(await try1([20, 290, 60, 320], { nameOf: () => 'sheet C-2' })), 'the string would go whole: stopped, and said where');
+  // The check doesn't trust the redaction: one that moves a word, drops one, or moves it by a hair.
+  const shift = (from, to) => async (bytes, boxes, o) => { const r = await applyRedactions(bytes, boxes, o); const d = await PDFDocument.load(r.bytes); const c = raw(decodePDFRawStream(d.getPage(0).node.Contents()).decode()); ok(c.includes(from), 'the word is there to move'); d.getPage(0).node.set(PDFName.of('Contents'), d.context.register(d.context.stream(c.replace(from, to)))); return { ...r, bytes: await d.save() }; };
+  ok(/On page 1, 4 letters outside/.test(await try1([190, 30, 300, 60], { redact: shift('20 40 Td', '20 42 Td') })), 'moved 2 points: stopped');
+  ok(/On page 1, 4 letters outside/.test(await try1([190, 30, 300, 60], { redact: shift('(fine)', '()') })), 'gone: stopped');
+  ok((await try1([190, 30, 300, 60], { redact: shift('20 40 Td', '20.4 40 Td') })).bytes, 'under a point: fine');
+});
+test('redaction: the words a box\'s edge cuts are named first', async () => {
+  const b = await redactFixture('BT /F1 12 Tf 170 300 Td (STEEL DECK PLATE) Tj 0 -40 Td (well clear) Tj 100 0 Td (INSIDE) Tj ET BT /F1 12 Tf 229 200 Td (W) Tj ET');
+  const cut = async (rect, text = false) => (await cutWords(b, new Map([[0, [{ rect, text }]]]))).map((c) => `${c.page}:${c.word}-${c.gone}`);
+  eq(await cut([235, 150, 400, 400]), ['0:DECK-CK', '0:W-W'], 'a word that loses its end, and a letter half in the box');
+  eq(await cut([260, 240, 400, 280]), [], 'words wholly inside, or wholly outside: nothing to say');
+  eq(await cut([235, 150, 400, 400], true), [], 'a mark made from a text selection takes what was selected');
 });
 
 test('flattening a hidden layer keeps the settings the rest of the page uses', async () => {

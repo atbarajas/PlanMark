@@ -52,7 +52,7 @@ const boxWithin = (a, r) => a[0] >= r[0] && a[2] <= r[2] && a[1] >= r[1] && a[3]
 const boxesMeet = (a, b) => a[0] < b[2] && a[2] > b[0] && a[1] < b[3] && a[3] > b[1];
 
 // Does a convex polygon overlap an axis-aligned box? (separating axis test)
-function polyMeetsBox(poly, r) {
+export function polyMeetsBox(poly, r) {
   const bb = bboxOf(poly);
   if (!boxesMeet(bb, r)) return false;
   if (boxWithin(bb, r)) return true; // (wholly inside: no need to test its sides)
@@ -176,7 +176,13 @@ class Job {
     this.kinds = { text: true, graphics: true, images: true }; // what to take: Content's filters
     this.pause = null;         // background work (Snapshot's trim): awaited now and then to let the page respond
     this.ticks = 0;
+    this.open = [];            // the forms being gone through, outermost first
+    this.forms = 0;            // how many so far
   }
+  // Drawings inside drawings inside drawings: stamps and snapshots flattened again and again go down
+  // 20 levels in real files. Nothing past the limit may be left as it was: whoever asks stops then.
+  // (A Snapshot's trim goes over each level twice, so it stops sooner, and is kept as a picture.)
+  tooDeep(depth) { return depth >= (this.sanitize ? 12 : 64) || ++this.forms > 200000; }
   fresh(base) { this.uniq += 1; return `${base}_R${this.uniq}`; }
   // (sanitize: stops on anything drawn beyond the boxes' reach, see FAR)
   far(pts) {
@@ -338,7 +344,11 @@ async function flushImages(job, from) {
 // trim (sanitize) twice: what's outside the area (on the page), then what's outside the group's own
 // box, in its own space (so a turned or slanted one is cut exactly too); pictures in it are redacted
 // between and after the passes. Returns the new content, or null if nothing changed.
-async function cleanGroup(job, stream, bb, fres, fctm, inherit, depth) {
+async function cleanGroup(job, stream, ...rest) {
+  job.open.push(stream);
+  try { return await cleanOpened(job, stream, ...rest); } finally { job.open.pop(); }
+}
+async function cleanOpened(job, stream, bb, fres, fctm, inherit, depth) {
   const n0 = job.images.length;
   let out = await rewriteContent(job, decodeStream(stream), fres, fctm, inherit, depth + 1);
   if (!job.sanitize) return out;
@@ -364,9 +374,10 @@ async function rewriteContent(job, bytes, res, ctm0, gs0, depth = 0) {
   const edits = []; // { from, to, text }
   const fontCache = new Map();
   const fonts = () => res?.lookupMaybe(N('Font'), PDFDict);
+  // (nm: its name in the resources, or the font itself where a graphics state sets it)
   const getFont = (nm) => {
     if (!fontCache.has(nm)) {
-      const d = fonts()?.lookupMaybe(N(nm), PDFDict);
+      const d = nm instanceof PDFDict ? nm : fonts()?.lookupMaybe(N(nm), PDFDict);
       fontCache.set(nm, d ? fontInfo(d, job.approxWidth) : { baseFont: '', widths: new Map(), dw: 500, codeLen: 1 });
     }
     return fontCache.get(nm);
@@ -500,14 +511,17 @@ async function rewriteContent(job, bytes, res, ctm0, gs0, depth = 0) {
       const vert = !!font.vertical; // vertical writing: glyphs go down the page, centred on the line
       const unit = vert ? gs.size : gs.size * gs.th;
       for (const item of items) {
-        if (typeof item === 'number') { flush(); out.push(item); adv += vert ? (-item / 1000) * gs.size : (-item / 1000) * gs.size * gs.th; continue; }
+        if (typeof item === 'number') { flush(); out.push(item); adv += vert ? (item / 1000) * gs.size : (-item / 1000) * gs.size * gs.th; continue; }
         for (const code of codesOf(item, font)) {
           const w = (glyphWidth(font, code) / 1000) * gs.size;
           const space = font.codeLen === 1 && code === 32 ? gs.tw : 0;
           let quad; let step;
           if (vert) {
-            step = (font.vAdvance / 1000) * gs.size + gs.tc + space;
-            const y0 = -adv - step; const y1 = -adv;
+            // (counted down the page, where the PDF counts up: so spacing above zero draws letters
+            // closer, and a TJ number above zero moves them on)
+            const cell = (font.vAdvance / 1000) * gs.size;
+            step = cell - gs.tc - space;
+            const y0 = -adv - cell; const y1 = -adv;
             const x0 = -w / 2 - gs.size * 0.1; const x1 = w / 2 + gs.size * 0.1;
             quad = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]].map((p) => apply(trm, p));
           } else {
@@ -522,7 +536,7 @@ async function rewriteContent(job, bytes, res, ctm0, gs0, depth = 0) {
           job.far(quad);
           if (unit && job.kinds.text && job.glyphHit(quad)) {
             flush();
-            out.push(-(step * 1000) / unit);
+            out.push(((vert ? step : -step) * 1000) / unit);
             removed++;
           } else codesRun.push(code);
           adv += step;
@@ -607,13 +621,16 @@ async function rewriteContent(job, bytes, res, ctm0, gs0, depth = 0) {
       case 'gs': {
         const nm = nameOf(a[0]);
         const ext = nm && res?.lookupMaybe(N('ExtGState'), PDFDict)?.lookupMaybe(N(nm), PDFDict);
+        const setFont = ext?.lookupMaybe(N('Font'), PDFArray);
+        if (setFont?.size() === 2) { gs.font = setFont.lookupMaybe(0, PDFDict) || gs.font; gs.size = setFont.lookupMaybe(1, PDFNumber)?.asNumber() ?? gs.size; }
         const sm = ext?.lookupMaybe(N('SMask'), PDFDict);
         // (a soft mask, or see-through paint, may hide what's painted: where a pattern shows isn't known)
         const alpha = (k) => ext?.lookupMaybe(N(k), PDFNumber)?.asNumber();
         if (sm || (alpha('ca') ?? 1) < 1 || (alpha('CA') ?? 1) < 1) gs.clipUnknown = true;
         const grp = sm?.lookupMaybe(N('G'), PDFStream);
         if (!grp) break;
-        if (depth >= 12) { if (job.sanitize) throw new Error('soft masks nested too deep to clean'); break; }
+        if (job.tooDeep(depth)) throw new Error('soft masks nested too deep to clean');
+        if (job.open.includes(grp)) throw new Error('a soft mask that draws itself');
         // The mask is in the coordinates in force when it's set.
         const gm = grp.dict.lookupMaybe(N('Matrix'), PDFArray)?.asArray().map((x) => job.doc.context.lookup(x).asNumber()) || [1, 0, 0, 1, 0, 0];
         const gctm = mul(gs.ctm, gm);
@@ -667,8 +684,15 @@ async function rewriteContent(job, bytes, res, ctm0, gs0, depth = 0) {
             edits.push({ from, to, text: `/${nn} Do` });
             changed = true;
           }
-        } else if (sub === '/Form' && (depth < 12 || job.sanitize)) {
-          if (depth >= 12) throw new Error('forms nested too deep to clean');
+        } else if (sub === '/Form') {
+          if (job.tooDeep(depth)) throw new Error('forms nested too deep to clean');
+          // (one that draws itself, straight or through others: viewers don't draw it again)
+          if (job.open.includes(xo)) {
+            if (job.sanitize) throw new Error('a form that draws itself');
+            edits.push({ from, to, text: '' });
+            changed = true;
+            break;
+          }
           const mat = xo.dict.lookupMaybe(N('Matrix'), PDFArray)?.asArray().map((n) => job.doc.context.lookup(n).asNumber()) || [1, 0, 0, 1, 0, 0];
           const bb = xo.dict.lookupMaybe(N('BBox'), PDFArray)?.asArray().map((n) => job.doc.context.lookup(n).asNumber());
           const fctm = mul(gs.ctm, mat);
@@ -680,7 +704,9 @@ async function rewriteContent(job, bytes, res, ctm0, gs0, depth = 0) {
             if (!quad || !invert(fctm)) throw new Error('a form without a box');
             job.far(quad);
             if (job.kinds.text && job.kinds.graphics && job.kinds.images && job.boxes.some((r, i) => job.fills[i] === null && boxWithin(bboxOf(quad), r))) { edits.push({ from, to, text: '' }); changed = true; break; }
-          } else if (quad && !job.boxes.some((r) => polyMeetsBox(quad, r))) break;
+          } else if (job.erase && quad && !job.boxes.some((r) => polyMeetsBox(quad, r))) break;
+          // (Redact goes through forms away from the boxes too: one can hold text its own box hides,
+          // such as the rest of the sheet around a snapshot, and that may lie under a redaction)
           const fres0 = xo.dict.lookupMaybe(N('Resources'), PDFDict) || res;
           const fres = fres0 ? fres0.clone(job.doc.context) : job.doc.context.obj({});
           const { ctm: _c, ...inherit } = gs;
@@ -820,7 +846,8 @@ async function rewriteContent(job, bytes, res, ctm0, gs0, depth = 0) {
   // Tiling patterns painted where a box is: their tiles are redacted where they fall under a box.
   for (const nm of hitPatterns) {
     const pat = res?.lookupMaybe(N('Pattern'), PDFDict)?.lookupMaybe(N(nm), PDFStream);
-    if (!pat || depth >= 12) continue;
+    if (!pat) continue;
+    if (job.tooDeep(depth)) throw new Error('patterns nested too deep to clean');
     const made = await redactPattern(job, pat, ctm0, depth);
     if (!made) continue;
     privateRes('Pattern').set(N(nm), made);
@@ -1207,9 +1234,11 @@ async function redactNow(bytes, byPage, { overlayText = '', approxWidth, keepAnn
   const font = overlayText ? await doc.embedFont(StandardFonts.HelveticaBold) : null;
   const total = { glyphs: 0, paths: 0, images: 0, annots: 0 };
   const touched = new Set();
-  for (const [index, boxes0] of byPage) {
+  for (const [index, given] of byPage) {
+    // (a box with no height or width covers nothing, so it takes nothing: not the text it runs along)
+    const boxes0 = given.filter(({ rect: r }) => Math.abs(r[2] - r[0]) > 1e-6 && Math.abs(r[3] - r[1]) > 1e-6);
     const boxes = boxes0.map(({ rect: r }) => [Math.min(r[0], r[2]), Math.min(r[1], r[3]), Math.max(r[0], r[2]), Math.max(r[1], r[3])]);
-    if (!boxes.length) continue;
+    if (!boxes.length && !polys) continue;
     const page = doc.getPage(index);
     touched.add(page.ref.toString());
     const job = new Job(doc, boxes, approxWidth);

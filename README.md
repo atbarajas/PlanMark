@@ -971,7 +971,8 @@ What applying does on each page:
 - **Text:** every character under an area box is deleted from the page. For text marks, the
   characters whose middle is inside the mark are deleted and the box shrinks to fit them. The
   text on either side stays exactly where it was. Deleted text can't be searched, selected,
-  copied or extracted.
+  copied or extracted. That includes text no one sees, such as the rest of a sheet inside a pasted snapshot,
+  however deep it's nested.
 - **Linework:** lines and shapes crossing a box are cut at its edges (filled shapes get a hole),
   so no coordinates under the box remain.
 - **Images** (e.g. scanned sheets): the pixels under the box are painted over and the image is
@@ -983,6 +984,11 @@ What applying does on each page:
   repeat what you redacted). A count's name shown beside a deleted marker doesn't come up again
   over the box. So are the page thumbnail, other apps' hidden editing data
   (/PieceInfo), and accessibility or alternate text that could repeat what was removed.
+- **Words across the edge of a box:** an area box takes every letter it touches, whole. The Apply window
+  names the words that would lose letters, so you can cancel and move the edge first.
+- **A check of the rest:** before anything changes, PlanMark compares every letter outside the boxes with where it was. If one
+  would move more than a point or disappear, nothing is redacted, the PDF stays as it was, and
+  the message says which page it was.
 - **Leftovers:** objects nothing uses any more (the original images, drawings, old copies of
   the page) are swept out of the file.
 
@@ -2564,6 +2570,7 @@ wording you can change).
 - `src/render-svg.js`: draws markups on screen
 - `src/pdfio.js`: reading and writing PlanMark data in the PDF (pdf-lib)
 - `src/pdfcache.js`: one parsed copy of the open PDF, shared by everything that reads it while a file opens (layers, other apps' markups, signatures…), so a big drawing set is read once, not five times
+- `src/redact.js`: true redaction, and the rewriting of a page's content it shares with Snapshot and Erase Content; `src/textcheck.js`: checks that redacting moved no other text, and finds words at a box's edge
 - `src/pages.js`: rotate, reorder, insert and delete pages
 - `src/crypt.js`: password-protected PDFs (decrypt on open, encrypt again on save)
 - `src/btx.js`: Bluebeam Revu tool sets (.btx) and line style sets (.blx), read into the Library and line types
