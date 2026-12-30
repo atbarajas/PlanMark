@@ -15526,6 +15526,9 @@ function showDialog(dlg) {
     dlg.addEventListener('close', () => resolve(dlg.returnValue), { once: true });
     dlg.returnValue = 'cancel';
     dlg.showModal();
+    // The browser starts on a window's first button. When that's the red one (Replace their version,
+    // Delete the copies), Return or Space would press it unread: start on the main button instead.
+    if (document.activeElement?.matches('menu button.danger')) dlg.querySelector('menu button.primary')?.focus();
   });
 }
 // Return in a dialog's text box presses its main (highlighted) button, not the first one (Cancel).
