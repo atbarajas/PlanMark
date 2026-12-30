@@ -6,6 +6,8 @@
 //   formula   a formula column's value in the copy of a PDF that's behind another one
 //   window    the "Recover unsaved work?" window lists the copies (and the Recent panel doesn't)
 //   password  a password not entered: said so, its copy kept, nothing else marked as changed
+//   notopened a PDF that doesn't open (its password not entered, or a damaged file): the one in front stays in front
+//   aiopen    an AI app asks for a PDF whose password isn't entered: it's told it didn't open
 //   samename  two PDFs of the same name, from two folders
 //   crash     the browser killed outright, started again: markups, a stamp, a deletion, a password-protected PDF
 //   save      a save while a copy is being made, changed again at once; a save that fails
@@ -42,12 +44,14 @@ const emptyFolder = () => { fs.rmSync(REC, { recursive: true, force: true }); };
 
 const RECT = { type: 'rect', page: 0, rect: [100, 100, 180, 160], color: '#ff0000', width: 1, opacity: 1 };
 
-async function start({ later = true } = {}) {
+async function start({ later = true, host = false } = {}) {
   const b = await chromium.launch();
   const p = await b.newPage({ viewport: { width: 1400, height: 800 } });
   p.said = [];
   p.on('pageerror', (e) => { console.log('page error:', e.message); failed++; });
   p.on('dialog', (d) => { p.said.push(d.message()); d.accept(); });
+  // (host: as in the apps, with serve.py answering for them)
+  if (host) await p.addInitScript(() => { window.planmarkWinHost = { postMessage: async (m) => { const r = await (await fetch('/__host', { method: 'POST', body: JSON.stringify(m) })).json().catch(() => ({})); return r.result; } }; });
   await p.goto(URL);
   await p.waitForFunction(() => window.planmark && window.planmarkHost);
   await p.waitForTimeout(700);
@@ -199,6 +203,7 @@ const parts = {
     check(w.open && w.rows.length === 2, 'the window lists both', JSON.stringify(w.rows));
     check(['First <b>.pdf', 'Second.pdf'].every((n) => w.rows.some((r) => r.includes(n) && /last changed .*\d/.test(r))), 'with their names and times');
     check(w.rows.every((r) => r.includes(TMP)), 'and where they are');
+    check(await p.evaluate(() => document.activeElement?.closest('#recoverDlg') && document.activeElement.value === 'ok'), 'Return reopens them: Delete isn\'t the button that\'s ready to press');
     check(!/last changed/.test(w.recent), 'the Recent Files panel is left alone');
     const twice = await p.evaluate(() => { const n = {}; for (const e of document.querySelectorAll('[id]')) n[e.id] = (n[e.id] || 0) + 1; return Object.keys(n).filter((k) => n[k] > 1); });
     check(!twice.length, 'no two parts of the page share an id', twice.join());
@@ -240,6 +245,43 @@ const parts = {
     await until(() => p.evaluate(() => /^Recovered/.test(document.querySelector('#hint').textContent)), 10000);
     await p.tab('Locked.pdf');
     check((await p.items()).map((x) => x.id).join() === 'locked', 'the password entered: its markup is back');
+    await p.stop();
+  },
+  notopened: async () => {
+    const p = await start();
+    await p.openPdf('First.pdf', { dir: 'no' });
+    await p.openPdf('Front.pdf', { dir: 'no' }); await p.add({ ...RECT, id: 'front' });
+    const seen = () => p.evaluate(() => ({ name: window.planmark.state.fileName, ids: window.planmark.state.items.map((x) => x.id).join(), home: [...document.querySelectorAll('.home, #empty')].some((e) => e.offsetParent), page: [...document.querySelectorAll('.page')].some((e) => e.offsetParent), on: [...document.querySelectorAll('.tab.on, .tab.active, .tab[aria-selected=true]')].map((t) => t.innerText.trim()).join() }));
+    const before = await seen();
+    check(before.name === 'Front.pdf' && before.page && !before.home, 'a changed PDF in front', JSON.stringify(before));
+    const locked = await p.make({ password: 'open-me' });
+    const open = (data, name) => p.evaluate(async ({ data, name }) => { const r = await window.planmark.openBytes(Uint8Array.from(atob(data), (c) => c.charCodeAt(0)), name, null); return { opened: !!r.session, cancelled: !!r.cancelled }; }, { data, name });
+    const a = open(locked, 'Locked.pdf');
+    await typePassword(p, null);
+    check(JSON.stringify(await a) === '{"opened":false,"cancelled":true}', 'its password not entered: it doesn\'t open');
+    let now = await seen();
+    check(JSON.stringify(now) === JSON.stringify(before), 'the PDF that was in front is still there, not the start screen', JSON.stringify(now));
+    check(!(await open(btoa('this is not a PDF'), 'Broken.pdf')).opened, 'a damaged file doesn\'t open');
+    now = await seen();
+    check(JSON.stringify(now) === JSON.stringify(before), 'and the PDF is still in front', JSON.stringify(now));
+    await p.openPdf('Next.pdf', { dir: 'no' });
+    const tabs = await p.evaluate(() => [...document.querySelectorAll('.tab')].filter((t) => t.offsetParent).map((t) => t.innerText.trim()));
+    check(tabs.length === 3, 'the next PDF opens in a tab of its own, and no empty tab is left', JSON.stringify(tabs));
+    await p.stop();
+  },
+  aiopen: async () => {
+    const p = await start({ host: true });
+    fs.mkdirSync(path.join(TMP, 'ai'), { recursive: true });
+    const put = async (name, o) => { const f = path.join(TMP, 'ai', name); fs.writeFileSync(f, Buffer.from(await p.make(o), 'base64')); return f; };
+    const locked = await put('Locked.pdf', { password: 'open-me' });
+    const plain = await put('Plain.pdf', {});
+    const ask = (file) => p.evaluate(async (file) => { const r = JSON.parse(await window.planmarkMCP.handle(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'open_file', arguments: { path: file } } }))).result; return { error: !!r.isError, text: r.content[0].text }; }, file);
+    let r = await ask(plain);
+    check(!r.error && r.text.includes('Plain.pdf'), 'an AI app opens a PDF', r.text.replace(/\s+/g, ' '));
+    const a = ask(locked);
+    await typePassword(p, null);
+    r = await a;
+    check(r.error && /password/.test(r.text), 'one whose password isn\'t entered: it\'s told the PDF didn\'t open', r.text.replace(/\s+/g, ' '));
     await p.stop();
   },
   samename: async () => {
