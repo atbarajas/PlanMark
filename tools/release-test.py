@@ -14,8 +14,12 @@ import urllib.parse
 
 HERE = pathlib.Path(__file__).resolve().parent
 V = '2026.12.23'
+COMMIT = 'a' * 40
 FILES = {f'PlanMark-{V}{s}': s.encode() * 50 for s in ('.dmg', '-x64.zip', '-arm64.zip')}
 SUMS = '\n'.join(f'{hashlib.sha256(d).hexdigest()}  {n}' for n, d in FILES.items())
+OTHER = {n: d + b'other' for n, d in FILES.items()}  # (another build of the same version)
+OTHER_SUMS = '\n'.join(f'{hashlib.sha256(d).hexdigest()}  {n}' for n, d in OTHER.items())
+record = lambda sums, commit=COMMIT: {'COMMIT': commit, 'PUBLIC': ', '.join(x.replace('  ', ' ') for x in sums.split('\n'))}
 failed = 0
 
 
@@ -84,8 +88,8 @@ def asset(name, data, **more):
             'url': f'http://127.0.0.1:{PORT}/repos/o/r/file/{name}', **more}
 
 
-def release(n, draft, assets=None, body=SUMS, tag=f'v{V}'):
-    return {n: {'id': n, 'tag_name': tag, 'draft': draft, 'body': body, 'target_commitish': 'first',
+def release(n, draft, assets=None, body=SUMS, tag=f'v{V}', commit=COMMIT):
+    return {n: {'id': n, 'tag_name': tag, 'draft': draft, 'prerelease': False, 'body': body, 'target_commitish': commit,
                 'assets': [asset(k, d) for k, d in FILES.items()] if assets is None else assets}}
 
 
@@ -100,7 +104,7 @@ def result(name, ok, detail=''):
 def run(*args, env=None):
     r = subprocess.run([sys.executable, '-I', str(HERE / 'github-release.py'), *args], capture_output=True, text=True, env={
         **os.environ, 'GITHUB_API_URL': f'http://127.0.0.1:{PORT}', 'GITHUB_REPOSITORY': 'o/r', 'GITHUB_TOKEN': 't', 'GITHUB_SHA': 'newest',
-        'GITHUB_RUN_ID': '5', 'SUMS': SUMS, 'PLANMARK_PAUSE': '0.02', 'PLANMARK_WAIT': '1', **(env or {})})
+        'GITHUB_RUN_ID': '5', 'SUMS': SUMS, **record(SUMS), 'PLANMARK_PAUSE': '0.02', 'PLANMARK_WAIT': '1', **(env or {})})
     return r.returncode, r.stdout + r.stderr
 
 
@@ -124,7 +128,8 @@ with tempfile.TemporaryDirectory() as folder:
         pathlib.Path(folder, n).write_bytes(d)
     d = ('draft', V, folder)
     test('draft: made, with its three files', d, True, 'checked', then=one(True, 'newest'))
-    test('draft: an unfinished one is replaced', d, True, 'Took away', [release(1, True, [])], one(True, 'newest'))
+    test('draft: one of an earlier start is left alone', d, True, 'checked', [release(1, True)],
+         lambda a: [(r['target_commitish'], len(r['assets'])) for r in a] == [(COMMIT, 3), ('newest', 3)])
     test('draft: another version\'s is left alone', d, True, 'checked', [release(1, True, tag='v2026.12.24')], lambda a: len(a) == 2)
     test('draft: a version that\'s out already is never replaced', d, False, 'already', [release(1, False)], unchanged)
     test('draft: a file that arrives cut off stops it', d, False, 'isn\'t the file', lose=[f'PlanMark-{V}-x64.zip'])
@@ -137,21 +142,38 @@ with tempfile.TemporaryDirectory() as folder:
 # ---------- publishing ----------
 p, NAMES = ('publish', V), list(FILES)
 part = [asset(n, FILES[n]) for n in NAMES[:2]]
-test('publish: the draft, from the commit it was built from', p, True, 'three files checked', [release(1, True)], one(False, 'first'))
-test('publish: the same from GitHub\'s text with Windows line ends', p, True, 'checked', [release(1, True, body='x\r\n' + SUMS.replace('\n', '\r\n') + '\r\n')], one(False, 'first'))
+test('publish: the draft, from the commit it was built from', p, True, 'three files checked', [release(1, True)], one(False, COMMIT))
+test('publish: the same from GitHub\'s text with Windows line ends', p, True, 'checked', [release(1, True, body='x\r\n' + SUMS.replace('\n', '\r\n') + '\r\n')], one(False, COMMIT))
 test('publish: again, changes nothing', p, True, 'already', [release(1, False)], unchanged)
 test('publish: GitHub busy at first', p, True, 'already', [release(1, False)], unchanged, busy=2)
-test('publish: one from before checksums were in the text', p, True, 'already', [release(1, False, body='old')], unchanged)
 test('publish: out already, but a file is missing', p, False, 'missing', [release(1, False, part)], unchanged)
-test('publish: out already, old text, a file is missing', p, False, 'missing', [release(1, False, part, body='old')], unchanged)
+test('publish: out already, old text, a file is missing', p, False, 'missing', [release(1, False, part, body='old')], unchanged, env={'COMMIT': '', 'PUBLIC': ''})
 test('publish: out already, with another file', p, False, 'isn\'t the file', [release(1, False, part + [asset(NAMES[2], b'other')])], unchanged)
 test('publish: no draft', p, False, 'no draft', then=unchanged)
-test('publish: two drafts', p, False, 'several', [release(1, True), release(2, True)], unchanged)
+other = [asset(k, x) for k, x in OTHER.items()]
+test('publish: of two drafts, the one that\'s in SharePoint, and the other goes', p, True, 'Took away', [release(1, True), release(2, True, other, OTHER_SUMS, commit='b' * 40)], one(False, COMMIT))
+test('publish: the same, the other way round', p, True, 'Took away', [release(1, True), release(2, True, other, OTHER_SUMS, commit='b' * 40)], one(False, 'b' * 40), env=record(OTHER_SUMS, 'b' * 40))
+test('publish: only a draft of another build', p, False, 'no draft of the build', [release(2, True, other, OTHER_SUMS, commit='b' * 40)], unchanged)
+test('publish: only a draft of the same commit, built again', p, False, 'no draft of the build', [release(2, True, other, OTHER_SUMS)], unchanged)
+test('publish: only a draft from another commit', p, False, 'no draft of the build', [release(2, True, commit='b' * 40)], unchanged)
+test('publish: another build is out already', p, False, 'isn\'t the build', [release(1, False, other, OTHER_SUMS)], unchanged)
+test('publish: no signed record of a public build', p, False, 'no signed record', [release(1, True)], unchanged, env={'COMMIT': '', 'PUBLIC': ''})
+test('publish: a version from before that, out already', p, True, 'already', [release(1, False, body='old')], unchanged, env={'COMMIT': '', 'PUBLIC': ''})
+test('publish: a record that can\'t be read', p, False, 'doesn\'t say', [release(1, True)], unchanged, env={'PUBLIC': 'x'})
+
+
+def latest(want):
+    return lambda a: next(r for r in a if r['id'] == 1).get('make_latest') == want
+
+
+test('publish: it becomes the latest', p, True, 'checked', [release(1, True), release(2, False, tag='v2026.12.9')], latest('true'))
+test('publish: finished late, it doesn\'t take a newer one\'s place', p, True, 'checked', [release(1, True), release(2, False, tag='v2027.01.01')], latest('false'))
+test('publish: a newer one that\'s only a draft doesn\'t count', p, True, 'checked', [release(1, True), release(2, True, tag='v2027.01.01')], latest('true'))
 test('publish: a draft with a file missing', p, False, 'missing', [release(1, True, part)], unchanged)
 test('publish: a draft with a file still arriving', p, False, 'missing', [release(1, True, part + [asset(NAMES[2], b'x', state='starter')])], unchanged)
 test('publish: a draft with a file too many', p, False, 'shouldn\'t', [release(1, True, [asset(k, x) for k, x in FILES.items()] + [asset('x', b'x')])], unchanged)
-test('publish: a draft without checksums', p, False, 'checksums', [release(1, True, body='')], unchanged)
-test('publish: GitHub gives no checksum, so the file itself is read', p, True, 'checked', [release(1, True, [asset(k, x, digest=None) for k, x in FILES.items()])], one(False, 'first'))
+test('publish: a draft without checksums', p, False, 'no draft of the build', [release(1, True, body='')], unchanged)
+test('publish: GitHub gives no checksum, so the file itself is read', p, True, 'checked', [release(1, True, [asset(k, x, digest=None) for k, x in FILES.items()])], one(False, COMMIT))
 
 
 # ---------- one release at a time ----------
@@ -174,6 +196,90 @@ turns('turn: started in the same second: the lower number first', True, 'Waiting
 turns('turn: ended ones don\'t count', True, 'No earlier', (4, early, 'completed', 'completed', 'push', 'main'))
 turns('turn: a pull request can\'t hold a release up', True, 'No earlier', (4, early, 'in_progress', 'in_progress', 'pull_request', 'main'))
 
+
+# ---------- a whole release, tried again (a made-up SharePoint, and a key made for this) ----------
+def whole():
+    """Two starts of one version, each broken off before SharePoint, then tried again."""
+    import contextlib
+    import importlib.util
+    import io
+    import shutil
+    sys.dont_write_bytecode = True
+    folder = tempfile.mkdtemp()
+    spec = importlib.util.spec_from_file_location('sharepoint', HERE / 'sharepoint-release.py')
+    sp = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(sp)
+    key = folder + '/key.pem'
+    subprocess.run(['openssl', 'ecparam', '-name', 'prime256v1', '-genkey', '-noout', '-out', key], check=True, capture_output=True)
+    pem = subprocess.run(['openssl', 'ec', '-in', key, '-pubout'], check=True, capture_output=True, text=True).stdout
+    store = {}
+
+    class Library:
+        def __init__(self, *a): pass
+        def children(self, f): return {n: {'id': (f, n)} for g, n in store if g == f}
+        def download(self, i, sink): sink(store[i])
+        def upload(self, f, name, path): store[(f, name)] = pathlib.Path(path).read_bytes()
+        def delete(self, i): del store[i]
+    sp.ROOT, sp.Library, sp.sign_in, sp.trusted_key_pem = folder, Library, lambda c: '', lambda: pem
+    sp.config = lambda: {'folders': [{'path': 'a', 'files': ['mac']}, {'path': 'b', 'files': ['x64', 'arm64']}]}
+
+    def job(what, files=None, sums='', commit=''):
+        """check or publish, as one of a run's jobs: (did it work, what it passes on, what it said)"""
+        shutil.rmtree(folder + '/dist', ignore_errors=True)
+        out = pathlib.Path(folder, 'out')
+        out.write_text('')
+        os.environ.update(GITHUB_OUTPUT=str(out), GITHUB_SHA=commit, SUMS=sums, PLANMARK_SIGNING_KEY=key)
+        for n, d in (files or {}).items():
+            f = pathlib.Path(folder, 'dist' if n.endswith('.dmg') else 'dist/windows', n)
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_bytes(b'company ' + d)
+            subprocess.run([str(HERE / 'sign-update.sh'), str(f)], check=True, capture_output=True)
+        said = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(said):
+                getattr(sp, what)(V)
+            ok = True
+        except SystemExit:
+            ok = False
+        got = dict(x.split('=', 1) for x in out.read_text().splitlines())
+        return ok, got, said.getvalue()
+    A, B = 'a' * 40, 'b' * 40
+    drafts = lambda: [release(1, True), release(2, True, other, OTHER_SUMS, commit=B)]
+
+    ok, got, said = job('check')
+    result('whole: a new version is built', ok and got == {'needed': 'true', 'build': 'true'}, said)
+    ok, got, said = job('publish', FILES, '', A)
+    result('whole: without the public build\'s checksums nothing is uploaded', not ok and not store and 'No checksums' in said, said)
+    ok, got, said = job('publish', FILES, SUMS, A)
+    result('whole: the first start, tried again, goes out', ok and got['commit'] == A and
+           sorted(got['public'].split(', ')) == sorted(record(SUMS)['PUBLIC'].split(', ')), f'{got} {said}')
+    test('whole: and its own public build is shown, not the second start\'s', p, True, 'Took away', drafts(), one(False, A), env={'COMMIT': got.get('commit', ''), 'PUBLIC': got.get('public', '')})
+    before = dict(store)
+    ok, got, said = job('publish', OTHER, OTHER_SUMS, B)
+    result('whole: the second start, tried again after that, changes nothing in SharePoint', ok and store == before and got['commit'] == A, f'{got} {said}')
+    ok, got, said = job('check')
+    result('whole: a later run still knows which public build it is', ok and got['needed'] == 'false' and got['commit'] == A, f'{got} {said}')
+    test('whole: and finishes with that one', p, True, 'Took away', drafts(), one(False, A), env={'COMMIT': got.get('commit', ''), 'PUBLIC': got.get('public', '')})
+    n = sp.record_name(V)
+    for f in 'ab':
+        store[(f, n)] = store[(f, n)].replace(A.encode(), B.encode())
+    ok, got, said = job('check')
+    result('whole: a record that was changed counts for nothing', not ok and 'public' not in got and 'authentic' in said, f'{got} {said}')
+    # a record from before the public build was in it
+    store.clear()
+    job('publish', FILES, SUMS, A)
+    rec = {k: v for k, v in json.loads(store[('a', n)]).items() if k != 'public'}
+    old = pathlib.Path(folder, n)
+    old.write_text(json.dumps(rec))
+    subprocess.run([str(HERE / 'sign-update.sh'), str(old)], check=True, capture_output=True)
+    for f in 'ab':
+        store[(f, n)], store[(f, n + '.sig')] = old.read_bytes(), pathlib.Path(folder, n + '.sig').read_bytes()
+    ok, got, said = job('check')
+    result('whole: a record from before this is still good', ok and got == {'needed': 'false', 'build': 'false'}, f'{got} {said}')
+    shutil.rmtree(folder)
+
+
+whole()
 
 # ---------- the company's settings ----------
 ID = '01234567-89ab-cdef-0123-456789abcdef'

@@ -128,16 +128,18 @@ the version number on, the release starts by itself (**Actions › Release**, ab
    side on separate computers. The public copy is checked to have no company settings in it; the company's is
    encrypted before it leaves its job. Both first check the outside code (`tools/check-vendor.sh`).
 3. **public-draft**: the public copy goes into a draft on the Releases page, with the checksums of its files. Only
-   people with write access see it.
+   people with write access see it. Each start of a release makes a draft of its own.
 4. **release**: checks that it got exactly what the build job made, signs the installers, checks each signature
    against the key PlanMark trusts, uploads (each installer before its .sig), downloads every file again and
    checks it, then removes the older version.
-5. **github-release**: checks the draft's three files, and shows it to everyone.
+5. **github-release**: shows the draft to everyone: the one whose commit and checksums are in the signed record in
+   SharePoint, so that both copies are from the same build. Drafts of starts that never went out are taken away.
+   A version finished late never takes a newer one's place as the latest.
 
 To try again or repair a release: **Actions › Release › Run workflow**, on `main`. It uploads only what
 isn't there and good already. The public copy waits in its draft for as long as that takes, and is never built
-again. If only the last step fails, open the draft on the **Releases** page: its files are the right ones, and
-**Publish release** there does the same.
+again. If only the last step fails, run the release again: that finishes it. Don't publish a draft by hand, as it may be
+of another start.
 
 **One version is one build.** Before any file goes up, a record of the release
 (`PlanMark-<version>.release.json`: the commit it was built from and each file's SHA-256) goes into every
@@ -171,6 +173,11 @@ commits are pushed**. From then on a second person has to approve the owner's ow
 **Settings › Actions › General**: **Require approval for all external contributors**, **Read repository contents and
 packages permissions**, and **Allow GitHub Actions to create and approve pull requests** off. Don't connect a
 computer of your own as a runner: a stranger's code would run on it.
+
+**Settings › Actions › Policies**: GitHub blocks `pull_request_target` in public repositories unless a policy allows
+it. Make one for the workflow file `.github/workflows/protected-files.yml` only, that allows only the event
+`pull_request_target`. Do this before requiring `Protected files`, and see it pass on a pull request first:
+without the policy it can't pass, and nothing could be merged.
 
 What the checks do for a change from a fork (`tools/pr-guard.py`): it can't pass if it touches the version, what
 builds, signs or updates PlanMark, outside code, or what AI tools are told. The owner makes such a change on a branch

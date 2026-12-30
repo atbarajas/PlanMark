@@ -52,6 +52,8 @@ jobs:
       version: ${{ steps.v.outputs.version }}
       needed: ${{ steps.check.outputs.needed }}
       build: ${{ steps.check.outputs.build }}
+      commit: ${{ steps.check.outputs.commit }}
+      public: ${{ steps.check.outputs.public }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -216,7 +218,7 @@ jobs:
   # Sign what was built, record it, upload it, check it again, then remove the older version. (Finishing a
   # release begun earlier: copy its recorded files where they're missing instead.)
   release:
-    needs: [check, build-company, public-draft]
+    needs: [check, build-public, build-company, public-draft]
     if: >-
       !cancelled() && needs.check.result == 'success' && needs.check.outputs.needed == 'true' &&
       ((needs.build-company.result == 'success' && needs.public-draft.result == 'success') ||
@@ -228,6 +230,9 @@ jobs:
       contents: read
       actions: read # (to see whether another release is running)
       id-token: write
+    outputs: # (from the signed record: which public build belongs to this release)
+      commit: ${{ steps.publish.outputs.commit }}
+      public: ${{ steps.publish.outputs.public }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -255,7 +260,9 @@ jobs:
           tar -xf company.tar
           rm company.enc company.tar
       - name: Sign, and put it in SharePoint
+        id: publish
         env:
+          SUMS: ${{ needs.build-public.outputs.sums }}
           KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
           V: ${{ needs.check.outputs.version }}
           BUILT: ${{ needs.check.outputs.build }}
@@ -294,4 +301,6 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           V: ${{ needs.check.outputs.version }}
+          COMMIT: ${{ needs.release.outputs.commit || needs.check.outputs.commit }}
+          PUBLIC: ${{ needs.release.outputs.public || needs.check.outputs.public }}
         run: python3 -I tools/github-release.py publish "$V"

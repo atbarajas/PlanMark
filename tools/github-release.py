@@ -10,7 +10,12 @@ The draft is made before anything goes to SharePoint, and holds the files themse
 partway, the public build is still there however much later it's tried again, and it's never built twice. The
 SHA-256 of each file is in the release's text. A release counts as done only with all three files whole.
 
+One version can have several drafts: each start makes its own, and never touches another's. Which one belongs to
+the build that reached SharePoint is in that build's signed record (tools/sharepoint-release.py): its commit, and
+the checksums of its public files. Only that one is ever shown, and then the others are taken away.
+
 Needs GITHUB_TOKEN. draft also needs SUMS: the checksums from the job that built the files (sha256sum's form).
+publish needs COMMIT and PUBLIC, as the signed record has them (PUBLIC: "<SHA-256> <file>, ..." in one line).
 Tested by tools/release-test.py.
 """
 import hashlib
@@ -147,12 +152,9 @@ def draft(version, folder):
     for n in names(version):
         if hashlib.sha256(data[n]).hexdigest() != sums[n]:
             fail(f'{n} isn\'t the file that was built in this run.')
-    published, drafts = releases(version)
+    published, _ = releases(version)
     if published:
         fail(f'PlanMark {version} is on the Releases page already, from another build. Nothing was changed: release a new version.')
-    for d in drafts:  # (left by a start that was broken off before anything was released)
-        call('DELETE', f'/repos/{REPO}/releases/{d["id"]}')
-        print('Took away an unfinished draft of this version.')
     r = call('POST', f'/repos/{REPO}/releases', {
         'tag_name': f'v{version}', 'target_commitish': os.environ['GITHUB_SHA'], 'name': f'PlanMark {version}', 'draft': True,
         'body': NOTES.format(v=version, sums='\n'.join(f'{sums[n]}  {n}' for n in names(version)))})
@@ -165,27 +167,65 @@ def draft(version, folder):
     print(f'The public build of {version} is kept in a draft, checked.')
 
 
+def recorded(version):
+    """(commit, {name: SHA-256}) of the public build that belongs to the one in SharePoint, from its signed record.
+    (None, None) if that has none: a version from before records had it, or released by hand."""
+    commit, public = os.environ.get('COMMIT', ''), os.environ.get('PUBLIC', '')
+    if not public:
+        return None, None
+    sums = read_sums('\n'.join(x.strip().replace(' ', '  ') for x in public.split(',')), version)
+    if not sums or not re.fullmatch(r'[0-9a-f]{40}', commit):
+        fail(f'The signed record of {version} doesn\'t say which public build belongs to it.')
+    return commit, sums
+
+
+def belongs(release, version, commit, sums):
+    return release['target_commitish'] == commit and read_sums((release.get('body') or '').replace('\r\n', '\n'), version) == sums
+
+
+def newest(version):
+    """Whether no newer version is out. (One that's finished late never takes a newer one's place as the latest.)"""
+    number, page = lambda v: [int(x) for x in v.split('.')], 1
+    while True:
+        some = call('GET', f'/repos/{REPO}/releases?per_page=100&page={page}')
+        for r in some:
+            m = re.fullmatch(r'v(\d+(\.\d+)*)', r['tag_name'])
+            if m and not r['draft'] and not r['prerelease'] and number(m[1]) > number(version):
+                return False
+        if len(some) < 100:
+            return True
+        page += 1
+
+
 def publish(version):
+    commit, sums = recorded(version)
     published, drafts = releases(version)
     if published:
         # (a release from before checksums were in the text is only checked for having its files)
-        why = problem(published[0], version, False)
+        why = problem(published[0], version, bool(sums)) or (
+            'it isn\'t the build that\'s in SharePoint' if sums and not belongs(published[0], version, commit, sums) else None)
         if why:
             fail(f'PlanMark {version} is on the Releases page, but {why}. Release a new version.')
         print(f'PlanMark {version} is on the Releases page already, with its three files.')
         return
-    if len(drafts) != 1:
-        fail(f'PlanMark {version} isn\'t on the Releases page, and there {"are several drafts" if drafts else "is no draft"} of it. '
-             'It isn\'t built again. Release a new version.')
-    why = problem(drafts[0], version, True)
-    if why:
-        fail(f'The draft of {version} isn\'t right: {why}. Nothing was published. Release a new version.')
-    call('PATCH', f'/repos/{REPO}/releases/{drafts[0]["id"]}', {'draft': False, 'make_latest': 'true'})
-    after = call('GET', f'/repos/{REPO}/releases/{drafts[0]["id"]}')
+    if not sums:
+        fail(f'PlanMark {version} isn\'t on the Releases page, and there\'s no signed record of its public build. Release a new version.')
+    mine = [d for d in drafts if belongs(d, version, commit, sums)]
+    good = [d for d in mine if not problem(d, version, True)]
+    if not good:
+        fail(f'PlanMark {version} isn\'t on the Releases page, and ' + (
+            f'the draft of it isn\'t right: {problem(mine[0], version, True)}' if mine else 'there\'s no draft of the build that\'s in SharePoint')
+             + '. Nothing was published, and it isn\'t built again. Release a new version.')
+    call('PATCH', f'/repos/{REPO}/releases/{good[0]["id"]}', {'draft': False, 'make_latest': 'true' if newest(version) else 'false'})
+    after = call('GET', f'/repos/{REPO}/releases/{good[0]["id"]}')
     why = 'it\'s still a draft' if after['draft'] else problem(after, version, True)
     if why:
         fail(f'After publishing {version}: {why}.')
     print(f'PlanMark {version} is on the Releases page, with its three files checked.')
+    for d in drafts:
+        if d['id'] != good[0]['id']:
+            call('DELETE', f'/repos/{REPO}/releases/{d["id"]}')
+            print('Took away a draft of a start that never went out.')
 
 
 if __name__ == '__main__':

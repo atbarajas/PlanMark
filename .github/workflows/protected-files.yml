@@ -6,6 +6,8 @@
 # out, build, install or test a pull request here (pr-checks.yml does that), and never give this secrets or
 # permission to write.
 #
+# GitHub blocks this event in public repositories, unless a policy allows it for this file (docs/release-setup.md).
+#
 # "Protected files" is one of the names to require in the rules for main (docs/release-setup.md).
 name: Protected files
 
