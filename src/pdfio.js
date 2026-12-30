@@ -1328,7 +1328,8 @@ function lineEls(parts, k) {
 // ---------- custom columns, as Bluebeam keeps them ----------
 //
 // Bluebeam lists custom columns in the catalog's /BSIAnnotColumns (an array it only reads when it's
-// an indirect object, as Revu writes it), each << /Name /Subtype /Text|/Number|/Date|/Checkmark|/Choice
+// an indirect object, with each column written right in it: it skips one that's an object of its own),
+// each << /Name /Subtype /Text|/Number|/Date|/Checkmark|/Choice
 // |/Formula /DisplayOrder … >>; a column deleted there stays, with /Deleted true, so values keep their
 // place. Each markup's values are its /BSIColumnData: strings in that order. PlanMark writes its
 // columns there too (after the file's own), so they show in Bluebeam's Markups List, and reads
@@ -1432,7 +1433,9 @@ function writeBluebeamColumns(doc, columns, payCol = null) {
     if (payCol && payAt < 0 && isPayColumn(b.name)) { payAt = i; return payCol; }
     return null;
   });
-  const entries = old ? old.asArray().map((x) => x) : [];
+  // (each column right in the array: Bluebeam shows none that's an object of its own, as PlanMark up to
+  // 2026.12.22 wrote them, so those are put right here too)
+  const entries = old ? old.asArray().map((x) => { const d = doc.context.lookup(x); return d instanceof PDFDict ? d.clone(doc.context) : x; }) : [];
   // The file's pay item pick list kept up with the pay items (a text column stays text).
   if (payAt >= 0 && payCol?.choices) {
     const d = doc.context.lookup(entries[payAt]);
@@ -1450,7 +1453,7 @@ function writeBluebeamColumns(doc, columns, payCol = null) {
     if (c.type === 'number' || c.type === 'formula') Object.assign(d, { Format: 'Normal', Precision: c.decimals ?? 2 });
     if (c.type === 'date') d.Format = PDFString.of('MM/dd/yyyy');
     if (c.type === 'choice') d.Items = (c.choices || []).map((o) => hexText(o));
-    entries.push(doc.context.register(doc.context.obj(d)));
+    entries.push(doc.context.obj(d));
     order.push(c);
   }
   if (!order.length) return null;
