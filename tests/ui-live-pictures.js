@@ -184,7 +184,7 @@ function sync() {
     await wait(1500);
     said.A.length = said.B.length = 0;
     await end();
-    await until(() => page.A.locator('#busy').isVisible());
+    await until(async () => /Riley/.test(await page.A.locator('#busyText').textContent())); // ("Asking for everyone's last changes…" comes first)
     check(/Riley/.test(await page.A.locator('#busyText').textContent()), 'ending waits for the others', await page.A.locator('#busyText').textContent());
     await wait(4000);
     check(await inSession('A'), 'still on while a change is on its way');
@@ -579,6 +579,7 @@ function sync() {
       check(await inSession('B'), 'the guest is still in it');
       hold = null;
       check(await until(async () => !(await inSession('B')), 25000), `session.json arrives after the ${late} line: the guest leaves`, said.B[0]);
+      await until(() => said.B.length > 0); // (the message comes a moment after it's left)
       if (late === 'closing') check(!said.A.some((t) => /confirmed/.test(t)) && /has your changes/.test(said.B[0]), 'having confirmed: the host isn\'t asked', said.A.slice(1).join(' | '));
     }
 
