@@ -3,7 +3,7 @@
 // request without an answer, refuse it, or do it and lose the answer. Two browsers stand in for two
 // computers. Real computers, sign-ins and networks are tried by hand.
 // Run with `python3 serve.py` going, then: node tests/ui-live-onedrive.js. Exits 1 on a failure.
-// (one part alone, so parts can run side by side: node tests/ui-live-onedrive.js changes | hosthung | guesthung | offline | lost | force | vanish | carryon | switch | outage | endlater | former | newhost | unsentpic | unsentline | displaced | displacedback | invited | sheets | slowdown | slowend | cancelend | slowfinish1 | slowfinish2 | leftlong | gaveup | lateend1 | lateend2)
+// (one part alone, so parts can run side by side: node tests/ui-live-onedrive.js changes | hosthung | guesthung | offline | lost | force | vanish | carryon | switch | outage | endlater | former | newhost | unsentpic | unsentline | displaced | displacedback | invited | sheets | slowdown | slowend | cancelend | slowfinish1 | slowfinish2 | leftlong | gaveup | gaveupslow | lateend1 | lateend2)
 const { chromium } = require('playwright');
 const fs = require('fs');
 const path = require('path');
@@ -711,6 +711,21 @@ const until = async (fn, ms = 15000) => { for (const t = Date.now(); Date.now() 
       check(!said.B.length, 'an hour asleep doesn\'t count as trying', said.B[0]);
       for (let k = 0; k < 14 && !said.B.length; k++) { await later('B', 60000); await wait(5200); }
       check(/couldn't be written to the shared folder in ten minutes/.test(said.B[0]), 'ten minutes of trying: it\'s said', said.B[0]);
+    });
+    // ---- M-03: asked to wait, and then the internet drops: once the wait is over, trying counts again ----
+    await part('gaveupslow', async () => {
+      const no = { who: 'B', how: 429, after: 240 };
+      faults = [no];
+      await add('B', 'late1');
+      await until(() => no.hit > 0);
+      await cmd('B', 'liveSession'); await page.B.click('#lvLeave');
+      await until(async () => !(await live('B')), 45000);
+      faults = [{ who: 'B', how: 'offline' }];
+      said.B.length = 0;
+      let n = 0;
+      for (; n < 18 && !said.B.length; n++) { await later('B', 60000); await wait(5200); }
+      check(/couldn't be written to the shared folder in ten minutes/.test(said.B[0]), 'it\'s said the changes didn\'t get there', said.B[0]);
+      check(n >= 11, 'and the wait itself didn\'t count', `${n} minutes`);
     });
     // ---- the host's ending is refused, and someone else takes over hosting before it's sent again ----
     for (const [p, body] of [['lateend1', /"ending": \{/], ['lateend2', /"committed": true/]]) {

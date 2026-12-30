@@ -22623,7 +22623,7 @@ function liveKeepWriting(L) {
     const since = Math.max(0, Math.min(60000, Date.now() - at)); // (more: the computer was asleep)
     at = Date.now();
     for (const x of liveLeftovers) {
-      if (!(isRemote(x.dir) && slowedDown())) x.leftFor += since; // (while Microsoft makes it wait it isn't tried, so that doesn't count)
+      if (!(isRemote(x.dir) && slowedDown()?.left > 0)) x.leftFor += since; // (while Microsoft makes it wait it isn't tried, so that doesn't count; once that's over, it does)
       if (x.leftFor > 10 * 60000) {
         liveLeftovers.delete(x);
         console.warn('Live session: gave up writing the last changes', x.file);
