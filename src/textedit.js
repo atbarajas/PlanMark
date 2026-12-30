@@ -372,8 +372,9 @@ export const codesOf = (bytes, font) => {
 
 export function glyphWidth(font, code) {
   if (font.widths.has(code)) return font.widths.get(code);
-  if (font.approx) return font.approx(code, font.baseFont);
-  return font.dw || (font.type0 ? 1000 : 500);
+  if (font.approx) return font.approx(code, font.baseFont, decodeText(font, [code]));
+  // (a code its /Widths leaves out is as wide as /MissingWidth says: nothing, if it says nothing)
+  return font.type0 || font.widths.size ? font.dw : font.dw || 500;
 }
 
 function decodeText(font, codes) {

@@ -36,7 +36,7 @@ import { setStampFontListener, loadStampFonts } from './stampfonts.js';
 import { layoutSheets, imposePdf, PAPERS } from './printlayout.js';
 import { pageDimensions, dimensionsNear, verifyResult, checkTakeoff, nearestStandard, scaleNotes, sheetScaleGuess, scaleBars, vectorSegments, dimensionReadings, dimensionScale, checkScale } from './scalecheck.js';
 import { proposeViews } from './viewscales.js';
-import { applyRedactions } from './redact.js';
+import { redactChecked, cutWords } from './textcheck.js';
 import { gentlePace, PaceStopped } from './gentle.js';
 import { encryptPdf, checkOwnerPassword, newSecurity, permissionBits, permissionChoices } from './crypt.js';
 import { imageToPdf, isImageFile, IMAGE_EXT } from './imagepdf.js';
@@ -14878,6 +14878,24 @@ function ownWords(it) {
   return !!(it.replies?.length || it.photos?.length || words.some((w) => w != null && w !== false && String(typeof w === 'object' ? JSON.stringify(w) : w).trim()));
 }
 
+// The Apply window's line about words that cross the edge of a box: a box takes every letter it
+// touches, so they'd lose their end. (Worked out while the window is open: a busy sheet takes a second.)
+let cutLook = 0;
+async function sayCutWords(marks, pageName) {
+  const mine = ++cutLook;
+  const line = $('#rdCut');
+  line.textContent = '';
+  line.hidden = true;
+  const byPage = new Map();
+  for (const m of marks) for (const q of m.quads) byPage.set(m.page, [...(byPage.get(m.page) || []), { rect: bbox(q), text: !!m.text }]);
+  let cut = [];
+  try { cut = await cutWords(state.baseBytes, byPage); } catch (err) { console.warn('Words at the boxes\' edges:', err); return; }
+  if (mine !== cutLook || !cut.length) return;
+  const some = cut.slice(0, 6).map((c) => `“${c.word}” ${c.gone === c.word ? 'goes whole' : `loses “${c.gone}”`} (${pageName(c.page)})`);
+  line.textContent = `${cut.length === 1 ? 'A word crosses' : `${cut.length} words cross`} the edge of a box, and a box takes every letter it touches: ${some.join(', ')}${cut.length > some.length ? `, and ${cut.length - some.length} more` : ''}. To keep ${cut.length === 1 ? 'it' : 'them'}, cancel and move the edge.`;
+  line.hidden = false;
+}
+
 async function applyRedactionMarks(only = null) {
   const marks = state.items.filter((it) => it.type === 'redact' && (!only || only.includes(it.id)));
   if (!marks.length) return;
@@ -14897,12 +14915,13 @@ async function applyRedactionMarks(only = null) {
   for (const m of marks) for (const q of m.quads) boxes.set(m.page, [...(boxes.get(m.page) || []), { rect: bbox(q) }]);
   const n = markupsAtBoxes(boxes).touched.size;
   $('#rdTouched').textContent = n ? ` (${n})` : ' (none do)';
+  const pageName = (i) => (hasLabels() ? `sheet ${pageLabel(i)}` : `page ${i + 1}`);
+  sayCutWords(marks, pageName);
   if ((await showDialog($('#redactDlg'))) !== 'ok') return;
   // A signed PDF is saved by adding the changes after the signed version, which stays in the file
   // whole: what's redacted could be read back from it. Redacting for real means writing it anew.
   if (state.diskBytes) {
     if (!confirm('This PDF is digitally signed. Signed PDFs keep the signed version inside the file, so what you redact could still be read from it.\n\nTo remove it for good, PlanMark saves the PDF anew, which ends the signatures (they will show as no longer valid).\n\nOK: redact and save it anew. Cancel: leave it as it is.')) return;
-    state.diskBytes = null;
   }
   const overlayText = $('#rdText').value.trim();
   store.set('redactText', overlayText);
@@ -14925,7 +14944,9 @@ async function applyRedactionMarks(only = null) {
   const done = await pageOp('Redacting…', async (bytes) => {
     near = markupsAtBoxes(byPage);
     deleted = alsoMarkups ? near.touched.size : 0;
-    result = await applyRedactions(bytes, byPage, { overlayText, approxWidth: standardWidth, hidden });
+    // (throws, with nothing changed, if any text outside the boxes would move or go)
+    result = await redactChecked(bytes, byPage, { overlayText, approxWidth: standardWidth, hidden, nameOf: pageName });
+    state.diskBytes = null; // (only now: a signed PDF that wasn't redacted keeps its signatures)
     return {
       bytes: result.bytes,
       remap: (items) => items.filter((it) => !ids.has(it.id) && !(alsoMarkups && near.touched.has(it.id)))

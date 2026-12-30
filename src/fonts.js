@@ -21,6 +21,7 @@ export async function initFonts() {
   for (const [fam, names] of Object.entries(FACE_NAMES)) {
     for (const [k, suffix] of [[0, ''], [1, 'B'], [2, 'I'], [3, 'BI']]) faces[fam + suffix] = await doc.embedFont(StandardFonts[names[k]]);
   }
+  for (const nm of ['Symbol', 'ZapfDingbats']) faces[nm] = await doc.embedFont(StandardFonts[nm]); // (their letters' widths)
   font = faces.helv;
   boldFont = faces.helvB;
 }
@@ -63,18 +64,35 @@ export const textWidth = (s, size, bold = false) => widthOf(bold ? boldFont : fo
 // The same for any of the three families, bold and italic too.
 export const faceWidth = (s, size, family = 'helv', bold = false, italic = false) => widthOf(faces[faceKey(family, bold, italic)] || (bold ? boldFont : font), s, size);
 
-// Glyph width (1/1000 em) for a standard-14 font that has no /Widths array in the PDF.
+// Glyph width (1/1000 em) for a standard-14 font that has no /Widths array in the PDF: its own face's
+// (a bold letter is wider), by the letter its code stands for (`ch`). Any other font: as Helvetica.
 // (Looked up once per character: Snapshot and the other content tools ask for every letter on a
 // sheet, and pdf-lib's lookup is slow enough to take seconds on a big plan sheet.)
 const stdWidths = new Map();
-export function standardWidth(code, baseFont = '') {
+export function standardWidth(code, baseFont = '', ch = String.fromCharCode(code)) {
   if (/courier/i.test(baseFont)) return 600;
-  let w = stdWidths.get(code);
+  const pi = /^(?:[A-Z]{6}\+)?(Symbol|ZapfDingbats)/.exec(baseFont)?.[1];
+  const face = pi || faceKey(/times/i.test(baseFont) ? 'times' : 'helv', /bold/i.test(baseFont), /italic|oblique/i.test(baseFont));
+  const key = `${face}|${pi ? code : ch}`;
+  let w = stdWidths.get(key);
   if (w === undefined) {
-    try { w = font.widthOfTextAtSize(String.fromCharCode(code), 1000); } catch { return 556; }
-    stdWidths.set(code, w);
+    if (!font) return 556; // (before initFonts)
+    if (pi) w = piWidth(faces[pi], pi, code);
+    else try { w = faces[face].widthOfTextAtSize(ch, 1000); } catch { w = 556; }
+    stdWidths.set(key, w);
   }
   return w;
+}
+// The two symbol fonts' letters are listed in the order of their codes, with these gaps.
+const PI_CODES = { Symbol: [[32, 126], [160, 239], [241, 254]], ZapfDingbats: [[32, 126], [128, 141], [161, 239], [241, 254]] };
+function piWidth(f, name, code) {
+  const letters = f.embedder.font.CharMetrics;
+  let at = 0;
+  for (const [a, b] of PI_CODES[name]) {
+    if (code >= a && code <= b) return letters[at + code - a].WX;
+    at += b - a + 1;
+  }
+  return letters[0].WX; // (a code with no letter: as wide as a space)
 }
 
 // A font collection (.ttc: Helvetica Neue, Avenir Next, Cambria…) holds several fonts in one file,
