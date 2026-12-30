@@ -105,6 +105,23 @@ function lineIn(p, q, r) {
   return t0 < t1;
 }
 
+// A straight piece of a line as wide as it's drawn, with its end if that isn't cut square.
+function lineShape(p, q, { ctm, lw, cap }, first, last) {
+  const det = ctm[0] * ctm[3] - ctm[1] * ctm[2];
+  if (Math.abs(det) < 1e-12) return null;
+  const back = ([x, y]) => [(ctm[3] * (x - ctm[4]) - ctm[2] * (y - ctm[5])) / det, (ctm[0] * (y - ctm[5]) - ctm[1] * (x - ctm[4])) / det];
+  const [a, b] = [back(p), back(q)];
+  const l = Math.hypot(b[0] - a[0], b[1] - a[1]);
+  if (l < 1e-9) return null;
+  const h = Math.abs(lw) / 2;
+  const d = [((b[0] - a[0]) / l) * h, ((b[1] - a[1]) / l) * h];
+  if (cap === 2 && first) { a[0] -= d[0]; a[1] -= d[1]; }
+  if (cap === 2 && last) { b[0] += d[0]; b[1] += d[1]; }
+  return [[a[0] - d[1], a[1] + d[0]], [b[0] - d[1], b[1] + d[0]], [b[0] + d[1], b[1] - d[0]], [a[0] + d[1], a[1] - d[0]]].map((x) => apply(ctm, x));
+}
+const LINES = new Set([OPS.stroke, OPS.closeStroke, OPS.fillStroke, OPS.eoFillStroke, OPS.closeFillStroke, OPS.closeEOFillStroke]);
+const CLOSED = new Set([OPS.closeStroke, OPS.closeFillStroke, OPS.closeEOFillStroke]);
+
 // A page read by PDF.js: { letters (see pageLetters), left }. left: what `boxes` have under them that isn't
 // text: 'lines' or 'a picture', or null. The boxes' own fill doesn't count, nor a picture of one color.
 async function readPage(pdf, index, boxes = [], sheet = null) {
@@ -118,6 +135,7 @@ async function readPage(pdf, index, boxes = [], sheet = null) {
   const out = [];
   let left = null;
   let clip = false;
+  let evenOdd = false;
   // (a little inside each box: what ends right at its edge isn't under it)
   const inner = boxes.filter((r) => Math.min(r[2] - r[0], r[3] - r[1]) > 2).map((r) => [r[0] + 0.5, r[1] + 0.5, r[2] - 0.5, r[3] - 0.5]);
   const path = (ops, c) => {
@@ -132,18 +150,23 @@ async function readPage(pdf, index, boxes = [], sheet = null) {
     }
     return subs;
   };
-  const underBox = (subs) => {
+  const underBox = (subs, line, closed) => {
     if (left || !inner.length) return;
     const own = subs.length === 1 && subs[0].box && around(subs[0]);
     if (own && boxes.some((r) => own[0] >= r[0] - 0.1 && own[1] >= r[1] - 0.1 && own[2] <= r[2] + 0.1 && own[3] <= r[3] + 0.1)) return; // (a box's own fill)
     for (const pts of subs) {
       const on = pts.filter((p) => !p.off);
-      if (pts.box) on.push(on[0]);
-      for (let i = 1; i < on.length; i++) if (inner.some((r) => lineIn(on[i - 1], on[i], r))) { left = 'lines'; return; }
+      if (pts.box || (closed && on.length > 2)) on.push(on[0]);
+      for (let i = 1; i < on.length; i++) {
+        if (inner.some((r) => lineIn(on[i - 1], on[i], r))) { left = 'lines'; return; }
+        // (a line is as wide as it's drawn: its sides count too)
+        const wide = line && lineShape(on[i - 1], on[i], gs, i === 1 && !closed, i === on.length - 1 && !closed);
+        if (wide && inner.some((r) => polyMeetsBox(wide, r))) { left = 'lines'; return; }
+      }
     }
   };
   let drawing = null; // the path being drawn, until it's painted or made a clip
-  let gs = { ...START, ctm: [1, 0, 0, 1, 0, 0], view: { box: sheet || page.view, paths: [] } };
+  let gs = { ...START, lw: 1, cap: 0, ctm: [1, 0, 0, 1, 0, 0], view: { box: sheet || page.view, paths: [] } };
   const stack = [];
   let tm = [1, 0, 0, 1, 0, 0];
   let tlm = tm;
@@ -187,7 +210,7 @@ async function readPage(pdf, index, boxes = [], sheet = null) {
         // (drawn with no width or no height at all: it shows nothing)
         const none = Math.abs((trm[0] * trm[3] - trm[1] * trm[2]) * gs.size * gs.size * gs.th) < 1e-6;
         const size = Math.hypot(q[3][0] - q[0][0], q[3][1] - q[0][1]) / 1.2;
-        out.push({ ch, x, y, quad: q, size, run, ink, hidden: none || outOfView(gs.view, shape, 0.25), buried: none || outOfView(gs.view, shape, 0.6 + 0.35 * size) });
+        out.push({ ch, x, y, quad: q, size, run, ink, blank: !!font.isType3Font && !b, hidden: none || outOfView(gs.view, shape, 0.25), buried: none || outOfView(gs.view, shape, 0.6 + 0.35 * size) });
       }
       at += step;
     }
@@ -201,18 +224,20 @@ async function readPage(pdf, index, boxes = [], sheet = null) {
       case OPS.transform: gs.ctm = mul(gs.ctm, a); break;
       case OPS.paintFormXObjectBegin: save(); if (a[0]) gs.ctm = mul(gs.ctm, a[0]); if (a[1]) gs.view = narrowView(gs.view, [corners(a[1]).map((p) => apply(gs.ctm, p))]); break;
       case OPS.beginGroup: save(); if (a[0]?.matrix) gs.ctm = mul(gs.ctm, a[0].matrix); break;
-      case OPS.clip: case OPS.eoClip: clip = true; break;
+      case OPS.clip: case OPS.eoClip: clip = true; evenOdd = fnArray[i] === OPS.eoClip; break;
+      case OPS.setLineWidth: [gs.lw] = a; break;
+      case OPS.setLineCap: [gs.cap] = a; break;
       case OPS.constructPath: drawing = [...(drawing || []), ...path(a[0], a[1])]; break;
       case OPS.stroke: case OPS.closeStroke: case OPS.fill: case OPS.eoFill: case OPS.fillStroke: case OPS.eoFillStroke:
       case OPS.closeFillStroke: case OPS.closeEOFillStroke: case OPS.endPath:
-        if (drawing && fnArray[i] !== OPS.endPath) underBox(drawing);
-        if (clip && drawing) gs.view = narrowView(gs.view, drawing);
+        if (drawing && fnArray[i] !== OPS.endPath) underBox(drawing, LINES.has(fnArray[i]), CLOSED.has(fnArray[i]));
+        if (clip && drawing) gs.view = narrowView(gs.view, drawing, evenOdd);
         clip = false; drawing = null; break;
       case OPS.paintImageXObject: case OPS.paintInlineImageXObject:
         if (!left && await pictureUnder(page, a[0], gs.ctm, inner)) left = 'a picture';
         break;
       case OPS.paintFormXObjectEnd: case OPS.endGroup: restore(); break;
-      case OPS.setGState: for (const [k, v] of a[0]) if (k === 'Font') [gs.font, gs.size] = v; break;
+      case OPS.setGState: for (const [k, v] of a[0]) { if (k === 'Font') [gs.font, gs.size] = v; else if (k === 'LW') gs.lw = v; else if (k === 'LC') gs.cap = v; } break;
       case OPS.beginText: tm = [1, 0, 0, 1, 0, 0]; tlm = tm; break;
       case OPS.setFont: [gs.font, gs.size] = a; break;
       case OPS.setCharSpacing: [gs.tc] = a; break;
@@ -344,7 +369,8 @@ export async function redactChecked(bytes, byPage, { nameOf = (i) => `page ${i +
       const { letters: before } = await readPage(was, index, [], sheet);
       const { letters: after, left } = await readPage(now, index, boxes, sheet);
       // (what's out of sight may go: a redaction takes it out)
-      const lost = movedLetters(before.filter((g) => !g.hidden && !nearBox(g, boxes)), after);
+      // (nor does one in a font the PDF draws itself count, if it draws nothing there)
+      const lost = movedLetters(before.filter((g) => !g.hidden && !g.blank && !nearBox(g, boxes)), after.filter((g) => !g.blank));
       if (lost.length) {
         const words = lost.slice(0, 24).map((g) => g.ch).join('');
         throw new Error(`${asItWas} On ${nameOf(index)}, ${lost.length === 1 ? 'a letter' : `${lost.length} letters`} outside the boxes would have moved or gone (“${words}${lost.length > 24 ? '…' : ''}”). Try a box around all of that text, or take that page's marks off to redact the others.`);

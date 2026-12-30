@@ -4373,6 +4373,171 @@ test('redaction: text past the edge of the sheet goes with it; text only cropped
   ok(all.includes('CROPPED'), 'what a crop hides can be shown again by taking the crop off, so it stays');
 });
 
+// How many dots of a page change outside the boxes (and a hair around them) when it's redacted.
+async function changedOutside(b, out, boxes, page = 0) {
+  const [A, B] = [await dotsOf(b, page), await dotsOf(out, page)];
+  let n = 0;
+  for (let y = 0; y < A.h; y++) {
+    for (let x = 0; x < A.w; x++) {
+      const px = x / 2; const py = (A.h - y) / 2;
+      if (boxes.some((r) => px > r[0] - 1.5 && px < r[2] + 1.5 && py > r[1] - 1.5 && py < r[3] + 1.5)) continue;
+      const i = (y * A.w + x) * 4;
+      if (Math.abs(A.d[i] - B.d[i]) + Math.abs(A.d[i + 1] - B.d[i + 1]) + Math.abs(A.d[i + 2] - B.d[i + 2]) > 240) n++;
+    }
+  }
+  return n > 30 ? n : 0; // (a few dots of a slanted edge can come out a shade apart)
+}
+async function dotsOf(bytes, page) {
+  const doc = await pdfjsLib.getDocument({ data: bytes.slice(), isEvalSupported: false }).promise;
+  const pg = await doc.getPage(page + 1);
+  const vp = pg.getViewport({ scale: 2 });
+  const c = Object.assign(document.createElement('canvas'), { width: Math.round(vp.width), height: Math.round(vp.height) });
+  const g = c.getContext('2d', { willReadFrequently: true });
+  await pg.render({ canvasContext: g, viewport: vp, background: '#fff' }).promise;
+  await doc.destroy();
+  return { w: c.width, h: c.height, d: g.getImageData(0, 0, c.width, c.height).data };
+}
+const SHOWN = 'BT /F1 12 Tf 20 300 Td (KEEP) Tj 180 0 Td (SECRET) Tj ET';
+const SHOWN_BOX = [195, 290, 270, 320];
+// Two pages: the first shows `first`, the second `second`. make(k): what both list as drawings.
+const twoPages = (first, second, make) => redactFixture(first, async (k) => {
+  const { doc, ctx, res, font } = k;
+  const p2 = doc.addPage([400, 400]);
+  const lists = await make({ ...k, fonts: { Font: { F1: font.ref } } });
+  for (const [key, v] of Object.entries(lists)) res.set(N1(key), ctx.obj(v));
+  p2.node.set(N1('Resources'), ctx.obj({ Font: { F1: font.ref }, ...lists }));
+  p2.node.set(N1('Contents'), ctx.register(ctx.stream(second)));
+});
+test('redaction leaves no copy: a second copy squeezed or spaced differently is known as the same drawing or picture', async () => {
+  const b = await twoPages('/A Do', 'q 0 0 150 400 re W n /B Do Q', ({ ctx, fonts }) => ({ XObject: {
+    A: formOf(ctx, SHOWN, [0, 0, 400, 400], fonts),
+    B: ctx.register(ctx.flateStream(SHOWN.replace(/ /g, '\n '), { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, 400, 400], Resources: fonts })),
+  } }));
+  await nothingLeft(b, { 0: SHOWN_BOX }, 'one squeezed, one not');
+  const px = new Uint8Array(20 * 20 * 3).fill(255);
+  for (let i = 0; i < 400; i++) if (i % 20 >= 12) px.set([255, 0, 0], i * 3);
+  const pic = await twoPages('q 200 0 0 200 0 200 cm /A Do Q BT /F1 12 Tf 20 50 Td (KEEP) Tj ET', 'q 0 0 80 200 re W n 200 0 0 200 0 0 cm /B Do Q', ({ ctx }) => {
+    const d = { Type: 'XObject', Subtype: 'Image', Width: 20, Height: 20, BitsPerComponent: 8, ColorSpace: 'DeviceRGB' };
+    // (B: with a PNG predictor: a 0 in front of every row)
+    const rows = new Uint8Array(20 * 61); for (let y = 0; y < 20; y++) rows.set(px.subarray(y * 60, y * 60 + 60), y * 61 + 1);
+    return { XObject: { A: ctx.register(ctx.stream(px, d)), B: ctx.register(ctx.flateStream(rows, { ...d, DecodeParms: { Predictor: 15, Colors: 3, Columns: 20 } })) } };
+  });
+  const { bytes } = await redactChecked(pic, boxesOf({ 0: [120, 195, 205, 405] }), blackOut);
+  ok(!(await everything(bytes)).includes('\xff\x00\x00\xff\x00\x00'), 'the picture\'s red dots are gone');
+});
+test('redaction leaves no copy: what the hole of an even-odd clip hides goes, and what a wound one shows stays', async () => {
+  // A frame around the word: with W* its middle is a hole; with W (both the same way round) it isn't.
+  const frame = (op) => `q 0 0 400 400 re 190 280 100 50 re ${op} n /X0 Do Q`;
+  const make = ({ ctx, fonts }) => ({ XObject: { X0: formOf(ctx, SHOWN, [0, 0, 400, 400], fonts) } });
+  await nothingLeft(await twoPages('/X0 Do', frame('W*'), make), { 0: SHOWN_BOX }, 'in the hole');
+  const shown = await redactChecked(await twoPages('/X0 Do', frame('W'), make), boxesOf({ 0: SHOWN_BOX }), blackOut);
+  ok(joined((await pdfText(shown.bytes)).slice(1)).includes('SECRET') && shown.count.again.includes(1), 'without a hole it shows, so it stays and the page is named');
+  const px = new Uint8Array(20 * 20 * 3).fill(255);
+  for (let i = 0; i < 400; i++) if (i % 20 >= 12) px.set([255, 0, 0], i * 3);
+  const pic = await twoPages('q 200 0 0 200 0 200 cm /A Do Q', 'q 0 -10 210 220 re 110 -10 100 220 re W* n 200 0 0 200 0 0 cm /A Do Q', ({ ctx }) => ({ XObject: { A: ctx.register(ctx.stream(px, { Type: 'XObject', Subtype: 'Image', Width: 20, Height: 20, BitsPerComponent: 8, ColorSpace: 'DeviceRGB' })) } }));
+  ok(!(await everything((await redactChecked(pic, boxesOf({ 0: [115, 195, 205, 405] }), blackOut)).bytes)).includes('\xff\x00\x00\xff\x00\x00'), 'picture dots in the hole');
+});
+test('redaction leaves no copy: the hidden end of a line, or side of a shape, that shows only in part', async () => {
+  const make = (shape) => ({ ctx, fonts }) => ({ XObject: { X0: formOf(ctx, `${shape} BT /F1 12 Tf 20 100 Td (KEEP) Tj ET`, [0, 0, 400, 400], fonts) } });
+  for (const [what, shape] of [['a line', '20 300 m 100 310 l 250.25 303.75 l 260.5 317.25 l S'], ['a thick one', '9 w 20 300 m 100 310 l 250.25 303.75 l 260.5 317.25 l S'], ['a shape', '20 300 m 100 310 l 250.25 303.75 l 260.5 317.25 l h f'], ['a curve', '20 300 m 100 310 l 200.5 303.75 250.25 303.75 260.5 317.25 c S']]) {
+    for (const [how, clip] of [['a square window', '0 0 150 400 re W n'], ['a slanted one', '0 0 m 180 0 l 120 400 l 0 400 l h W n'], ['an L-shaped one', '0 0 m 400 0 l 400 150 l 150 150 l 150 400 l 0 400 l h W n']]) {
+      const b = await twoPages('/X0 Do', `q ${clip} /X0 Do Q`, make(shape));
+      const box = [180, 290, 280, 330];
+      const { bytes } = await nothingLeft(b, { 0: box }, `${what}, ${how}`, ['KEEP'], '250.25');
+      ok(!(await everything(bytes)).includes('260.5'), `${what}, ${how}: its end`);
+      eq(await changedOutside(b, bytes, [], 1), 0, `${what}, ${how}: page 2 looks as it did`);
+      eq(await changedOutside(b, bytes, [box]), 0, `${what}, ${how}: page 1 outside the box`);
+    }
+  }
+});
+test('redaction leaves no copy: looks of a markup that aren\'t in use, and one its own edge crops', async () => {
+  const stamp = (AP, more = {}) => twoPages('/X0 Do', 'BT /F1 12 Tf 20 200 Td (KEEP) Tj ET', ({ doc, ctx, fonts }) => {
+    const x = formOf(ctx, SHOWN, [0, 0, 400, 400], fonts);
+    const none = formOf(ctx, '0 0 5 5 re f', [0, 0, 400, 400], {});
+    const crop = formOf(ctx, '/X0 Do', [0, 0, 150, 400], { XObject: { X0: x } });
+    doc.getPage(1).node.set(N1('Annots'), ctx.obj([ctx.register(ctx.obj({ Type: 'Annot', Subtype: 'Stamp', Rect: [0, 0, 400, 400], F: 4, ...more, AP: AP({ x, none, crop }) }))]));
+    return { XObject: { X0: x } };
+  });
+  await nothingLeft(await stamp(({ x, none }) => ({ N: { Off: none, Old: x } }), { AS: 'Off' }), { 0: SHOWN_BOX }, 'another state');
+  await nothingLeft(await stamp(({ x, none }) => ({ N: none, D: x })), { 0: SHOWN_BOX }, 'pressed down');
+  await nothingLeft(await stamp(({ crop }) => ({ N: crop })), { 0: SHOWN_BOX }, 'cropped by its own edge');
+  const { count, bytes } = await redactChecked(await stamp(({ x, none }) => ({ N: { Off: none, On: x } }), { AS: 'On' }), boxesOf({ 0: SHOWN_BOX }), blackOut);
+  ok(count.again.includes(1) && (await everything(bytes)).includes('SECRET'), 'one in use shows it: it stays, and its page is named');
+});
+test('redaction takes a thick line by its whole width, and only where the boxes are', async () => {
+  const box = [100, 200, 200, 240];
+  for (const [what, line] of [
+    ['beside its middle', '12 w 1 0 0 RG 50.5 196.25 m 350.5 196.25 l S'], ['slanted', '14 w 0 0 1 RG 60 150 m 330 262 l S'],
+    ['at its square end', '20 w 2 J 50 220 m 93 220 l S'], ['at its round end', '20 w 1 J 50 220 m 93 220 l S'],
+    ['at a pointed corner', '10 w 0 j 60 160 m 92 220 l 60 280 l S'], ['at a round corner', '20 w 1 j 60 160 m 94 220 l 60 280 l S'], ['dashed', '12 w [30 10] 5 d 50 196 m 350 196 l S'],
+    ['closed', '16 w 210 150 100 100 re S'], ['see-through', '/G1 gs 12 w 50 196 m 350 196 l S'], ['thin, across', '1 w 50 150 m 250 250 l S'], ['thin, dashed, across', '[9 4] 2 d 50 215 m 350 225 l S'],
+    ['filled too', '1 1 0 rg 12 w 60 120 180 74 re B'], ['through a drawing\'s own scale', 'q 3 0 0 1 0 0 cm 8 w 20 196 m 110 196 l S Q'],
+  ]) {
+    const b = await redactFixture(line, ({ ctx, res }) => res.set(N1('ExtGState'), ctx.obj({ G1: { CA: 0.4 } })));
+    const { bytes } = await redactChecked(b, boxesOf({ 0: box }), blackOut);
+    eq(await changedOutside(b, bytes, [box]), 0, `${what}: changed outside the box`);
+    // Nothing under the box once its own fill is taken off.
+    const bare = await applyRedactions(b, new Map([[0, [{ rect: box, fill: [1, 1, 1] }]]]), blackOut);
+    const d = await PDFDocument.load(bare.bytes); const c = raw(decodePDFRawStream(d.getPage(0).node.Contents()).decode()).replace(/1 1 1 rg [\d. ]+ re f/, '');
+    d.getPage(0).node.set(N1('Contents'), d.context.register(d.context.stream(c)));
+    const dots = await dotsOf(await d.save(), 0); let ink = 0;
+    for (let y = 400 - 240 + 1; y < 400 - 200 - 1; y++) for (let x = 101; x < 199; x++) if (Math.min(...dots.d.slice((y * 2 * dots.w + x * 2) * 4, (y * 2 * dots.w + x * 2) * 4 + 3)) < 200) ink++;
+    eq(ink, 0, `${what}: ink left under the box`);
+  }
+});
+test('redaction: a picture shown twice, redacted in one place, keeps what the other shows', async () => {
+  const px = new Uint8Array(200 * 200 * 3);
+  for (let i = 0; i < 40000; i++) px.set(i % 200 >= 120 ? [255, 0, 0] : [0, 160, 0], i * 3);
+  const b = await redactFixture('q 0 0 150 200 re W n 200 0 0 200 0 0 cm /Im1 Do Q q 200 0 0 200 200 200 cm /Im1 Do Q', ({ ctx, res }) => res.set(N1('XObject'), ctx.obj({ Im1: ctx.register(ctx.stream(px, { Type: 'XObject', Subtype: 'Image', Width: 200, Height: 200, BitsPerComponent: 8, ColorSpace: 'DeviceRGB' })) })));
+  const box = [210, 210, 290, 390];
+  const one = await redactChecked(b, boxesOf({ 0: box }), blackOut);
+  eq(await changedOutside(b, one.bytes, [box]), 0, 'both as they were outside the box');
+  const box2 = [20, 20, 60, 60];
+  const two = await redactChecked(one.bytes, boxesOf({ 0: box2 }), blackOut);
+  eq(await changedOutside(one.bytes, two.bytes, [box2]), 0, 'redacted again');
+});
+test('redaction: letters a PDF draws itself, told apart by its base encoding, stay when another goes', async () => {
+  const font = (Encoding) => ({ ctx, res }) => {
+    const sq = (x) => ctx.register(ctx.stream(`1000 0 0 0 700 700 d1 ${x} 0 ${700 - x} 700 re f`));
+    res.lookup(N1('Font')).set(N1('F2'), ctx.obj({ Type: 'Font', Subtype: 'Type3', FontBBox: [0, 0, 700, 700], FontMatrix: [0.001, 0, 0, 0.001, 0, 0], CharProcs: { A: sq(0), B: sq(200), Eacute: sq(300), one: sq(400) }, Encoding, FirstChar: 0, LastChar: 255, Widths: Array(256).fill(1000), Resources: {} }));
+  };
+  for (const [what, enc] of [['with one of its own', { Type: 'Encoding', BaseEncoding: 'WinAnsiEncoding', Differences: [65, 'A'] }], ['alone', 'WinAnsiEncoding']]) {
+    const b = await redactFixture('BT /F2 20 Tf 50 300 Td (AB\\3111) Tj 100 0 Td (AB) Tj ET', font(enc));
+    const box = [48, 295, 69, 320];
+    const { bytes } = await redactChecked(b, boxesOf({ 0: box }), blackOut);
+    eq(await changedOutside(b, bytes, [box]), 0, `${what}: the others are drawn as before`);
+  }
+  // The check sees a letter whose drawing has gone, though its text still reads.
+  const b = await redactFixture('BT /F2 20 Tf 50 300 Td (AB) Tj ET BT /F1 12 Tf 200 100 Td (GONE) Tj ET', font('WinAnsiEncoding'));
+  const spoil = async (...a) => { const r = await applyRedactions(...a); const d = await PDFDocument.load(r.bytes); d.getPage(0).node.Resources().lookup(N1('Font')).lookup(N1('F2')).lookup(N1('CharProcs')).delete(N1('B')); return { ...r, bytes: await d.save() }; };
+  let said = '';
+  try { await redactChecked(b, boxesOf({ 0: [195, 95, 250, 115] }), { ...blackOut, redact: spoil }); } catch (e) { said = e.message; }
+  ok(/a letter outside the boxes/.test(said), said || 'let through');
+});
+test('redaction: a small picture written inside the page loses only what\'s under the box', async () => {
+  const px = new Uint8Array(8 * 8); for (let i = 0; i < 64; i++) px[i] = 40 + i * 2;
+  const hexOf = (a) => [...a].map((v) => v.toString(16).padStart(2, '0')).join('');
+  const box = [100, 100, 150, 150];
+  for (const [what, ops] of [['gray', `/W 8 /H 8 /BPC 8 /CS /G /F /AHx ID ${hexOf(px)}> EI`], ['a mask, in the color in force', '/W 8 /H 8 /IM true /BPC 1 /F /AHx ID 00ff00aa00ff0055> EI']]) {
+    const b = await redactFixture(`q 0 0.6 0 rg 200 0 0 200 100 100 cm BI ${ops} Q`);
+    const { bytes } = await redactChecked(b, boxesOf({ 0: box }), blackOut);
+    eq(await changedOutside(b, bytes, [box]), 0, what);
+    ok(!(await everything(bytes)).includes(what === 'gray' ? hexOf(px.subarray(56, 58)) : '00ff00aa00ff0055'), `${what}: the original is gone`);
+  }
+});
+test('redaction: a hatch keeps its pattern outside the box; what only showed under the box goes from it', async () => {
+  const tile = (Matrix, step, draw) => ({ ctx, res, font }) => res.set(N1('Pattern'), ctx.obj({ P1: ctx.register(ctx.stream(draw, { Type: 'Pattern', PatternType: 1, PaintType: 1, TilingType: 1, BBox: [0, 0, step, step], XStep: step, YStep: step, Matrix, Resources: { Font: { F1: font.ref } } })) }));
+  const paint = '/Pattern cs /P1 scn 50 50 300 300 re f';
+  const box = [120, 120, 160, 160];
+  for (const [what, m, step, draw] of [['small', [1, 0, 0, 1, 0, 0], 10, '1 w 0 0 m 10 10 l S'], ['turned', [0.7, 0.7, -0.7, 0.7, 3, 5], 12, '2 2 5 5 re f'], ['big tiles', [1, 0, 0, 1, 0, 0], 120, '2 w 0 0 m 120 120 l S 10 60 30 30 re f']]) {
+    const b = await redactFixture(paint, tile(m, step, draw));
+    const { bytes } = await redactChecked(b, boxesOf({ 0: box }), blackOut);
+    eq(await changedOutside(b, bytes, [box]), 0, what);
+  }
+  const once = await redactFixture(paint, tile([1, 0, 0, 1, 0, 0], 400, 'BT /F1 12 Tf 122 130 Td (SECRET) Tj ET BT /F1 12 Tf 60 300 Td (SHOWNPART) Tj ET'));
+  ok((await nothingLeft(once, { 0: [120, 120, 180, 160] }, 'a tile shown once', [])).all.includes('SHOWNPART'), 'the rest of it stays');
+});
+
 test('flattening a hidden layer keeps the settings the rest of the page uses', async () => {
   const doc = await PDFDocument.create();
   const pg = doc.addPage([400, 300]);
