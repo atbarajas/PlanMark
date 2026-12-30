@@ -15,7 +15,7 @@
 // The idea of parts is redcolumn's (apps/web/src/studio/drive/DriveSession.ts, Apache License 2.0,
 // vendor/NOTICE-redcolumn.txt); this is PlanMark's own journal format.
 
-import { graph, GraphError } from './msgraph.js';
+import { graph, GraphError, slowedDown, waitWords } from './msgraph.js';
 
 export const PART_BYTES = 192 << 10;
 const UPLOAD_PIECE = 16 * 327680; // 5 MB: Graph wants pieces in multiples of 320 KB
@@ -54,7 +54,9 @@ export async function driveIO(op, path, extra = {}, opts = {}) {
   // (these are small, but for pictures: one with no answer is given up on soon, and tried again, rather
   // than holding the session up for minutes)
   const timeout = /\/pic-[^/]*$/.test(path) ? 120 : 30;
-  const g = (method, p, o = {}) => (opts.graph || graph)(method, p, { level: levelOf(path), timeout, ...o });
+  // (nor does it sit through a long wait Microsoft asks for: it's tried again too, and nothing is sent meanwhile)
+  const patience = extra.patience ?? 30000;
+  const g = (method, p, o = {}) => (opts.graph || graph)(method, p, { level: levelOf(path), timeout, patience, ...(extra.tries ? { tries: extra.tries } : {}), ...o });
   const addr = graphAddr(path);
   try {
     if (op === 'list') {
@@ -94,6 +96,12 @@ export async function driveIO(op, path, extra = {}, opts = {}) {
     throw err;
   }
   throw new Error(`Unknown session operation ${op}`);
+}
+
+/** That Microsoft has asked PlanMark to slow down, and when it tries again (null: it hasn't). after: only once it has gone on that many ms. */
+export function slowText(after = 0, s = slowedDown()) {
+  if (!s || Date.now() - s.since < after) return null;
+  return `Microsoft asked PlanMark to slow down (too many requests to OneDrive). It tries again ${s.left > 0 ? `in ${waitWords(s.left)}` : 'now'}.`;
 }
 
 /** Why a session's files can't be written (or read) just now, in plain words. */

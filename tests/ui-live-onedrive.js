@@ -3,7 +3,7 @@
 // request without an answer, refuse it, or do it and lose the answer. Two browsers stand in for two
 // computers. Real computers, sign-ins and networks are tried by hand.
 // Run with `python3 serve.py` going, then: node tests/ui-live-onedrive.js. Exits 1 on a failure.
-// (one part alone, so parts can run side by side: node tests/ui-live-onedrive.js changes | hosthung | guesthung | offline | lost | force | vanish | carryon | switch | outage | endlater | former | newhost | unsentpic | unsentline | displaced | displacedback | invited | sheets)
+// (one part alone, so parts can run side by side: node tests/ui-live-onedrive.js changes | hosthung | guesthung | offline | lost | force | vanish | carryon | switch | outage | endlater | former | newhost | unsentpic | unsentline | displaced | displacedback | invited | sheets | slowdown | slowend | cancelend | slowfinish1 | slowfinish2 | leftlong | gaveup | gaveupslow | lateend1 | lateend2)
 const { chromium } = require('playwright');
 const fs = require('fs');
 const path = require('path');
@@ -37,7 +37,7 @@ const until = async (fn, ms = 15000) => { for (const t = Date.now(); Date.now() 
     if (f) {
       f.hit = (f.hit || 0) + 1;
       if (f.how === 'offline') offline();
-      if (typeof f.how === 'number') return { status: f.how, body: Buffer.from(JSON.stringify({ error: { code: 'x', message: 'Refused.' } })).toString('base64') };
+      if (typeof f.how === 'number') return { status: f.how, headers: f.after ? { 'retry-after': String(f.after) } : {}, body: Buffer.from(JSON.stringify({ error: { code: 'x', message: 'Refused.' } })).toString('base64') };
       if (f.how === 'hang') {
         for (const t = Date.now(); faults.includes(f); await wait(50)) if (Date.now() - t > giveUp) throw new Error("Couldn't reach Microsoft: The request timed out.");
       }
@@ -335,6 +335,9 @@ const until = async (fn, ms = 15000) => { for (const t = Date.now(); Date.now() 
       await page.A.click('#lvBarJoin');
       check(await until(() => live('A')) && await until(() => both('during')), 'the guest\'s change meanwhile is there, once');
       check(!/Alex/.test(await text('A', '#lvWho')), 'the host\'s own earlier visit isn\'t listed', await text('A', '#lvWho'));
+      if (!(await page.B.locator('#liveDlg').isVisible())) await cmd('B', 'liveSession');
+      await until(() => page.B.evaluate(() => window.planmark.state.live.people.size > 1)); await wait(300);
+      check(((await text('B', '#lvWho')).match(/Alex/g) || []).length === 1, 'the guest sees the host once, not as two people', await text('B', '#lvWho'));
       await add('A', 'h2'); await add('B', 'g2');
       check(await until(async () => (await both('h2')) && (await both('g2'))), 'changes go both ways');
       const t = Date.now();
@@ -570,6 +573,176 @@ const until = async (fn, ms = 15000) => { for (const t = Date.now(); Date.now() 
       await wait(4000);
       check(await where('A') === right && await where('B') === right, 'every markup is still on its sheet', `${await where('A')} | ${await where('B')}`);
     });
+
+    // ---- Microsoft asks one computer to slow down (429): everything waits, once, and it says so ----
+    await part('slowdown', async () => {
+      const no = { who: 'A', how: 429, after: 25 };
+      faults = [no];
+      await add('A', 'mine'); await picture('A', 'pic1');
+      check(await until(() => no.hit > 0), 'the host is refused: too many requests');
+      await wait(1000);
+      const hit = no.hit;
+      await add('A', 'mine2'); await add('B', 'theirs');
+      check(await until(async () => /asked PlanMark to slow down.*tries again in about \d+ seconds/.test(await text('A', '#lvState')), 8000), 'the panel says why, and when it tries again', await text('A', '#lvState'));
+      await wait(12000);
+      check(no.hit === hit, 'nothing more is asked meanwhile', `${hit} then ${no.hit}`);
+      // A save doesn't wait for it: it's asked.
+      said.A.length = 0; decline = /Save without them/;
+      await page.A.evaluate(() => { window.planmark.save(); });
+      check(await until(() => said.A.some((t) => decline.test(t)), 15000) || no.hit > hit, 'a save asks rather than wait', said.A[0]);
+      check(await until(() => no.hit > hit, 20000), 'after the wait it asks again');
+      await wait(3000);
+      check(no.hit === hit + 1, 'one request first, not all of them', `${hit} then ${no.hit}`);
+      check(!/not heard from/.test(await text('A', '#lvWho')), 'and the other isn\'t said to have gone', await text('A', '#lvWho'));
+      faults = [];
+      check(await until(async () => (await both('mine')) && (await both('mine2')) && (await both('theirs')) && (await both('pic1')), 45000), 'let in again: everything arrives, once');
+      check(await until(async () => !/slow down/.test(await text('A', '#lvState'))), 'and it\'s no longer said');
+      await endsWell(['mine', 'mine2', 'theirs', 'pic1+picture']);
+    });
+
+    // ---- the same while the host is ending it: said, can be canceled, and it still ends whole ----
+    await part('slowend', async () => {
+      await add('A', 'h1'); await until(() => both('h1'));
+      const no = { how: 429, after: 20 };
+      faults = [no];
+      await add('B', 'g1');
+      await until(() => no.hit > 0);
+      await end();
+      check(await until(async () => /Microsoft asked PlanMark to slow down/.test(await text('A', '#busyText')), 15000), 'it says what it\'s waiting for', await text('A', '#busyText'));
+      decline = /confirmed that all their changes/;
+      await page.A.click('#busyCancel');
+      check(await until(async () => !(await covered('A')), 2000), 'Cancel works at once');
+      await wait(1000);
+      check(await live('A') && await live('B') && !(await begun()), 'and the session is still on', said.A.at(-1));
+      said.A.length = 0;
+      await end();
+      await wait(3000);
+      faults = [];
+      check(await until(async () => !(await live('A')) && !(await live('B')), 90000), 'left to wait, it ends for both');
+      check(!said.A.some((t) => /hasn't confirmed|hasn't ended/.test(t)), 'with nothing to try again', said.A.join(' | '));
+      check(/with your changes in it/.test(said.B[0]), 'the guest is told their changes are in', said.B[0]);
+      check(same(await saved(), ['h1', 'g1']), 'and they are');
+    });
+
+    // ---- Cancel once everyone has answered, while a request is still going: it doesn't end ----
+    await part('cancelend', async () => {
+      await add('A', 'h1'); await add('B', 'g1');
+      await until(async () => (await both('h1')) && (await both('g1')));
+      giveUp = 26000;
+      const before = fs.readFileSync(PDF);
+      // (session.json is looked at right after the guest's answer is read, and that gets no answer)
+      await page.A.evaluate(() => { const L = window.planmark.state.live; Object.defineProperty(L, 'infoAt', { get: () => (L.closed?.size ? 0 : Date.now()), set() {} }); });
+      const hang = { who: 'A', method: 'GET', path: ROOTINFO, how: 'hang' };
+      faults = [hang];
+      said.A.length = 0;
+      await end();
+      check(await until(() => hang.hit > 0 && page.A.evaluate(() => window.planmark.state.live.closed?.size > 0)), 'the guest has answered, and a request is still going');
+      await page.A.click('#busyCancel');
+      await wait(1500);
+      faults = [];
+      await wait(6000);
+      check(await live('A') && await live('B') && !(await begun()) && !(await endLines()), 'Cancel: the session is still on');
+      check(before.equals(fs.readFileSync(PDF)), 'and nothing was saved');
+      check(said.A.length === 1, 'nor anything more asked', said.A.slice(1).join(' | '));
+      check(await until(async () => !(await covered('A')) && !(await covered('B'))), 'both carry on');
+      await page.A.evaluate(() => { const L = window.planmark.state.live; delete L.infoAt; });
+      await add('A', 'h2'); await add('B', 'g2');
+      check(await until(async () => (await both('h2')) && (await both('g2'))), 'changes go both ways');
+      await endsWell(['h1', 'g1', 'h2', 'g2']);
+    });
+
+    // ---- the PDF is saved, then Microsoft asks for ten minutes: before "ending" is written (1), or after (2) ----
+    for (const [p, first] of [['slowfinish1', { how: 429, after: 600 }], ['slowfinish2', {}]]) {
+      await part(p, async () => {
+        await add('A', 'h1'); await add('B', 'g1');
+        await until(async () => (await both('h1')) && (await both('g1')));
+        const no = { who: 'A', how: 429, after: 600 };
+        const start1 = { who: 'A', method: 'PUT', path: ROOTINFO, body: ENDING, ...first, then: [no] };
+        faults = [start1];
+        said.A.length = 0;
+        await end();
+        check(await until(() => start1.hit > 0, 40000), 'the PDF is saved, and it\'s about to end');
+        const t = Date.now();
+        check(await until(async () => !(await live('A')) && !(await covered('A')), 60000), 'the host isn\'t held up', `${Math.round((Date.now() - t) / 1000)} s`);
+        check(said.A.some((x) => /couldn't tell the others/.test(x)) === (p === 'slowfinish1'), 'asked first, if the others can\'t be told', said.A.at(-1));
+        check(/told as soon as/.test(await text('A', '#hint')), 'and it\'s said they\'re told later', await text('A', '#hint'));
+        const other = path.join(WORK, 'Other.pdf');
+        fs.copyFileSync(path.join(ROOT, 'samples/sample-plan.pdf'), other);
+        await open('A', other);
+        check(await page.A.evaluate(() => window.planmark.state.fileName) === 'Other.pdf', 'another PDF can be opened');
+        const hits = no.hit || 0;
+        await wait(12000);
+        check((no.hit || 0) === hits && hits <= 2, 'nothing more is asked of Microsoft meanwhile', `${hits} then ${no.hit || 0}`);
+        check(await live('B') && !(await ended()), 'the guest is still in it');
+        check(same(await saved(), ['g1', 'h1']), 'the PDF has everyone\'s changes');
+        // The ten minutes over, with PlanMark open all along (1), or closed and opened again (2).
+        faults = [];
+        if (p === 'slowfinish1') await later('A', 601000); else await start('A', { fresh: false });
+        check(await until(ended, 70000), 'then it\'s written that it ended');
+        check(await until(async () => !(await live('B')) && said.B.length > 0, 45000) && /with your changes in it/.test(said.B[0]), 'and the guest is told their changes are in', said.B[0]);
+      });
+    }
+
+    // ---- M-02: a guest leaves with changes unsent, and Microsoft has asked for fifteen minutes ----
+    await part('leftlong', async () => {
+      const no = { who: 'B', how: 429, after: 900 };
+      faults = [no];
+      await add('B', 'late1'); await picture('B', 'pic1');
+      await until(() => no.hit > 0);
+      await cmd('B', 'liveSession'); await page.B.click('#lvLeave');
+      check(await until(async () => !(await live('B')), 45000), 'the guest leaves');
+      check(/still waiting to be written.*about 15 minutes/.test(await text('B', '#hint')), 'and is told how long it takes', await text('B', '#hint'));
+      said.B.length = 0;
+      await later('B', 660000); await wait(12000);
+      check(!said.B.length, 'eleven minutes on: not given up on', said.B[0]);
+      faults = [];
+      await later('B', 245000);
+      check(await until(async () => (await has('A', 'late1')) === 1 && (await has('A', 'pic1')) === 1, 30000), 'fifteen minutes on: it all gets there, once');
+      check(!said.B.length, 'with nothing said to be lost', said.B[0]);
+    });
+    // ---- the same with no internet: given up on after ten minutes of trying, not for a computer asleep ----
+    await part('gaveup', async () => {
+      faults = [{ who: 'B', how: 'offline' }];
+      await add('B', 'late1');
+      await cmd('B', 'liveSession'); await page.B.click('#lvLeave');
+      await until(async () => !(await live('B')), 45000);
+      said.B.length = 0;
+      await later('B', 3600000); await wait(6000);
+      check(!said.B.length, 'an hour asleep doesn\'t count as trying', said.B[0]);
+      for (let k = 0; k < 14 && !said.B.length; k++) { await later('B', 60000); await wait(5200); }
+      check(/couldn't be written to the shared folder in ten minutes/.test(said.B[0]), 'ten minutes of trying: it\'s said', said.B[0]);
+    });
+    // ---- M-03: asked to wait, and then the internet drops: once the wait is over, trying counts again ----
+    await part('gaveupslow', async () => {
+      const no = { who: 'B', how: 429, after: 240 };
+      faults = [no];
+      await add('B', 'late1');
+      await until(() => no.hit > 0);
+      await cmd('B', 'liveSession'); await page.B.click('#lvLeave');
+      await until(async () => !(await live('B')), 45000);
+      faults = [{ who: 'B', how: 'offline' }];
+      said.B.length = 0;
+      let n = 0;
+      for (; n < 18 && !said.B.length; n++) { await later('B', 60000); await wait(5200); }
+      check(/couldn't be written to the shared folder in ten minutes/.test(said.B[0]), 'it\'s said the changes didn\'t get there', said.B[0]);
+      check(n >= 11, 'and the wait itself didn\'t count', `${n} minutes`);
+    });
+    // ---- the host's ending is refused, and someone else takes over hosting before it's sent again ----
+    for (const [p, body] of [['lateend1', /"ending": \{/], ['lateend2', /"committed": true/]]) {
+      await part(p, async () => {
+        await add('A', 'h1'); await until(() => both('h1'));
+        const no = { who: 'A', method: 'PUT', path: ROOTINFO, body, how: 429, after: 3 };
+        faults = [no];
+        await end();
+        check(await until(() => no.hit > 0, 40000), 'the host\'s ending is refused');
+        await leave(SAMHOSTS);
+        faults = [];
+        await wait(9000);
+        const now = (await infos()).find((i) => i.hostClient === SAM);
+        check(!!now && !now.ended, 'someone else\'s hosting isn\'t written over', JSON.stringify((await infos()).map((i) => [i.host, !!i.ending, !!i.ended])));
+        check(await until(() => said.A.some((t) => /took over hosting/.test(t)), 20000), 'and the host is told', said.A.at(-1));
+      });
+    }
 
     // ---- another document in front while it's ending: the guest's, and the host's ----
     await part('switch', async () => {
