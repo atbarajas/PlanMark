@@ -170,12 +170,12 @@ async function host(m) {
     await p.click('#xlUnlink');
     await p.click('#xlExisting'); await p.waitForTimeout(1500);
     got = [writes, await p.textContent('#xlState')];
-    check(got[0] === 0 && /Not being updated/.test(got[1]), 'linked again: still not written', got);
+    check(got[0] === 0 && /Not being updated/.test(got[1]) && await comment() === 'Changed here', 'linked again: still not written, and the later change here stays', got);
 
     // ---- told to go on: just these quantities ----
     await p.click('#xlAnyway'); await p.waitForTimeout(1000);
     got = [asked.length, writes, await cells(['F', 'N', 'P']), await p.evaluate(() => !!document.querySelector('#xlAnyway').parentElement.offsetHeight)];
-    check(same(got, [0, 1, ['50', 'Second note', 'F4*10'], false]), 'Update the workbook anyway: written, with what\'s the person\'s kept', got);
+    check(same(got, [0, 1, ['50', 'Changed here', 'F4*10'], false]), 'Update the workbook anyway: written, with what\'s the person\'s kept', got);
     await done();
     await edit('l', { subject: 'Gutter' }); await p.waitForTimeout(look);
     got = [writes, await cells(['D', 'F']), await chip()];
@@ -198,7 +198,7 @@ async function host(m) {
     await p.waitForTimeout(look);
     slow = 0;
     got = [asked.length, writes, await cells(['F', 'N', 'P']), await chip()];
-    check(same(got, [0, 3, ['100', 'Second note', 'F4*10'], 'Excel linked']), 'the scale put right: 100 ft, written by itself', got);
+    check(same(got, [0, 3, ['100', 'Changed here', 'F4*10'], 'Excel linked']), 'the scale put right: 100 ft, written by itself', got);
     await p.keyboard.press('Control+z'); await p.waitForTimeout(look);
     got = [writes, await cells(['F']), await chip()];
     check(same(got, [3, ['100'], 'Excel: check the scale']), 'that undone: held again', got);

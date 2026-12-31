@@ -1018,6 +1018,7 @@ async function openBytesNow(bytes, name, handle, opts = {}) {
     lap('shown');
     busy(null); // the drawing is up: what's left (checking for signatures) needn't hold it
     if (handle?.path && !handle.createWritable) state.fileStamp = stamp || await diskStamp(handle.path);
+    session.fromRecovery = !!opts.recovered;
     if (opts.recovered) { // (a recovery copy: it has unsaved changes from the start, and keeps its place in the recovery folder)
       if (opts.recovered.stamp) state.fileStamp = opts.recovered.stamp; // compare with the file as it was when you opened it
       session.recoverId = opts.recovered.id;
@@ -13120,8 +13121,10 @@ function xlSetTaken(path, v) {
   if (v && Object.keys(v).length) all[path] = v; else delete all[path];
   store.set('excelTaken', all);
 }
+// (after an unlink, kept under both paths for this PDF alone: linked again, they aren't new)
+const xlLeftKey = (path, pdf) => `${path}|${pdf}`;
 // Values taken from Excel that aren't in the PDF's file yet: { PDF path → { xl (the workbook), v: { id →
-// { column → { was, now, seq } } } } }, kept on this computer. Closed without saving (or a crash), the markups
+// { column → { was (every value it had before, as far as known), now, seq } } } } }, kept on this computer. Closed without saving (or a crash), the markups
 // don't have them when the PDF is opened again, while the workbook still does: they come in again then, or
 // the next update would clear them there too. Emptied as the PDF is saved.
 const xlUnsaved = (pdf) => store.get('excelUnsaved', {})[pdf] || null;
@@ -13130,39 +13133,62 @@ function xlSetUnsaved(pdf, u) {
   if (u && Object.keys(u.v).length) all[pdf] = u; else if (pdf in all) delete all[pdf]; else return;
   store.set('excelUnsaved', all);
 }
+// The opened PDFs that have been given what's on their list (or that it was taken on) → their path. From then
+// on, what their markups say is what's meant. (Kept through an unlink; a PDF opened again is another one.)
+const xlGiven = new WeakMap();
+// What the open markups say for a value on the list: { type, have, newer: it was put there after Excel's }.
+// Newer is one changed since the PDF was opened, or, in unsaved work brought back after a crash, one it
+// never had before Excel's came in.
+function xlLook(cols) {
+  const types = new Map(cols.map((c) => [c.k, c.type]));
+  const cells = (items) => new Map(xlRows(cols, undefined, items).map((r) => [r.id, r.cells]));
+  const now = cells(state.items);
+  const open = state.itemsAtOpen === undefined ? now : cells(JSON.parse(state.itemsAtOpen));
+  return (id, k, r) => {
+    const type = types.get(k);
+    if (!type || !now.has(id)) return null;
+    const have = xlNorm(type, now.get(id)[k]);
+    const changed = !open.has(id) || xlNorm(type, open.get(id)[k]) !== have;
+    return { type, have, newer: have !== r.now && (changed || (!!active.fromRecovery && !r.was.includes(have))) };
+  };
+}
 // The PDF was saved at this path, with every change up to `seq` in it. (doc: the opened PDF. One opened
-// again whose workbook couldn't be read yet still hasn't got them: they stay in the list.)
+// again whose workbook couldn't be read yet still hasn't got them: those stay in the list, unless something
+// newer was saved in their place.)
 function xlPdfSaved(pdf, seq, doc = state.pdf) {
   const u = pdf && xlUnsaved(pdf);
-  const run = u && xlRuns.get(u.xl);
-  if (!run || run.again || run.pdf !== doc) return;
+  if (!u) return;
+  let saved = (r) => r.seq <= seq;
+  if (xlGiven.get(doc) !== pdf) {
+    if (doc !== state.pdf || state.editSeq !== seq) return; // (changed meanwhile: the next save tells)
+    const look = xlLook(xlColumns());
+    saved = (r, id, k) => { const l = look(id, k, r); return !!l && (l.have === r.now || l.newer); };
+  }
   for (const [id, ks] of Object.entries(u.v)) {
-    for (const [k, r] of Object.entries(ks)) if (r.seq <= seq) delete ks[k];
+    for (const [k, r] of Object.entries(ks)) if (saved(r, id, k)) delete ks[k];
     if (!Object.keys(ks).length) delete u.v[id];
   }
   xlSetUnsaved(pdf, u);
 }
 // The PDF opened again: which of those values it's without, as changes to put on the markups again. Only
-// while the workbook still has them. Unsaved work brought back after a crash is newer: a value changed
-// since it was taken stays. The rest of the list is brought up to date.
+// while the workbook still has them, and nothing newer is there (see xlLook). The rest of the list is
+// brought up to date; a read-only PDF's list stays as it is (they can't go in yet).
 function xlTakeAgain(pdf, path, read, cols) {
   const u = xlUnsaved(pdf);
-  if (!u) return [];
-  const types = new Map(cols.map((c) => [c.k, c.type]));
-  const now = new Map(xlRows(cols).map((r) => [r.id, r.cells]));
+  if (!u || (u.xl === path && xlGiven.get(state.pdf) === pdf)) return []; // (linked again: it had them)
+  const look = xlLook(cols);
   const out = [];
   const v = {};
   for (const [id, ks] of u.xl === path ? Object.entries(u.v) : []) {
     for (const [k, r] of Object.entries(ks)) {
-      const type = types.get(k);
-      if (!type || !now.has(id) || xlNorm(type, read.rows.get(id)?.[k], read.d1904) !== r.now) continue;
-      const have = xlNorm(type, now.get(id)[k]);
-      if (have !== r.now && state.dirty && have !== r.was) continue;
+      const l = look(id, k, r);
+      if (!l || l.newer || xlNorm(l.type, read.rows.get(id)?.[k], read.d1904) !== r.now) continue;
+      if (l.have === r.now && !state.dirty) continue; // (in the file already)
       (v[id] ||= {})[k] = { ...r, seq: state.editSeq || 0 };
-      if (have !== r.now) out.push({ id, k, value: r.now });
+      if (l.have !== r.now) out.push({ id, k, value: r.now });
     }
   }
-  xlSetUnsaved(pdf, { xl: path, v });
+  if (!state.readOnly) xlSetUnsaved(pdf, { xl: path, v });
   return out;
 }
 
@@ -13191,10 +13217,10 @@ function xlHold(cols = xlColumns()) {
 const sameHold = (a, b) => !!a && !!b && a.pdf === b.pdf && a.key === b.key;
 
 // The measurements, one row each (AI markups waiting for review are left out, as from the totals).
-function xlRows(cols, only = () => true) {
-  return state.items.filter((it) => xlHas(it) && only(it)).map((it) => {
+function xlRows(cols, only = () => true, items = state.items) {
+  return items.filter((it) => xlHas(it) && only(it)).map((it) => {
     const count = it.type === 'count';
-    const info = count ? null : measureInfo(state.items, it);
+    const info = count ? null : measureInfo(items, it);
     const cells = {
       id: it.id, page: pageLabel(it.page), type: TYPE_NAMES[it.type] || it.type, subject: subjectOf(it),
       label: count ? '' : it.label || '',
@@ -13271,11 +13297,15 @@ function xlApply(edits) {
     const [pdf, xl, after] = [xlPdfPath(), xlPath(), rows()];
     const old = xlUnsaved(pdf);
     const u = old?.xl === xl ? old : { xl, v: {} };
+    const open = new Map(xlRows([...cols.values()], undefined, JSON.parse(state.itemsAtOpen || '[]')).map((r) => [r.id, r.cells]));
     for (const { id, k } of edits) {
       const type = cols.get(k)?.type;
       if (!type || !now.has(id) || !after.has(id)) continue;
       const [was, is] = [xlNorm(type, now.get(id)[k]), xlNorm(type, after.get(id)[k])];
-      if (was !== is) (u.v[id] ||= {})[k] = { was, now: is, seq: state.editSeq || 0 };
+      if (was === is) continue;
+      const first = open.has(id) ? [xlNorm(type, open.get(id)[k])] : [];
+      const all = new Set([...(u.v[id]?.[k]?.was || []), ...first, was]);
+      (u.v[id] ||= {})[k] = { was: [...all], now: is, seq: state.editSeq || 0 };
     }
     xlSetUnsaved(pdf, u);
     renderAll(); renderLayers();
@@ -13308,7 +13338,8 @@ async function xlTick() {
   const ours = () => active === doc && state.pdf === pdf && xlPdfPath() === pdfPath && xlPath() === path && xlRuns.get(path) === run;
   const drop = () => { xlAgain = true; };
   if (run.pdf !== state.pdf) { run.pdf = state.pdf; run.want = true; run.again = true; } // (opened again: it may not be as it was)
-  if (run.fresh || (run.again && xlUnsaved(pdfPath))) { run.fresh = false; run.stamp = null; }
+  // (a read-only one that can't take what's waiting for it isn't read over and over)
+  if (run.fresh || (run.again && xlUnsaved(pdfPath) && !(state.readOnly && run.problem))) { run.fresh = false; run.stamp = null; }
   xlBusy = true;
   xlAgain = false;
   try {
@@ -13327,7 +13358,7 @@ async function xlTick() {
       run.problem = '';
       run.bytes = bytes;
       const edits = excelEdits(read, xlColumns(), xlTaken(path));
-      if (run.again && !state.readOnly) {
+      if (run.again) {
         // (what's in the workbook now goes first: a cell changed again since isn't in the list)
         for (const e of xlTakeAgain(pdfPath, path, read, xlColumns())) if (!edits.some((x) => x.id === e.id && x.k === e.k)) edits.push(e);
       }
@@ -13356,6 +13387,7 @@ async function xlTick() {
         }
       }
       run.again = false;
+      if (!state.readOnly) xlGiven.set(pdf, pdfPath);
       run.want = true; // (the workbook gets what was just put in, and the latest quantities)
     }
     if (!run.want || !run.bytes) { run.status = st.excelOpen ? 'open' : 'ok'; return; }
@@ -13497,6 +13529,12 @@ $('#xlExisting').onclick = async () => {
   const shared = [...read.rows.keys()].filter((id) => ours.has(id)).length;
   if (read.rows.size && !shared && !confirm(`“${f.name}” was made for ${read.pdf ? `“${read.pdf}”` : 'another PDF'}, and none of its rows are this PDF's markups.\n\nLink it anyway? PlanMark will mark its rows "Deleted in PlanMark" and add this PDF's measurements.`)) return;
   xlSetLink(f.path, pdf);
+  // (what this PDF had already taken from it, where the workbook still says the same)
+  const left = xlTaken(xlLeftKey(f.path, pdf));
+  const types = new Map(xlColumns().map((c) => [c.k, c.type]));
+  const same = (id, k, v) => types.has(k) && xlNorm(types.get(k), read.rows.get(id)?.[k], read.d1904) === v;
+  const kept = Object.entries(left).map(([id, ks]) => [id, Object.fromEntries(Object.entries(ks).filter(([k, v]) => same(id, k, v)))]);
+  if (kept.length) { xlSetTaken(f.path, Object.fromEntries(kept)); xlSetTaken(xlLeftKey(f.path, pdf), null); }
   xlRuns.delete(f.path); // (read afresh: its changes come in, then PlanMark's go out)
   await xlTick();
   renderXlDlg();
@@ -13509,6 +13547,7 @@ $('#xlShow').onclick = () => { const p = xlPath(); if (p) host({ cmd: 'reveal', 
 $('#xlUnlink').onclick = () => {
   const p = xlPath();
   if (!p) return;
+  xlSetTaken(xlLeftKey(p, xlPdfPath()), xlTaken(p));
   xlSetLink(null);
   xlRuns.delete(p);
   xlSetTaken(p, null);

@@ -858,7 +858,8 @@ and one of its sheets showing, the estimate is kept with the set; otherwise it's
   columns) go onto the markups as one undo step. Quantities always come from the drawing. A hidden
   **PlanMark link** sheet keeps what PlanMark last wrote, so only what you changed is taken.
   Save the PDF to keep them there. If you close it without saving, they stay in the workbook and come in
-  again when you open the PDF on that computer.
+  again when you open the PDF on that computer, unless you've changed the same thing in PlanMark since. A
+  signed or locked PDF can't take them: PlanMark says so, and leaves the workbook as it is.
 - Kept as you left them: your own sheets, columns to the right of PlanMark's, formatting, column
   widths and a sort (each markup keeps its row; new ones go at the end; one deleted here stays,
   marked **Deleted in PlanMark**). Deleting a row in Excel doesn't delete the markup.
