@@ -7,8 +7,8 @@ import * as pdfjsLib from '../vendor/pdf.min.mjs';
 import { applyOutsideEdits, collapseSymbols, backgroundFromAppearance, importPdf, exportPdf, editForeign, listForeign, takeForeign, measureScaleOf, combinePdfs, contentLayerNames, readState, readLayerProps, withLayerStates, statusState, isoDate as pdfDateIso, upgradeItem, flattenItems, unflattenPages, countFlattened, flattenForm, printPdf, contentUses, parentTreeWork, payDataIn } from '../src/pdfio.js';
 import { md5, rc4, aesCbc, decryptPdf, encryptPdf, protectPdf, checkOwnerPassword, newSecurity, permissionBits, permissionChoices } from '../src/crypt.js';
 import { calOfItems, pasteGeometry, realPasteAt, pasteMap } from '../src/pastecal.js';
-import { withRotations } from '../src/measure.js';
-import { splitCounts, countTotals, measureInfo, formatStation, parseStation, profileAt, stationOf, pointAtStation, formatStaOff, coordTransform, formatNE, netArea, setUnitPrefs } from '../src/measure.js';
+import { withRotations, paperUnit } from '../src/measure.js';
+import { splitCounts, countTotals, measureInfo, segmentLabels, formatStation, parseStation, profileAt, stationOf, pointAtStation, formatStaOff, coordTransform, formatNE, netArea, setUnitPrefs } from '../src/measure.js';
 import { pageVectors, vectorKind, vectorInBox, vectorShows, tracePath } from '../src/vectors.js';
 import { fillAt, fillScan, inkOf, hatchAreas } from '../src/fill.js';
 import { subtractShapes, intersectShapes, mergeShapes, shapeArea, piecesOf, findOverlaps, clipLineToShape } from '../src/boolean.js';
@@ -51,7 +51,7 @@ import { buildSnapIndex, bezierArc, SnapIndex, SNAP_CURVE } from '../src/snap.js
 import * as cad from '../src/cad.js';
 import * as sess from '../src/session.js';
 import { COPY, pickForCopy } from '../src/recovery.js';
-import { toPayUnit, payUnitKnown, payUnitKind, parseLength } from '../src/units.js';
+import { toPayUnit, payUnitKnown, payUnitKind, parseLength, ratioToInchesPerPt, scaleLabel } from '../src/units.js';
 import { PDFDocument, StandardFonts, PDFName, PDFString, PDFHexString, PDFRef, PDFArray, PDFDict, PDFRawStream, decodePDFRawStream, PDFParser, PDFStreamWriter } from '../vendor/pdf-lib.esm.min.js';
 import * as pdfLibAll from '../vendor/pdf-lib.esm.min.js';
 import { layoutSheets, imposePdf } from '../src/printlayout.js';
@@ -9359,6 +9359,69 @@ test('fillet, chamfer corner, divide, measure along, mirror', () => {
   const ap = (m, p) => [m[0] * p[0] + m[2] * p[1] + m[4], m[1] * p[0] + m[3] * p[1] + m[5]];
   ptsNear([ap(M, [1, 0]), ap(cad.mirrorMatrix([0, 2], [5, 2]), [1, 0])], [[0, 1], [1, 4]]);
   ptsNear([ap(cad.scaleAbout([1, 1], 3), [2, 1])], [[4, 1]]);
+});
+
+// Pages 0, 1 and 2 with units of 1, 2 and 1/2 points (/UserUnit).
+const PAGE_UNITS = [1, 2, 0.5];
+const onUnits = (run) => withRotations(() => 0, run, (p) => PAGE_UNITS[p] || 1);
+
+test('measuring on pages with units of their own: the same on paper, the same reading', () => onUnits(() => {
+  PAGE_UNITS.forEach((unit, page) => {
+    const v = (x, y) => [x / unit, y / unit];
+    const line = { id: 'l', type: 'measure', page, pts: [v(72, 72), v(360, 72)] }; // 4 in
+    const box = { id: 'a', type: 'area', page, pts: [v(72, 72), v(216, 72), v(216, 144), v(72, 144)] }; // 2 × 1 in
+    const round = { id: 'r', type: 'radius', page, pts: [v(72, 72), v(144, 72)], asDiameter: true };
+    const poly = { id: 'p', type: 'polylength', page, pts: [v(72, 72), v(144, 72), v(144, 144)], slope: 0 };
+    near(measureInfo([], line).value, 4, 1e-9, 'on paper');
+    eq(measureInfo([], line).label, '4.00" on paper (no scale)');
+    near(measureInfo([], box).value, 2, 1e-9, 'area on paper');
+    eq(measureInfo([], round).label, 'Ø 2.00" on paper (no scale)');
+    near(measureInfo([], { ...round, around: true }).value, 2 * Math.PI, 1e-9, 'around, on paper');
+    near(measureInfo([], poly).value, 2, 1e-9, 'polylength on paper');
+    eq(segmentLabels([], poly).map((s) => s.label), ['1.00"', '1.00"']);
+    const ipp = ratioToInchesPerPt(240, unit);
+    eq(scaleLabel(ipp, 'ft', unit), '1" = 20\'');
+    const vp = { id: 'v', type: 'viewport', pageScale: true, page, rect: [0, 0, ...v(792, 612)], scale: { inchesPerPt: ipp, display: 'ft', label: '1" = 20\'' } };
+    near(measureInfo([vp], line).value, 80, 1e-9, 'at 1" = 20\'');
+    near(measureInfo([vp], box).value, 800, 1e-9, 'area at 1" = 20\'');
+    const r = verifyResult(288 / unit, 960, vp.scale, null, unit);
+    eq([r.standard.label, +r.off.toFixed(9)], ['1" = 20\'', 0], 'Verify scale');
+  });
+  eq(paperUnit(1), 2);
+}));
+
+test('Check takeoff: a scale named one thing and measuring another, on a page with units of its own', () => onUnits(() => {
+  const vp = (page, unit, more = {}) => ({ id: `v${page}`, type: 'viewport', pageScale: true, page, rect: [0, 0, 400, 300], scale: { inchesPerPt: ratioToInchesPerPt(240, unit), display: 'ft', label: '1" = 20\'', ...more } });
+  eq(checkTakeoff([vp(0, 1), vp(1, 2), vp(2, 0.5)]), [], 'right on each');
+  const old = checkTakeoff([vp(0, 1), vp(1, 1)]); // (page 2's, as set before its units were counted)
+  eq(old.map((x) => [x.title, x.page, x.ids]), [['Set this scale again', 1, ['v1']]]);
+  ok(old[0].text.includes('measures at 1" = 10\''), old[0].text);
+  eq(checkTakeoff([vp(1, 1, { label: '1" = 10\' (calibrated)' })]), [], 'a calibrated one measures right');
+  // the scale written on the sheet, against the scale it's set to
+  const said = () => runs(['SCALE: 1" = 20\'']);
+  eq(checkTakeoff([vp(1, 2)], said), []);
+  const wrong = { ...vp(1, 2), scale: { inchesPerPt: ratioToInchesPerPt(480, 2), display: 'ft', label: '1" = 40\'' } };
+  eq(checkTakeoff([wrong], said).map((x) => x.title), ['Scale disagrees']);
+}));
+
+test('a page with units of its own: its scale is saved in those units, named as on paper, and other apps\' read so', async () => {
+  const doc = await PDFDocument.create();
+  for (const unit of PAGE_UNITS) { const pg = doc.addPage([792 / unit, 612 / unit]); if (unit !== 1) pg.node.set(PDFName.of('UserUnit'), doc.context.obj(unit)); }
+  const items = PAGE_UNITS.map((unit, page) => ({ id: `v${page}`, type: 'viewport', page, name: 'Plan', color: '#1c62b9', rect: [0, 0, 700 / unit, 600 / unit], scale: { inchesPerPt: ratioToInchesPerPt(240, unit), display: 'ft', label: '1" = 20\'' } }));
+  const out = await exportPdf(await doc.save(), items, {});
+  const saved = await PDFDocument.load(out);
+  const vpOf = (pg) => pg.node.lookup(PDFName.of('VP')).lookup(0);
+  saved.getPages().forEach((pg, i) => {
+    const m = vpOf(pg).lookup(PDFName.of('Measure'));
+    eq(m.lookup(PDFName.of('R')).decodeText(), '1 in = 20 ft', `page ${i + 1}, worded`);
+    near(m.lookup(PDFName.of('X')).lookup(0).lookup(PDFName.of('C')).asNumber(), (20 / 72) * PAGE_UNITS[i], 1e-6, 'feet in one unit of the page');
+  });
+  eq((await importPdf(out, () => '#000000')).items.map((v) => [v.scale.label, v.scale.inchesPerPt]), items.map((v) => [v.scale.label, v.scale.inchesPerPt]), 'opened again');
+  // As another app's (no data of PlanMark's own): named by what it measures.
+  for (const pg of saved.getPages()) vpOf(pg).delete(PDFName.of('PMData'));
+  const theirs = (await importPdf(await saved.save(), () => '#000000')).items;
+  eq(theirs.map((v) => v.scale.label), ['1" = 20\'', '1" = 20\'', '1" = 20\'']);
+  theirs.forEach((v, i) => near(v.scale.inchesPerPt, items[i].scale.inchesPerPt, 1e-6));
 });
 
 section('Reading sheet scales');

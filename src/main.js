@@ -2,7 +2,7 @@ import * as pdfjsLib from '../vendor/pdf.min.mjs';
 import {
   importPdf, exportPdf, rewritePdf, flattenItems, unflattenPages, countFlattened, addOcrText, contentLayerNames, flattenForm, printPdf, combinePdfs,
   listForeign, takeForeign, idsInUse, releaseLooks, editForeign, isoDate as pdfDateIso, readState,
-  withLayerStates, readLayerProps, pageContentSizes, fieldsIntoPages, isPayColumn, payDataIn,
+  withLayerStates, readLayerProps, pageContentSizes, fieldsIntoPages, isPayColumn, payDataIn, pageUnit,
 } from './pdfio.js';
 import { pageTextItems, searchItems, searchText, subQuad, widthFrac, findReplaceText, findReplaceRuns } from './textsearch.js';
 import {
@@ -19,13 +19,13 @@ import { peekText, replaceText, inQuad, standardFontFor } from './textedit.js';
 import { textLineAt, textParagraphAt } from './textblocks.js';
 import { initFonts, sanitizeText, textWidth, faceWidth, ownWidth, standardWidth, fontFromCollection, useInstalledFonts, installedFamilies, loadFace, loadFallback, onFontProblem } from './fonts.js';
 import {
-  SCALE_PRESETS, DISPLAY_UNITS, AREA_UNITS, AREA_UNIT_NAMES, areaKey, isMetric, ratioToInchesPerPt, parseLength, scaleLabel, UNIT_IN, formatLength, displayBaseUnit, setPrecision, unitDigits, FTIN_STEPS,
+  SCALE_PRESETS, DISPLAY_UNITS, AREA_UNITS, AREA_UNIT_NAMES, areaKey, isMetric, ratioToInchesPerPt, inchesPerPtToRatio, parseLength, scaleLabel, UNIT_IN, formatLength, displayBaseUnit, setPrecision, unitDigits, FTIN_STEPS,
   toPayUnit, payUnitKnown, unitKind, payUnitKind,
 } from './units.js';
 import {
   uid, normRect, rectCorners, rectContains, dist, frame, frameRect, axes, bbox, expand, bendMid, bendThrough, bentPoints, FINE_ARC,
 } from './geometry.js';
-import { splitCounts, countTotals, countIndex, countPass, countPassEnd, setCountShown, viewportAt, viewportFor, measureInfo, SLOPE_KINDS, TYPE_NAMES, setRotationLookup, withRotations, realLength, profileAt, formatStation, parseStation, profileUnit, stationOf, pointAtStation, formatStaOff, coordTransform, formatNE, netArea, setUnitPrefs } from './measure.js';
+import { splitCounts, countTotals, countIndex, countPass, countPassEnd, setCountShown, viewportAt, viewportFor, measureInfo, SLOPE_KINDS, TYPE_NAMES, setRotationLookup, setUnitLookup, paperUnit, withRotations, realLength, profileAt, formatStation, parseStation, profileUnit, stationOf, pointAtStation, formatStaOff, coordTransform, formatNE, netArea, setUnitPrefs } from './measure.js';
 import {
   cloudNames, cloudNameOff, cloudNameAdded, measureEnds, setMeasureEnds,
   primitives, primPoints, textFont, setDefaultLooks, stampFrame, dimPlace, draftPoints, turnPoint, LINE_TYPES, LEGEND_GROUPS, setLegendGroupNamer, lineTypeById, textBoxGeometry, textBoxLeaders, turnedTextBox, BOX_SHAPES, textBoxHeightShare, padOf, textRuns, setTextRuns, legendLayout, legendAllRows, legendRows, legendSubjectsOf, newLegendScope, subjectOf, legendKey, legendCountable, setLegendColumnSource, legendExtraColumns, legendColumnKeys, LEGEND_BASE_COLS, setRedactPreview, setCountLabelsOff, isTextBox, RECT_TYPES, CLOSED_TYPES, PAD, LH, lineHeightOf, LINE_STYLES, NO_BORDER_TYPES, LINE_ENDS, replaceNotePrims, primsTouch, FILL_PATTERNS, symbolPieces, symbolFromPieces,
@@ -3702,7 +3702,7 @@ function paintRulers() {
     ? ref.vp.convertToPdfPoint(rulerPointer.x - pr.left, rulerPointer.y - pr.top)
     : ref.vp.convertToPdfPoint(pr.width / 2, pr.height / 2);
   const byScale = store.get('rulerUnits', 'paper') === 'scale';
-  const sc = byScale ? scaleAt(ref, at) : { ipp: () => 1 / 72, unit: 'in', label: 'paper inches', display: 'in' };
+  const sc = byScale ? scaleAt(ref, at) : { ipp: () => paperUnit(ref.index) / 72, unit: 'in', label: 'paper inches', display: 'in' };
   const paper = !byScale || (sc.display === 'in' && !viewportAt(state.items, ref.index, at)?.scale);
   const per = UNIT_IN[sc.unit] || 1;
   const cs = getComputedStyle(document.documentElement);
@@ -3727,7 +3727,7 @@ function paintRulers() {
     const p0 = horiz ? pr.left - vr.left - RULER : pr.top - vr.top - RULER;
     const p1 = p0 + (horiz ? pr.width : pr.height);
     const ipp = sc.ipp(pdfDir(ref, at, horiz ? 0 : -90)); // real inches per PDF point along the ruler
-    const pxPerUnit = (state.zoom * per) / ipp;
+    const pxPerUnit = (state.zoom * paperUnit(ref.index) * per) / ipp; // (the zoom is for points)
     g.fillStyle = col('--panel2');
     g.fillRect(0, 0, len, RULER);
     g.fillStyle = col('--panel');
@@ -10072,15 +10072,16 @@ function setFiles() {
 // Throws if it can't be read (moved, password-protected…).
 async function readSetFile(path) {
   const s = findOpen(path);
-  if (s) return { items: get(s, 'items'), assemblies: get(s, 'assemblies'), rot: (get(s, 'pages') || []).map((pv) => pv.rotate || 0) };
+  if (s) return { items: get(s, 'items'), assemblies: get(s, 'assemblies'), rot: (get(s, 'pages') || []).map((pv) => pv.rotate || 0), units: (get(s, 'pages') || []).map((pv) => pv.pdfPage?.userUnit || 1) };
   busy(`Reading ${baseName(path)}…`);
   const { bytes } = await readPath(path);
   const r = await importPdf(bytes, () => '#1c62b9');
   const { PDFDocument } = await import('../vendor/pdf-lib.esm.min.js');
   const d = await PDFDocument.load(r.bytes, { updateMetadata: false, ignoreEncryption: true });
-  return { items: r.items.map(normalizeItem), assemblies: r.assemblies, rot: d.getPages().map((pg) => pg.getRotation().angle || 0) }; // its own pages' turns, not the open document's
+  return { items: r.items.map(normalizeItem), assemblies: r.assemblies, rot: d.getPages().map((pg) => pg.getRotation().angle || 0), units: d.getPages().map(pageUnit) }; // its own pages' turns and units, not the open document's
 }
 const rotOf = (f) => (pg) => f.rot[pg] || 0;
+const unitsOf = (f) => (pg) => f.units[pg] || 1;
 
 // -- Assembly takeoff: the totals --
 let atRows = []; // { asm, measured, own, where }
@@ -10105,7 +10106,7 @@ async function collectAsm(scope) {
       let f;
       try { f = await readSetFile(path); } catch { unreadable.push(baseName(path)); continue; }
       // Each markup under its own sheet's number, measured with its file's own page turns.
-      for (const [page, number] of pages) withRotations(rotOf(f), () => take(f.items.filter((m) => m.page === page), f.assemblies, number));
+      for (const [page, number] of pages) withRotations(rotOf(f), () => take(f.items.filter((m) => m.page === page), f.assemblies, number), unitsOf(f));
     }
     busy(null);
   } else take(state.items, state.assemblies, '');
@@ -10495,7 +10496,7 @@ async function collectPay(scope) {
     for (const [path, pages] of byPath) {
       let f;
       try { f = await readSetFile(path); } catch { out.unreadable.push(baseName(path)); continue; }
-      for (const m of f.items) if (m.payItem && canPay(m) && !m.superseded && pages.has(m.page)) out.push({ m, items: f.items, list, where: pages.get(m.page), rot: f.rot });
+      for (const m of f.items) if (m.payItem && canPay(m) && !m.superseded && pages.has(m.page)) out.push({ m, items: f.items, list, where: pages.get(m.page), rot: f.rot, units: f.units });
     }
     busy(null);
   } else {
@@ -10515,7 +10516,7 @@ function estimateTable(rows, list, period) {
     if (!e) continue;
     if (r.m.unsure) { e.unsure++; continue; } // an AI markup not kept yet: counted apart, not as a unit mix-up
     const ofItem = { ...r.m, payItem: e.item.no };
-    const q = r.rot ? withRotations((pg) => r.rot[pg] || 0, () => payQty(ofItem, r.items, r.list)) : payQty(ofItem, r.items, r.list);
+    const q = r.rot ? withRotations(rotOf(r), () => payQty(ofItem, r.items, r.list), unitsOf(r)) : payQty(ofItem, r.items, r.list);
     if (q?.needQty) { e.noQty++; continue; } // (not a measurement, no quantity typed)
     if (!q || q.mismatch) { e.skipped++; continue; }
     e.takeoff += q.qty;
@@ -10666,7 +10667,7 @@ async function collectEstimate(scope) {
     for (const [path, pages] of byPath) {
       let f;
       try { f = await readSetFile(path); } catch { unreadable.push(baseName(path)); continue; }
-      withRotations(rotOf(f), () => take(f.items.filter((m) => pages.has(m.page)), f.assemblies, (m) => pages.get(m.page)));
+      withRotations(rotOf(f), () => take(f.items.filter((m) => pages.has(m.page)), f.assemblies, (m) => pages.get(m.page)), unitsOf(f));
     }
     busy(null);
   } else take(state.items, state.assemblies, (m) => (state.pages.length > 1 || hasLabels() ? `${hasLabels() ? '' : 'p.'}${pageLabel(m.page)}` : ''));
@@ -11555,7 +11556,7 @@ const mcpTools = {
       current_page: state.currentPage + 1,
       pages: state.pages.map((pv) => ({
         page: pv.index + 1, label: pageLabel(pv.index), box: mcpBox(pv), rotation: pv.rotate || 0,
-        size_in: [r2((pv.pdfPage.view[2] - pv.pdfPage.view[0]) / 72), r2((pv.pdfPage.view[3] - pv.pdfPage.view[1]) / 72)],
+        size_in: [2, 3].map((k) => r2(((pv.pdfPage.view[k] - pv.pdfPage.view[k - 2]) * paperUnit(pv.index)) / 72)),
         scales: state.items.filter((v) => v.type === 'viewport' && v.page === pv.index).map((v) => ({ id: v.id, name: v.name || '', scale: v.scale?.label || '', ...(v.pageScale ? { whole_page: true } : { rect: v.rect.map(r2) }) })),
         markups: state.items.filter((i) => i.page === pv.index && i.type !== 'viewport').length,
       })),
@@ -12192,9 +12193,9 @@ const mcpTools = {
     const pv = mcpPage(args.page);
     const sc = mcpScale(args.scale);
     if (!sc) throw new Error(`Couldn't read the scale "${args.scale}". Try 1" = 20', 1/4" = 1'-0", or 1:500.`);
-    const scale = { inchesPerPt: ratioToInchesPerPt(sc.ratio), display: sc.display, label: sc.label };
+    const scale = { inchesPerPt: ratioToInchesPerPt(sc.ratio, paperUnit(pv.index)), display: sc.display, label: sc.label };
     if (!args.rect) { // the page's own scale
-      setPageScale([pv.index], scale);
+      setPageScale([pv.index], scale, pv.index);
       return { id: pageScaleItem(pv.index)?.id, page: pv.index + 1, scale: sc.label, whole_page: true };
     }
     const rect = boxOf(args.rect.map(Number));
@@ -15608,7 +15609,11 @@ $('#alPick').onclick = () => $('#alignDlg').close('pick');
   document.querySelectorAll('dialog').forEach((d) => seen.observe(d)); // (all are in index.html)
 }
 
-function rememberScale(scale) {
+// Saved scales are kept for a page in plain points; a page with units of its own (`unit` points each,
+// /UserUnit) has as much more, or less, real length in each unit at the same scale on paper.
+const scaleTimes = (sc, k) => (k === 1 ? { ...sc } : { ...sc, inchesPerPt: sc.inchesPerPt * k, ...(sc.yInchesPerPt ? { yInchesPerPt: sc.yInchesPerPt * k } : {}) });
+function rememberScale(sc, unit) {
+  const scale = scaleTimes(sc, 1 / unit);
   savedScales = [scale, ...savedScales.filter((s) => s.label !== scale.label)].slice(0, 12);
   store.set('savedScales', savedScales);
 }
@@ -15629,19 +15634,19 @@ function fillScaleSelect(sel, curLabel) {
     + '<option value="custom">Custom…</option>';
 }
 
-// Reads one scale picker. `prefix` names its custom fields (c… or cy…). Returns { ipp, label, custom } or null.
-function readScaleChoice(val, prefix, keep, display) {
+// Reads one scale picker, for a page with this `unit`. `prefix` names its custom fields (c… or cy…). Returns { ipp, label, custom } or null.
+function readScaleChoice(val, prefix, keep, display, unit) {
   if (val === 'keep') return keep;
-  if (val.startsWith('s')) { const s = savedScales[+val.slice(1)]; return { ipp: s.inchesPerPt, label: s.label }; }
+  if (val.startsWith('s')) { const s = savedScales[+val.slice(1)]; return { ipp: s.inchesPerPt * unit, label: s.label }; }
   if (val === 'custom') {
     const paper = parseFloat($(`#${prefix}Paper`).value) * UNIT_IN[$(`#${prefix}PaperU`).value];
     const real = parseFloat($(`#${prefix}Real`).value) * UNIT_IN[$(`#${prefix}RealU`).value];
     if (!(paper > 0 && real > 0)) return null;
-    const ipp = ratioToInchesPerPt(real / paper);
-    return { ipp, label: scaleLabel(ipp, display), custom: true };
+    const ipp = ratioToInchesPerPt(real / paper, unit);
+    return { ipp, label: scaleLabel(ipp, display, unit), custom: true };
   }
   const p = SCALE_PRESETS[+val];
-  return { ipp: ratioToInchesPerPt(p.ratio), label: p.label };
+  return { ipp: ratioToInchesPerPt(p.ratio, unit), label: p.label };
 }
 
 const combinedLabel = (x, y) => `H ${x} · V ${y}`;
@@ -15711,12 +15716,13 @@ async function editViewportScale(v, isNew, pages = null) {
     renderOverlays();
     return;
   }
-  const x = readScaleChoice($('#vpPreset').value, 'c', cur && { ipp: cur.inchesPerPt, label: cur.xLabel || cur.label }, display);
+  const unit = paperUnit(v.page);
+  const x = readScaleChoice($('#vpPreset').value, 'c', cur && { ipp: cur.inchesPerPt, label: cur.xLabel || cur.label }, display, unit);
   if (!x) { alert('Enter positive numbers for the custom scale.'); return; }
-  if (x.custom) rememberScale({ inchesPerPt: x.ipp, display, label: x.label });
+  if (x.custom) rememberScale({ inchesPerPt: x.ipp, display, label: x.label }, unit);
   let scale = { inchesPerPt: x.ipp, display, label: x.label };
   if (sepY) {
-    const y = readScaleChoice($('#vpPresetY').value, 'cy', cur?.yInchesPerPt && { ipp: cur.yInchesPerPt, label: cur.yLabel }, display);
+    const y = readScaleChoice($('#vpPresetY').value, 'cy', cur?.yInchesPerPt && { ipp: cur.yInchesPerPt, label: cur.yLabel }, display, unit);
     if (!y) { alert('Enter positive numbers for the custom vertical scale.'); return; }
     scale = { ...scale, xLabel: x.label, yInchesPerPt: y.ipp, yLabel: y.label, label: combinedLabel(x.label, y.label) };
   }
@@ -16072,7 +16078,7 @@ addEventListener('pointermove', (e) => {
 }, { passive: true, capture: true });
 
 function applyViewport(v, isNew, name, scale, pages) {
-  if (v.pageScale) { setPageScale(pages || [v.page], scale); return; }
+  if (v.pageScale) { setPageScale(pages || [v.page], scale, v.page); return; }
   begin();
   const target = isNew ? v : find(v.id) || v;
   target.name = name;
@@ -16164,13 +16170,14 @@ async function finishCalibration(p1, p2) {
       return;
     }
     let scale;
+    const unit = paperUnit(cal.vp.page);
     if (cal.axis === 'y') {
-      const xl = `${scaleLabel(cal.xIpp, display)}`;
-      const yl = `${scaleLabel(ipp, display)}`;
+      const xl = `${scaleLabel(cal.xIpp, display, unit)}`;
+      const yl = `${scaleLabel(ipp, display, unit)}`;
       scale = { inchesPerPt: cal.xIpp, xLabel: xl, yInchesPerPt: ipp, yLabel: yl, display, label: `${combinedLabel(xl, yl)} (calibrated)` };
     } else {
-      scale = { inchesPerPt: ipp, display, label: `${scaleLabel(ipp, display)} (calibrated)` };
-      rememberScale(scale);
+      scale = { inchesPerPt: ipp, display, label: `${scaleLabel(ipp, display, unit)} (calibrated)` };
+      rememberScale(scale, unit);
     }
     applyViewport(cal.vp, cal.isNew, cal.name, scale, cal.pages);
     return;
@@ -16205,12 +16212,12 @@ function editPageScale(page = state.currentPage, pages = null) {
 // Reads the scale written on each sheet (the title block's, else the most common), sets it as the
 // page scale, and catches half-size prints: an 11×17 printed from a 22×34 or 24×36 set measures at
 // twice the scale written on it. Each sheet's row says what it found; untick to leave a page alone.
-function scaleFromRatio(ratio, metric) {
+function scaleFromRatio(ratio, metric, unit) { // (unit: the page's, see scaleTimes)
   const std = nearestStandard(ratio, metric, 0.005);
-  if (std) return { inchesPerPt: ratioToInchesPerPt(std.ratio), display: std.display, label: std.label };
+  if (std) return { inchesPerPt: ratioToInchesPerPt(std.ratio, unit), display: std.display, label: std.label };
   const display = metric ? (ratio <= 20 ? 'mm' : 'm') : ratio <= 96 ? 'ft-in' : 'ft';
-  const ipp = ratioToInchesPerPt(ratio);
-  return { inchesPerPt: ipp, display, label: scaleLabel(ipp, display) };
+  const ipp = ratioToInchesPerPt(ratio, unit);
+  return { inchesPerPt: ipp, display, label: scaleLabel(ipp, display, unit) };
 }
 
 // only: page indices (the right-click menu's pages); else the selected pages when several are, else all.
@@ -16235,7 +16242,7 @@ async function readSheetScales(only = null) {
       // No scale written, but a scale bar: the bar's scale.
       if (!g.main && sheet.bars.length && !sheet.bars[0].assumed) {
         const b = sheet.bars[0];
-        const ratio = b.ipp * 72;
+        const ratio = inchesPerPtToRatio(b.ipp, paperUnit(i));
         const metric = ['m', 'cm', 'mm'].includes(b.unit);
         const std = nearestStandard(ratio, metric, 0.02);
         g.main = { ratio: std ? std.ratio : ratio, metric, text: `scale bar ${b.text}`, fromBar: true };
@@ -16248,9 +16255,9 @@ async function readSheetScales(only = null) {
   const render = () => {
     $('#rsRows').innerHTML = rows.map((r) => {
       const now = pageScaleItem(r.i)?.scale?.label || '—';
-      const will = r.g.main ? scaleFromRatio(r.g.main.ratio * (r.half ? 2 : 1), r.g.main.metric).label : '';
+      const will = r.g.main ? scaleFromRatio(r.g.main.ratio * (r.half ? 2 : 1), r.g.main.metric, 1).label : '';
       const found = r.g.main ? esc(r.g.main.text) : r.g.nts ? 'Not to scale' : r.hasText ? 'None found' : 'No text (scan? run Recognize text first)';
-      const vText = (v) => { const t = r.half ? 2 : 1; const x = scaleFromRatio(v.ratio * t, v.metric).label; return `${v.name} at ${v.yRatio ? combinedLabel(x, scaleFromRatio(v.yRatio * t, v.metric).label) : x}`; };
+      const vText = (v) => { const t = r.half ? 2 : 1; const x = scaleFromRatio(v.ratio * t, v.metric, 1).label; return `${v.name} at ${v.yRatio ? combinedLabel(x, scaleFromRatio(v.yRatio * t, v.metric, 1).label) : x}`; };
       const views = r.views.length ? `<div class="rsviews"><input type="checkbox" id="rsv${r.i}" data-rsviews="${esc(r.i)}"${r.addViews ? ' checked' : ''}><span class="muted" title="${esc(r.views.map((v) => `${v.text}`).join('\n'))}">Add viewport${r.views.length === 1 ? '' : 's'}: ${r.views.map((v) => esc(vText(v))).join('; ')}</span></div>` : '';
       const also = !r.views.length && r.g.others.length ? `<div class="muted">also ${r.g.others.map((o) => esc(o.text)).join(', ')}: draw viewports for those</div>` : '';
       const chk = r.g.main ? sheetCheckText(r) : '';
@@ -16284,7 +16291,7 @@ async function readSheetScales(only = null) {
   let nViews = 0;
   for (const r of viewRows) nViews += addSuggestedViews(r.i, r.views, r.half ? 2 : 1);
   for (const r of todo) {
-    const scale = scaleFromRatio(r.g.main.ratio * (r.half ? 2 : 1), r.g.main.metric);
+    const scale = scaleFromRatio(r.g.main.ratio * (r.half ? 2 : 1), r.g.main.metric, paperUnit(r.i));
     const mine = state.items.filter((it) => it.type === 'viewport' && it.pageScale && it.page === r.i);
     const keep = mine[0] || newPageScale(r.i);
     if (!mine.length) state.items.push(keep);
@@ -16320,7 +16327,7 @@ async function sheetReadings(pv, items, main) {
 // The check of a Read scales row's scale (as it will be set) against its sheet's bars and dimensions.
 function checkOf(r) {
   if (!r.g.main || (!r.bars.length && !r.dims)) return null;
-  const ipp = ratioToInchesPerPt(r.g.main.ratio * (r.half ? 2 : 1));
+  const ipp = ratioToInchesPerPt(r.g.main.ratio * (r.half ? 2 : 1), paperUnit(r.i));
   return checkScale(ipp, [...r.bars, r.dims]);
 }
 function sheetCheckText(r) {
@@ -16328,7 +16335,7 @@ function sheetCheckText(r) {
   if (!c || c.result === 'none') return '<span class="muted">—</span>';
   const what = c.reading.kind === 'bar' ? 'scale bar' : `${c.reading.count} dimensions`;
   if (c.result === 'agrees') return `<span class="verok" title="${esc(c.reading.text)}">✓ ${what}</span>`;
-  const sc = scaleFromRatio(c.reading.ipp * 72, !!r.g.main.metric);
+  const sc = scaleFromRatio(inchesPerPtToRatio(c.reading.ipp, paperUnit(r.i)), !!r.g.main.metric, 1);
   const twice = Math.abs(c.ratio - 2) < 0.03 ? ' (twice: half size?)' : Math.abs(c.ratio - 0.5) < 0.015 ? ' (half: full size?)' : '';
   return `<span class="rsbad" title="${esc(c.reading.text)}">⚠ ${what} say ${esc(sc.label)}${twice}</span>`;
 }
@@ -16341,10 +16348,10 @@ function addSuggestedViews(page, views, times = 1) {
   for (const v of views) {
     const there = state.items.filter((it) => it.type === 'viewport' && !it.pageScale && it.page === page);
     if (there.some((w) => meet(normR(w.rect), v.rect) > 0.5 * Math.min(area(w.rect), area(v.rect)))) continue;
-    const x = scaleFromRatio(v.ratio * times, v.metric);
+    const x = scaleFromRatio(v.ratio * times, v.metric, paperUnit(page));
     let scale = x;
     if (v.yRatio) {
-      const y = scaleFromRatio(v.yRatio * times, v.metric);
+      const y = scaleFromRatio(v.yRatio * times, v.metric, paperUnit(page));
       scale = { ...x, xLabel: x.label, yInchesPerPt: y.inchesPerPt, yLabel: y.label, label: combinedLabel(x.label, y.label) };
     }
     const vp = newViewport(page, v.rect.map((c) => +c.toFixed(2)), v.name);
@@ -16360,7 +16367,8 @@ function pagesText(list) {
   if (list.length === state.pages.length && list.length > 1) return 'all pages';
   return list.length === 1 ? `page ${list[0] + 1}` : `pages ${pageRangeText(list)}`; // numbers, not the long sheet titles
 }
-function setPageScale(pages, scale) {
+// `from`: the page the scale was made for (the others can have other units: the same scale on paper).
+function setPageScale(pages, scale, from) {
   pages = pages.filter((p) => state.pages[p]);
   if (!pages.length) return;
   begin();
@@ -16369,7 +16377,7 @@ function setPageScale(pages, scale) {
     const keep = mine[0] || newPageScale(p);
     if (!mine.length) state.items.push(keep);
     else if (mine.length > 1) { const extra = new Set(mine.slice(1)); state.items = state.items.filter((it) => !extra.has(it)); }
-    keep.scale = { ...scale };
+    keep.scale = scaleTimes(scale, paperUnit(p) / paperUnit(from));
   }
   commit();
   renderAll();
@@ -16439,7 +16447,7 @@ function msApply(scale) {
   if (msTargetId === 'page') {
     const pages = msPagesList();
     if (!pages?.length) { alert('Type the pages like 1-5, 8 (or "all").'); return; }
-    if (scale) setPageScale(pages, scale); else clearPageScale(pages);
+    if (scale) setPageScale(pages, scale, state.currentPage); else clearPageScale(pages);
   } else if (t) applyViewport(t, false, t.name, scale);
 }
 function msEdit() { // the full dialog, for the page or the viewport picked
@@ -16454,7 +16462,7 @@ $('#msScale').onchange = (e) => {
   if (val === 'custom') { renderMsBox(); msEdit(); return; }
   if (val === 'keep') return;
   const cur = msTarget()?.scale;
-  const x = readScaleChoice(val, 'c', null, cur?.display || 'ft-in');
+  const x = readScaleChoice(val, 'c', null, cur?.display || 'ft-in', paperUnit(state.currentPage));
   const preset = /^\d+$/.test(val) ? SCALE_PRESETS[+val] : val.startsWith('s') ? savedScales[+val.slice(1)] : null;
   msApply({ inchesPerPt: x.ipp, display: cur?.display || preset?.display || 'ft-in', label: x.label });
 };
@@ -16538,6 +16546,7 @@ async function verifyScale(pv, a, b) {
   $('#verAlt').onclick = (e) => { const v = e.target.dataset?.v; if (v) { $('#verLen').value = v; update(); } };
   $('#verLen').value = best ? best.text : '';
   let pick = null; // { ipp, label, display, std }
+  const unit = paperUnit(pv.index);
 
   function update() {
     const val = $('#verLen').value.trim();
@@ -16550,10 +16559,10 @@ async function verifyScale(pv, a, b) {
     useExact.hidden = true;
     pick = null;
     if (!(inches > 0)) { out.innerHTML = val ? '<p class="error">Couldn\'t read that length. Try 25\'-0", 150.00\', or 3.5 m.</p>' : ''; return; }
-    const r = verifyResult(lenPt, inches, cur, along);
+    const r = verifyResult(lenPt, inches, cur, along, unit);
     const metric = known ? ['m', 'mm', 'cm'].includes(known.unit) : isMetric(display);
     const exactDisplay = cur?.display || (metric ? 'm' : r.standard?.display || 'ft');
-    const exactLabel = scaleLabel(r.ipp, exactDisplay);
+    const exactLabel = scaleLabel(r.ipp, exactDisplay, unit);
     let h = '';
     if (cur) {
       h += `<p>At the ${axisName}scale here (<b>${esc(curLabel)}</b>${vp.name ? `, ${esc(vp.name)}` : ''}) the line measures <b>${esc(formatLength(r.measured, cur.display))}</b>.</p>`;
@@ -16568,14 +16577,14 @@ async function verifyScale(pv, a, b) {
       h += `<p>There's no scale here yet. The line fits <b>${esc(exactLabel)}</b>.</p>`;
     }
     const std = r.standard;
-    const sameAsCur = std && cur && Math.abs((along === 'y' ? cur.yInchesPerPt : cur.inchesPerPt) * 72 / std.ratio - 1) < 0.001;
+    const sameAsCur = std && cur && Math.abs(inchesPerPtToRatio(along === 'y' ? cur.yInchesPerPt : cur.inchesPerPt, unit) / std.ratio - 1) < 0.001;
     if (sameAsCur) h += `<p class="muted">The nearest standard scale is the one already set, so the line may not run exactly tick to tick. Zoom in, turn on snapping, and try again before changing anything.</p>`;
     else if (std) h += `<p>Nearest standard scale: <b>${esc(std.label)}</b> (${(std.off * 100).toFixed(1)}% from the line).</p>`;
     out.innerHTML = h;
     if (std && !sameAsCur) {
       useStd.hidden = false;
       useStd.textContent = `Use ${std.label}`;
-      useStd.dataset.ipp = ratioToInchesPerPt(std.ratio);
+      useStd.dataset.ipp = ratioToInchesPerPt(std.ratio, unit);
       useStd.dataset.label = std.label;
       useStd.dataset.display = cur?.display || std.display;
     }
@@ -16593,7 +16602,7 @@ async function verifyScale(pv, a, b) {
   const btn = res === 'std' ? $('#verStd') : $('#verExact');
   const ipp = +btn.dataset.ipp;
   const { label, display: disp } = btn.dataset;
-  if (res === 'exact' && !along) rememberScale({ inchesPerPt: ipp, display: disp, label });
+  if (res === 'exact' && !along) rememberScale({ inchesPerPt: ipp, display: disp, label }, unit);
   if (vp) {
     let scale;
     if (along) {
@@ -16672,7 +16681,7 @@ async function drawingScaleIssues(pv, items, text) {
     const mine = (x) => owner(x.c) === v;
     const c = checkScale(v.scale.inchesPerPt, [...bars.filter(mine), dimensionScale(dims.filter(mine))]);
     if (c.result !== 'disagrees') continue;
-    const sc = scaleFromRatio(c.reading.ipp * 72, isMetric(v.scale.display));
+    const sc = scaleFromRatio(inchesPerPtToRatio(c.reading.ipp, paperUnit(v.page)), isMetric(v.scale.display), 1);
     const what = c.reading.kind === 'bar' ? `the scale bar (${c.reading.text})` : `${c.reading.text}`;
     const where = v.pageScale ? 'The page scale' : `“${v.name}”`;
     const twice = Math.abs(c.ratio - 2) < 0.03 ? ' It measures twice as long: is this a half-size print?' : '';
@@ -17480,9 +17489,10 @@ addEventListener('pointermove', (e) => { sketchMouse = { x: e.clientX, y: e.clie
 // Scale at a point: { ipp: (dir) => real inches per PDF point along dir, unit, label }.
 function scaleAt(pv, at) {
   const s = viewportAt(state.items, pv.index, at)?.scale;
-  if (!s) return { ipp: () => 1 / 72, unit: 'in', label: 'paper inches (no scale here)', display: 'in' };
+  const paper = paperUnit(pv.index) / 72;
+  if (!s) return { ipp: () => paper, unit: 'in', label: 'paper inches (no scale here)', display: 'in' };
   return {
-    ipp: (dir) => realLength(at, [at[0] + dir[0], at[1] + dir[1]], s, pv.index) || 1 / 72,
+    ipp: (dir) => realLength(at, [at[0] + dir[0], at[1] + dir[1]], s, pv.index) || paper,
     unit: displayBaseUnit(store.get('unitLen', '') || s.display), label: s.label, display: store.get('unitLen', '') || s.display,
   };
 }
@@ -20199,7 +20209,8 @@ async function insertPagesDialog() {
 }
 
 // Scales a markup's geometry about the PDF origin (to follow content scaled with resizePages).
-function scaleItem(it, s) {
+// `unit`: the points in one unit of the page it ends up on.
+function scaleItem(it, s, unit = 1) {
   const m = (p) => [p[0] * s, p[1] * s];
   const o = { ...it };
   if (o.pts) o.pts = o.pts.map(m);
@@ -20215,9 +20226,9 @@ function scaleItem(it, s) {
     const x = sc.inchesPerPt / s;
     const y = sc.yInchesPerPt ? sc.yInchesPerPt / s : null;
     // The printed scale changed too, so the label says the new one (e.g. 1/4" = 1' → 1" = 6.55').
-    const xl = scaleLabel(x, sc.display);
+    const xl = scaleLabel(x, sc.display, unit);
     o.scale = y
-      ? { ...sc, inchesPerPt: x, yInchesPerPt: y, xLabel: xl, yLabel: scaleLabel(y, sc.display), label: `H ${xl} · V ${scaleLabel(y, sc.display)}` }
+      ? { ...sc, inchesPerPt: x, yInchesPerPt: y, xLabel: xl, yLabel: scaleLabel(y, sc.display, unit), label: `H ${xl} · V ${scaleLabel(y, sc.display, unit)}` }
       : { ...sc, inchesPerPt: x, label: xl };
   }
   return o;
@@ -20248,7 +20259,7 @@ async function resizePagesDialog() {
   const anchor = (document.querySelector('input[name=rzAnchor]:checked')?.value || '0.5,0.5').split(',').map(Number);
   pageOp(`Resizing ${plural(pages.length, 'page')}…`, async (bytes) => {
     const r = await pageOps.resizePages(bytes, pages, { width: size[0], height: size[1], mode, anchor });
-    return { bytes: r.bytes, remap: (items) => items.map((it) => (r.scales[it.page] && r.scales[it.page] !== 1 ? scaleItem(it, r.scales[it.page]) : it)) };
+    return { bytes: r.bytes, remap: (items) => items.map((it) => (r.scales[it.page] && r.scales[it.page] !== 1 ? scaleItem(it, r.scales[it.page], paperUnit(it.page)) : it)) };
   });
 }
 
@@ -20869,7 +20880,8 @@ async function makeStitchPage(groupArg = null) {
         if (ps) {
           const c = stitchedCopy(ps, r.maps[0], at);
           c.rect = [0, 0, r.width, r.height];
-          out.push(r.shrink !== 1 ? scaleItem({ ...c, rect: [0, 0, r.width / r.shrink, r.height / r.shrink] }, r.shrink) : c);
+          // (a new page is in plain points: the scale's name changes if the sheet's weren't)
+          out.push(r.shrink !== 1 || paperUnit(root) !== 1 ? scaleItem({ ...c, rect: [0, 0, r.width / r.shrink, r.height / r.shrink] }, r.shrink) : c);
         }
         if (!withMarkups) return out;
         g.pieces.forEach((pc, k) => {
@@ -20880,7 +20892,7 @@ async function makeStitchPage(groupArg = null) {
             if (!pts || !pts.some((p) => stInPoly(pc.poly, p))) continue;
             const c = stitchedCopy(it, r.maps[k], at);
             const f = pc.scale * r.shrink; // (a sheet resized to fit, and the whole page shrunk: each point is worth more)
-            out.push(c.type === 'viewport' && Math.abs(f - 1) > 1e-6 ? { ...c, scale: scaleItem({ type: 'viewport', scale: c.scale }, f).scale } : c);
+            out.push(c.type === 'viewport' && c.scale && (Math.abs(f - 1) > 1e-6 || paperUnit(it.page) !== 1) ? { ...c, scale: scaleItem({ type: 'viewport', scale: c.scale }, f).scale } : c);
           }
         });
         return out;
@@ -21318,7 +21330,7 @@ function pickPath(pv, pt, ok = isPath) {
 // Real lengths: what the user types (10', 3 m…) at the scale where it's used, in PDF points.
 function scaleNear(page, pt) {
   const vp = pt ? viewportAt(state.items, page, pt) : state.items.find((it) => it.type === 'viewport' && it.page === page && it.pageScale && it.scale);
-  return vp?.scale ? { ipp: vp.scale.inchesPerPt, disp: vp.scale.display || 'ft', label: vp.scale.label } : { ipp: 1 / 72, disp: 'in', label: null };
+  return vp?.scale ? { ipp: vp.scale.inchesPerPt, disp: vp.scale.display || 'ft', label: vp.scale.label } : { ipp: paperUnit(page) / 72, disp: 'in', label: null };
 }
 const lenText = (pt, page, at) => { const s = scaleNear(page, at); return formatLength(pt * s.ipp, s.disp); };
 
@@ -22173,7 +22185,7 @@ async function modTyped(key) {
     // that length by the same factor.
     const sc = viewportAt(state.items, m.page, m.base)?.scale;
     const disp = sc?.display || 'in';
-    const now = sc ? realLength(m.base, m.ref, sc, m.page) : Math.hypot(m.ref[0] - m.base[0], m.ref[1] - m.base[1]) / 72;
+    const now = sc ? realLength(m.base, m.ref, sc, m.page) : Math.hypot(m.ref[0] - m.base[0], m.ref[1] - m.base[1]) * paperUnit(m.page) / 72;
     const a = await askCad('Scale', 'New length', key, { hint: `From the base point to the reference point is ${formatLength(now, disp)} now${sc ? '' : ' on the sheet (no scale here)'}. Type what it should be: the selection is scaled about the base point so it is.`, check: { label: 'Keep the originals (scale a copy)', on: false } });
     if (!a || state.mod !== m) return;
     const want = parseLength(a.value, disp);
@@ -25789,9 +25801,9 @@ function scaleForImported(it) {
   if (reads()) return true;
   const display = { in: 'in', inch: 'in', inches: 'in', m: 'm', km: 'm', mm: 'mm', cm: 'cm' }[ms.unit] || 'ft';
   const metric = isMetric(display);
-  const std = nearestStandard(ms.inchesPerPt * 72, metric, 1e-4); // (its name: a standard one only if that within a hair)
+  const std = nearestStandard(inchesPerPtToRatio(ms.inchesPerPt, paperUnit(it.page)), metric, 1e-4); // (its name: a standard one only if that within a hair)
   // (feet and inches where the other app shows them, to the fraction it rounds to)
-  const scale = { inchesPerPt: ms.inchesPerPt, display: ms.ftin && display === 'ft' ? 'ft-in' : display, label: std?.label || scaleLabel(ms.inchesPerPt, display), ...(ms.ftin && ms.denom ? { denom: ms.denom } : {}) };
+  const scale = { inchesPerPt: ms.inchesPerPt, display: ms.ftin && display === 'ft' ? 'ft-in' : display, label: std?.label || scaleLabel(ms.inchesPerPt, display, paperUnit(it.page)), ...(ms.ftin && ms.denom ? { denom: ms.denom } : {}) };
   const pv = state.pages[it.page];
   const pageHasScale = state.items.some((v) => v.type === 'viewport' && v.page === it.page && v.scale);
   const box = expand(bbox(it.pts), 18);
@@ -27757,8 +27769,8 @@ async function openMultiply() {
   const sc = vp?.scale;
   const disp = sc?.display || 'in';
   const toLen = (el, pt, ipp) => putLength(el, pt * ipp, disp);
-  const xi = sc ? sc.inchesPerPt : 1 / 72;
-  const yi = sc ? sc.yInchesPerPt || sc.inchesPerPt : 1 / 72;
+  const xi = sc ? sc.inchesPerPt : paperUnit(pv.index) / 72;
+  const yi = sc ? sc.yInchesPerPt || sc.inchesPerPt : paperUnit(pv.index) / 72;
   $('#mlUnits').textContent = sc ? `Spacing is in real units at ${vp.name}'s scale (${sc.label}), centre to centre.` : 'Spacing is in inches on the sheet (this area has no scale), centre to centre.';
   toLen($('#mlX'), wPt * 1.25, xi);
   toLen($('#mlY'), hPt * 1.25, yi);
@@ -33000,15 +33012,15 @@ async function setsSetScale(sheets) {
   syncY();
   if ((await showDialog($('#setScaleDlg'))) !== 'ok') return;
   const display = $('#ssDisplay').value;
-  const x = readScaleChoice($('#ssPreset').value, 'ss', null, display);
+  const x = readScaleChoice($('#ssPreset').value, 'ss', null, display, 1);
   if (!x) { alert('Enter positive numbers for the custom scale.'); return; }
-  if (x.custom) rememberScale({ inchesPerPt: x.ipp, display, label: x.label });
+  if (x.custom) rememberScale({ inchesPerPt: x.ipp, display, label: x.label }, 1);
   store.set('setsScaleLabel', x.label);
   let fixed = { inchesPerPt: x.ipp, display, label: x.label };
   if ($('#ssSepY').checked) {
-    const y = readScaleChoice($('#ssPresetY').value, 'ssy', null, display);
+    const y = readScaleChoice($('#ssPresetY').value, 'ssy', null, display, 1);
     if (!y) { alert('Enter positive numbers for the custom vertical scale.'); return; }
-    if (y.custom) rememberScale({ inchesPerPt: y.ipp, display, label: y.label });
+    if (y.custom) rememberScale({ inchesPerPt: y.ipp, display, label: y.label }, 1);
     store.set('setsScaleYLabel', y.label);
     fixed = { ...fixed, xLabel: x.label, yInchesPerPt: y.ipp, yLabel: y.label, label: combinedLabel(x.label, y.label) };
   }
@@ -33045,13 +33057,13 @@ async function setsSetScale(sheets) {
           const mine = items.filter((it) => it.type === 'viewport' && it.pageScale && it.page === p);
           if (mine.length && mine[0].scale && !replace) { kept++; continue; }
           const page = await pdf.getPage(p + 1);
-          let scale = fixed;
+          let scale = scaleTimes(fixed, page.userUnit);
           if (own) {
             const vp1 = page.getViewport({ scale: 1 });
             const text = await pageTextItems(page);
             const notes = scaleNotes(text).map((t) => ({ ...t, dc: vp1.convertToViewportPoint(t.c[0], t.c[1]) }));
             const g = sheetScaleGuess(notes, vp1.width, vp1.height, text.map((t) => t.s).join(' '));
-            if (g.main) { scale = scaleFromRatio(g.main.ratio, g.main.metric); ownUsed++; }
+            if (g.main) { scale = scaleFromRatio(g.main.ratio, g.main.metric, page.userUnit); ownUsed++; }
           }
           const keep = mine[0] || { id: uid(), type: 'viewport', pageScale: true, page: p, rect: [...page.view], name: 'Page scale', color: '#868e96' };
           if (!mine.length) items.push(keep);
@@ -41406,6 +41418,7 @@ initAuthor();
 initSets();
 setTableOpen(store.get('tableOpen', false));
 setRotationLookup((page) => state.pages[page]?.rotate || 0);
+setUnitLookup((page) => state.pages[page]?.pdfPage?.userUnit || 1);
 loadChest();
 renderChest();
 // (stamp artwork ready, or drawn sharper: both panes, as the other may have asked for it)

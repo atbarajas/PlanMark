@@ -10,8 +10,8 @@
 
 import { shapeArea, intersectShapes } from './boolean.js';
 import { dist, bbox, rectContains, rectArea } from './geometry.js';
-import { SCALE_PRESETS, formatLength, isMetric, UNIT_IN } from './units.js';
-import { viewportAt, polyArea, netArea, outlineOf, measureInfo, TYPE_NAMES } from './measure.js';
+import { SCALE_PRESETS, formatLength, isMetric, UNIT_IN, inchesPerPtToRatio, scaleLabel } from './units.js';
+import { viewportAt, polyArea, netArea, outlineOf, measureInfo, TYPE_NAMES, paperUnit } from './measure.js';
 import { matchItems } from './textsearch.js';
 
 const num = (s) => {
@@ -201,7 +201,6 @@ export function sheetScaleGuess(notes, w, h, text = '') {
 const SCALED = new Set(['measure', 'polylength', 'area', 'volume', 'radius']);
 const sameScale = (s, t) => !!s && !!t && Math.abs(s.inchesPerPt / t.inchesPerPt - 1) < 0.005
   && Math.abs((s.yInchesPerPt || s.inchesPerPt) / (t.yInchesPerPt || t.inchesPerPt) - 1) < 0.005;
-const ratioOf = (ipp) => ipp * 72;
 const agrees = (ratio, notes) => notes.some((n) => n.ratio && Math.abs(ratio / n.ratio - 1) < 0.02);
 
 function inPoly(pts, p) {
@@ -332,6 +331,17 @@ export function checkTakeoff(items, textOf = () => null) {
   // Viewport scales against the scale written on the drawing.
   const vps = items.filter((it) => it.type === 'viewport' && it.scale);
   for (const v of vps) {
+    // A sheet with units of its own (/UserUnit), given a standard scale before PlanMark counted them: it
+    // measures at another scale than it's named.
+    const unit = paperUnit(v.page);
+    const ratioOf = (ipp) => inchesPerPtToRatio(ipp, unit);
+    const s = v.scale;
+    const named = (label, ipp) => { const p = SCALE_PRESETS.find((x) => x.label === label); return !p || Math.abs(ratioOf(ipp) / p.ratio - 1) < 0.005; };
+    if (unit !== 1 && !(named(s.xLabel || s.label, s.inchesPerPt) && (!s.yInchesPerPt || named(s.yLabel, s.yInchesPerPt)))) {
+      const real = [s.inchesPerPt, ...(s.yInchesPerPt ? [s.yInchesPerPt] : [])].map((ipp) => scaleLabel(ipp, s.display, unit)).join(' across and ');
+      add('scalenote', 'Set this scale again', v.page, [v.id], `${v.pageScale ? 'The page scale' : v.name ? `“${v.name}”` : 'This viewport'} is set to ${s.label}, but it measures at ${real}${s.yInchesPerPt ? ' up' : ''} on this sheet. Pick the scale again to put it right.`);
+      continue;
+    }
     const text = textOf(v.page);
     if (!text?.length) continue;
     const inner = vps.filter((w) => w !== v && w.page === v.page && rectArea(w.rect) < rectArea(v.rect));
@@ -359,9 +369,10 @@ export function checkTakeoff(items, textOf = () => null) {
 
 // What a line of `lenPt` points with `inches` written beside it says about the scale.
 // `cur` is the scale there now (or null), `along` 'x' | 'y' | null for separate X/Y scales.
-export function verifyResult(lenPt, inches, cur, along) {
+// `unit`: the points in one unit of the page.
+export function verifyResult(lenPt, inches, cur, along, unit = 1) {
   const ipp = inches / lenPt;
-  const ratio = ipp * 72;
+  const ratio = inchesPerPtToRatio(ipp, unit);
   const metric = cur ? isMetric(cur.display) : false;
   const curIpp = cur ? (along === 'y' ? cur.yInchesPerPt : cur.inchesPerPt) : null;
   const measured = curIpp ? lenPt * curIpp : null;

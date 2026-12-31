@@ -639,6 +639,10 @@ Settings › **Toolbar › Mac** (the Standard and Compact layouts became this o
   one; **Show viewports** shows or hides their outlines. Below it, the viewports on the page showing.
 - **Page scales** (at the top of the panel) lists the scales by page range (e.g. *Pages 1-8: 1" = 20'*); click one to change
   it, × to remove it.
+- A PDF can have pages whose units aren't points (some very big sheets, `/UserUnit`): a scale means
+  the same there, and one scale can go on such pages and ordinary ones together. A scale picked on
+  one before PlanMark counted those units measures wrong, and changes only when you pick it again:
+  **Check Takeoff** lists it as *Set this scale again*.
 - Older files: a viewport covering the whole page (what *Whole-page scale* used to make, and how
   other PDF apps save a sheet's scale) opens as that page's scale. Smaller viewports stay viewports.
 - Saved in the PDF the standard way, as a full-page viewport, so other PDF apps read the page's

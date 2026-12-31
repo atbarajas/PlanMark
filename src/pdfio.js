@@ -17,7 +17,7 @@ import {
   PDFObjectCopier, PDFContext,
 } from '../vendor/pdf-lib.esm.min.js';
 import './pdfrepair.js'; // before any PDF is read: see pdfrepair.js
-import { UNIT_IN, displayBaseUnit, AREA_UNITS, VOLUME_UNITS, areaKey, SCALE_PRESETS, ratioToInchesPerPt, FTIN_DENOMS } from './units.js';
+import { UNIT_IN, displayBaseUnit, AREA_UNITS, VOLUME_UNITS, areaKey, SCALE_PRESETS, ratioToInchesPerPt, inchesPerPtToRatio, scaleLabel, FTIN_DENOMS } from './units.js';
 import { labelSizeOf, cloudSizeOf, cloudTipsAt, markerScale, cloudNames, measureEnds, setMeasureEnds, primitives, primPoints, stampFrame, borderDash, linePatternOf, patternLines, padOf, lineHeightOf, isTextBox, textFont, textRuns, setTextRuns, textBoxLeaders, textBoxLeaderLines, turnedTextBox, setKeptLookSource, setLineTypeReader, keptAssetOf, textTurns, legendRows, legendTotals, legendAllRows, linkVisible, subjectOf, dimGeom, symbolPieces, symbolFromPieces, PART_DROP, hatchId, FILL_PATTERNS, BLUEBEAM_SHAPES, LINE_FADES, ownBoxShape, boxShapePieces } from './shapes.js';
 import { BUILTIN_TILES, tilePattern, specFromTile, specId, cleanSpec, clipSpec } from './hatch.js';
 import { measureInfo, TYPE_NAMES } from './measure.js';
@@ -143,8 +143,8 @@ function coversPage(r, page) {
 }
 
 // A standard scale gets PlanMark's own name for it (1/4" = 1'-0", 1" = 20'), whatever the other app wrote.
-function presetLabel(ipp, display) {
-  return SCALE_PRESETS.find((p) => Math.abs(ratioToInchesPerPt(p.ratio) - ipp) <= 1e-6 * ipp && (p.display === 'ft-in') === (display === 'ft-in') && (p.display === 'm' || p.display === 'mm') === (display === 'm' || display === 'mm'))?.label || null;
+function presetLabel(ipp, display, unit = 1) {
+  return SCALE_PRESETS.find((p) => Math.abs(ratioToInchesPerPt(p.ratio, unit) - ipp) <= 1e-6 * ipp && (p.display === 'ft-in') === (display === 'ft-in') && (p.display === 'm' || p.display === 'mm') === (display === 'm' || display === 'mm'))?.label || null;
 }
 // The fraction of an inch another app's scale rounds feet and inches to (/F /F with /D the denominator),
 // or null when it shows decimals or doesn't say: in X, which is what Bluebeam rounds to, else D's inches.
@@ -158,7 +158,8 @@ function inchDenominator(m) {
   }
   return null;
 }
-function parseViewport(d, pageIndex, colorFor) {
+// `pageU`: the points in one unit of its page.
+function parseViewport(d, pageIndex, colorFor, pageU = 1) {
   if (!d) return null;
   if (d.has(PM)) {
     const it = parsePM(d);
@@ -195,12 +196,14 @@ function parseViewport(d, pageIndex, colorFor) {
     const xy = /^\s*in X\s+(.*?),\s*in Y\s+(.*)$/i.exec(rText || '');
     let labels = {};
     let R;
+    // (on a page with units of its own, the scale it measures at on paper: the app that wrote it may not have counted them)
+    const worded = (ipp, text) => presetLabel(ipp, display, pageU) || (pageU === 1 ? bsiRatioLabel(text) : scaleLabel(ipp, display, pageU));
     if (yInchesPerPt) {
-      const xl = presetLabel(inchesPerPt, display) || bsiRatioLabel(xy ? xy[1] : rText);
-      const yl = presetLabel(yInchesPerPt, display) || (xy ? bsiRatioLabel(xy[2]) : '');
+      const xl = worded(inchesPerPt, xy ? xy[1] : rText);
+      const yl = presetLabel(yInchesPerPt, display, pageU) || (xy || pageU !== 1 ? worded(yInchesPerPt, xy?.[2]) : '');
       labels = { xLabel: xl, ...(yl ? { yLabel: yl } : {}) };
       R = yl ? `H ${xl} · V ${yl}` : xl;
-    } else R = presetLabel(inchesPerPt, display) || bsiRatioLabel(xy ? xy[1] : rText);
+    } else R = worded(inchesPerPt, xy ? xy[1] : rText);
     const name = decode(d.lookup(PDFName.of('Name'))) || 'Viewport';
     const nm = decode(d.lookup(PDFName.of('NM')));
     return {
@@ -449,7 +452,7 @@ export async function importPdf(bytes, colorFor, { password = '' } = {}) {
     const vps = node.lookupMaybe(VP, PDFArray);
     if (vps) {
       for (let i = 0; i < vps.size(); i++) {
-        const it = parseViewport(vps.lookupMaybe(i, PDFDict), pi, colorFor);
+        const it = parseViewport(vps.lookupMaybe(i, PDFDict), pi, colorFor, pageUnit(page));
         if (it && !it.pageScale && coversPage(it.rect, page)) { it.pageScale = true; it.name = 'Page scale'; } // a scale for the whole sheet
         if (it) items.push(it);
       }
@@ -595,12 +598,13 @@ const trimNum = (n) => String(+n.toFixed(4));
 // A page scale or viewport's /Measure, written the way Bluebeam writes its own (Bluebeam and
 // Project Blueprint read page scales in this form): the ratio worded "1 in = 20 ft", feet and inches
 // as ' and ", angle and volume formats, and the size of a PDF point in the real unit.
-function viewportMeasure(ctx, scale) {
+// `unit`: the points in one unit of its page.
+function viewportMeasure(ctx, scale, unit) {
   const display = scale.display;
   const base = displayBaseUnit(display);
   const sym = (u) => ({ ft: "'", in: '"' }[u] || u);
   const nf = (U, C, extra = {}) => ctx.obj({ Type: 'NumberFormat', U: PDFString.of(sym(U)), C, D: 100, FD: true, SS: PDFString.of(''), ...extra });
-  const real = (ipp) => ipp * 72 / UNIT_IN[base]; // real units per paper inch
+  const real = (ipp) => inchesPerPtToRatio(ipp, unit) / UNIT_IN[base]; // real units per paper inch
   const word = (ipp) => `1 in = ${trimNum(real(ipp))} ${base}${display === 'ft-in' ? `' in"` : ''}`;
   // A separate vertical scale is worded with both, as Bluebeam words it (Project Blueprint reads the wording).
   const ratio = scale.yInchesPerPt ? `in X ${word(scale.inchesPerPt)}, in Y ${word(scale.yInchesPerPt)}` : word(scale.inchesPerPt);
@@ -634,10 +638,10 @@ const nmLetters = (id) => {
     return String.fromCharCode(65 + ((h >>> 0) % 26));
   }).join('');
 };
-function viewportDict(ctx, v) {
+function viewportDict(ctx, v, unit) {
   const d = { Type: 'Viewport', BBox: v.rect, PMData: pmJson(v) };
   if (!v.pageScale) d.Name = hexText(v.name); // Bluebeam's page scale has no name, a viewport does
-  if (v.scale) d.Measure = viewportMeasure(ctx, v.scale);
+  if (v.scale) d.Measure = viewportMeasure(ctx, v.scale, unit);
   d.NM = PDFString.of(/^[A-Z]{16}$/.test(v.nm || '') ? v.nm : nmLetters(v.id || v.name || ''));
   return ctx.obj(d);
 }
@@ -2734,7 +2738,7 @@ export async function exportPdf(baseBytes, items, { getAsset, layers, layerState
       const d = old.lookupMaybe(i, PDFDict);
       if (d && !d.has(PM) && !parseViewport(d, pi, () => '#000000')) theirs.push(old.get(i));
     }
-    const all = [...theirs, ...vps.map((v) => viewportDict(ctx, v))];
+    const all = [...theirs, ...vps.map((v) => viewportDict(ctx, v, pageUnit(page)))];
     if (all.length) page.node.set(VP, ctx.obj(all));
     else page.node.delete(VP);
   });
