@@ -39005,16 +39005,22 @@ $('#dkReload').onclick = async () => {
     return;
   }
   // Reading a big drawing over a slow network takes a while, and work goes on meanwhile. (From here to
-  // closing it nothing waits, so nothing can come in between.)
-  await whenDocIdle();
+  // closing it nothing waits, so nothing can come in between.) A page change under way or waiting its turn
+  // is done first: once this PDF is closed, it would go to whichever one is in front.
+  let queue;
+  do { queue = pageOpQueue; await queue.catch(() => {}); await whenDocIdle(); } while (queue !== pageOpQueue);
   if (active !== tab) return; // (another document came to the front: that one isn't closed)
   if (state.fileHandle?.path !== path || state.fileStamp !== opened || state.live) { checkDiskNow(); return; } // (saved meanwhile: what was read is old)
   if (drag && (LIFT_DRAGS.has(drag.kind) || MANY_DRAGS.has(drag.kind))) finishDragNow();
-  // A form field, or a box in a panel, takes what's typed once it's left: so it's left now.
-  if (document.activeElement?.matches('input, textarea, select')) document.activeElement.blur();
+  // A form field takes what's typed once it's left: so it's left now. A box in Details isn't (that can start a
+  // page change, which would come after the PDF is closed): what's typed there is only asked about.
+  const at = document.activeElement;
+  if (at?.closest('.formlayer')) at.blur();
   finishEdit();
-  const edited = (state.dirty && state.editSeq !== seq) || (underWay() && underWay() !== begun) || hasStrayEditor(tab);
+  const typed = at?.matches('#props :is(input, textarea)') && at.value !== at.defaultValue;
+  const edited = (state.dirty && state.editSeq !== seq) || (underWay() && underWay() !== begun) || typed || hasStrayEditor(tab);
   if (edited && !confirm(`You changed “${state.fileName}” while it was being read from disk. Reload it anyway? Those changes will be lost.\n\n${keep()}`)) { checkDiskNow(); return; }
+  if (typed) at.value = at.defaultValue; // (dropped, as said: nothing starts from it while closing)
   const page = state.currentPage;
   discardRecovery(active);
   markDirty(false, true);

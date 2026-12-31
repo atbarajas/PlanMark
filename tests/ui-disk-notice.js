@@ -235,6 +235,41 @@ const path = require('path');
     check(s.asIs === 0 && s.said.length === 1 && /while it was being read/.test(s.said[0]) && /Typed meanwhile/.test(await values()) && s.now.dirty, `a form field being typed in: asked, and the words are kept, unsaved (${s.said.length} asked)`);
     await s.page.context().close();
 
+    // A box in Details for the PDF's own field: leaving it starts a change to the file, which mustn't come after
+    // the PDF is closed (it would be made in whichever one is in front).
+    const other2 = path.join(dir, 'Behind.pdf');
+    fs.writeFileSync(other2, form);
+    const behind = async (t) => {
+      await t.page.evaluate(([x, f]) => window.planmark.openBytes(new Uint8Array(x), 'Behind.pdf', { path: f }), [[...form], other2]);
+      await t.page.locator('.tab:visible', { hasText: t.file.split('/').pop() }).first().click();
+      await t.page.waitForTimeout(500);
+      const press = (sel) => t.page.evaluate((q) => { document.querySelector(q).click(); }, sel);
+      await press('.rail [data-tab="fields"]');
+      await t.page.waitForSelector('#flTools [data-fdesign]', { state: 'attached' });
+      await press('#flTools [data-fdesign]');
+      await t.page.waitForSelector('#flTree .fi[data-wid][title="To fill in"]', { state: 'attached' });
+      await press('#flTree .fi[data-wid][title="To fill in"]');
+      await press('.rail [data-tab="props"]');
+      await t.page.waitForSelector('#pwTip', { state: 'attached' });
+      await t.page.waitForTimeout(500);
+    };
+    const tip = async (t) => { await t.page.evaluate(() => document.querySelector('#pwTip').focus()); await t.page.keyboard.type('Tip'); };
+    const jobs = (t) => t.page.evaluate(() => { window.__jobs = []; new MutationObserver(() => { const b = document.querySelector('#busyText').textContent; if (b) window.__jobs.push(b); }).observe(document.querySelector('#busyText'), { childList: true }); });
+    s = await reload('Details', async (t) => { t.answers = [false]; await tip(t); }, 'read', behind, form);
+    check(s.said.length === 1 && await s.page.inputValue('#pwTip') === 'Tip', `typing in a field's Details: asked, and it's still there (${s.said.length} asked)`);
+    await s.page.context().close();
+
+    s = await reload('Details dropped', async (t) => { t.answers = [true]; await jobs(t); await tip(t); }, 'read', behind, form);
+    const ran = await s.page.evaluate(() => window.__jobs);
+    check(s.said.length === 1 && !s.now.dirty && !ran.some((x) => /field/.test(x)), `OK drops it: no change to a field is started, here or in the PDF behind (${ran.join(', ')})`);
+    await s.page.context().close();
+
+    // A page change still going on when the file has been read.
+    s = await reload('Pages', async (t) => { t.answers = [false]; await t.page.evaluate(() => { window.planmark.movePageForTest(0, 3); }); }, 'read', behind, form);
+    const pages = await s.page.evaluate(() => [window.planmark.state.fileName, window.planmark.state.items.find((it) => it.id === 'mine')?.page]);
+    check(s.said.length === 1 && s.now.dirty && pages.join() === 'Pages.pdf,3', `a page change under way is done first, then asked about (${s.said.length} asked, ${pages.join(', ')})`);
+    await s.page.context().close();
+
     s = await reload('Form left alone', async (t) => { await t.page.locator(field).first().click(); }, 'read', null, form);
     check(s.said.length === 0, 'in a form field with nothing typed: reloaded without asking');
     await s.page.context().close();
