@@ -10513,6 +10513,17 @@ async function collectPay(scope) {
   return out;
 }
 const payKey = (no) => String(no ?? '').trim().toUpperCase(); // "12a" is item 12A
+const payRowQty = (r, no) => { // (what a row puts on its item, measured with its own file's page turns and units)
+  const look = () => payQty({ ...r.m, payItem: no }, r.items, r.list);
+  return r.rot ? withRotations(rotOf(r), look, unitsOf(r)) : look();
+};
+// How many of the pay estimate's own quantities are at a scale to put right (not a markup it leaves out:
+// an AI one not kept yet, one measured in another unit, or one whose item is gone from the list).
+const payDoubtful = (rows) => doubtfulCount(rows.filter((r) => {
+  const p = r.list.find((x) => payKey(x.no) === payKey(r.m.payItem));
+  const q = p && payRowQty(r, p.no);
+  return q && !q.mismatch && !q.needQty;
+}));
 function estimateTable(rows, list, period) {
   // takeoff: every markup on the item (the quantity drawn, installed or not); now / toDate: what was
   // installed (markups with a month), in this estimate's month and up to the end of it. A markup with a
@@ -10523,8 +10534,7 @@ function estimateTable(rows, list, period) {
     const e = by.get(payKey(r.m.payItem));
     if (!e) continue;
     if (r.m.unsure) { e.unsure++; continue; } // an AI markup not kept yet: counted apart, not as a unit mix-up
-    const ofItem = { ...r.m, payItem: e.item.no };
-    const q = r.rot ? withRotations(rotOf(r), () => payQty(ofItem, r.items, r.list), unitsOf(r)) : payQty(ofItem, r.items, r.list);
+    const q = payRowQty(r, e.item.no);
     if (q?.needQty) { e.noQty++; continue; } // (not a measurement, no quantity typed)
     if (!q || q.mismatch) { e.skipped++; continue; }
     e.takeoff += q.qty;
@@ -10558,7 +10568,7 @@ function renderEstimate() {
   }).join('') + `<tr class="tot"><td colspan="9">Total${totContract ? ` (contract ${esc(fmtMoney(totContract))})` : ''}</td><td class="n">${esc(fmtMoney(totNow))}</td><td class="n">${esc(fmtMoney(totDate))}</td><td></td></tr>`
     : '<tr><td colspan="12" class="muted">No pay items yet: Review › Pay items.</td></tr>';
   const tagged = estRows.length;
-  $('#peNote').textContent = `${tagged} markup${tagged === 1 ? '' : 's'} with a pay item. "Takeoff" is everything drawn for the item; "this month" is what was installed in ${fmtMonth(period)} and "to date" everything installed up to the end of it (a markup with no Installed month is takeoff only). A row in red is over the contract quantity.${estRows.unreadable?.length ? ` ⚠ Not included (couldn't be read): ${estRows.unreadable.join(', ')}.` : ''}${doubtfulCount(estRows) ? ` ⚠ ${doubtfulText(doubtfulCount(estRows))}` : ''}`;
+  $('#peNote').textContent = `${tagged} markup${tagged === 1 ? '' : 's'} with a pay item. "Takeoff" is everything drawn for the item; "this month" is what was installed in ${fmtMonth(period)} and "to date" everything installed up to the end of it (a markup with no Installed month is takeoff only). A row in red is over the contract quantity.${estRows.unreadable?.length ? ` ⚠ Not included (couldn't be read): ${estRows.unreadable.join(', ')}.` : ''}${payDoubtful(estRows) ? ` ⚠ ${doubtfulText(payDoubtful(estRows))}` : ''}`;
   return { t, period, list };
 }
 async function loadEstimate() { estRows = await collectPay($('#peScope').value); renderEstimate(); }
@@ -10585,13 +10595,13 @@ function estimateCells() {
 }
 const estName = () => `${$('#peScope').value === 'set' && dset ? dset.name : (state.fileName || 'pay').replace(/\.pdf$/i, '')} - pay estimate ${$('#peMonth').value || thisMonth()}`;
 $('#peCsv').onclick = async () => {
-  if (!quantitiesOk(doubtfulCount(estRows))) return;
+  if (!quantitiesOk(payDoubtful(estRows))) return;
   const { cols, rows, total } = estimateCells();
   const csv = `\ufeff${[cols.map((c) => c[1]), ...[...rows, total].map((r) => cols.map((c) => r[c[0]] ?? ''))].map((r) => r.map(csvCell).join(',')).join('\r\n')}`;
   await saveExport(new TextEncoder().encode(csv), `${estName()}.csv`, 'csv', 'text/csv');
 };
 $('#peXlsx').onclick = async () => {
-  if (!quantitiesOk(doubtfulCount(estRows))) return;
+  if (!quantitiesOk(payDoubtful(estRows))) return;
   const { cols, rows, total } = estimateCells();
   const MONEY = new Set(['price', 'amtNow', 'amtDate']);
   const cell = (k, v) => (v === '' || v == null ? null : MONEY.has(k) ? { v: +v, s: 'money' } : ['qty', 'takeoff', 'now', 'toDate'].includes(k) && Number.isFinite(+v) ? { v: +v, s: 'qty' } : v);
@@ -10600,7 +10610,7 @@ $('#peXlsx').onclick = async () => {
   await saveExport(makeXlsx([{ name: 'Pay estimate', widths: [8, 36, 7, 12, 12, 12, 12, 12, 9, 14, 14], rows: out, freeze: 4 }]), `${estName()}.xlsx`, 'xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
 };
 $('#pePdf').onclick = async () => {
-  if (!quantitiesOk(doubtfulCount(estRows))) return;
+  if (!quantitiesOk(payDoubtful(estRows))) return;
   const { cols, rows, total, period } = estimateCells();
   const money = (v) => (v === '' || v == null ? '' : fmtMoney(+v));
   try {
@@ -10878,15 +10888,17 @@ const estFileName = () => `${(estDraft.project || ($('#esScope').value === 'set'
 function estDetailRows() {
   return estDraft.rows.flatMap((row) => estResolve(row).detail.map((d) => ({ item: row.name || '', where: d.where || '', qty: d.qty ?? NaN, unit: row.unit || '' })));
 }
+// (only when a row takes its quantity from the takeoff)
+const estDoubtful = () => (estDraft.rows.some((r) => r.src) ? estSrc.doubtful : 0);
 $('#esXlsx').onclick = async () => {
-  if (!quantitiesOk(estSrc.doubtful)) return;
+  if (!quantitiesOk(estDoubtful())) return;
   const T = renderEstTotals();
   const co = companyInfo();
   const bytes = makeXlsx(estimateSheets(estDraft, T, { company: co.name || '', detailRows: estDetailRows() }));
   await saveExport(bytes, `${estFileName()}.xlsx`, 'xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
 };
 $('#esPdf').onclick = async () => {
-  if (!quantitiesOk(estSrc.doubtful)) return;
+  if (!quantitiesOk(estDoubtful())) return;
   const T = renderEstTotals();
   const co = companyInfo();
   try {
@@ -10904,6 +10916,7 @@ $('#esPay').onclick = async () => {
   const T = renderEstTotals();
   const rows = T.sections.flatMap((x) => x.rows).filter((r) => r.row.name || r.row.unit);
   if (!rows.length) { alert('Add some rows to the estimate first.'); return; }
+  if (!quantitiesOk(estDoubtful(), 'Make the pay items anyway?')) return;
   const k = T.subtotal ? T.total / T.subtotal : 1;
   const spread = Math.abs(k - 1) > 1e-9 && confirm(`Put the overhead and profit lines into the unit prices (each price × ${k.toFixed(4)}), so the pay items add up to the bid total of ${money(T.total)}?\n\nOK: yes. Cancel: use the rates as they are.`);
   const have = payItems();
@@ -12157,7 +12170,7 @@ const mcpTools = {
       return { no: p.no, desc: p.desc || '', unit: p.unit || '', price, contract_qty: p.qty ?? null, takeoff_qty: r2(e.takeoff), this_period_qty: r2(e.now), to_date_qty: r2(e.toDate), pct_of_contract: p.qty ? Math.round((e.toDate / p.qty) * 1000) / 10 : null, takeoff_amount: amt(e.takeoff), this_period_amount: amt(e.now), to_date_amount: amt(e.toDate), markups: e.drawn, installed_markups: e.n, ...(flags.length ? { flags } : {}) };
     });
     tot = Object.fromEntries(Object.entries(tot).map(([k, v]) => [k, r2(v)]));
-    return { period, scope, items, totals: tot, linked_markups: rows.length, ...(doubtfulCount(rows) ? { warning: doubtfulText(doubtfulCount(rows)) } : {}), ...(Object.keys(unknown).length ? { unknown_items: unknown } : {}), ...(rows.unreadable?.length ? { unreadable_sheets: rows.unreadable, note: 'Some sheets\' files couldn\'t be read (moved, or password-protected), so their markups aren\'t in these totals.' } : {}) };
+    return { period, scope, items, totals: tot, linked_markups: rows.length, ...(payDoubtful(rows) ? { warning: doubtfulText(payDoubtful(rows)) } : {}), ...(Object.keys(unknown).length ? { unknown_items: unknown } : {}), ...(rows.unreadable?.length ? { unreadable_sheets: rows.unreadable, note: 'Some sheets\' files couldn\'t be read (moved, or password-protected), so their markups aren\'t in these totals.' } : {}) };
   },
   delete_markups: async (args) => {
     mcpDoc(args);
@@ -13024,15 +13037,18 @@ function importResponses(rows) {
 // as soon as Excel doesn't have it open: Excel doesn't take changes into an open workbook, so
 // PlanMark waits for it to be closed (the chip says so). Excel → PDF: each time the workbook is
 // saved in Excel, PlanMark reads it (checked every few seconds) and puts the changes in its
-// yellow columns on the markups, as one undo step. Links are kept per computer: { PDF path →
+// yellow columns on the markups, as one undo step. While measurements in it are at a scale that isn't
+// what it's called (see scaleDoubt), nothing is written: Excel's changes still come in, and the chip and
+// the window say what to check. Update the workbook anyway lets just those quantities through (xlHold). Links are kept per computer: { PDF path →
 // workbook path } (store excelLinks). Only the open PDF's link is watched.
 const XL_TYPES = new Set(['measure', 'polylength', 'area', 'volume', 'count']);
 const XL_POLL_MS = 3000;
 const xlLinks = () => store.get('excelLinks', {});
 const xlPdfPath = () => state.fileHandle?.path || null;
 const xlPath = () => (HOST && state.pdf && xlPdfPath() ? xlLinks()[xlPdfPath()] || null : null);
-const xlRuns = new Map(); // workbook path → { stamp, bytes, want, status, problem, left, last }
-const xlRun = (path) => { if (!xlRuns.has(path)) xlRuns.set(path, { stamp: null, bytes: null, want: true, status: '', problem: '', left: [], last: '' }); return xlRuns.get(path); };
+const xlRuns = new Map(); // workbook path → { stamp, bytes, want, status, problem, left, last,
+// rev (goes up with every change here), hold (what's not being written: see xlHold), ok (the hold let through) }
+const xlRun = (path) => { if (!xlRuns.has(path)) xlRuns.set(path, { stamp: null, bytes: null, want: true, status: '', problem: '', left: [], last: '', rev: 0, hold: null, ok: null }); return xlRuns.get(path); };
 let xlBusy = false;
 let xlTimer = 0;
 // Values taken from Excel that PlanMark hasn't written back yet (Excel had the workbook open):
@@ -13057,9 +13073,21 @@ function xlColumns() {
   })];
 }
 
+const xlHas = (it) => XL_TYPES.has(it.type) && !it.unsure && !it.cal;
+// What keeps the workbook from being written: null, or { n, key, pdf }: how many of its rows are at a scale
+// to put right, and exactly which, at which scale and with which quantities. Letting it through is for that
+// alone: another one, a changed one, or the PDF opened again asks again.
+function xlHold(cols = xlColumns()) {
+  const at = new Map(state.items.filter((it) => xlHas(it) && inDoubt(state.items, it)).map((it) => [it.id, viewportFor(state.items, it).scale]));
+  if (!at.size) return null;
+  const does = ['id', 'page', 'type', 'qty', 'unit', 'perim', 'perimUnit', 'depth', ...cols.filter((c) => c.type === 'formula').map((c) => c.k)];
+  return { n: at.size, pdf: state.pdf, key: JSON.stringify([xlPdfPath(), xlRows(cols, (it) => at.has(it.id)).map((r) => [at.get(r.id), ...does.map((k) => r.cells[k] ?? '')])]) };
+}
+const sameHold = (a, b) => !!a && !!b && a.pdf === b.pdf && a.key === b.key;
+
 // The measurements, one row each (AI markups waiting for review are left out, as from the totals).
-function xlRows(cols) {
-  return state.items.filter((it) => XL_TYPES.has(it.type) && !it.unsure && !it.cal).map((it) => {
+function xlRows(cols, only = () => true) {
+  return state.items.filter((it) => xlHas(it) && only(it)).map((it) => {
     const count = it.type === 'count';
     const info = count ? null : measureInfo(state.items, it);
     const cells = {
@@ -13139,7 +13167,10 @@ function xlApply(edits) {
 // A markup changed here: the workbook is written again shortly.
 function xlChanged() {
   if (!xlPath()) return;
-  xlRun(xlPath()).want = true;
+  const run = xlRun(xlPath());
+  run.want = true;
+  run.rev++;
+  if (run.ok && !sameHold(run.ok, xlHold())) run.ok = null; // (put right, then undone: asked again)
   clearTimeout(xlTimer);
   xlTimer = setTimeout(xlTick, 1200);
 }
@@ -13163,6 +13194,7 @@ async function xlTick() {
       const { bytes } = await readPath(path);
       if (active !== doc) return;
       const read = await readLinked(bytes);
+      if (active !== doc) return; // (another PDF came forward: these changes aren't for its markups)
       run.stamp = { mtime: st.mtime, size: st.size };
       if (read.problem) { run.problem = read.problem; run.status = 'problem'; run.bytes = null; return; }
       run.problem = '';
@@ -13195,8 +13227,12 @@ async function xlTick() {
       run.want = true; // (the workbook gets what was just put in, and the latest quantities)
     }
     if (!run.want || !run.bytes) { run.status = st.excelOpen ? 'open' : 'ok'; return; }
-    if (st.excelOpen) { run.status = 'waiting'; return; }
     const cols = xlColumns();
+    run.hold = xlHold(cols);
+    if (!sameHold(run.ok, run.hold)) run.ok = null;
+    if (run.hold && !run.ok) { run.status = 'check'; return; } // (still wanted: goes in once it's put right)
+    if (st.excelOpen) { run.status = 'waiting'; return; }
+    const { rev } = run;
     const w = await writeLinked(run.bytes, { pdf: state.fileName || '', columns: cols, rows: xlRows(cols) });
     if (active !== doc) return;
     if (w.problem) { run.problem = w.problem; run.status = 'problem'; run.want = false; return; }
@@ -13210,7 +13246,7 @@ async function xlTick() {
     xlSetTaken(path, null);
     run.stamp = res && Number.isFinite(res.mtime) ? { mtime: res.mtime, size: res.size } : null;
     run.bytes = w.bytes;
-    run.want = false;
+    run.want = run.rev !== rev; // (changed here while it was being written: once more)
     run.left = w.left;
     run.problem = '';
     run.status = 'ok';
@@ -13236,6 +13272,7 @@ function updateXlChip() {
   const run = xlRun(path);
   const name = baseName(path);
   const [text, cls, tip] = run.problem ? ['Excel link: problem', 'wait', run.problem]
+    : run.status === 'check' ? ['Excel: check the scale', 'wait', `“${name}” isn't being updated: ${doubtfulText(run.hold.n)} Your edits saved in Excel still come in.`]
     : run.status === 'waiting' ? ['Excel: close to update', 'wait', `“${name}” is open in Excel. Your edits saved there come into PlanMark; PlanMark's new quantities go into it once you close it in Excel.`]
       : ['Excel linked', 'live', `Linked to “${name}”: saving it in Excel brings its yellow columns into PlanMark, and PlanMark's changes go into it.${run.last ? ` Last: ${run.last}.` : ''}`];
   b.textContent = text;
@@ -13252,8 +13289,12 @@ function renderXlDlg() {
       : !xlPdfPath() ? 'Save the PDF first: the link goes with the PDF\'s file.'
         : !path ? 'This PDF isn\'t linked to a workbook.'
           : `Linked to <b>${esc(baseName(path))}</b> <span class="muted">(${esc(path)})</span>.<br>${run.problem ? `<span class="bad">${esc(run.problem)}</span>`
+            : run.status === 'check' ? `<span class="bad">Not being updated: ${esc(doubtfulText(run.hold.n))}</span> The workbook keeps the quantities it has, and changes you save in Excel still come in. It's updated by itself once the scale is put right.`
             : run.status === 'waiting' ? 'It\'s open in Excel: changes you save there come in now; PlanMark\'s go in once you close it.'
-              : run.status === 'open' ? 'It\'s open in Excel and up to date.' : 'Up to date.'}${run.last ? ` <span class="muted">Last: ${esc(run.last)}.</span>` : ''}${run.left?.length ? `<br><span class="muted">Not in the workbook: ${esc(run.left.join(', '))} (your own cells are where ${run.left.length === 1 ? 'it' : 'they'} would go).</span>` : ''}${state.pdf && xlDoubtful() ? `<br><span class="bad">${esc(doubtfulText(xlDoubtful()))}</span>` : ''}`;
+              : run.status === 'open' ? 'It\'s open in Excel and up to date.' : 'Up to date.'}${run.last ? ` <span class="muted">Last: ${esc(run.last)}.</span>` : ''}${run.left?.length ? `<br><span class="muted">Not in the workbook: ${esc(run.left.join(', '))} (your own cells are where ${run.left.length === 1 ? 'it' : 'they'} would go).</span>` : ''}${run.status !== 'check' && state.pdf && xlHold() ? `<br><span class="bad">${esc(doubtfulText(xlHold().n))}</span>` : ''}`;
+  const held = !!run && !run.problem && run.status === 'check';
+  $('#xlCheck').hidden = !held;
+  $('#xlAnyway').hidden = !held;
   const can = !!(HOST && state.pdf && xlPdfPath());
   $('#xlNew').disabled = !can;
   $('#xlExisting').disabled = !can;
@@ -13267,23 +13308,24 @@ function openExcelLink() {
   $('#xlDlg').showModal();
 }
 
-function xlSetLink(path) {
+function xlSetLink(path, pdf = xlPdfPath()) {
   const links = xlLinks();
-  if (path) links[xlPdfPath()] = path; else delete links[xlPdfPath()];
+  if (path) links[pdf] = path; else delete links[pdf];
   store.set('excelLinks', links);
 }
 
-const xlDoubtful = () => doubtfulCount(state.items.filter((m) => XL_TYPES.has(m.type)).map((m) => ({ m, items: state.items })));
 $('#xlNew').onclick = async () => {
-  if (!quantitiesOk(xlDoubtful())) return;
   const cols = xlColumns();
+  const hold = xlHold(cols);
+  if (!quantitiesOk(hold?.n)) return;
+  const pdf = xlPdfPath();
   const w = await writeLinked(null, { pdf: state.fileName || '', columns: cols, rows: xlRows(cols) });
   if (w.problem) { alert(w.problem); return; }
   let res;
   try { res = await setHost({ cmd: 'saveFile', data: await toBase64(w.bytes), name: `${(state.fileName || 'Takeoff').replace(/\.pdf$/i, '')} - takeoff.xlsx`, ext: 'xlsx', dir: docDir(), link: true }); } catch (err) { alert(err.message || String(err)); return; }
   if (!res?.path) return;
-  xlSetLink(res.path);
-  xlRuns.set(res.path, { stamp: Number.isFinite(res.mtime) ? { mtime: res.mtime, size: res.size } : null, bytes: w.bytes, want: false, status: 'ok', problem: '', left: w.left, last: '' });
+  xlSetLink(res.path, pdf);
+  xlRuns.set(res.path, { stamp: Number.isFinite(res.mtime) ? { mtime: res.mtime, size: res.size } : null, bytes: w.bytes, want: false, status: 'ok', problem: '', left: w.left, last: '', rev: 0, hold, ok: hold });
   renderXlDlg();
   updateXlChip();
 };
@@ -13304,6 +13346,9 @@ $('#xlExisting').onclick = async () => {
   renderXlDlg();
 };
 $('#xlNow').onclick = async () => { const p = xlPath(); if (!p) return; const run = xlRun(p); run.stamp = null; run.want = true; await xlTick(); renderXlDlg(); };
+$('#xlCheck').onclick = () => { $('#xlDlg').close(); openCheck(); };
+// (for what the window says is held, and nothing else: if that has changed since, it's still held)
+$('#xlAnyway').onclick = async () => { const p = xlPath(); if (!p) return; const run = xlRun(p); run.ok = run.hold; await xlTick(); renderXlDlg(); };
 $('#xlShow').onclick = () => { const p = xlPath(); if (p) host({ cmd: 'reveal', path: p }); };
 $('#xlUnlink').onclick = () => {
   const p = xlPath();
@@ -15785,7 +15830,7 @@ function doubtNote(v, d) {
   const called = v.scale.doubt ? 'was called' : 'is called';
   if (onlyUnknown(d)) return `This scale ${called} “${d.label}”, and PlanMark can't check ${unknownPart(v.scale, d)} on this sheet. It measures at ${is}. ${check}`;
   if (d.cal) return `This scale was calibrated, so its measurements are probably right, but it ${called} ${d.label} and measures at ${is}. ${check}`;
-  const mine = state.items.filter((m) => EST_KIND[m.type] && m.type !== 'count' && m.pts?.length && viewportFor(state.items, m)?.id === v.id);
+  const mine = state.items.filter((m) => SCALED.has(m.type) && m.type !== 'grade' && m.pts?.length && viewportFor(state.items, m)?.id === v.id);
   const paid = mine.filter((m) => m.payItem).length;
   const t = (k) => `${+k.toFixed(k < 0.1 ? 4 : 2)} times`;
   const y = v.scale.yInchesPerPt ? d.y : d.x;
@@ -15795,13 +15840,20 @@ function doubtNote(v, d) {
 }
 // Before quantities go out: measurements at a scale that isn't what it's called. list: [{ m, items, rot, units }]
 // (see collectPay). doubtfulCount: how many. quantitiesOk: asks when there are any; false: don't.
+// (a grade is up over across, so only a scale that's off differently each way changes it)
+const SCALED = new Set(['measure', 'polylength', 'area', 'volume', 'dim', 'radius', 'grade']);
+const inDoubt = (items, m) => {
+  if (!SCALED.has(m.type) || !m.pts?.length) return false;
+  const v = viewportFor(items, m);
+  const d = scaleDoubt(v);
+  return doubtMatters(d) && (m.type !== 'grade' || !!(v.scale.yInchesPerPt && (d.x !== d.y || d.unknown)));
+};
 const doubtfulCount = (list) => list.filter((r) => {
-  if (!r.m.pts?.length || r.m.type === 'count' || !EST_KIND[r.m.type]) return false;
-  const look = () => doubtMatters(scaleDoubt(viewportFor(r.items, r.m)));
+  const look = () => inDoubt(r.items, r.m);
   return r.rot ? withRotations(rotOf(r), look, unitsOf(r)) : look();
 }).length;
 const doubtfulText = (n) => `${plural(n, 'measurement')} ${n === 1 ? 'is' : 'are'} at a scale that measures differently from what it's called, so ${n === 1 ? 'its quantity' : 'their quantities'} may be wrong. Check Takeoff in that PDF lists the scale to put right.`;
-const quantitiesOk = (n) => !n || confirm(`${doubtfulText(n)}\n\nExport anyway?`);
+const quantitiesOk = (n, ask = 'Export anyway?') => !n || confirm(`${doubtfulText(n)}\n\n${ask}`);
 
 // ---- coordinates: northing and easting ----
 

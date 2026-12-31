@@ -2,9 +2,12 @@
 // measures another. Nothing changes by itself: Check Takeoff, the scale window, the pay estimate and exports
 // say so, and picking the scale again puts it right, with Undo. It's still said after the page is resized,
 // stitched or saved; one that was calibrated keeps its measurements and only gets its name put right; and sheets whose
-// scales don't agree aren't stitched under one scale. Also: Page size gives the size asked for on such a page.
+// scales don't agree aren't stitched under one scale. Every kind of
+// measurement that's paid counts, in one PDF or a whole set. Also: Page size gives the size asked for on such a page.
 // Run with serve.py running: node tests/ui-scale-doubt.js
 const { chromium } = require('playwright');
+const fs = require('fs');
+const path = require('path');
 
 (async () => {
   let failed = 0;
@@ -27,16 +30,17 @@ const { chromium } = require('playwright');
       const { exportPdf } = await import('/src/pdfio.js');
       const doc = await PDFDocument.create();
       const items = [];
-      list.forEach(({ unit: u, per, label, two, view, bare, line: [x0, x1] = [144, 432] }, page) => {
+      list.forEach(({ unit: u, per, label, two, view, bare, as, line: [x0, x1] = [144, 432] }, page) => {
         const pg = doc.addPage([792 / u, 612 / u]);
         pg.drawLine({ start: { x: 144 / u, y: 300 / u }, end: { x: 432 / u, y: 300 / u } });
         if (u !== 1) pg.node.set(PDFName.of('UserUnit'), doc.context.obj(u));
         if (view) items.push({ id: `w${page}`, type: 'viewport', page, rect: view.rect, name: 'Plan', color: '#868e96', scale: { inchesPerPt: view.per, display: 'ft', label: view.label } });
         if (!bare) items.push({ id: `v${page}`, type: 'viewport', pageScale: true, page, rect: [0, 0, 792 / u, 612 / u], name: 'Page scale', color: '#868e96', scale: { inchesPerPt: per, display: 'ft', label, ...two } });
-        items.push({ id: `l${page}`, type: 'measure', page, pts: [[x0 / u, 300 / u], [x1 / u, 300 / u]], color: '#1c62b9', width: 1, payItem: '1', payPeriod: '2026-12' });
+        items.push({ id: `l${page}`, type: 'measure', page, pts: [[x0 / u, 300 / u], [x1 / u, 300 / u]], color: '#1c62b9', width: 1, payItem: '1', payPeriod: '2026-12', ...as });
+        if (as?.type === 'dim') items.at(-1).pts.push([x0 / u, 330 / u]);
       });
       const s = opts.stitch;
-      return [...await exportPdf(await doc.save(), items, { payItems: [{ no: '1', desc: 'Pipe', unit: 'LF', price: 10, qty: 500 }], ...(s ? { stitch: s } : {}) })];
+      return [...await exportPdf(await doc.save(), items, { payItems: [{ no: '1', desc: 'Pipe', unit: 'LF', price: 10, qty: 500 }, { no: '2', desc: 'Sod', unit: 'SF', price: 1, qty: 500 }], ...(s ? { stitch: s } : {}) })];
     }, [sheets, more]);
     const start = async () => {
       await p.goto('http://127.0.0.1:8765/index.html');
@@ -232,6 +236,76 @@ const { chromium } = require('playwright');
     check(/^Keep it at/.test(got[0]) && got[1].length === 1 && /can't check its vertical scale/.test(got[1][0]), 'across checked: up is still to be checked', got);
     got = [await verify([0.7, 180 / 612], [0.7, 468 / 612], "50'"), await asks(), await feet()];
     check(/^Keep it at/.test(got[0]) && same(got.slice(1), [[], [50]]), 'both checked: nothing left, and nothing changed', got);
+
+    // ---- the pay estimate: every kind of measurement that's paid, and only what it counts ----
+    const pay = async (scope) => { // each export, turned down, then the CSV let through: what it asks, and whether anything was saved
+      await run('payEstimate');
+      await p.waitForSelector('#payEstDlg[open]');
+      if (scope) { await p.selectOption('#peScope', scope); await p.waitForTimeout(800); }
+      await p.evaluate(() => { window.__downloads = 0; window.__saved = null; });
+      asked.length = 0; answer = false;
+      for (const b of ['#peCsv', '#peXlsx', '#pePdf']) { await p.click(b); await p.waitForTimeout(300); }
+      const out = { asked: asked.length, saved: await p.evaluate(() => (window.__downloads || 0) + (window.__saved ? 1 : 0)), qty: await p.textContent('#peBody tr td:nth-child(6)'), says: asked[0] || '' };
+      answer = true;
+      await p.keyboard.press('Escape');
+      return out;
+    };
+    for (const [type, more] of [['dim', {}], ['radius', {}], ['radius', { asDiameter: true }], ['radius', { asDiameter: true, around: true }]]) {
+      const name = type === 'dim' ? 'a dimension' : more.around ? 'a circumference' : more.asDiameter ? 'a diameter' : 'a radius';
+      const want = more.around ? '314.16' : more.asDiameter ? '100' : '50';
+      await open(await make([{ ...OLD, as: { type, ...more } }]));
+      got = await pay();
+      check(same([got.asked, got.saved, got.qty], [3, 0, want]) && /^1 measurement is/.test(got.says), `${name} on a pay item: CSV, Excel and PDF ask first, and Cancel saves nothing`, got);
+      await run('checkTakeoff'); await p.click('#checkClose');
+    }
+    await edit();
+    got = await pay();
+    check(same([got.asked, got.qty], [0, '628.32']), 'put right: twice as much, and nothing asked', got);
+    for (const [name, as] of [['a count', { type: 'count' }], ['an AI markup not kept yet', { unsure: true }], ['one measured in another unit', { payItem: '2' }], ['one whose pay item is gone', { payItem: '9' }]]) {
+      await open(await make([{ ...OLD, as }]));
+      got = await pay();
+      check(got.asked === 0, `${name}: nothing at that scale in the estimate, nothing asked`, got);
+    }
+    // The markups list as CSV: a grade is up over across, so only a scale off differently each way changes it.
+    const csv = async (as, sheet) => { await open(await make([{ ...sheet, as }])); answer = false; asked.length = 0; await p.evaluate(() => document.querySelector('#btnCsv').click()); await p.waitForTimeout(300); answer = true; return asked.length; };
+    const twoWay = (y, label) => ({ ...OLD, label: `H 1" = 25' · V ${label}`, two: { yInchesPerPt: y / 72, xLabel: '1" = 25\'', yLabel: label } });
+    got = [await csv({ type: 'dim' }, OLD), await csv({ type: 'angle', pts: [[72, 150], [144, 150], [144, 200]] }, OLD), await csv({ type: 'grade' }, OLD), await csv({ type: 'grade' }, twoWay(60, '1" = 5\'')), await csv({ type: 'grade' }, twoWay(120, '1" = 5\''))];
+    check(same(got, [1, 0, 0, 0, 1]), 'markups CSV: asks for a dimension, not an angle or a grade the scale doesn\'t change', got);
+
+    // ---- a whole set: the wrong sheet is counted whichever one is showing ----
+    const dir = fs.mkdtempSync(path.join(__dirname, '.tmp-scale-doubt-'));
+    try {
+      for (const [f, sheet] of [['old', { ...OLD, as: { type: 'dim' } }], ['right', RIGHT]]) fs.writeFileSync(path.join(dir, `${f}.pdf`), Buffer.from(await make([sheet])));
+      const file = path.join(dir, 'Set.planmarkset');
+      fs.writeFileSync(file, JSON.stringify({ planmarkSet: 1, name: 'Set', payItems: [{ no: '1', desc: 'Pipe', unit: 'LF', price: 10, qty: 500 }], sheets: ['old', 'right'].map((f, i) => ({ id: `s${i}`, number: `C-${i + 1}`, title: '', versions: [{ id: `v${i}`, file: `${f}.pdf`, page: 0, rev: '0' }] })) }));
+      for (const n of [0, 1]) {
+        await p.evaluate((f) => localStorage.setItem('planmark.recentSets', JSON.stringify([f])), file);
+        await start();
+        if (!await p.isVisible('#dsRecent')) await p.click('[data-ltab="sets"]');
+        await p.click('#dsRecent li[data-path] .rcn');
+        await p.waitForSelector('#dsList li.sheet');
+        await p.locator('#dsList li.sheet').nth(n).click();
+        await p.waitForSelector('.page canvas', { state: 'attached' });
+        await p.waitForTimeout(800);
+        got = await pay('set');
+        check(same([got.asked, got.saved, got.qty], [3, 0, '150']) && /^1 measurement is/.test(got.says), `the whole set, sheet ${n + 1} showing: 50 + 100 ft, asks for the wrong one`, got);
+      }
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+
+    // ---- an estimate made into pay items: its quantities stay after the scale is put right, so it asks too ----
+    await open(await make([{ ...OLD, as: { subject: 'Pipe' } }]));
+    await run('estimate');
+    await p.waitForSelector('#estDlg[open]');
+    const before = await p.evaluate(() => JSON.stringify(window.planmark.state.payItems));
+    await p.click('#esAddItem'); await p.waitForTimeout(300);
+    answer = false; asked.length = 0;
+    await p.click('#esXlsx'); await p.waitForTimeout(300);
+    check(!asked.length, 'an estimate with only a row typed in: its export doesn\'t ask', asked);
+    await p.click('#esAddTake'); await p.locator('#esPick').getByText('Pipe').first().click(); await p.click('#esPickAdd'); await p.waitForTimeout(300);
+    asked.length = 0;
+    await p.click('#esPay'); await p.waitForTimeout(300);
+    got = [asked.length, /Make the pay items anyway\?/.test(asked[0] || ''), await p.evaluate(() => JSON.stringify(window.planmark.state.payItems)) === before];
+    check(same(got, [1, true, true]), 'pay items from an estimate: asks first, and Cancel leaves the list as it was', got);
   } finally { await browser.close(); }
   console.log(failed ? `${failed} FAILED` : 'All passed');
   process.exit(failed ? 1 : 0);
