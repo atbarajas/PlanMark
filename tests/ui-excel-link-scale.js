@@ -176,9 +176,17 @@ async function host(m) {
     await p.keyboard.press('Control+z'); await p.waitForTimeout(look);
     check(writes === 2 && await chip() === 'Excel: check the scale', 'and Undo doesn\'t bring the go-ahead back', [writes, await chip()]);
 
-    // ---- put right: goes on by itself ----
+    // ---- put right: goes on by itself (slowly: looked at while it's still being written) ----
+    slow = 5000;
     await p.click('#pgScale'); await p.waitForSelector('#scaleDlg[open]'); await p.click('#scaleDlg button[value="ok"]');
+    await p.waitForTimeout(2500);
+    await p.evaluate(() => window.dispatchEvent(new Event('focus'))); // (looks at the workbook again)
+    await dlg();
+    got = [writes, await chip(), await p.isVisible('#xlAnyway'), /Not being updated/.test(await p.textContent('#xlState'))];
+    check(same(got, [2, 'Excel linked', false, false]), 'while that\'s being written: no longer held, and the window opens', got);
+    await done();
     await p.waitForTimeout(look);
+    slow = 0;
     got = [asked.length, writes, await cells(['F', 'N', 'P']), await chip()];
     check(same(got, [0, 3, ['100', 'Second note', 'F4*10'], 'Excel linked']), 'the scale put right: 100 ft, written by itself', got);
     await p.keyboard.press('Control+z'); await p.waitForTimeout(look);

@@ -13231,6 +13231,7 @@ async function xlTick() {
     run.hold = xlHold(cols);
     if (!sameHold(run.ok, run.hold)) run.ok = null;
     if (run.hold && !run.ok) { run.status = 'check'; return; } // (still wanted: goes in once it's put right)
+    if (run.status === 'check') run.status = ''; // (not held any more, also while it's being written)
     if (st.excelOpen) { run.status = 'waiting'; return; }
     const { rev } = run;
     const w = await writeLinked(run.bytes, { pdf: state.fileName || '', columns: cols, rows: xlRows(cols) });
@@ -13272,7 +13273,7 @@ function updateXlChip() {
   const run = xlRun(path);
   const name = baseName(path);
   const [text, cls, tip] = run.problem ? ['Excel link: problem', 'wait', run.problem]
-    : run.status === 'check' ? ['Excel: check the scale', 'wait', `“${name}” isn't being updated: ${doubtfulText(run.hold.n)} Your edits saved in Excel still come in.`]
+    : run.status === 'check' && run.hold ? ['Excel: check the scale', 'wait', `“${name}” isn't being updated: ${doubtfulText(run.hold.n)} Your edits saved in Excel still come in.`]
     : run.status === 'waiting' ? ['Excel: close to update', 'wait', `“${name}” is open in Excel. Your edits saved there come into PlanMark; PlanMark's new quantities go into it once you close it in Excel.`]
       : ['Excel linked', 'live', `Linked to “${name}”: saving it in Excel brings its yellow columns into PlanMark, and PlanMark's changes go into it.${run.last ? ` Last: ${run.last}.` : ''}`];
   b.textContent = text;
@@ -13289,10 +13290,10 @@ function renderXlDlg() {
       : !xlPdfPath() ? 'Save the PDF first: the link goes with the PDF\'s file.'
         : !path ? 'This PDF isn\'t linked to a workbook.'
           : `Linked to <b>${esc(baseName(path))}</b> <span class="muted">(${esc(path)})</span>.<br>${run.problem ? `<span class="bad">${esc(run.problem)}</span>`
-            : run.status === 'check' ? `<span class="bad">Not being updated: ${esc(doubtfulText(run.hold.n))}</span> The workbook keeps the quantities it has, and changes you save in Excel still come in. It's updated by itself once the scale is put right.`
+            : run.status === 'check' && run.hold ? `<span class="bad">Not being updated: ${esc(doubtfulText(run.hold.n))}</span> The workbook keeps the quantities it has, and changes you save in Excel still come in. It's updated by itself once the scale is put right.`
             : run.status === 'waiting' ? 'It\'s open in Excel: changes you save there come in now; PlanMark\'s go in once you close it.'
               : run.status === 'open' ? 'It\'s open in Excel and up to date.' : 'Up to date.'}${run.last ? ` <span class="muted">Last: ${esc(run.last)}.</span>` : ''}${run.left?.length ? `<br><span class="muted">Not in the workbook: ${esc(run.left.join(', '))} (your own cells are where ${run.left.length === 1 ? 'it' : 'they'} would go).</span>` : ''}${run.status !== 'check' && state.pdf && xlHold() ? `<br><span class="bad">${esc(doubtfulText(xlHold().n))}</span>` : ''}`;
-  const held = !!run && !run.problem && run.status === 'check';
+  const held = !!run && !run.problem && run.status === 'check' && !!run.hold;
   $('#xlCheck').hidden = !held;
   $('#xlAnyway').hidden = !held;
   const can = !!(HOST && state.pdf && xlPdfPath());
