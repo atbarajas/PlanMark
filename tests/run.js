@@ -5496,6 +5496,7 @@ test('layers with the same name, not switched here, each stay on or off as the f
     const U = { name: 'Utilities', visible: true };
     const saved = await exportPdf(src, [], { layers: [{ ...U, mixed }, { name: 'Notes', visible: false }] });
     eq(await squaresShown(saved), 'green none none', `saved, ${how}`);
+    eq(await squaresShown(await withLayerStates(src, [{ ...U, mixed }, { name: 'Notes', visible: false }])), 'green none none', `the copy the apps draw from, ${how}`);
     eq(await squaresShown(await exportPdf(src, [], { layers: [U, { name: 'Notes', visible: true }] })), 'green red green', `switched on here, ${how}`);
     eq(await squaresShown(await exportPdf(src, [], { layers: [{ ...U, visible: false }, { name: 'Notes', visible: true }] })), 'none none green', `switched off here, ${how}`);
     eq(await squaresShown(await printPdf(src, [], { pages: [0], layers: [{ ...U, mixed }], bakeAnnots: true, leaveOut: 'Print' })), 'green none green', `printed, ${how}`);
@@ -5530,6 +5531,28 @@ test('a hidden layer made for designing is made for viewing too in copies to dra
   eq(await intents(await printPdf(src, [], { pages: [0], layers })), ['Design', 'View Design'], 'printed');
   eq(await intents(await withLayerStates(src, layers)), ['Design', 'View Design'], 'drawn');
   eq(await intents(await exportPdf(src, [], { layers })), ['Design', 'Design'], 'saved');
+  // Also the ones not given: as in a set, printed with each file's own layers. (Off by name, or by starting off.)
+  eq(await intents(await printPdf(src, [], { pages: [0] })), ['Design', 'View Design'], 'printed as the file has them');
+  eq(await intents(await withLayerStates(src, [layers[0]])), ['Design', 'View Design'], 'one not given');
+  const startsOff = await layeredPdf({ a: { name: 'A', intent: 'Design' }, b: { name: 'B', intent: 'Design', off: true } }, [[['a', 'green'], ['b', 'red']]], { baseOff: true, config: () => ({ Intent: 'Design' }) });
+  const paper = await printPdf(startsOff, [], { pages: [0] });
+  eq([await intents(paper), await squaresShown(paper)], [['Design', 'View Design'], 'green none'], 'layers start off');
+});
+
+test('a field on the one same-named layer left out of printing isn\'t covered by a markup', async () => {
+  // (a markup over a field that prints has the form drawn into the page first; else the form's left as it is)
+  const src = await PDFDocument.load(await layeredPdf({ a: { name: 'Utilities' }, b: { name: 'Utilities', usage: { Print: { PrintState: 'OFF' } } } }, [[['a', 'green'], ['b', 'red']]], noConfig));
+  const ctx = src.context;
+  const layer = src.catalog.lookup(PDFName.of('OCProperties')).lookup(PDFName.of('OCGs'));
+  const given = [{ name: 'Utilities', visible: true, print: true, mixed: { print: true } }];
+  const over = { ...RECT, rect: [2, 2, 18, 18] };
+  for (const [i, form] of [[0, false], [1, true]]) {
+    const w = ctx.register(ctx.obj({ Type: 'Annot', Subtype: 'Widget', FT: 'Tx', T: PDFString.of('Name'), V: PDFString.of('x'), F: 4, Rect: [2, 2, 18, 18], OC: layer.get(i) }));
+    src.getPages()[0].node.set(PDFName.of('Annots'), ctx.obj([w]));
+    src.catalog.set(PDFName.of('AcroForm'), ctx.obj({ Fields: [w] }));
+    const out = await PDFDocument.load(await printPdf(await src.save({ updateFieldAppearances: false }), [over], { pages: [0], layers: given, leaveOut: 'Print' }));
+    eq(out.getPages()[0].node.Annots()?.asArray().some((r) => String(out.context.lookup(r).get(PDFName.of('Subtype'))) === '/Widget') || false, form, i ? 'left out' : 'prints');
+  }
 });
 
 test('one list shared by the printing and exporting rules is split before a layer goes into one of them', async () => {

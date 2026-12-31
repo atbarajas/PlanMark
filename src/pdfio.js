@@ -3499,7 +3499,7 @@ function dropDeadAnnots(doc) {
 // over it. Only the pages printed (pages: their indexes, or all), and only boxes a printer draws
 // (Print flag, not Hidden). Boxes are found from each page's own list, so a box that doesn't name
 // its page (/P) is still found.
-function markupOverField(doc, list, all, pages = null, layers = null) {
+function markupOverField(doc, list, all, pages = null, layers = null, leaveOut = null) {
   const pgs = doc.getPages();
   const printed = pages ? new Set(pages) : null;
   const ctx = doc.context;
@@ -3523,6 +3523,8 @@ function markupOverField(doc, list, all, pages = null, layers = null) {
     const g = ctx.lookup(v);
     if (String(g?.get?.(N('Type')) || '') !== '/OCG') return false;
     const name = decode(g.get(N('Name'))) || '';
+    // (one of several with its name, and the one left out of printing or exporting)
+    if (leaveOut && leftOutOf(g, leaveOut) && (layers || []).some((l) => l.name === name && l.mixed?.[leaveOut.toLowerCase()])) return true;
     return named.has(name) ? !named.get(name) : fileOff(String(v));
   };
   const boxes = new Map();
@@ -3706,7 +3708,7 @@ export async function printPdf(baseBytes, items, { pages, markups = true, drawin
   if (drawing && (typed || list.length || fieldsView)) { // form fields are part of the drawing
     const fdoc = await PDFDocument.load(bytes, { updateMetadata: false });
     let over = false;
-    try { over = !typed && markupOverField(fdoc, list, items, pages, layers); } catch (err) { console.warn('Form fields not checked for markups over them:', err); }
+    try { over = !typed && markupOverField(fdoc, list, items, pages, layers, leaveOut); } catch (err) { console.warn('Form fields not checked for markups over them:', err); }
     if (typed || over || fieldsView) {
       await applyForm(fdoc, fields, formValues, getFont);
       try { await flattenFields(fdoc, { print: !fieldsView, view: fieldsView, skipped, pages }); } catch (err) {
@@ -6933,7 +6935,10 @@ function applyLayers(doc, { layers = [], items = [], remove = [], rename = [], s
     for (const r of shown) if (!onList.asArray().some((v) => sameRef(v, r))) onList.push(r);
     d.set(N('ON'), onList);
   }
-  if (forDrawing) for (const ref of hidden) { const o = ctx.lookup(ref); if (o instanceof PDFDict) forViewingToo(ctx, o); }
+  if (forDrawing) { // (every layer that's off now, also those not given here)
+    const now = shownByFile(doc);
+    for (const ref of ocgs.asArray()) { const o = ctx.lookup(ref); if (o instanceof PDFDict && !now(ref)) forViewingToo(ctx, o); }
+  }
   // A default view meant only for design would ignore layers meant for viewing: it's for both.
   const intent = d.lookup(N('Intent'));
   const intents = intent instanceof PDFName ? [intent.asString()] : intent instanceof PDFArray ? intent.asArray().map((x) => ctx.lookup(x)).filter((x) => x instanceof PDFName).map((x) => x.asString()) : null;
