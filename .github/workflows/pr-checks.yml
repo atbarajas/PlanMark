@@ -76,3 +76,12 @@ jobs:
           PLANMARK_UNSIGNED=1 mac/build.sh --dmg
           PLANMARK_UNSIGNED=1 DOTNET="$(command -v dotnet)" win/build.sh
           tools/check-generic.sh dist/PlanMark-*.dmg dist/windows/PlanMark-*.zip
+      - name: Do printed sheets go in the right place in Windows? (the sums only, no printer)
+        run: |
+          # The .NET above, and no packages: an empty folder to get them from, and an empty one to keep them in.
+          mkdir -p "$RUNNER_TEMP/no-packages"
+          export NUGET_PACKAGES="$RUNNER_TEMP/placement-nuget"
+          dotnet build win/pdfium-check/pdfium-check.csproj --configuration Release \
+            --property:PlacementOnly=true --source "$RUNNER_TEMP/no-packages" \
+            --output "$RUNNER_TEMP/placement-check"
+          dotnet "$RUNNER_TEMP/placement-check/pdfium-check.dll" --place
