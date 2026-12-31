@@ -15,7 +15,7 @@ const path = require('path');
   try {
     const start = async (name) => {
       const page = await (await browser.newContext({ viewport: { width: 1400, height: 900 } })).newPage();
-      const s = { page, file: path.join(dir, `${name}.pdf`), copy: path.join(dir, `${name} copy.pdf`), hold: null };
+      const s = { page, file: path.join(dir, `${name}.pdf`), copy: path.join(dir, `${name} copy.pdf`), hold: null, said: [], answers: [] };
       // The Save window answers with the copy's name; an answer about a file can be held back.
       await page.route('**/__host', async (route) => {
         const b = route.request().postDataJSON();
@@ -28,8 +28,16 @@ const path = require('path');
           await held.go;
           return route.fulfill({ response: res });
         }
+        if (b?.cmd === 'fileInfo' && s.unreachable) return route.abort();
+        if (b?.cmd === 'fileToken' && s.slowRead && b.path === s.file) {
+          const slow = s.slowRead;
+          s.slowRead = null;
+          slow.asked();
+          if (await slow.go === 'fail') return route.abort();
+        }
         return route.continue();
       });
+      page.on('dialog', (d) => { s.said.push(d.message()); if (s.answers.shift() ?? true) d.accept(); else d.dismiss(); });
       await page.goto('http://127.0.0.1:8765/index.html');
       await page.waitForTimeout(800);
       if (await page.$('#recoverDlg[open]')) await page.click('#recoverDlg button[value=later]');
@@ -130,11 +138,70 @@ const path = require('path');
     check(/^“Theirs\.pdf”/.test(before) && !await bar(s), `another tab in front: no notice there (${await bar(s) || 'none'})`);
     await tab('Theirs');
     check(/^“Theirs\.pdf” was changed/.test(await bar(s)), 'back to its PDF: the notice is back');
-    s.page.on('dialog', (d) => d.accept());
     await s.page.click('#dkReload');
     await s.page.waitForTimeout(1500);
     const after = await s.page.evaluate(() => [window.planmark.state.fileName, window.planmark.state.items.some((it) => it.id === 'mine'), [...document.querySelectorAll('.tab')].map((t) => t.dataset.sid).length]);
     check(after[0] === 'Theirs.pdf' && !after[1] && after[2] === 2 && !await bar(s), `Reload opens their version, and the other PDF stays open (${after.join(', ')})`);
+    await s.page.context().close();
+
+    // A check that can't find out isn't an answer: not about a change seen by an older check, nor one already told.
+    s = await start('Unreachable');
+    fs.writeFileSync(s.file, theirs);
+    answer = await comeBack(s);
+    s.unreachable = true;
+    await s.page.evaluate(() => window.planmark.checkDiskNow());
+    await answer();
+    check(/^“Unreachable\.pdf” was changed/.test(await bar(s)), 'a newer check that fails doesn\'t throw away what an older one found');
+    await s.page.evaluate(() => window.planmark.checkDiskNow());
+    check(/^“Unreachable\.pdf” was changed/.test(await bar(s)), 'nor does a failed check take a notice away');
+    await s.page.context().close();
+
+    // Reload while the file takes its time: work done meanwhile isn't dropped without asking.
+    const reload = async (name, meanwhile, how = 'read') => {
+      const t = await start(name);
+      await t.page.evaluate(() => window.planmark.save()); // (nothing unsaved)
+      fs.writeFileSync(t.file, theirs);
+      await t.page.evaluate(() => window.planmark.checkDiskNow());
+      let go, asked;
+      const wasAsked = new Promise((ok) => { asked = ok; });
+      t.slowRead = { asked, go: new Promise((ok) => { go = ok; }) };
+      t.said.length = 0;
+      await t.page.click('#dkReload');
+      await wasAsked;
+      t.asIs = t.said.length;
+      await meanwhile(t);
+      go(how);
+      await t.page.waitForTimeout(1500);
+      t.now = await t.page.evaluate(() => { const { state } = window.planmark; return { ids: state.items.map((it) => it.id), dirty: state.dirty, name: state.fileName }; });
+      return t;
+    };
+    const draw = (t) => t.page.evaluate(() => window.planmark.addItemForTest({ id: 'meanwhile', type: 'rect', page: 0, rect: [250, 100, 350, 160], color: '#0000ff', width: 2, opacity: 1, layer: '' }));
+
+    s = await reload('Kept work', async (t) => { t.answers = [false]; await draw(t); });
+    check(s.asIs === 0 && s.said.length === 1 && /while it was being read/.test(s.said[0]), `a markup added while the file is read: asked before it's dropped (${s.said.length} asked)`);
+    check(s.now.ids.includes('meanwhile') && s.now.dirty, `Cancel keeps the markup, still unsaved (${s.now.ids.join(', ')}; unsaved: ${s.now.dirty})`);
+    check(/^“Kept work\.pdf” was changed/.test(await bar(s)), 'and the notice is back');
+    await s.page.context().close();
+
+    s = await reload('Dropped work', async (t) => { t.answers = [true]; await draw(t); });
+    check(s.said.length === 1 && !s.now.ids.includes('meanwhile') && !s.now.dirty, 'OK reloads it all the same');
+    await s.page.context().close();
+
+    s = await reload('No work', async () => {});
+    check(s.said.length === 0 && !s.now.ids.includes('mine') && !await bar(s), 'nothing changed meanwhile: reloaded without asking');
+    await s.page.context().close();
+
+    s = await reload('Saved meanwhile', async (t) => {
+      await draw(t);
+      const saving = t.page.evaluate(() => window.planmark.save());
+      await t.page.click('#conflictDlg[open] button[value=overwrite]');
+      await saving;
+    });
+    check(s.now.ids.includes('meanwhile') && !fs.readFileSync(s.file).equals(theirs), 'saved while the file is read: the older version read isn\'t opened over it');
+    await s.page.context().close();
+
+    s = await reload('Unreadable', draw, 'fail');
+    check(s.said.length === 1 && /nothing was reloaded/.test(s.said[0]) && s.now.ids.includes('meanwhile') && s.now.dirty && !!await bar(s), 'the file can\'t be read: said so, and everything is as it was');
     await s.page.context().close();
   } catch (e) { check(false, e.message); } finally {
     await browser.close();

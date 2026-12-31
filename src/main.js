@@ -38951,45 +38951,64 @@ async function checkDiskBeforeSave(path) {
   return v === 'overwrite' ? 'save' : v === 'copy' ? 'copy' : 'cancel';
 }
 
-// The newest check answers: an older one's answer, coming late, could take away a notice that's still true.
+// The newest answer counts: an older check's, coming late, could take away a notice that's still true. A check
+// that couldn't find out anything (the folder can't be reached for a moment) isn't an answer: it changes nothing.
 let diskAsk = 0;
-let diskNotice = null; // what the notice is about: { tab, stamp }
+let diskAnswered = 0;
+let diskNotice = null; // what the notice is about: { tab, path, opened, stamp }
+const noticeHere = () => !!diskNotice && diskNotice.tab === active && diskNotice.path === state.fileHandle?.path && diskNotice.opened === state.fileStamp;
 async function checkDiskNow() {
   const ask = ++diskAsk;
   const path = state.fileHandle?.path;
-  if (state.live) return hideDiskBar(); // in a session the host saves it: that's expected
-  if (!state.pdf || !path || state.fileHandle.createWritable || !state.fileStamp) return hideDiskBar();
-  const [tab, stamp] = [active, state.fileStamp];
+  // (in a session the host saves it: that's expected)
+  if (state.live || !state.pdf || !path || state.fileHandle.createWritable || !state.fileStamp) { diskAnswered = ask; return hideDiskBar(); }
+  const [tab, opened] = [active, state.fileStamp];
   const now = await diskStamp(path);
-  if (ask !== diskAsk) return;
+  if (ask < diskAnswered) return;
   // Meanwhile it was saved, saved as another file, or another document came to the front (coming back from
   // the Save window starts this check too): the answer is about a file that's no longer the one here.
-  if (active !== tab || state.fileHandle?.path !== path || state.fileStamp !== stamp) return checkDiskNow();
+  if (active !== tab || state.fileHandle?.path !== path || state.fileStamp !== opened || state.live) return ask === diskAsk ? checkDiskNow() : undefined;
+  if (now === undefined) { $('#diskBar').hidden = !noticeHere(); return; }
+  diskAnswered = ask;
   if (!now || sameStamp(state.fileStamp, now) || (state.diskSeen && sameStamp(state.diskSeen, now))) return hideDiskBar();
   $('#dkText').textContent = `“${state.fileName}” was changed outside PlanMark (${fmtWhen(now.mtime)})${state.dirty ? ': reloading drops your unsaved changes' : ''}.`;
   $('#diskBar').hidden = false;
-  diskNotice = { tab, stamp: now };
+  diskNotice = { tab, path, opened, stamp: now };
 }
 function hideDiskBar() { $('#diskBar').hidden = true; diskNotice = null; }
 $('#dkKeep').onclick = () => {
   // The version it told about, not whatever is there by now: a newer one is told too.
-  if (diskNotice?.tab === active) state.diskSeen = diskNotice.stamp;
+  if (noticeHere()) state.diskSeen = diskNotice.stamp;
   hideDiskBar();
   checkDiskNow();
 };
 $('#dkReload').onclick = async () => {
-  const path = state.fileHandle?.path;
-  const tab = active;
-  if (!path || diskNotice?.tab !== tab) { hideDiskBar(); checkDiskNow(); return; }
+  if (!noticeHere()) { hideDiskBar(); checkDiskNow(); return; }
+  const { tab, path, opened } = diskNotice;
+  finishEdit(); // (words being typed count as a change)
   if (state.dirty && !confirm(`Reload “${state.fileName}” from disk? Your unsaved changes will be lost.\n\nTo keep them, choose Cancel, then use Save As to save a copy first.`)) return;
+  const [seq, draft] = [state.editSeq, state.draft];
   hideDiskBar();
-  const { bytes, name } = await readPath(path);
-  if (active !== tab) return; // (another document came to the front meanwhile: that one isn't closed)
+  let file;
+  try { file = await readPath(path); } catch (err) {
+    alert(`Couldn't read “${baseName(path)}” again, so nothing was reloaded. What you have open is as it was.\n\n${err.message || err}`);
+    checkDiskNow();
+    return;
+  }
+  // Reading a big drawing over a slow network takes a while, and work goes on meanwhile. (From here to
+  // closing it nothing waits, so nothing can come in between.)
+  await whenDocIdle();
+  if (active !== tab) return; // (another document came to the front: that one isn't closed)
+  if (state.fileHandle?.path !== path || state.fileStamp !== opened || state.live) { checkDiskNow(); return; } // (saved meanwhile: what was read is old)
+  if (drag && (LIFT_DRAGS.has(drag.kind) || MANY_DRAGS.has(drag.kind))) finishDragNow();
+  finishEdit();
+  const edited = (state.dirty && state.editSeq !== seq) || (state.draft && state.draft !== draft) || hasStrayEditor(tab);
+  if (edited && !confirm(`You changed “${state.fileName}” while it was being read from disk. Reload it anyway? Those changes will be lost.\n\nTo keep them, choose Cancel, then use Save As to save a copy first.`)) { checkDiskNow(); return; }
   const page = state.currentPage;
   discardRecovery(active);
   markDirty(false, true);
   closeTab(active);
-  await openBytes(bytes, name, { path });
+  await openBytes(file.bytes, file.name, { path });
   goToPage(page);
 };
 window.addEventListener('focus', () => checkDiskNow());
