@@ -590,13 +590,14 @@ export async function recolorContent(bytes, pages, rgb) {
 // what's on a showing layer stays, unmarked; what's on a hidden layer is deleted; the layers go out of
 // the PDF's layer list. Markup layers (layers only markups use) are left alone.
 // hidden: names of layers hidden now; only: names to flatten (others keep being layers), or null for all;
-// markupLayers: names of layers PlanMark's own markups are on (they're not in the PDF until it's saved).
+// markupLayers: names of layers PlanMark's own markups are on (they're not in the PDF until it's saved);
+// markupKeys: which of the PDF's layers they are (their layerKey).
 // Returns { bytes, flattened: [names], removed: [names], left: [names], onMarkups: [names] }: left are
 // layers left as they were, because part of the PDF using them couldn't be read (or uses them in a way
 // PlanMark doesn't change); onMarkups, layers whose drawing was flattened but that stay in the list
 // because markups are on them (with their state); removed, the hidden ones whose drawing was deleted
 // (of both kinds).
-export async function flattenLayers(bytes, hidden, only = null, { markupLayers = null, asInFile = null, _left = null } = {}) {
+export async function flattenLayers(bytes, hidden, only = null, { markupLayers = null, markupKeys = null, asInFile = null, _left = null } = {}) {
   const doc = await PDFDocument.load(bytes, { updateMetadata: false, parseSpeed: ParseSpeeds.Fastest });
   const ctx = doc.context;
   const N = (k) => PDFName.of(k);
@@ -639,6 +640,10 @@ export async function flattenLayers(bytes, hidden, only = null, { markupLayers =
   // Layers markups (annotations) are on: they stay in the layer list (their drawing is still made
   // plain), so a markup never points at a layer that's gone.
   const byAnnots = new Set(markupLayers || []);
+  // (and the ones that decide whether a markup shows that's on a rule about several: see layerFinder in pdfio.js)
+  for (const dict of markupKeys?.size ? [doc.catalog, ...doc.getPages().map((p) => p.node)] : []) {
+    for (const [k, v] of dict.lookupMaybe(N('PMLayerKeys'), PDFDict)?.entries() || []) if (markupKeys.has(k.decodeText())) for (const m of members(v)) byAnnots.add(nameByRef.get(m));
+  }
   for (const page of doc.getPages()) {
     const annots = page.node.lookupMaybe(N('Annots'), PDFArray);
     for (let i = 0; i < (annots?.size() || 0); i++) {
@@ -967,7 +972,7 @@ export async function flattenLayers(bytes, hidden, only = null, { markupLayers =
     const all = only ? [...only] : [...new Set(nameByRef.values())];
     const fewer = new Set(all.filter((n) => !stuck.includes(n)));
     const left = [...(_left || []), ...stuck];
-    return fewer.size ? flattenLayers(bytes, hidden, fewer, { markupLayers, asInFile, _left: left }) : { bytes, flattened: [], removed: [], left, onMarkups: [] };
+    return fewer.size ? flattenLayers(bytes, hidden, fewer, { markupLayers, markupKeys, asInFile, _left: left }) : { bytes, flattened: [], removed: [], left, onMarkups: [] };
   }
   const flattened = [...want].filter((n) => !byAnnots.has(n) && !blocked.has(n));
   const onMarkups = [...want].filter((n) => byAnnots.has(n));

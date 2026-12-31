@@ -5520,6 +5520,194 @@ test('layers with the same name, not switched here, each stay on or off as the f
   eq([await squaresShown(kept), (await readLayerProps(kept)).props.get('Utilities').mixed.print], ['green red', true], 'saved');
 });
 
+// Markups another app made, each on a layer (or rule) of its own: marks = [[page, layer key or rule, comment], …].
+// Each layer carries a private /Tag with its key, so a test can say which one a markup is on, whatever its name.
+async function markedPdf(layers, marks, { pages = 1, config = noConfig, make = {} } = {}) {
+  const doc = await PDFDocument.load(await layeredPdf(layers, Array.from({ length: pages }, () => Array.from({ length: 5 }, () => ['a', 'green'])), config));
+  const ctx = doc.context;
+  const N = (k) => PDFName.of(k);
+  const ref = {};
+  doc.catalog.lookup(N('OCProperties')).lookup(N('OCGs')).asArray().forEach((r, i) => { const k = Object.keys(layers)[i]; ref[k] = r; ctx.lookup(r).set(N('Tag'), N(k)); });
+  marks.forEach(([p, on, what], i) => {
+    const page = doc.getPages()[p];
+    const x = 2 + (i % 5) * 20;
+    const ap = ctx.register(ctx.stream(`0 0 1 RG 2 w ${x} 3 14 14 re S`, { Type: 'XObject', Subtype: 'Form', BBox: [x - 1, 2, x + 15, 18] }));
+    const oc = make[on] ? make[on](ref, ctx) : ref[on];
+    const d = ctx.obj({ Type: 'Annot', Subtype: 'Square', F: 4, Rect: [x - 1, 2, x + 15, 18], RD: [1, 1, 1, 1], C: [0, 0, 1], BS: { W: 2 }, NM: PDFString.of(`${what}MARK`), T: PDFString.of('A'), Contents: PDFString.of(what), AP: { N: ap }, ...(oc ? { OC: oc } : {}) });
+    const list = page.node.lookup(N('Annots')) || ctx.obj([]);
+    list.push(ctx.register(d));
+    page.node.set(N('Annots'), list);
+  });
+  return doc.save();
+}
+// Which layer each markup in a PDF is on, page by page: 'comment:tag' ('rule(…)' for a membership, '-' for none).
+async function marksOn(bytes) {
+  const doc = await PDFDocument.load(bytes);
+  const N = (k) => PDFName.of(k);
+  const say = (v) => {
+    const o = doc.context.lookup(v);
+    if (!o) return '-';
+    if (String(o.get(N('Type'))) === '/OCG') return String(o.get(N('Tag')) || '?').slice(1) || '?';
+    const g = o.lookup(N('OCGs'));
+    const ve = (e) => { const x = doc.context.lookup(e); return x instanceof PDFArray ? `${String(x.get(0)).slice(1)}(${x.asArray().slice(1).map(ve).join()})` : say(e); };
+    return `rule(${o.has(N('VE')) ? ve(o.get(N('VE'))) : `${String(o.get(N('P'))).slice(1)} ${(g instanceof PDFArray ? g.asArray() : [o.get(N('OCGs'))]).map(say).join()}`})`;
+  };
+  return doc.getPages().map((p) => (p.node.lookup(N('Annots'))?.asArray() || []).map((r) => doc.context.lookup(r)).filter((d) => String(d.get(N('Subtype'))) === '/Square')
+    .map((d) => `${d.lookup(N('Contents')).decodeText()}:${say(d.get(N('OC')))}`).join(' ')).join(' | ');
+}
+// The PDF opened here: the other app's markups made PlanMark's, taken out of it.
+async function takenIn(bytes) {
+  const r = await importPdf(bytes, color);
+  const refs = (await listForeign(r.bytes)).flat().filter((f) => f.convertible).map((f) => f.ref);
+  const kept = await takeForeign(r.bytes, refs, { keep: true });
+  const out = await takeForeign(r.bytes, refs);
+  eq(out.items.map((i) => i.layerKey), kept.items.map((i) => i.layerKey), 'the same layers, shown before they\'re taken out of the PDF');
+  return { bytes: out.bytes, items: [...r.items, ...kept.items], ids: kept.from.map(([, i]) => i) };
+}
+const UTIL = { a: { name: 'Utilities' }, b: { name: 'Utilities', off: true }, c: { name: 'Notes' } };
+const RULES = {
+  all: (r, ctx) => ctx.register(ctx.obj({ Type: 'OCMD', OCGs: [r.a, r.b], P: 'AllOn' })),
+  none: (r, ctx) => ctx.obj({ Type: 'OCMD', OCGs: [r.b], P: 'AllOff' }), // (written in place)
+  ve: (r, ctx) => ctx.register(ctx.obj({ Type: 'OCMD', OCGs: [r.a, r.b], VE: ['And', r.a, ['Not', r.b]] })),
+};
+const MIXED = [{ name: 'Utilities', visible: true, mixed: { visible: true } }, { name: 'Notes', visible: true }];
+
+test('a markup from another app stays on its own layer among several with one name, or on its rule', async () => {
+  const marks = [[0, 'a', 'on'], [0, 'b', 'off'], [0, 'all', 'all'], [0, 'none', 'none'], [0, 've', 've'], [1, 'b', 'off2'], [1, 'c', 'note'], [1, null, 'plain']];
+  const want = 'on:a off:b all:rule(AllOn a,b) none:rule(AllOff b) ve:rule(And(a,Not(b))) | off2:b note:c plain:-';
+  for (const [how, layers] of [['one hidden', UTIL], ['both on', { ...UTIL, b: { name: 'Utilities' } }], ['both off', { ...UTIL, a: { name: 'Utilities', off: true } }]]) {
+    const src = await markedPdf(layers, marks, { pages: 2, make: RULES });
+    eq(await marksOn(src), want, `the file, ${how}`);
+    const d = await takenIn(src);
+    eq(d.items.length, 8);
+    eq(d.items.map((i) => i.layer || '').join(), 'Utilities,Utilities,,,,Utilities,Notes,', 'their layers by name');
+    let out = await exportPdf(d.bytes, d.items, { layers: how === 'one hidden' ? MIXED : undefined });
+    eq(await marksOn(out), want, `saved, ${how}`);
+    ok(!/PMLayerKeys|layerKey/.test(new TextDecoder('latin1').decode(await (await PDFDocument.load(out)).save({ useObjectStreams: false }))), 'nothing of how PlanMark tells them apart is in the file');
+    // Opened again and saved, twice, with an edit; and hidden or shown by name here.
+    for (let k = 0; k < 2; k++) {
+      const r = await importPdf(out, color);
+      r.items[1].color = '#00aa00';
+      out = await exportPdf(r.bytes, r.items, { layers: [{ name: 'Utilities', visible: k === 0 }] });
+      eq(await marksOn(out), want, `saved again, ${how}`);
+    }
+  }
+});
+
+test('a markup moved to another layer goes there, and one only known by its layer\'s name goes on one that shows', async () => {
+  const d = await takenIn(await markedPdf(UTIL, [[0, 'b', 'moved'], [0, 'b', 'stays'], [0, 'all', 'rule']], { make: RULES }));
+  d.items[0].layer = 'Notes';
+  delete d.items[2].layerKey;
+  eq(await marksOn(await exportPdf(d.bytes, d.items, { layers: MIXED })), 'moved:c stays:b rule:-');
+  // As an older PlanMark's data has it: the name alone.
+  d.items[1].layerKey = undefined;
+  eq(await marksOn(await exportPdf(d.bytes, d.items.slice(1, 2), { layers: MIXED })), 'stays:a', 'by name');
+  // Renamed here; and put on another layer in another app since it was saved.
+  const e = await takenIn(await markedPdf(UTIL, [[0, 'b', 'stays']]));
+  for (const it of e.items) it.layer = 'Mains';
+  const out = await exportPdf(e.bytes, e.items, { layers: [{ name: 'Mains', visible: true, mixed: { visible: true } }], renameLayers: [['Utilities', 'Mains']] });
+  eq(await marksOn(out), 'stays:b', 'renamed');
+  const doc = await PDFDocument.load(out);
+  const N = (k) => PDFName.of(k);
+  doc.getPages()[0].node.lookup(N('Annots')).lookup(0).set(N('OC'), doc.catalog.lookup(N('OCProperties')).lookup(N('OCGs')).get(2));
+  const r = await importPdf(await doc.save(), color);
+  eq(r.items[0].layer, 'Notes', 'moved in another app');
+  eq(await marksOn(await exportPdf(r.bytes, r.items, {})), 'stays:c');
+});
+
+test('markups keep their own layers when pages are copied, put together, moved and deleted', async () => {
+  const marks = [[0, 'a', 'on'], [0, 'b', 'off'], [0, 've', 've'], [1, 'b', 'two']];
+  const src = await takenIn(await markedPdf(UTIL, marks, { pages: 2, make: RULES }));
+  const want = 'on:a off:b ve:rule(And(a,Not(b)))';
+  // Into a PDF whose own layers have the same names, and markups of its own.
+  const other = await takenIn(await markedPdf({ x: { name: 'Utilities', off: true }, y: { name: 'Utilities' }, a: { name: 'Notes' } }, [[0, 'x', 'hers'], [0, 'y', 'his']]));
+  const ins = await pageOps.insertFrom(other.bytes, 1, src.bytes);
+  const both = [...other.items, ...src.items.map((it) => ({ ...it, page: it.page + 1 }))];
+  eq(await marksOn(await exportPdf(ins.bytes, both, {})), `hers:x his:y | ${want} | two:b`, 'inserted');
+  // The same PDF put in twice.
+  const twice = await pageOps.insertFrom(ins.bytes, 3, src.bytes, [0]);
+  eq(await marksOn(await exportPdf(twice.bytes, [...both, ...src.items.filter((i) => !i.page).map((it, k) => ({ ...it, id: `t${k}`, page: 3 }))], {})), `hers:x his:y | ${want} | two:b | ${want}`, 'inserted twice');
+  // Moved to another page, and its own page deleted.
+  const moved = both.filter((i) => i.page === 1).map((it) => ({ ...it, page: 0 }));
+  eq(await marksOn(await exportPdf(await pageOps.deletePages(ins.bytes, [1]), moved, {})), `${want} | `, 'its page deleted');
+  eq(await marksOn(await exportPdf(await pageOps.reorderPages(src.bytes, [1, 0]), src.items.map((it) => ({ ...it, page: 1 - it.page })), {})), `two:b | ${want}`, 'pages moved');
+  // Copy Page, from the saved file.
+  eq(await marksOn(await pageOps.extractPages(await exportPdf(src.bytes, src.items, {}), [0])), want, 'copied');
+});
+
+test('a markup on a hidden layer, or a rule that hides it, isn\'t in what\'s printed, and one left out of printing stays out', async () => {
+  const blue = async (bytes) => { // the squares of the page with a blue outline: 'x.x..'
+    const pd = await pdfjsLib.getDocument({ data: bytes.slice(), isEvalSupported: false }).promise;
+    const out = [];
+    for (let n = 1; n <= pd.numPages; n++) {
+      const p = await pd.getPage(n);
+      const vp = p.getViewport({ scale: 1 });
+      const c = document.createElement('canvas'); c.width = vp.width; c.height = vp.height;
+      const g = c.getContext('2d', { willReadFrequently: true });
+      await p.render({ canvasContext: g, viewport: vp }).promise;
+      out.push([0, 1, 2, 3, 4].map((k) => { const px = g.getImageData(k * 20 + 2, 10, 1, 1).data; return px[2] > 200 && px[0] < 90 && px[1] < 90 ? 'x' : '.'; }).join(''));
+    }
+    await pd.destroy();
+    return out.join(' ');
+  };
+  const d = await takenIn(await markedPdf(UTIL, [[0, 'a', 'on'], [0, 'b', 'off'], [0, 'all', 'all'], [0, 'none', 'none'], [0, 've', 've']], { make: RULES }));
+  const opts = { pages: [0], bakeAnnots: true };
+  const paper = await printPdf(d.bytes, d.items, { ...opts, layers: MIXED });
+  eq(await blue(paper), 'x..xx', 'printed');
+  ok(!/PMLayerKeys/.test(new TextDecoder('latin1').decode(await (await PDFDocument.load(paper)).save({ useObjectStreams: false }))), 'nor how they\'re told apart');
+  eq(await blue(await printPdf(d.bytes, d.items, opts)), 'x..xx', 'with the PDF\'s own layers, as in a set');
+  eq(await blue(await printPdf(d.bytes, d.items, { ...opts, layers: [{ name: 'Utilities', visible: true }] })), 'xxx..', 'all of that name shown here');
+  eq(await blue(await printPdf(d.bytes, d.items, { ...opts, layers: [{ name: 'Utilities', visible: false }] })), '...x.', 'all hidden here');
+  // The page on its own, as a Snapshot has it.
+  eq(await blue(await printPdf(await pageOps.extractPages(d.bytes, [0]), d.items.map((i) => ({ ...i, page: 7 })), { bakeAnnots: true, annotView: true, layers: MIXED, pageOf: () => 0 })), 'x..xx', 'a page copied out');
+  for (const what of ['Print', 'Export']) {
+    const usage = { [what]: { [`${what}State`]: 'OFF' } };
+    const p = await takenIn(await markedPdf({ a: { name: 'Utilities' }, b: { name: 'Utilities', usage } }, [[0, 'a', 'on'], [0, 'b', 'out']], { config: { config: (ref) => ({ AS: [{ Event: what, Category: [what], OCGs: [ref.b] }] }) } }));
+    const given = [{ name: 'Utilities', visible: true, print: true, export: true, mixed: { [what.toLowerCase()]: true } }];
+    eq(await blue(await printPdf(p.bytes, p.items, { ...opts, layers: given, leaveOut: what })), 'x....', what);
+    eq(await marksOn(await exportPdf(p.bytes, p.items, { layers: given })), 'on:a out:b', `saved, ${what}`);
+    // A set: the file's own layers, put together for paper.
+    if (what === 'Print') eq(await blue(await combinePdfs([{ bytes: await printPdf(p.bytes, p.items, opts), page: 0 }], { forPrint: true })), 'x....', 'a set for paper');
+  }
+});
+
+test('flattened markups stay on their own layers, and go back on them when unflattened', async () => {
+  const marks = [[0, 'a', 'on'], [0, 'b', 'off'], [0, 've', 've'], [0, null, 'plain']];
+  const want = 'on:a off:b ve:rule(And(a,Not(b))) plain:-';
+  const d = await takenIn(await markedPdf(UTIL, marks, { make: RULES }));
+  const drawnOn = async (bytes) => { // the layers of the flattened drawings, in order
+    const doc = await PDFDocument.load(bytes);
+    const x = doc.getPages()[0].node.Resources().lookup(PDFName.of('XObject'));
+    return x.entries().map(([, r]) => { const oc = doc.context.lookup(doc.context.lookup(r).dict.get(PDFName.of('OC'))); return !oc ? '-' : String(oc.get(PDFName.of('Type'))) === '/OCMD' ? 'rule' : String(oc.get(PDFName.of('Tag'))).slice(1); }).join();
+  };
+  for (const keepData of [true, false]) {
+    const flat = await flattenItems(d.bytes, d.items, d.items, { keepData, layers: MIXED });
+    eq(await drawnOn(flat), 'a,b,rule,-', keepData ? 'flattened' : 'for good');
+  }
+  const flat = await flattenItems(d.bytes, d.items, d.items, { layers: MIXED });
+  // (in the same sitting, and from a saved file)
+  for (const bytes of [flat, await exportPdf((await importPdf(await exportPdf(flat, [], {}), color)).bytes, [], {})]) {
+    const back = await unflattenPages(bytes, [0]);
+    eq(await marksOn(await exportPdf(back.bytes, back.items, { layers: MIXED })), want, 'put back');
+  }
+  // The drawing's layers flattened: the markups' own stay for them.
+  const plain = await flattenLayers(d.bytes, new Set(), null, { markupLayers: new Set(['Utilities']), markupKeys: new Set(d.items.map((i) => i.layerKey)), asInFile: new Set(['Utilities']) });
+  eq(await marksOn(await exportPdf(plain.bytes, d.items, { layers: MIXED })), want, 'the drawing\'s layers flattened');
+  const rule = d.items.filter((i) => i.comment === 've');
+  const only = await flattenLayers(d.bytes, new Set(), null, { markupKeys: new Set(rule.map((i) => i.layerKey)), asInFile: new Set(['Utilities']) });
+  eq([only.flattened, only.onMarkups], [[], ['Utilities']], 'also those of a rule');
+  // Another app's markup flattened as it is.
+  const src = await markedPdf(UTIL, [[0, 'b', 'off']]);
+  eq((await squaresShown(await editForeign(src, (await listForeign(src))[0][0].ref, { flatten: true }))), await squaresShown(src), 'one flattened by itself stays hidden');
+});
+
+test('an older PlanMark in a live session doesn\'t take a markup off its own layer', () => {
+  const items = [{ id: 'm', type: 'rect', page: 0, rect: [0, 0, 9, 9], layer: 'Utilities', layerKey: 'L1' }, { id: 'n', type: 'rect', page: 0, rect: [0, 0, 9, 9], layer: '', layerKey: 'L2' }, { id: 'o', type: 'rect', page: 0, rect: [0, 0, 9, 9], layer: 'Utilities', layerKey: 'L1' }];
+  const put = (item, s) => ({ k: 'put', t: 1000 + s, c: 'aaaaaaaaaa', s, item });
+  sess.applyOps(items, [put({ id: 'm', type: 'rect', page: 0, rect: [5, 5, 9, 9], layer: 'Utilities' }, 1), put({ id: 'n', type: 'rect', page: 0, rect: [5, 5, 9, 9], layerKey: '' }, 2), put({ id: 'o', type: 'rect', page: 0, rect: [5, 5, 9, 9], layer: 'Notes' }, 3)], new Map());
+  eq(items.map((i) => i.layerKey ?? null), ['L1', '', null]);
+});
+
 test('a hidden layer made for designing is made for viewing too in copies to draw or print, not in the file', async () => {
   // (PDFium, which draws and prints for the Windows app, shows a layer only made for designing even when it's off)
   const src = await layeredPdf({ a: { name: 'A', intent: 'Design' }, b: { name: 'B', intent: 'Design', off: true } }, [[['a', 'green'], ['b', 'red']]], { config: () => ({ Intent: 'Design' }) });

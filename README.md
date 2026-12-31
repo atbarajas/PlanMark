@@ -2289,6 +2289,10 @@ Split a takeoff by area, phase or station range:
 - **Several layers with one name** (sheets put together often have them) share a line in the list. If
   some of them are off in the PDF, each stays as it is, on screen, in print and in a save, until you
   click that line's eye, which hides or shows them all.
+  - A markup already in the PDF stays on its own one of them, hidden or not, when you edit, print, flatten
+    or save it, and when its page is copied. A new markup goes on one that shows.
+  - A markup another app put on a rule about several layers ("only while both are on") keeps that rule. Its
+    Layer in the Details panel says **Several layers (set in the PDF)** until you pick another.
 - Flattening keeps a markup on its layer, so a flattened markup layer can still be turned off.
 - **Pick several layers**: click a layer, **Shift-click** another to take everything between, or
   **⌘-click** (Ctrl-click on Windows) to add or take one. The eye on a picked layer, and the buttons

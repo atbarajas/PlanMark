@@ -2,7 +2,7 @@ import * as pdfjsLib from '../vendor/pdf.min.mjs';
 import {
   importPdf, exportPdf, rewritePdf, flattenItems, unflattenPages, countFlattened, addOcrText, contentLayerNames, flattenForm, printPdf, combinePdfs,
   listForeign, takeForeign, idsInUse, releaseLooks, editForeign, isoDate as pdfDateIso, readState,
-  withLayerStates, readLayerProps, pageContentSizes, fieldsIntoPages, isPayColumn, payDataIn,
+  withLayerStates, readLayerProps, readLayerKeys, layerGroupShows, pageContentSizes, fieldsIntoPages, isPayColumn, payDataIn,
 } from './pdfio.js';
 import { pageTextItems, searchItems, searchText, subQuad, widthFrac, findReplaceText, findReplaceRuns } from './textsearch.js';
 import {
@@ -992,7 +992,7 @@ async function openBytesNow(bytes, name, handle, opts = {}) {
     Object.assign(state, {
       readOnly: res.readOnly, crypt: res.crypt, fileName: name, fileHandle: handle, saveDir, fileStamp: null, diskSeen: null,
       items: loadedItems(res.items.map(normalizeItem)), sel: null, draft: null, calloutFlow: null, countFlow: null, calibrating: null,
-      layers: [], activeLayer: '', ocConfig: null, removedLayers: [], renamedLayers: [], layerStates: [], layerStateCur: '', layerStatesTouched: false,
+      layers: [], layerKeys: null, activeLayer: '', ocConfig: null, removedLayers: [], renamedLayers: [], layerStates: [], layerStateCur: '', layerStatesTouched: false,
       bookmarks: [], pageLabels: null, outlineDirty: false, labelsDirty: false, columns: mergeColumns(res.columns), formValues: {}, foreign: [], fsel: null, payItems: res.payItems || [], payItemsDirty: false, estimate: res.estimate || null, estimateDirty: false,
       assemblies: res.assemblies || [],
       looks: res.looks || null, // (its text boxes' kept drawings, for fonts not on this computer: pdfio.js rememberLook)
@@ -1661,7 +1661,7 @@ function nativeForLayers() {
   const key = layerKey();
   if (state.native?.layerKey === key) return;
   nativeClose(state.native);
-  state.native = nativeLoad(key ? withLayerStates(state.baseBytes, state.layers).catch(() => null) : state.baseBytes, key);
+  state.native = nativeLoad(key ? withLayerStates(state.baseBytes, state.layers, state.renamedLayers).catch(() => null) : state.baseBytes, key);
 }
 const nativeLayersOk = () => layersAsSaved() || (!!state.native && state.native.layerKey === layerKey());
 function nativeClose(n) {
@@ -8095,8 +8095,8 @@ function generalSection(it) {
     lab.querySelector('input').onchange = (e) => setNoLegend([it], !e.target.checked);
     nodes.push(lab);
   }
-  const layer = htmlNode(`<label class="layerrow">Layer <select id="pLayer">${layerOptions(it.layer || '')}<option value="__new">New layer…</option></select></label>`);
-  layer.querySelector('select').onchange = (e) => setItemLayer(it, e.target.value);
+  const layer = htmlNode(`<label class="layerrow">Layer <select id="pLayer">${onLayerRule(it) ? '<option value="__rule" selected>Several layers (set in the PDF)</option>' : ''}${layerOptions(it.layer || '')}<option value="__new">New layer…</option></select></label>`);
+  layer.querySelector('select').onchange = (e) => { if (e.target.value !== '__rule') setItemLayer(it, e.target.value); };
   nodes.push(layer);
   if (it.author) nodes.push(htmlNode(`<div class="prow"><span>Author</span><b class="pval">${esc(it.author)}</b></div>`));
   if (it.created) nodes.push(htmlNode(`<div class="prow"><span>Created</span><b class="pval">${esc(fmtDate(it.created))}</b></div>`));
@@ -8964,7 +8964,7 @@ function openCtxMenu(e, it) {
     '-',
     { act: 'comment', label: 'Open Pop-Up Note' },
     '-',
-    { label: 'Layer', sub: [{ act: 'layer:', label: 'No layer', check: !it.layer }, ...state.layers.map((l) => ({ act: `layer:${l.name}`, label: l.name, check: it.layer === l.name })), '-', { act: 'layer:__new', label: 'New layer…' }] },
+    { label: 'Layer', sub: [{ act: 'layer:', label: 'No layer', check: !it.layer && !onLayerRule(it) }, ...state.layers.map((l) => ({ act: `layer:${l.name}`, label: l.name, check: it.layer === l.name })), '-', { act: 'layer:__new', label: 'New layer…' }] },
     { label: 'Order', sub: [{ act: 'order:front', label: 'Bring to Front' }, { act: 'order:forward', label: 'Bring Forward' }, { act: 'order:backward', label: 'Send Backward' }, { act: 'order:back', label: 'Send to Back' }] },
     { label: 'Alignment', off: !many, sub: [align('left', 'Align Left'), align('center', 'Align Center'), align('right', 'Align Right'), '-', align('top', 'Align Top'), align('middle', 'Align Middle'), align('bottom', 'Align Bottom'), '-',
       { act: 'align:dh', label: 'Distribute Horizontally', off: list.length < 3 }, { act: 'align:dv', label: 'Distribute Vertically', off: list.length < 3 }] },
@@ -9013,7 +9013,7 @@ function openCtxMenu(e, it) {
     else if (cmd === 'rmlegend') removeFromLegend(find(arg), addList);
     else if (cmd === 'combine') combineSelected(arg, it);
     else if (cmd === 'delete') { if (many) deleteSelected(); else { state.sel = { id: it.id }; deleteItem(); } }
-    else if (cmd === 'layer') { if (arg === '__new' || !many) setItemLayer(it, arg); else { begin(); for (const x of list) { if (arg) x.layer = arg; else delete x.layer; } commit(); renderAll(); } }
+    else if (cmd === 'layer') { if (arg === '__new' || !many) setItemLayer(it, arg); else { begin(); for (const x of list) putOnLayer(x, arg); commit(); renderAll(); } }
     else if (cmd === 'order') reorder(list, arg);
     else if (cmd === 'align') alignItems(list, arg, pv);
     else if (cmd === 'copytable') copyLegendTable(it);
@@ -22309,7 +22309,7 @@ function joinSelected() {
 
 // A symbol of your own back into its markups, where it is now (sized and turned as it is drawn).
 function symbolParts(it) {
-  return symbolPieces(it, state.pages[it.page]?.rotate || 0).map((c) => ({ ...c, id: uid(), page: it.page, ...(it.layer ? { layer: it.layer } : {}) }));
+  return symbolPieces(it, state.pages[it.page]?.rotate || 0).map((c) => ({ ...c, id: uid(), page: it.page, ...(it.layer ? { layer: it.layer } : {}), ...(it.layerKey ? { layerKey: it.layerKey } : {}) }));
 }
 
 function explodeSelected() {
@@ -23700,6 +23700,7 @@ function liveItemOk(it) {
   try {
     if (JSON.stringify(it).length > MAX_LINE) return false;
     normalizeItem(it); // (in place: what's applied is what's checked)
+    if (it.layerKey && !state.layerKeys?.all.has(it.layerKey)) delete it.layerKey; // (not known in the PDF here: see applyOps)
     primitives(it, { rot: state.pages[it.page]?.rotate || 0, items: state.items.filter(Boolean) });
     return true;
   } catch { return false; }
@@ -25305,9 +25306,8 @@ async function printPageImage(i, mode) {
   g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
   if (mode !== 'only') await pv.pdfPage.render({ canvasContext: g, viewport: vp, intent: 'print', annotationMode: pdfjsLib.AnnotationMode.ENABLE }).promise;
   if (mode !== 'without') {
-    const hidden = new Set(state.layers.filter((l) => !l.visible || l.print === false).map((l) => l.name));
     const SP = (p) => vp.convertToViewportPoint(p[0], p[1]);
-    const svg = await markupsPicture(state.items.filter((it) => it.page === i && it.type !== 'viewport' && !it.hidden && it.type !== 'field' && !(it.layer && hidden.has(it.layer))), { rot: pv.rotate, items: state.items, screen: false }, SP, k);
+    const svg = await markupsPicture(state.items.filter((it) => it.page === i && it.type !== 'viewport' && !it.hidden && it.type !== 'field' && !layerLeavesOut(it, 'print')), { rot: pv.rotate, items: state.items, screen: false }, SP, k);
     if (svg) {
       const url = URL.createObjectURL(new Blob([`<svg xmlns="http://www.w3.org/2000/svg" width="${esc(c.width)}" height="${esc(c.height)}" viewBox="0 0 ${c.width} ${c.height}" style="font-family:Helvetica,Arial,sans-serif">${svg}</svg>`], { type: 'image/svg+xml' }));
       try {
@@ -25503,7 +25503,7 @@ async function openPrint() {
   try {
     const bytes = await printPdf(await settledBase(), state.items, {
       pages, markups: markups !== 'without', drawing: markups !== 'only', getAsset, formValues: state.formValues, getFont: HOST ? fontFile : null,
-      layers: state.layers.map(({ name, visible, print, mixed }) => ({ name, visible: visible && print !== false, mixed: print !== false ? mixed : null })), leaveOut: 'Print', // Print column
+      layers: state.layers.map(({ name, visible, print, mixed }) => ({ name, visible: visible && print !== false, mixed: print !== false ? mixed : null })), leaveOut: 'Print', renameLayers: state.renamedLayers, // Print column
       bakeAnnots: !['end', 'start', 'replace'].includes(dest), // sheets carry only the pages' content
       skipped,
     });
@@ -27155,7 +27155,7 @@ async function vectorSnapshot(pv, r, poly) {
   const items = state.items.filter((it) => it.page === pv.index && it.type !== 'viewport' && it.type !== 'field' && !it.hidden && !onHiddenLayer(it) && near(it));
   const fields = state.items.filter((it) => it.type === 'field' && it.page === pv.index && !it.hidden && !onHiddenLayer(it));
   const skipped = [];
-  const common = { markups: true, getAsset, getFont: HOST ? fontFile : null, layers, bakeAnnots: true, annotView: true, all: state.items, skipped };
+  const common = { markups: true, getAsset, getFont: HOST ? fontFile : null, layers, renameLayers: state.renamedLayers, bakeAnnots: true, annotView: true, all: state.items, skipped };
   let bytes = await pageOps.extractPages(state.baseBytes, [pv.index]);
   const withFields = await fieldsInArea(pv, r, bytes);
   if (withFields) {
@@ -27884,7 +27884,7 @@ function wireMultiProps(items) {
   $('#pmLayer').onchange = (e) => {
     if (e.target.value === '__keep') return;
     begin();
-    for (const it of items) { if (e.target.value) it.layer = e.target.value; else delete it.layer; }
+    for (const it of items) putOnLayer(it, e.target.value);
     commit();
     renderAll();
   };
@@ -28689,7 +28689,9 @@ async function unlockFormDialog() {
 // made by other apps in the other copy aren't brought over (they're listed in the summary).
 const stableJson = (v) => (Array.isArray(v) ? `[${v.map(stableJson).join(',')}]`
   : v && typeof v === 'object' ? `{${Object.keys(v).filter((k) => v[k] !== undefined).sort().map((k) => `${JSON.stringify(k)}:${stableJson(v[k])}`).join(',')}}` : JSON.stringify(v));
-const sameMarkup = (a, b) => stableJson({ ...a, page: 0 }) === stableJson({ ...b, page: 0 });
+// (layerKey: how this PDF, or the other one, knows the layer; another file's isn't a difference)
+const sameMarkup = (a, b) => stableJson({ ...a, page: 0, layerKey: 0 }) === stableJson({ ...b, page: 0, layerKey: 0 });
+const keepLayerKey = (it, had) => { if (had.layerKey && (had.layer || '') === (it.layer || '')) it.layerKey = had.layerKey; };
 async function mergeMarkupsDialog() {
   if (!state.pdf) return;
   let paths;
@@ -28728,6 +28730,7 @@ async function mergeMarkupsDialog() {
         for (const r of it.replies || []) if (!replies.some((x) => x.id === r.id || (x.text === r.text && x.author === r.author))) replies.push(r);
         const theirsNewer = (it.modified || '') > (have.modified || '');
         const before = stableJson(have);
+        keepLayerKey(it, have);
         if (theirsNewer) Object.assign(have, it);
         if (replies.length) have.replies = replies.sort((x, y) => String(x.date).localeCompare(String(y.date)));
         if (stableJson(have) !== before) updated.push(have); else kept++;
@@ -28881,6 +28884,7 @@ async function importFdfBytes(bytes, name = 'the file') {
         const have = mine.get(it.id);
         if (!have) { added.push(it); continue; }
         if (sameMarkup(have, it)) { same++; continue; }
+        keepLayerKey(it, have);
         const replies = [...(it.replies || [])];
         for (const x of have.replies || []) if (!replies.some((y) => (x.id && y.id === x.id) || (y.text === x.text && y.author === x.author))) replies.push(x);
         if (replies.length) it.replies = replies.sort((x, y) => String(x.date).localeCompare(String(y.date)));
@@ -31201,7 +31205,35 @@ async function openAutoLink() {
 // optional content groups (see pdfio.js), so Bluebeam, Acrobat and others show the same layers.
 
 const hiddenLayers = () => new Set(state.layers.filter((l) => !l.visible).map((l) => l.name));
-const onHiddenLayer = (it) => !!it.layer && state.layers.some((l) => l.name === it.layer && !l.visible);
+// A layer in the PDF by the name it has here (one renamed here has its old name in the PDF until it's saved).
+const layerNameHere = (nm) => (state.renamedLayers || []).reduce((n, [from, to]) => (n === from ? to : n), nm || 'Unnamed layer');
+// The layer, or rule about several layers, a markup from the PDF is really on (its layerKey, see pdfio.js), as
+// PDF.js has it; null for one that's only known by its layer's name.
+function ownLayer(it) {
+  const K = it?.layerKey && state.layerKeys;
+  const L = K && (K.pages[it.page]?.get(it.layerKey) || K.all.get(it.layerKey));
+  if (!L || !state.ocConfig || (L.name ? layerNameHere(L.name) !== it.layer : !!it.layer)) return null;
+  return L.group.type === 'OCG' && !state.ocConfig.getGroup(L.group.id) ? null : L.group;
+}
+const onLayerRule = (it) => ownLayer(it)?.type === 'OCMD';
+const onHiddenLayer = (it) => { const g = ownLayer(it); return g ? !state.ocConfig.isVisible(g) : !!it.layer && state.layers.some((l) => l.name === it.layer && !l.visible); };
+// Whether its layer keeps a markup off paper (what: 'print') or out of an export: hidden, or left out of that.
+function layerLeavesOut(it, what) {
+  const g = ownLayer(it);
+  if (!g) return !!it.layer && state.layers.some((l) => l.name === it.layer && (!l.visible || l[what] === false));
+  return !layerGroupShows(g, (id) => {
+    const o = state.ocConfig.getGroup(id);
+    const L = o && state.layers.find((l) => l.name === layerNameHere(o.name));
+    return !o || (state.ocConfig.isVisible({ type: 'OCG', id }) && L?.[what] !== false && !(L?.mixed?.[what] && state.layerKeys.leftOut.get(id)?.[what]));
+  });
+}
+// Puts a markup on a layer picked here ('' for none), and so off the PDF's own one it was on. (Picking the
+// name it has already changes nothing.)
+function putOnLayer(it, name) {
+  if ((it.layer || '') === (name || '') && (name || !onLayerRule(it))) return;
+  if (name) it.layer = name; else delete it.layer;
+  if (it.layerKey) it.layerKey = ''; // (said, not left out: see applyOps in session.js)
+}
 setCountShown((it) => !it.hidden && !onHiddenLayer(it)); // (a count's page label goes on its first marker that shows)
 // Lock column: markups on a locked layer show but can't be picked, moved or changed.
 const onLockedLayer = (it) => !!it?.layer && state.layers.some((l) => l.name === it.layer && l.locked);
@@ -31212,8 +31244,13 @@ async function syncLayers(pdf, bytes) {
   let cfg = null;
   try { cfg = await pdf.getOptionalContentConfig(); } catch { /* no optional content */ }
   const groups = Object.entries(cfg?.getGroups() || {});
-  const content = await contentLayerNames(bytes);
+  const content = new Set([...await contentLayerNames(bytes)].map(layerNameHere));
   const lp = await readLayerProps(bytes);
+  if (state.renamedLayers?.length) {
+    lp.props = new Map([...lp.props].map(([nm, x]) => [layerNameHere(nm), x]));
+    for (const st of lp.states) st.off = st.off.map(layerNameHere);
+  }
+  const keys = await readLayerKeys(bytes).catch(() => null);
   if (pdf !== state.pdf) return; // another document took over meanwhile
   const known = new Map(state.layers.map((l) => [l.name, l]));
   const list = [];
@@ -31222,7 +31259,7 @@ async function syncLayers(pdf, bytes) {
   // A name can be several layers in the PDF, some on and some off. Until it's switched here (own: what's
   // still as the PDF has it), each stays as it is (mixed), and it counts as on if any of them is.
   const shown = new Map(); // name → Set of the states its layers have
-  for (const [, g] of groups) { const nm = g.name || 'Unnamed layer'; if (!shown.has(nm)) shown.set(nm, new Set()); shown.get(nm).add(g.visible !== false); }
+  for (const [, g] of groups) { const nm = layerNameHere(g.name); if (!shown.has(nm)) shown.set(nm, new Set()); shown.get(nm).add(g.visible !== false); }
   const opts = (name) => {
     const k = known.get(name);
     const f = lp.props.get(name) || {};
@@ -31236,7 +31273,7 @@ async function syncLayers(pdf, bytes) {
     };
   };
   for (const [, g] of groups) {
-    const name = g.name || 'Unnamed layer';
+    const name = layerNameHere(g.name);
     add({ name, content: content.has(name), ...opts(name) });
   }
   if (!state.layerStatesTouched) state.layerStates = lp.states;
@@ -31248,15 +31285,17 @@ async function syncLayers(pdf, bytes) {
   state.ocDefault = new Map(groups.map(([id, g]) => [id, g.visible !== false])); // as the PDF has them
   let changed = false;
   for (const [id, g] of groups) {
-    const L = list.find((l) => l.name === (g.name || 'Unnamed layer'));
+    const L = list.find((l) => l.name === layerNameHere(g.name));
     if (L?.mixed?.visible) continue;
     const on = L?.visible !== false;
     if (on !== (g.visible !== false)) changed = true;
     cfg.setVisibility(id, on);
   }
   state.ocConfig = cfg;
+  state.layerKeys = keys?.all.size ? keys : null;
   if (state.activeLayer && !list.some((l) => l.name === state.activeLayer)) state.activeLayer = '';
   if (changed) { nativeForLayers(); rerenderPages(); } else if (!layersAsSaved()) nativeForLayers();
+  if (state.layerKeys) renderAll(); // (which markups show goes by their own layers, known only now)
   renderLayers();
 }
 
@@ -31277,7 +31316,7 @@ function setLayerVisible(names, visible) {
   for (const L of state.layers) if (names.includes(L.name)) setLayer(L, 'visible', visible);
   if (state.ocConfig) {
     for (const [id, g] of Object.entries(state.ocConfig.getGroups() || {})) {
-      if (names.includes(g.name || 'Unnamed layer')) state.ocConfig.setVisibility(id, visible);
+      if (names.includes(layerNameHere(g.name))) state.ocConfig.setVisibility(id, visible);
     }
   }
   const sel = selected();
@@ -31362,7 +31401,7 @@ async function flattenDrawingLayers() {
   const only = new Set(drawing.map((l) => l.name));
   let res = null;
   await pageOp('Flattening layers…', async (bytes) => {
-    res = await flattenLayers(bytes, hidden, only, { markupLayers: marked, asInFile: new Set(partly.map((l) => l.name)) });
+    res = await flattenLayers(bytes, hidden, only, { markupLayers: marked, markupKeys: new Set(state.items.map((it) => it.layerKey).filter(Boolean)), asInFile: new Set(partly.map((l) => l.name)) });
     layerSel = new Set();
     if (!res.flattened.length && !res.onMarkups.length) return null;
     const done = new Set(res.flattened);
@@ -31408,7 +31447,7 @@ $('#lyList').onclick = (e) => {
     const n = state.items.filter((it) => it.layer === L.name).length;
     if (!confirm(`Delete the layer “${L.name}”?${n ? `\n\nIts ${n} markup${n === 1 ? '' : 's'} will stay, with no layer.` : ''}`)) return;
     begin();
-    for (const it of state.items) if (it.layer === L.name) delete it.layer;
+    for (const it of state.items) if (it.layer === L.name) putOnLayer(it, '');
     commit();
     state.layers = state.layers.filter((l) => l !== L);
     (state.removedLayers ||= []).push(L.name);
@@ -31452,12 +31491,12 @@ $('#lyList').addEventListener('change', (e) => {
 function showLayersAs(visibleOf = null) {
   for (const L of state.layers) setLayer(L, 'visible', visibleOf ? visibleOf(L) : defaultLayerVisible(L));
   if (state.ocConfig) for (const [id, g] of Object.entries(state.ocConfig.getGroups() || {})) {
-    const L = state.layers.find((l) => l.name === (g.name || 'Unnamed layer'));
+    const L = state.layers.find((l) => l.name === layerNameHere(g.name));
     if (L) state.ocConfig.setVisibility(id, visibleOf ? L.visible : state.ocDefault?.get(id) ?? L.visible);
   }
   if (!visibleOf && state.ocDefault && state.ocConfig) {
     const has = new Map();
-    for (const [id, g] of Object.entries(state.ocConfig.getGroups() || {})) { const nm = g.name || 'Unnamed layer'; has.set(nm, (has.get(nm) || new Set()).add(state.ocDefault.get(id) ?? true)); }
+    for (const [id, g] of Object.entries(state.ocConfig.getGroups() || {})) { const nm = layerNameHere(g.name); has.set(nm, (has.get(nm) || new Set()).add(state.ocDefault.get(id) ?? true)); }
     for (const L of state.layers) if (has.has(L.name)) { L.own = { ...L.own, visible: true }; L.mixed = { ...L.mixed, visible: has.get(L.name).size > 1 }; }
   }
   if (state.sel && onHiddenLayer(find(state.sel.id))) state.sel = null;
@@ -31470,7 +31509,7 @@ function showLayersAs(visibleOf = null) {
 }
 function defaultLayerVisible(L) {
   if (!state.ocDefault || !state.ocConfig) return true;
-  const all = Object.entries(state.ocConfig.getGroups() || {}).filter(([, g]) => (g.name || 'Unnamed layer') === L.name);
+  const all = Object.entries(state.ocConfig.getGroups() || {}).filter(([, g]) => layerNameHere(g.name) === L.name);
   return !all.length || all.some(([id]) => state.ocDefault.get(id) ?? true);
 }
 $('#lyReset').onclick = () => { state.layerStateCur = ''; showLayersAs(); $('#hint').textContent = 'Layers are back to how the PDF has them.'; };
@@ -31518,7 +31557,7 @@ function setItemLayer(it, name) {
     state.layers.push({ name, visible: true, content: false });
   }
   begin();
-  if (name) it.layer = name; else delete it.layer;
+  putOnLayer(it, name);
   commit();
   renderAll();
   renderLayers();
@@ -35004,7 +35043,7 @@ $('#cmpList').onclick = (e) => {
 const DOC_KEYS = [
   'pdf', 'baseBytes', 'readOnly', 'fileName', 'fileHandle', 'pages', 'zoom', 'items', 'sel', 'draft',
   'calloutFlow', 'countFlow', 'calibrating', 'cutoutFor', 'cloudFor', 'compare', 'align', 'flatCounts', 'textEdit',
-  'currentPage', 'dirty', 'layers', 'activeLayer', 'ocConfig', 'removedLayers', 'renamedLayers', 'layerStates', 'layerStateCur', 'layerStatesTouched',
+  'currentPage', 'dirty', 'layers', 'layerKeys', 'activeLayer', 'ocConfig', 'removedLayers', 'renamedLayers', 'layerStates', 'layerStateCur', 'layerStatesTouched',
   'bookmarks', 'pageLabels', 'outlineDirty', 'labelsDirty', 'columns', 'formValues', 'foreign', 'fsel',
   'crypt', 'fileStamp', 'editSeq', 'autoSeq', 'lastEditAt', 'diskSeen', 'saveDir', 'sigs', 'diskBytes', 'viewMode', 'fit',
   'native', 'ocDefault', 'taking', 'sigLock', 'itemsAtOpen', 'live', 'liveRemote', 'liveLeft', 'project', 'listView', 'stitch', 'takeEdits', 'looks',
@@ -35022,7 +35061,7 @@ const blankDoc = () => ({
   pdf: null, baseBytes: null, readOnly: false, fileName: '', fileHandle: null, pages: [], zoom: 1, items: [],
   sel: null, draft: null, calloutFlow: null, countFlow: null, calibrating: null, cutoutFor: null, cloudFor: null, compare: null,
   align: null, flatCounts: {}, textEdit: null, currentPage: 0, dirty: false,
-  layers: [], activeLayer: '', ocConfig: null, removedLayers: [], renamedLayers: [], layerStates: [], layerStateCur: '', layerStatesTouched: false,
+  layers: [], layerKeys: null, activeLayer: '', ocConfig: null, removedLayers: [], renamedLayers: [], layerStates: [], layerStateCur: '', layerStatesTouched: false,
   bookmarks: [], pageLabels: null, outlineDirty: false, labelsDirty: false, columns: [], formValues: {}, foreign: [], fsel: null,
   crypt: null, fileStamp: null, editSeq: 0, autoSeq: 0, lastEditAt: 0, diskSeen: null, saveDir: null, sigs: [], diskBytes: null,
   viewMode: openViewMode(), fit: null, native: null, ocDefault: null, taking: [], sigLock: null, itemsAtOpen: undefined, takeEdits: null, looks: null,
@@ -37769,6 +37808,7 @@ function templateFrom(it) {
   delete t.page;
   REVIEW_KEYS.forEach((k) => delete t[k]);
   delete t.layer;
+  delete t.layerKey;
   delete t.subjectAs; // (the subject another app gave the markup it came from: not for new ones)
   delete t.cols;
   delete t.seq; // (a numbered markup's number is its own: its tool numbers each copy)
@@ -38019,7 +38059,7 @@ async function addSymbolToToolChest(sel) {
   $('#toolSymNote').textContent = `The ${list.length} selected markup${list.length === 1 ? '' : 's'} become${list.length === 1 ? 's' : ''} one symbol: click the tool, then the drawing, to place it. It moves, sizes and counts as one, and opens in Bluebeam as a group you can still take apart there.${left ? ` (${left} measurement${left === 1 ? '' : 's'}, stamp${left === 1 ? '' : 's'} or picture${left === 1 ? '' : 's'} can't be part of it and ${left === 1 ? 'is' : 'are'} left out.)` : ''}`;
   // (markups on different layers stay as they are: one symbol has one layer, and hiding a layer
   // should still hide what was drawn on it)
-  const layers = new Set(list.map((x) => x.layer || ''));
+  const layers = new Set(list.map((x) => `${x.layer || ''}|${x.layerKey || ''}`));
   if (layers.size > 1) $('#toolSymNote').textContent += ' They\'re on different layers, so the ones on the page stay as they are.';
   $('#toolSymRow').hidden = list.some((x) => x.locked) || layers.size > 1;
   $('#toolSymSwap').checked = !$('#toolSymRow').hidden;
@@ -38033,7 +38073,7 @@ async function addSymbolToToolChest(sel) {
   if (!$('#toolSymRow').hidden && $('#toolSymSwap').checked) { // the markups on the page become the symbol too
     const ids = new Set(list.map((x) => x.id));
     const at = state.items.findIndex((x) => ids.has(x.id));
-    const placed = { ...sym, id: uid(), page: list[0].page, ...(list[0].layer ? { layer: list[0].layer } : {}) };
+    const placed = { ...sym, id: uid(), page: list[0].page, ...(list[0].layer ? { layer: list[0].layer } : {}), ...(list[0].layerKey ? { layerKey: list[0].layerKey } : {}) };
     begin();
     state.items = state.items.filter((x) => !ids.has(x.id));
     state.items.splice(Math.max(0, Math.min(at, state.items.length)), 0, placed);
@@ -40336,7 +40376,7 @@ async function openSaveAs() {
     const unsure = [];
     let bytes = await printPdf(await settledBase(), state.items, {
       pages: pages.length === state.pages.length ? null : pages, markups, getAsset, formValues: state.formValues, getFont: HOST ? fontFile : null,
-      layers: state.layers.map(({ name, visible, export: exp, mixed }) => ({ name, visible: visible && exp !== false, mixed: exp !== false ? mixed : null })), leaveOut: 'Export', // Export column
+      layers: state.layers.map(({ name, visible, export: exp, mixed }) => ({ name, visible: visible && exp !== false, mixed: exp !== false ? mixed : null })), leaveOut: 'Export', renameLayers: state.renamedLayers, // Export column
       skipped: unsure,
       bakeAnnots: archive, keepLinks: archive, // (an archive copy: other apps' markups and form fields drawn in too, links kept)
     });
