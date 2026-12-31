@@ -976,11 +976,21 @@ What applying does on each page:
   characters whose middle is inside the mark are deleted and the box shrinks to fit them. The
   text on either side stays exactly where it was. Deleted text can't be searched, selected,
   copied or extracted. That includes text no one sees, such as the rest of a sheet inside a pasted snapshot,
-  however deep it's nested.
+  however deep it's nested, text with no size, and text past the edge of the sheet.
 - **Linework:** lines and shapes crossing a box are cut at its edges (filled shapes get a hole),
-  so no coordinates under the box remain.
+  so no coordinates under the box remain. A line counts as wide as it's drawn. Hatching outside the box
+  stays as it was.
+- **Shading** (colors that run into each other): shading made of points loses the ones under the box, and
+  a plain gradient is cut at the box's edge, along with the colors in its table that only showed there. If a shaded picture can't be cut, PlanMark says so and redacts nothing.
 - **Images** (e.g. scanned sheets): the pixels under the box are painted over and the image is
   saved anew.
+- **Copies you can't see:** a drawing or picture can be in the PDF more than once, with part of it hidden (as in
+  pasted snapshots), be see-through or on a hidden layer, or be listed in the file without showing anywhere. The hidden parts of anything a
+  box took something from go too, on the other pages as well, and so do the drawings a redacted PDF
+  lists but never shows. That includes the drawings of letters in fonts a PDF draws itself, unless the letter
+  still shows somewhere. If the same drawing also shows in full somewhere else, it stays there, and the message
+  names the page so you can mark it too. (A picture saved a second time as another kind of image, such as
+  a JPEG next to a PNG, isn't known to be the same.)
 - **Everything else over a box:** markups, comments and form fields are deleted (PlanMark markups
   only if that option is ticked, and only those a box touches where they're drawn, or inside their fill:
   a long line passing nearby stays). The window says how many before you apply, and the message after
@@ -990,9 +1000,13 @@ What applying does on each page:
   (/PieceInfo), and accessibility or alternate text that could repeat what was removed.
 - **Words across the edge of a box:** an area box takes every letter it touches, whole. The Apply window
   names the words that would lose letters, so you can cancel and move the edge first.
-- **A check of the rest:** before anything changes, PlanMark compares every letter outside the boxes with where it was. If one
-  would move more than a point or disappear, nothing is redacted, the PDF stays as it was, and
-  the message says which page it was.
+- **A check both ways:** before anything changes, PlanMark reads the redacted pages again. Every letter
+  outside the boxes must be where it was (within a point), the drawing there must look the same, and no text, lines or picture may be left
+  under a box. If not, or if a copy is kept somewhere PlanMark can't clean, nothing is
+  redacted, the PDF stays as it was, and the message says why.
+- **What it doesn't do:** parts of a sheet hidden by a crop stay, because taking the crop off shows them again. The same words
+  typed somewhere else, or hidden under a white shape away from the boxes, aren't looked for: use
+  **Search** to find and mark them. A redacted page's flattened markups can't be unflattened afterwards.
 - **Leftovers:** objects nothing uses any more (the original images, drawings, old copies of
   the page) are swept out of the file.
 
@@ -2599,7 +2613,7 @@ wording you can change).
 - `src/render-svg.js`: draws markups on screen
 - `src/pdfio.js`: reading and writing PlanMark data in the PDF (pdf-lib)
 - `src/pdfcache.js`: one parsed copy of the open PDF, shared by everything that reads it while a file opens (layers, other apps' markups, signatures…), so a big drawing set is read once, not five times
-- `src/redact.js`: true redaction, and the rewriting of a page's content it shares with Snapshot and Erase Content; `src/textcheck.js`: checks that redacting moved no other text, and finds words at a box's edge
+- `src/redact.js`: true redaction, and the rewriting of a page's content it shares with Snapshot and Erase Content; `src/textcheck.js`: checks that redacting moved no other text and left nothing under a box, and finds words at a box's edge
 - `src/pages.js`: rotate, reorder, insert and delete pages
 - `src/crypt.js`: password-protected PDFs (decrypt on open, encrypt again on save)
 - `src/btx.js`: Bluebeam Revu tool sets (.btx) and line style sets (.blx), read into the Library and line types

@@ -15046,7 +15046,10 @@ async function applyRedactionMarks(only = null) {
     const also = h ? [h.properties && 'the document properties', h.bookmarks && plural(h.bookmarks, 'bookmark'), h.attachments && plural(h.attachments, 'attachment')].filter(Boolean) : [];
     const left = new Set([...near.noted, ...(alsoMarkups ? [...near.unnamed, ...near.moved] : near.touched)]).size;
     const kept = left ? ` ${plural(left, 'markup')} at or around the boxes ${left === 1 ? 'was' : 'were'} kept: check that ${left === 1 ? 'it doesn\'t' : 'they don\'t'} show or say what you redacted.` : '';
-    const said = `Redacted: removed ${what}${also.length ? `, and ${also.join(', ')}` : ''}.${kept}`;
+    // (a drawing or picture that a box took something from, still shown whole somewhere else)
+    const where = (c.again || []).map(pageName);
+    const again = where.length ? ` The same drawing or picture also shows on ${where.length > 4 ? `${where.slice(0, 4).join(', ')} and ${where.length - 4} more` : where.join(', ')}: check it there too.` : '';
+    const said = `Redacted: removed ${what}${also.length ? `, and ${also.join(', ')}` : ''}.${kept}${again}`;
     if (offerCopy) { state.saveAsName = copyName; state.saveAsFor = state.baseBytes; } // (Save As suggests it, as long as this is what's open)
     $('#hint').textContent = `${said} Save to make it permanent.`;
     if (!asCopy || active !== tab) return;

@@ -3,6 +3,27 @@
 // Plain words, written for the people using PlanMark, not for programmers.
 
 export const WHATS_NEW = {
+  '2026.12.24': {
+    title: 'PlanMark 2026.12.24',
+    intro: 'Redact now also removes copies of redacted content that don\'t show on the page. If you\'ve redacted PDFs with an older version, redact them again from the originals.',
+    groups: [
+      { head: 'Redaction', short: 'hidden copies go too. Redo older redactions from the originals.', items: [
+        'Fixed: a redacted PDF could keep a copy of what was under the box, such as text or a picture also used in a snapshot, on another page or out of sight. PDFs you redacted with an older version may still hold some: redact them again from the original before you send them.',
+        'If the same drawing shows in full on another page, it stays there, and the message names the page so you can mark it too.',
+        'PlanMark now draws each redacted page before and after. If anything is left under a box, or the drawing outside the boxes would change, nothing is redacted and it tells you why. Big drawing sets can take a minute or more.',
+        'Thick lines, shading and hatches are cut cleanly at the box\'s edge.',
+      ] },
+      { head: 'Digital signatures', short: 'visible ones now show on the page.', items: [
+        'Fixed: a visible digital signature was saved but didn\'t show on the page in PlanMark. Buttons and read-only form fields were missing the same way.',
+      ] },
+      { head: 'Live sessions', short: 'steadier when Microsoft asks PlanMark to slow down.', items: [
+        'If OneDrive refuses requests for a while, the session waits as long as asked, says so, and carries on. You can cancel ending a session while it waits.',
+      ] },
+      { head: 'Changed outside PlanMark', short: 'no more false alarms after your own save.', items: [
+        'Fixed: your own save could be called someone else\'s change. Reload also asks first if you\'ve done something since.',
+      ] },
+    ],
+  },
   '2026.12.23': {
     title: 'PlanMark 2026.12.23',
     intro: 'Two PDFs side by side or one above the other from the bottom bar, a safety check in Redact, recovery copies you can count on, and Pay Item columns that show in Bluebeam.',

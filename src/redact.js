@@ -7,11 +7,17 @@
 //   - linework: paths that cross a box are cut at the box edges (strokes trimmed, fills re-made as
 //     the shape minus the box), so no coordinates under the box remain;
 //   - images: the pixels under the box are painted over, and the image is saved anew;
-//   - inline images that touch a box are dropped.
+//   - inline images that touch a box are made images of their own, then treated the same way.
 // Markups and form fields over a box are deleted, as are the page's thumbnail, editing data
 // (/PieceInfo), and alternate/accessibility text that could repeat what was removed. Then a filled
 // box (with optional overlay text) is drawn, and objects nothing refers to any more are swept out of
 // the file so the old content can't be recovered from it.
+//
+// What nobody can see could hold a copy of what was redacted, so a redaction (job.secure) also:
+//   - takes out what a clip or the sheet's edge hides on the pages it goes over;
+//   - drops drawings, patterns and the like that are listed in the file but never drawn (tidy);
+//   - looks at every original something was cut from (job.taint): it may only stay in the file where
+//     another place still shows it. Otherwise it throws, and nothing is redacted.
 //
 // Boxes are { rect: [x1, y1, x2, y2] in PDF page space (unrotated, like markups), fill: [r, g, b] }.
 import {
@@ -19,8 +25,9 @@ import {
   PDFString, PDFHexString, StandardFonts,
 } from '../vendor/pdf-lib.esm.min.js';
 import * as pdfjsLib from '../vendor/pdf.min.mjs';
-import { tokenize, tokenizeAsync, mul, apply, decodeStream, fontInfo, codesOf, glyphWidth } from './textedit.js';
+import { tokenize, tokenizeAsync, mul, apply, decodeStream, decodeText, fontInfo, codesOf, glyphNameText, glyphWidth } from './textedit.js';
 import { splitOwned, OWNED_KEYS } from './pages.js';
+import { unpredict } from './reduce.js';
 
 const N = (s) => PDFName.of(s);
 const fmt = (n) => (Math.abs(n) < 1e-9 ? '0' : String(+n.toFixed(4)));
@@ -62,6 +69,7 @@ export function polyMeetsBox(poly, r) {
     const b = poly[(i + 1) % poly.length];
     const nx = a[1] - b[1];
     const ny = b[0] - a[0];
+    if (!nx && !ny) continue; // (the same point twice: no side)
     const proj = (pts) => pts.map((p) => p[0] * nx + p[1] * ny);
     const P = proj(poly);
     const B = proj(box);
@@ -152,7 +160,84 @@ function flattenCurve(p0, p1, p2, p3) {
   return pts;
 }
 
+// Whether two convex shapes come within `gap` of each other (a line counts as a shape of two points).
+function convexMeet(A, B, gap = 0) {
+  for (const S of [A, B]) {
+    for (let i = 0; i < S.length; i++) {
+      const a = S[i];
+      const b = S[(i + 1) % S.length];
+      const dx = b[0] - a[0];
+      const dy = b[1] - a[1];
+      const len = Math.hypot(dx, dy);
+      if (len < 1e-9) continue;
+      for (const [nx, ny] of S.length === 2 ? [[-dy / len, dx / len], [dx / len, dy / len]] : [[-dy / len, dx / len]]) {
+        let a0 = Infinity; let a1 = -Infinity; let b0 = Infinity; let b1 = -Infinity;
+        for (const p of A) { const v = p[0] * nx + p[1] * ny; if (v < a0) a0 = v; if (v > a1) a1 = v; }
+        for (const p of B) { const v = p[0] * nx + p[1] * ny; if (v < b0) b0 = v; if (v > b1) b1 = v; }
+        if (a0 > b1 + gap || b0 > a1 + gap) return false;
+      }
+    }
+  }
+  return true;
+}
+// Whether a point is inside a path (its outlines; evenOdd: which of the PDF's two rules it goes by).
+function insidePath(subs, [x, y]) {
+  let cross = 0;
+  let wind = 0;
+  for (const pts of subs) {
+    for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+      const [xi, yi] = pts[i];
+      const [xj, yj] = pts[j];
+      if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) { cross++; wind += yi > yj ? 1 : -1; }
+    }
+  }
+  return subs.evenOdd ? cross % 2 === 1 : wind !== 0;
+}
+const shapeOf = (subs, evenOdd) => Object.assign([...subs], { evenOdd });
+// What can show through the clips in force: { box, paths }. box: the box around it all; paths: the
+// clips that aren't plain boxes, each a list of outlines (evenOdd: clipped with W*). Never less than
+// what shows.
+export function narrowView(view, subs, evenOdd = false) {
+  const all = subs.flat();
+  if (!all.length) return view;
+  const b = bboxOf(all);
+  const v = view?.box;
+  const box = v ? [Math.max(v[0], b[0]), Math.max(v[1], b[1]), Math.min(v[2], b[2]), Math.min(v[3], b[3])] : b;
+  const plain = subs.length === 1 && rectOf(subs[0]);
+  return { box, paths: plain ? view?.paths || [] : [...(view?.paths || []), shapeOf(subs, evenOdd)] };
+}
+// Whether a convex shape is wholly out of sight, by more than `gap`.
+export function outOfView(view, quad, gap) {
+  if (!view) return false;
+  const v = view.box;
+  if (v[2] - v[0] < -gap || v[3] - v[1] < -gap) return true; // (clips that don't meet: nothing shows)
+  const b = bboxOf(quad);
+  if (b[0] > v[2] + gap || b[2] < v[0] - gap || b[1] > v[3] + gap || b[3] < v[1] - gap) return true;
+  const mid = [(quad[0][0] + quad[2][0]) / 2, (quad[0][1] + quad[2][1]) / 2];
+  return view.paths.some((subs) => {
+    if (insidePath(subs, mid)) return false;
+    for (const pts of subs) {
+      for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+        const p = pts[j];
+        const q = pts[i];
+        if (Math.max(p[0], q[0]) < b[0] - gap || Math.min(p[0], q[0]) > b[2] + gap || Math.max(p[1], q[1]) < b[1] - gap || Math.min(p[1], q[1]) > b[3] + gap) continue;
+        if (convexMeet([p, q], quad, gap)) return false;
+      }
+    }
+    return true;
+  });
+}
+const cornersOf = (b) => [[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]];
+
 // ---------- content rewriting ----------
+
+// What a cleaned copy of a drawing doesn't take over from the original: how it was squeezed, and what
+// apps keep beside it (which can be the whole drawing again).
+const NOT_COPIED = ['Filter', 'DecodeParms', 'DL', 'F', 'FFilter', 'FDecodeParms', 'Length', 'PieceInfo', 'Metadata', 'OPI', 'Ref', 'AF'];
+// A graphics state's soft mask, if it sets one (/SMask /None, which turns one off, is a name).
+const maskOf = (ext) => { const m = ext instanceof PDFDict ? ext.lookup(N('SMask')) : null; return m instanceof PDFDict ? m : null; };
+// A name as it's written in a drawing.
+const pdfName = (s) => [...s].map((c) => (/[!-~]/.test(c) && !'#/()<>[]{}%'.includes(c) ? c : `#${(c.charCodeAt(0) & 255).toString(16).padStart(2, '0')}`)).join('');
 
 const PAINT = new Set(['S', 's', 'f', 'F', 'f*', 'B', 'B*', 'b', 'b*', 'n']);
 const BUILD = new Set(['m', 'l', 'c', 'v', 'y', 'h', 're']);
@@ -165,6 +250,29 @@ const FAR_SURE = FAR / 2;
 
 const norm4 = (r) => [Math.min(r[0], r[2]), Math.min(r[1], r[3]), Math.max(r[0], r[2]), Math.max(r[1], r[3])];
 
+const namesGiven = new WeakMap(); // PDF -> the highest number in a name like Im1_R7
+function nextName(doc) {
+  if (!namesGiven.has(doc)) {
+    let top = 0;
+    const stack = doc.context.enumerateIndirectObjects().map(([, o]) => o);
+    while (stack.length) {
+      const o = stack.pop();
+      const d = o instanceof PDFStream ? o.dict : o;
+      if (d instanceof PDFArray) { for (const v of d.asArray()) if (v instanceof PDFDict || v instanceof PDFArray) stack.push(v); }
+      if (!(d instanceof PDFDict)) continue;
+      for (const [k, v] of d.entries()) {
+        const m = /_R(\d{1,9})$/.exec(k.asString());
+        if (m) top = Math.max(top, +m[1]);
+        if (v instanceof PDFDict || v instanceof PDFArray) stack.push(v);
+      }
+    }
+    namesGiven.set(doc, top);
+  }
+  const n = namesGiven.get(doc) + 1;
+  namesGiven.set(doc, n);
+  return n;
+}
+
 class Job {
   constructor(doc, boxes, approxWidth) {
     this.doc = doc;
@@ -172,18 +280,30 @@ class Job {
     this.approxWidth = approxWidth;
     this.images = [];          // pending pixel edits
     this.count = { glyphs: 0, paths: 0, images: 0 };
-    this.uniq = 0;
     this.kinds = { text: true, graphics: true, images: true }; // what to take: Content's filters
     this.pause = null;         // background work (Snapshot's trim): awaited now and then to let the page respond
     this.ticks = 0;
     this.open = [];            // the forms being gone through, outermost first
     this.forms = 0;            // how many so far
+    this.secure = false;       // a redaction: what's out of sight goes too (not for Erase, Move or Snapshot)
+    this.taint = null;         // the originals something under a box was cut from (one list for the whole PDF)
+    this.cut = new WeakSet();  // new contents with something of their own cut, not only in a drawing inside
+    this.trim = false;         // going through one of those originals: what's out of sight of its lines and shapes goes
+    this.ghosts = [];          // (going through copies: where the boxes were on the originals around, for what can't be seen)
+    this.haunted = [];         // (all of those there were, for the check)
+    this.again = null;         // the originals (Tainted) whose pictures lose what's out of sight as well
   }
   // Drawings inside drawings inside drawings: stamps and snapshots flattened again and again go down
   // 20 levels in real files. Nothing past the limit may be left as it was: whoever asks stops then.
   // (A Snapshot's trim goes over each level twice, so it stops sooner, and is kept as a picture.)
   tooDeep(depth) { return depth >= (this.sanitize ? 12 : 64) || ++this.forms > 200000; }
-  fresh(base) { this.uniq += 1; return `${base}_R${this.uniq}`; }
+  aim(boxes) {
+    this.boxes = boxes;
+    if (this.fills.length !== boxes.length) { this.fills = boxes.map(() => null); this.isText = boxes.map(() => false); this.took = boxes.map(() => null); }
+  }
+  haunt(boxes) { this.ghosts = [...this.ghosts, ...boxes]; this.haunted.push(...boxes); }
+  // (a name nothing in the PDF has yet: not from an earlier pass, nor from a redaction before this one)
+  fresh(base) { return `${base}_R${nextName(this.doc)}`; }
   // (sanitize: stops on anything drawn beyond the boxes' reach, see FAR)
   far(pts) {
     if (this.sanitize && pts.some((p) => !(Math.abs(p[0]) < FAR_SURE && Math.abs(p[1]) < FAR_SURE))) throw new Error('something is drawn too far out to be sure of');
@@ -224,7 +344,7 @@ function insidePoly(poly, [x, y]) {
 // can't be written out for sure (the snapshot is then kept as a picture).
 const INLINE_KEYS = { BPC: 'BitsPerComponent', CS: 'ColorSpace', D: 'Decode', DP: 'DecodeParms', F: 'Filter', H: 'Height', IM: 'ImageMask', I: 'Interpolate', W: 'Width' };
 const INLINE_NAMES = { AHx: 'ASCIIHexDecode', A85: 'ASCII85Decode', LZW: 'LZWDecode', Fl: 'FlateDecode', RL: 'RunLengthDecode', CCF: 'CCITTFaxDecode', DCT: 'DCTDecode', G: 'DeviceGray', RGB: 'DeviceRGB', CMYK: 'DeviceCMYK', I: 'Indexed' };
-function inlineToXObject(job, seg, res) {
+function inlineToXObject(job, seg, res, masks = false) {
   const ctx = job.doc.context;
   const toks = tokenize(seg.subarray(2)); // (after BI)
   const id = toks.findIndex((t) => t.t === 'op' && t.v === 'ID');
@@ -266,7 +386,7 @@ function inlineToXObject(job, seg, res) {
     }
     dict.set(N(key), v);
   }
-  if (dict.get(N('ImageMask'))?.toString() === 'true') throw new Error('an inline mask picture across the edge'); // (its color comes from the drawing)
+  if (!masks && dict.get(N('ImageMask'))?.toString() === 'true') throw new Error('an inline mask picture across the edge'); // (its color comes from the drawing)
   if (!dict.get(N('Width')) || !dict.get(N('Height'))) throw new Error('an inline picture that can\'t be read');
   return PDFRawStream.of(dict, seg.slice(dataFrom, dataTo));
 }
@@ -345,8 +465,16 @@ async function flushImages(job, from) {
 // box, in its own space (so a turned or slanted one is cut exactly too); pictures in it are redacted
 // between and after the passes. Returns the new content, or null if nothing changed.
 async function cleanGroup(job, stream, ...rest) {
+  const { trim, ghosts } = job;
+  const [, , fctm] = rest;
   job.open.push(stream);
-  try { return await cleanOpened(job, stream, ...rest); } finally { job.open.pop(); }
+  try {
+    job.trim = !!job.again?.tainted(stream);
+    if (job.trim) job.haunt(job.again.cutsIn(stream, fctm));
+    const out = await cleanOpened(job, stream, ...rest);
+    if (out && job.cut.has(out)) job.taint?.add(stream, job.boxes, fctm);
+    return out;
+  } finally { job.open.pop(); job.trim = trim; job.ghosts = ghosts; }
 }
 async function cleanOpened(job, stream, bb, fres, fctm, inherit, depth) {
   const n0 = job.images.length;
@@ -443,7 +571,8 @@ async function rewriteContent(job, bytes, res, ctm0, gs0, depth = 0) {
   const replacedGs = new Set();  // graphics states swapped for redacted copies (their soft masks)
   const nameOf = (x) => x?.name;
 
-  let gs = { ctm: [...ctm0], font: null, size: 12, tc: 0, tw: 0, th: 1, tl: 0, ts: 0, fillPat: null, strokePat: null, ...gs0 };
+  let gs = { ctm: [...ctm0], font: null, size: 12, tc: 0, tw: 0, th: 1, tl: 0, ts: 0, fillPat: null, strokePat: null, lw: 1, cap: 0, join: 0, miter: 10, dash: null, ink: { space: '', color: '0 g' }, tr: 0, gone: false, seen: 1, seenFill: 1, ...gs0 };
+  const here = edits; // (which drawing's lists a name is from: this one's)
   const stack = [];
   let tm = [1, 0, 0, 1, 0, 0];
   let tlm = [1, 0, 0, 1, 0, 0];
@@ -452,6 +581,55 @@ async function rewriteContent(job, bytes, res, ctm0, gs0, depth = 0) {
   let clipPending = false;
   let clipOp = 'W';
   let changed = false;
+  let cut = false;    // (something under a box went, from this very content)
+  const secure = job.secure;
+  const unseen = (quad, gap = 0.5) => secure && outOfView(gs.view, quad, gap);
+  // The part of a picture that the clips around it hide, as the shapes it's cut to (null: none of it).
+  const cutOff = (quad) => {
+    const v = gs.view?.box;
+    if (!v || (!gs.view.paths.length && boxWithin(bboxOf(quad), [v[0] - 0.5, v[1] - 0.5, v[2] + 0.5, v[3] + 0.5]))) return null;
+    return [[cornersOf(v)], ...gs.view.paths];
+  };
+  // Whether what an operator paints is there but can't be seen: see-through all the way, invisible text, on
+  // a layer that's off, or in a group that's one of these.
+  const layers = []; // (marked content open here: whether each is a layer that's off)
+  const clear = (v) => v < 0.004;
+  const unseenBy = (op) => {
+    if (!secure) return false;
+    const off = gs.gone || layers.includes(true);
+    const [f, l] = [off || clear(gs.seenFill), off || clear(gs.seen)];
+    if (/^(S|s)$/.test(op)) return l;
+    if (/^(f|F|f\*|BI…EI|sh)$/.test(op)) return f;
+    if (/^[Bb]\*?$/.test(op)) return f && l;
+    if (op === 'Do') return f;
+    if (/^(Tj|TJ|'|")$/.test(op)) {
+      if (getFont(gs.font || '').subtype === 'Type3') return f;
+      const how = gs.tr % 4;
+      return how === 3 || (how === 0 ? f : how === 1 ? l : f && l);
+    }
+    return false;
+  };
+  let ghost = false; // (this operator's)
+  // This drawing has something that shows only in part (see cleanCopies).
+  const partly = () => { const top = job.open[job.open.length - 1]; if (top) (job.taint || job.again)?.partly.add(top); };
+  const hatched = new Map(); // tiling patterns -> where they show: [{ subs, view }]
+  const hatch = (nm, subs, evenOdd = false) => {
+    if (!secure || !nm || !subs.length || ghost) return;
+    if (nm.hatch) { nm.hatch(subs, evenOdd, gs.view); return; } // (set by the drawing around this one)
+    if (!hatched.has(nm)) hatched.set(nm, []);
+    hatched.get(nm).push({ subs: shapeOf(subs, evenOdd), box: bboxOf(subs.flat()), view: gs.view });
+  };
+  // Something painted with a pattern lost what a box covers of it: so will the pattern's tile.
+  const hitPattern = (nm) => { if (nm?.hit) nm.hit(); else if (nm) hitPatterns.add(nm); };
+  // What a drawing inside this one starts with, where that has a name only this one's lists know.
+  const lent = (g) => {
+    const pat = (nm) => (typeof nm === 'string' ? {
+      hit: () => hitPatterns.add(nm),
+      hatch: (subs, evenOdd, view) => { if (!hatched.has(nm)) hatched.set(nm, []); hatched.get(nm).push({ subs: shapeOf(subs, evenOdd), box: bboxOf(subs.flat()), view }); },
+    } : nm);
+    return { ...g, fillPat: pat(g.fillPat), strokePat: pat(g.strokePat), font: typeof g.font === 'string' ? fonts()?.lookupMaybe(N(g.font), PDFDict) || null : g.font };
+  };
+  const type3 = new Map(); // fonts the PDF draws itself -> { kept, gone }: the letters still used, and taken
 
   let operands = [];
   let firstTok = null;
@@ -495,16 +673,26 @@ async function rewriteContent(job, bytes, res, ctm0, gs0, depth = 0) {
         job.far(sq);
         if (!(job.kinds.text && n && job.boxes.some((r) => polyMeetsBox(sq, r)))) usePat(null);
         if (job.kinds.text && n && job.boxes.some((r) => polyMeetsBox(sq, r))) {
-          if (gs.fillPat) hitPatterns.add(gs.fillPat);
-          if (gs.strokePat) hitPatterns.add(gs.strokePat);
+          hitPattern(gs.fillPat);
+          hitPattern(gs.strokePat);
           job.count.glyphs += n;
           changed = true;
+          cut = true;
           edits.push({ from, to, text: prefix ? prefix.trim() : '' }); // the line move of ' and " stays
-        }
+        } else if (n && unseen(sq)) { changed = true; edits.push({ from, to, text: prefix ? prefix.trim() : '' }); } else if (n) { hatch(gs.fillPat, [sq]); hatch(gs.strokePat, [sq]); }
         return; // (the text position after it isn't known either; nothing after it in this BT depends on it being exact)
       }
       let adv = 0;
-      let removed = 0;
+      let removed = 0; // (under a box)
+      let dropped = 0; // (out of sight)
+      let ink = null;
+      let letters = null;
+      if (secure && font.subtype === 'Type3') {
+        const fd = gs.font instanceof PDFDict ? gs.font : fonts()?.lookupMaybe(N(gs.font), PDFDict);
+        ink = (code) => type3Ink(job, fd, code, res);
+        if (!type3.has(gs.font)) type3.set(gs.font, { kept: new Set(), gone: new Set(), dict: fd });
+        letters = type3.get(gs.font);
+      }
       const out = []; // strings (Uint8Array chunks of codes) and numbers
       let codesRun = [];
       const flush = () => { if (codesRun.length) { out.push(codesRun); codesRun = []; } };
@@ -534,11 +722,19 @@ async function rewriteContent(job, bytes, res, ctm0, gs0, depth = 0) {
             quad = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]].map((p) => apply(trm, p));
           }
           job.far(quad);
-          if (unit && job.kinds.text && job.glyphHit(quad)) {
+          // A font the PDF draws itself can draw a letter anywhere, not only where the text stands:
+          // it's taken by either.
+          const drawn = ink?.(code);
+          const inkQuad = drawn && cornersOf(drawn).map(([x, y]) => apply(trm, [adv + x * gs.size * gs.th, gs.ts + y * gs.size]));
+          const hit = job.kinds.text && (unit || secure) && [job.glyphHit(quad), inkQuad && job.glyphHit(inkQuad)].some(Boolean);
+          const hide = !hit && secure && (inkQuad ? unseen(inkQuad) : unseen(quad, 0.5 + 0.3 * Math.hypot(quad[3][0] - quad[0][0], quad[3][1] - quad[0][1]) / 1.2));
+          if (hit || hide) {
             flush();
-            out.push(((vert ? step : -step) * 1000) / unit);
-            removed++;
-          } else codesRun.push(code);
+            if (unit) out.push(((vert ? step : -step) * 1000) / unit);
+            else out.push({ step }); // (text of no size or no width: a number moves it nowhere)
+            if (hit) removed++; else dropped++;
+            if (letters && !letters.gone.has(code)) { letters.gone.add(code); (job.taint || job.again)?.addLetter(job.doc.context, letters.dict, code, res); }
+          } else { codesRun.push(code); letters?.kept.add(code); hatch(gs.fillPat, [quad]); if (gs.strokePat !== gs.fillPat) hatch(gs.strokePat, [quad]); }
           adv += step;
         }
       }
@@ -546,11 +742,23 @@ async function rewriteContent(job, bytes, res, ctm0, gs0, depth = 0) {
       tm = mul(tm, vert ? [1, 0, 0, 1, 0, -adv] : [1, 0, 0, 1, adv, 0]);
       // (text painted with a pattern: kept, and across the edge if some of it went; its shape is no box)
       if (out.some((x) => typeof x !== 'number')) usePat(null);
-      if (!removed) return;
-      if (gs.fillPat) hitPatterns.add(gs.fillPat);
-      if (gs.strokePat) hitPatterns.add(gs.strokePat);
+      if (!removed && !dropped) return;
+      if (removed) {
+        hitPattern(gs.fillPat);
+        hitPattern(gs.strokePat);
+        cut = true;
+      }
       job.count.glyphs += removed;
       changed = true;
+      // Text of no size still moves on by its letter spacing: said once, in a size a number works in.
+      if (!unit) {
+        const kept = out.filter((x) => Array.isArray(x)).map((x) => hex(font.codeLen === 2 ? x.flatMap((c) => [c >> 8, c & 255]) : x));
+        const moved = out.reduce((n, x) => n + (x.step || 0), 0);
+        const at = vert ? 1 : gs.th;
+        const jump = moved && at && typeof gs.font === 'string' ? ` /${pdfName(gs.font)} 1 Tf [${fmt(((vert ? 1 : -1) * moved * 1000) / at)}] TJ /${pdfName(gs.font)} ${fmt(gs.size)} Tf` : '';
+        edits.push({ from, to, text: `${prefix}[${kept.join(' ')}] TJ${jump}` });
+        return;
+      }
       // Merge neighbouring numbers; write the codes back with the font's code length.
       const parts = [];
       for (const x of out) {
@@ -562,12 +770,21 @@ async function rewriteContent(job, bytes, res, ctm0, gs0, depth = 0) {
       edits.push({ from, to, text: `${prefix}[${arr}] TJ` });
     };
     const nextLine = () => { tlm = mul(tlm, [1, 0, 0, 1, 0, -gs.tl]); tm = [...tlm]; };
+    ghost = unseenBy(tk.v);
+    if (ghost) partly();
+    // (going through copies: one that can't be seen loses what the boxes took from the original)
+    if (job.again) job.aim(ghost ? job.ghosts : []);
 
     switch (tk.v) {
       case 'q': stack.push({ ...gs, ctm: [...gs.ctm] }); break;
       case 'Q': if (stack.length) gs = stack.pop(); break;
       case 'cm': if (nums.length === 6) gs.ctm = mul(gs.ctm, nums); break;
-      case 'Tr': if (nums[0] >= 4) gs.clipUnknown = true; break; // (text that clips)
+      case 'w': gs.lw = nums[0] ?? gs.lw; break;
+      case 'J': gs.cap = nums[0] ?? 0; break;
+      case 'j': gs.join = nums[0] ?? 0; break;
+      case 'M': gs.miter = nums[0] ?? 10; break;
+      case 'd': gs.dash = dashOf(a[0]?.arr, nums[0]); break;
+      case 'Tr': gs.tr = nums[0] ?? 0; if (nums[0] >= 4) gs.clipUnknown = true; break; // (text that clips)
       // ---- text ----
       case 'BT': tm = [1, 0, 0, 1, 0, 0]; tlm = [1, 0, 0, 1, 0, 0]; break;
       case 'Tf': gs.font = a[0]?.name ?? null; gs.size = nums[0] ?? gs.size; break;
@@ -612,18 +829,34 @@ async function rewriteContent(job, bytes, res, ctm0, gs0, depth = 0) {
       }
       case 'W': case 'W*': clipPending = true; clipOp = tk.v; pathOps.push({ from, to }); break;
       // ---- colour: which tiling pattern fills and strokes ----
-      case 'cs': case 'CS': break;
+      case 'cs': break;
+      case 'CS': {
+        const nm = nameOf(a[0]) || '';
+        const cs = /^(Device(Gray|RGB|CMYK)|Pattern)$/.test(nm) ? null : res?.lookupMaybe(N('ColorSpace'), PDFDict)?.get(N(nm));
+        gs.ink = { space: `/${pdfName(nm)} cs `, color: '', cs: cs || null, csOf: here };
+        break;
+      }
       case 'scn': gs.fillPat = nameOf(a[a.length - 1]) || null; if (gs.fillPat) { usedPatterns.add(gs.fillPat); patOps.push({ name: gs.fillPat, from, to }); } break;
-      case 'SCN': gs.strokePat = nameOf(a[a.length - 1]) || null; if (gs.strokePat) { usedPatterns.add(gs.strokePat); patOps.push({ name: gs.strokePat, from, to }); } break;
+      case 'SCN': gs.ink = { ...gs.ink, color: `${latin1(bytes.subarray(from, tk.s))} scn`, patOf: nameOf(a[a.length - 1]) ? here : null }; gs.strokePat = nameOf(a[a.length - 1]) || null; if (gs.strokePat) { usedPatterns.add(gs.strokePat); patOps.push({ name: gs.strokePat, from, to }); } break;
       case 'sc': case 'g': case 'rg': case 'k': gs.fillPat = null; break;
-      case 'SC': case 'G': case 'RG': case 'K': gs.strokePat = null; break;
+      case 'SC': gs.ink = { ...gs.ink, color: `${latin1(bytes.subarray(from, tk.s))} scn`, patOf: null }; gs.strokePat = null; break;
+      case 'G': case 'RG': case 'K': gs.ink = { space: '', color: `${nums.map(fmt).join(' ')} ${tk.v.toLowerCase()}` }; gs.strokePat = null; break;
       // ---- graphics state: a soft mask's group is content too ----
       case 'gs': {
         const nm = nameOf(a[0]);
         const ext = nm && res?.lookupMaybe(N('ExtGState'), PDFDict)?.lookupMaybe(N(nm), PDFDict);
         const setFont = ext?.lookupMaybe(N('Font'), PDFArray);
         if (setFont?.size() === 2) { gs.font = setFont.lookupMaybe(0, PDFDict) || gs.font; gs.size = setFont.lookupMaybe(1, PDFNumber)?.asNumber() ?? gs.size; }
-        const sm = ext?.lookupMaybe(N('SMask'), PDFDict);
+        const said = (k) => ext?.lookupMaybe(N(k), PDFNumber)?.asNumber();
+        gs.lw = said('LW') ?? gs.lw;
+        gs.cap = said('LC') ?? gs.cap;
+        gs.join = said('LJ') ?? gs.join;
+        gs.miter = said('ML') ?? gs.miter;
+        gs.seen = said('CA') ?? gs.seen;
+        gs.seenFill = said('ca') ?? gs.seenFill;
+        const dash = ext?.lookupMaybe(N('D'), PDFArray);
+        if (dash?.size() === 2) gs.dash = dashOf(dash.lookupMaybe(0, PDFArray)?.asArray().map((x) => job.doc.context.lookup(x)?.asNumber?.()), dash.lookupMaybe(1, PDFNumber)?.asNumber());
+        const sm = maskOf(ext);
         // (a soft mask, or see-through paint, may hide what's painted: where a pattern shows isn't known)
         const alpha = (k) => ext?.lookupMaybe(N(k), PDFNumber)?.asNumber();
         if (sm || (alpha('ca') ?? 1) < 1 || (alpha('CA') ?? 1) < 1) gs.clipUnknown = true;
@@ -642,7 +875,7 @@ async function rewriteContent(job, bytes, res, ctm0, gs0, depth = 0) {
         const out = await cleanGroup(job, grp, gbb, gres, gctm, {}, depth);
         if (!out) break;
         const g2 = job.doc.context.flateStream(out, {});
-        for (const [k, v] of grp.dict.entries()) if (!['/Filter', '/DecodeParms', '/Length'].includes(k.asString())) g2.dict.set(k, v);
+        for (const [k, v] of grp.dict.entries()) if (!NOT_COPIED.includes(k.asString().slice(1))) g2.dict.set(k, v);
         g2.dict.set(N('Resources'), gres);
         const sm2 = sm.clone(job.doc.context);
         sm2.set(N('G'), job.doc.context.register(g2));
@@ -655,6 +888,26 @@ async function rewriteContent(job, bytes, res, ctm0, gs0, depth = 0) {
         changed = true;
         break;
       }
+      // ---- shading: colors that run over all that the clips leave open ----
+      case 'sh': {
+        if (!secure) break;
+        const nm = nameOf(a[0]);
+        const shade = nm && res?.lookupMaybe(N('Shading'), PDFDict)?.lookup(N(nm));
+        const inv = invert(gs.ctm);
+        if (!shade || !inv) break;
+        if (job.again && ghost) job.aim([...job.ghosts, ...job.again.cutsIn(shade, gs.ctm)]);
+        // (one that can't be seen: only what the boxes took goes, not all of it)
+        const made = shadeOutside(job, shade, gs.ctm, inv, [{ view: gs.view }]);
+        if (!made) break;
+        if (made.cut) { job.count.paths++; cut = true; }
+        changed = true;
+        let text = '';
+        let nn = pdfName(nm);
+        if (made.ref) { nn = job.fresh('Sh'); privateRes('Shading').set(N(nn), made.ref); }
+        if (made.ref || made.clip) text = made.clip ? `q ${made.clip} W n /${nn} sh Q` : `/${nn} sh`;
+        edits.push({ from, to, text });
+        break;
+      }
       // ---- external objects ----
       case 'Do': {
         const name = a[0]?.name;
@@ -664,6 +917,7 @@ async function rewriteContent(job, bytes, res, ctm0, gs0, depth = 0) {
         if (sub === '/Image') {
           const quad = [[0, 0], [1, 0], [1, 1], [0, 1]].map((p) => apply(gs.ctm, p));
           job.far(quad);
+          if (secure && (!invert(gs.ctm) || unseen(quad))) { edits.push({ from, to, text: '' }); changed = true; break; }
           if (!invert(gs.ctm)) { // a flat transform draws nothing: drop it rather than keep it
             if (job.kinds.images && job.boxes.some((r) => boxesMeet(bboxOf(quad).map((v, i) => v + (i < 2 ? -0.01 : 0.01)), r))) { edits.push({ from, to, text: '' }); changed = true; }
             break;
@@ -673,19 +927,37 @@ async function rewriteContent(job, bytes, res, ctm0, gs0, depth = 0) {
           // (Snapshot Content leaving pictures out: what's left of one is all in the area, so it all goes)
           if (job.whole && job.kinds.images && job.boxes.some((r) => polyMeetsBox(quad, r))) { edits.push({ from, to, text: '' }); job.count.images++; changed = true; break; }
           // (a stencil mask is painted in the fill color: maybe a pattern; where it shows isn't known)
-          if (String(xo.dict.get(N('ImageMask'))) === 'true') usePat(null, 'fill');
+          if (String(xo.dict.get(N('ImageMask'))) === 'true') {
+            usePat(null, 'fill');
+            hatch(gs.fillPat, [quad]);
+            if (secure && job.boxes.some((r) => polyMeetsBox(quad, r))) hitPattern(gs.fillPat);
+          }
+          if (secure && layerOff(job.doc, xo.dict.lookup(N('OC')))) ghost = true;
+          if (job.again && ghost) job.aim([...job.ghosts, ...job.again.cutsIn(xo, gs.ctm)]);
           if (job.kinds.images && job.boxes.some((r) => polyMeetsBox(quad, r))) {
             const ref = xobjDict().get(N(name));
             const nn = job.fresh(name);
             // The page's own copy of its XObject list, made now: so the clean-up below sees it and drops
             // the unredacted original (the redacted image is added to it later under the new name).
             const target = privateXObjects();
-            job.images.push({ ref, stream: xo, ctm: [...gs.ctm], target: () => target, name: nn, boxes: [...job.boxes], fills: [...job.fills] });
+            const cut = secure ? cutOff(quad) : null; // (what a clip hides of it goes as well: it may be what's redacted elsewhere)
+            job.images.push({ ref, stream: xo, ctm: [...gs.ctm], target: () => target, name: nn, boxes: [...job.boxes], fills: [...job.fills], shapes: cut });
             edits.push({ from, to, text: `/${nn} Do` });
             changed = true;
+            job.taint?.add(xo, job.boxes, gs.ctm);
+          } else if (secure && job.again?.has(xo)) {
+            // (redacted elsewhere, and shown here too: what a clip hides of it here goes)
+            const cut = cutOff(quad);
+            if (cut) {
+              const nn = job.fresh(name);
+              const target = privateXObjects();
+              job.images.push({ ref: xobjDict().get(N(name)), stream: xo, ctm: [...gs.ctm], target: () => target, name: nn, boxes: [], fills: [], shapes: cut });
+              edits.push({ from, to, text: `/${nn} Do` });
+              changed = true;
+            }
           }
         } else if (sub === '/Form') {
-          if (job.tooDeep(depth)) throw new Error('forms nested too deep to clean');
+          if (job.tooDeep(depth)) throw new Error('The drawings on this page are nested too deep to clean.');
           // (one that draws itself, straight or through others: viewers don't draw it again)
           if (job.open.includes(xo)) {
             if (job.sanitize) throw new Error('a form that draws itself');
@@ -696,7 +968,7 @@ async function rewriteContent(job, bytes, res, ctm0, gs0, depth = 0) {
           const mat = xo.dict.lookupMaybe(N('Matrix'), PDFArray)?.asArray().map((n) => job.doc.context.lookup(n).asNumber()) || [1, 0, 0, 1, 0, 0];
           const bb = xo.dict.lookupMaybe(N('BBox'), PDFArray)?.asArray().map((n) => job.doc.context.lookup(n).asNumber());
           const fctm = mul(gs.ctm, mat);
-          const quad = bb && [[bb[0], bb[1]], [bb[2], bb[1]], [bb[2], bb[3]], [bb[0], bb[3]]].map((p) => apply(fctm, p));
+          const quad = bb?.length === 4 && [[bb[0], bb[1]], [bb[2], bb[1]], [bb[2], bb[3]], [bb[0], bb[3]]].map((p) => apply(fctm, p));
           // A Snapshot's trim (sanitize): a form's content counts wherever it draws, not only inside
           // its box (it may hold instructions outside it, hidden by the box). So every form is cleaned
           // twice (see cleanGroup).
@@ -709,18 +981,28 @@ async function rewriteContent(job, bytes, res, ctm0, gs0, depth = 0) {
           // such as the rest of the sheet around a snapshot, and that may lie under a redaction)
           const fres0 = xo.dict.lookupMaybe(N('Resources'), PDFDict) || res;
           const fres = fres0 ? fres0.clone(job.doc.context) : job.doc.context.obj({});
-          const { ctm: _c, ...inherit } = gs;
+          const { ctm: _c, ...inherit } = secure ? lent(gs) : gs;
+          if (secure) {
+            if (layers.includes(true) || layerOff(job.doc, xo.dict.lookup(N('OC')))) inherit.gone = true;
+            // (a group is made by itself, then painted with the see-through set around it)
+            if (xo.dict.has(N('Group'))) { if (clear(gs.seenFill)) inherit.gone = true; inherit.seen = 1; inherit.seenFill = 1; }
+            if (!invert(fctm) || (quad && unseen(quad))) { edits.push({ from, to, text: '' }); changed = true; break; }
+            if (quad) inherit.view = narrowView(gs.view, [quad]);
+          }
           // (inside, what's drawn is clipped by the form's box too)
           if (job.sanitize) Object.assign(inherit, clipWith(inherit, quad));
           usePat(null); // (a form drawn with a pattern as the color: it may paint with it, anywhere in it)
-          const out = await cleanGroup(job, xo, bb, fres, fctm, inherit, depth);
+          let out = await cleanGroup(job, xo, bb, fres, fctm, inherit, depth);
+          // (one that uses its surroundings' fonts and drawings gets its own list of them: theirs will change)
+          if (!out && secure && !xo.dict.lookupMaybe(N('Resources'), PDFDict)) out = decodeStream(xo);
           if (!out) break;
           const dict = xo.dict.clone(job.doc.context);
-          for (const k of ['Filter', 'DecodeParms', 'Length', 'PieceInfo']) dict.delete(N(k));
+          for (const k of NOT_COPIED) dict.delete(N(k));
           dict.set(N('Resources'), fres);
           const made = job.doc.context.flateStream(out, {});
           for (const [k, v] of dict.entries()) made.dict.set(k, v);
           const copy = job.doc.context.register(made);
+          (job.taint || job.again)?.madeFrom(made, xo);
           const nn = job.fresh(name);
           privateXObjects().set(N(nn), copy);
           edits.push({ from, to, text: `/${nn} Do` });
@@ -735,6 +1017,7 @@ async function rewriteContent(job, bytes, res, ctm0, gs0, depth = 0) {
         // doesn't wipe out all of it.
         const inside = (p) => job.boxes.some((r) => p[0] >= r[0] - 0.5 && p[0] <= r[2] + 0.5 && p[1] >= r[1] - 0.5 && p[1] <= r[3] + 0.5);
         // (a Snapshot's trim: one reaching outside the area goes, so none of it is kept unseen)
+        if (unseen(quad)) { edits.push({ from, to, text: '' }); changed = true; break; }
         const take = job.erase && !job.sanitize ? quad.every(inside) : job.boxes.some((r) => polyMeetsBox(quad, r));
         // (a Snapshot's trim: an inline picture partly inside is made a picture of its own (an image
         // XObject) and its pixels outside are whitened, like any picture: what shows of it is kept,
@@ -751,12 +1034,31 @@ async function rewriteContent(job, bytes, res, ctm0, gs0, depth = 0) {
             break;
           }
         }
-        if (job.kinds.images && take) { edits.push({ from, to, text: '' }); job.count.images++; changed = true; }
+        // (a redaction: one partly under a box, or partly hidden in a drawing redacted elsewhere, is made
+        // a picture of its own as well, and loses only that)
+        const hidden = secure && invert(gs.ctm) ? cutOff(quad) : null;
+        if (secure && gs.fillPat && inlineIsMask(bytes.subarray(from, to))) { hatch(gs.fillPat, [quad]); if (take) hitPattern(gs.fillPat); }
+        if (secure && invert(gs.ctm) && (take ? !job.boxes.some((r) => boxWithin(bboxOf(quad), r)) : job.trim && hidden)) {
+          let xo;
+          try { xo = inlineToXObject(job, bytes.subarray(tk.s, to), res, true); } catch { throw new Error('This page has a small picture that PlanMark can\'t read, so it can\'t take out only part of it.'); }
+          const nn = job.fresh('Inline');
+          const target = privateXObjects();
+          job.images.push({ ref: job.doc.context.register(xo), stream: xo, ctm: [...gs.ctm], target: () => target, name: nn, boxes: [...job.boxes], fills: [...job.fills], shapes: hidden });
+          edits.push({ from, to, text: `/${nn} Do` });
+          changed = true;
+          cut ||= take;
+          break;
+        }
+        if (secure && !take && hidden) partly();
+        if (job.kinds.images && take) { edits.push({ from, to, text: '' }); job.count.images++; changed = true; cut = true; }
         else if (job.sanitize && inlineIsMask(bytes.subarray(from, to))) usePat(null, 'fill'); // (an inline stencil mask kept)
         break;
       }
       // Alternate text in marked content could repeat what's removed: keep only the tag (and MCID).
+      case 'BMC': layers.push(false); break;
+      case 'EMC': layers.pop(); break;
       case 'BDC': {
+        layers.push(secure && nameOf(a[0]) === 'OC' && layerOff(job.doc, res?.lookupMaybe(N('Properties'), PDFDict)?.lookup(N(nameOf(a[1]) || ''))));
         const d = a.find((x) => x?.dict);
         if (d) {
           const keys = d.dict.filter((x, i) => i % 2 === 0 && x?.name).map((x) => x.name);
@@ -782,7 +1084,18 @@ async function rewriteContent(job, bytes, res, ctm0, gs0, depth = 0) {
         if (PAINT.has(tk.v)) {
           const subs = path.filter((sp) => sp.pts.length);
           for (const sp of subs) job.far(sp.pts);
-          const hits = job.kinds.graphics && subs.length && job.boxes.some((r) => boxesMeet(bboxOf(subs.flatMap((sp) => sp.pts)), r));
+          const lines = secure && /^[SsBb]/.test(tk.v);
+          // (a redaction: a line counts as wide as it's drawn, corners and ends too)
+          const wide = lines ? halfWidth(gs) * Math.max(1.5, gs.join === 0 ? gs.miter : 1) : 0;
+          const ink = subs.length ? bboxOf(subs.flatMap((sp) => sp.pts)).map((v, i) => v + (i < 2 ? -wide : wide)) : null;
+          const hits = job.kinds.graphics && subs.length && job.boxes.some((r) => boxesMeet(ink, r));
+          if (secure && tk.v !== 'n' && subs.length) {
+            if (!/^[Ss]$/.test(tk.v)) hatch(gs.fillPat, subs.map((sp) => sp.pts), tk.v.endsWith('*'));
+            const inv = lines && gs.strokePat && invert(gs.ctm);
+            if (inv) hatch(gs.strokePat, strokeShapes(subs, tk.v, gs, inv));
+            if (!job.trim && gs.view && (gs.view.paths.length || !boxWithin(ink, gs.view.box))) partly();
+          }
+          let trimmed = null;
           if (!hits && tk.v !== 'n') paintPat(tk.v, subs);
           if (hits && (tk.v !== 'n' || clipPending || !job.erase)) {
             // The path's own points under a box go, whatever it's used for: painted, a clipping path
@@ -791,19 +1104,33 @@ async function rewriteContent(job, bytes, res, ctm0, gs0, depth = 0) {
             let text = '';
             // Wholly under one box, nothing of it is left: no need to work out what is (most of a
             // sheet, for Snapshot, which takes away everything around the area).
-            const gone = !clipPending && inv && (() => { const bb = bboxOf(subs.flatMap((sp) => sp.pts)); return job.boxes.some((r) => boxWithin(bb, r)); })();
+            const gone = !clipPending && inv && (() => { const bb = ink; return job.boxes.some((r) => boxWithin(bb, r)); })();
+            // (painted first: the clip it also makes is for what comes after it)
+            if (tk.v !== 'n' && !gone) text += inv ? `${rebuildPath(job, subs, tk.v, inv, secure ? { gs, privateRes, here } : null)} ` : '';
             if (clipPending) text += inv ? `${clipOutside(job, subs, inv)} ${clipOp} n ` : '0 0 0 0 re W n ';
-            if (tk.v !== 'n' && !gone) text += inv ? rebuildPath(job, subs, tk.v, inv) : '';
             for (const o of pathOps) edits.push({ ...o, text: '' });
             edits.push({ from, to, text: text || 'n' });
             if (tk.v !== 'n') {
-              if (gs.fillPat) hitPatterns.add(gs.fillPat);
-              if (gs.strokePat) hitPatterns.add(gs.strokePat);
+              hitPattern(gs.fillPat);
+              hitPattern(gs.strokePat);
               if (!gone) paintPat(tk.v, subs); // (what's kept: the box's part in the area)
             }
             job.count.paths++;
             changed = true;
+            cut = true;
+          } else if (secure && subs.length && tk.v !== 'n' && unseen(cornersOf(ink), 1)) {
+            // (out of sight, however thick its line: only its use as a clip stays)
+            if (!clipPending) for (const o of pathOps) edits.push({ ...o, text: '' });
+            edits.push({ from, to, text: 'n' });
+            changed = true;
+          } else if (job.trim && subs.length && (trimmed = trimPath(subs, tk.v, gs)) !== null) {
+            // (one that's a clip as well stays that, as it is)
+            if (!clipPending) for (const o of pathOps) edits.push({ ...o, text: '' });
+            else if (trimmed) edits.push({ from: pathOps[0].from, to: pathOps[0].from, text: trimmed }); // (painted before it)
+            edits.push({ from, to, text: clipPending || !trimmed ? 'n' : trimmed });
+            changed = true;
           }
+          if (clipPending && secure) gs.view = narrowView(gs.view, subs.map((sp) => sp.pts), clipOp === 'W*');
           // (the clip from here on: a plain box narrows it; any other shape, not known)
           if (clipPending && job.sanitize) {
             const b = boxOfPath(subs);
@@ -844,14 +1171,44 @@ async function rewriteContent(job, bytes, res, ctm0, gs0, depth = 0) {
     hitPatterns.clear();
   }
   // Tiling patterns painted where a box is: their tiles are redacted where they fall under a box.
+  // (and one that nothing seen is painted with, when it's a copy: it loses what the original did)
+  if (job.again) for (const nm of usedPatterns) if (!hatched.get(nm)?.length && job.again.has(res?.lookupMaybe(N('Pattern'), PDFDict)?.lookup(N(nm)))) hitPatterns.add(nm);
   for (const nm of hitPatterns) {
-    const pat = res?.lookupMaybe(N('Pattern'), PDFDict)?.lookupMaybe(N(nm), PDFStream);
-    if (!pat) continue;
+    const pat = res?.lookupMaybe(N('Pattern'), PDFDict)?.lookup(N(nm));
+    if (!(pat instanceof PDFStream)) continue; // (a shading pattern: below)
     if (job.tooDeep(depth)) throw new Error('patterns nested too deep to clean');
-    const made = await redactPattern(job, pat, ctm0, depth);
+    const made = await redactPattern(job, pat, ctm0, depth, secure ? hatched.get(nm) || [] : null);
     if (!made) continue;
     privateRes('Pattern').set(N(nm), made);
     changed = true;
+  }
+  // Shading patterns: a mesh loses its part under the boxes, wherever it's painted.
+  if (secure) {
+    for (const nm of usedPatterns) {
+      const pat = res?.lookupMaybe(N('Pattern'), PDFDict)?.lookup(N(nm));
+      const shade = pat instanceof PDFDict ? pat.lookup(N('Shading')) : null;
+      if (!shade) continue;
+      const M = mul(ctm0, pat.lookupMaybe(N('Matrix'), PDFArray)?.asArray().map((x) => job.doc.context.lookup(x).asNumber()) || [1, 0, 0, 1, 0, 0]);
+      const inv = invert(M);
+      const seen = hatched.get(nm) || [];
+      if (job.again) job.aim(seen.length ? [] : job.again.cutsIn(shade, M));
+      const made = inv && shadeOutside(job, shade, M, inv, seen.length ? seen : [{ view: null }], true);
+      if (!made) continue;
+      const p2 = pat.clone(job.doc.context);
+      p2.set(N('Shading'), made.ref);
+      privateRes('Pattern').set(N(nm), job.doc.context.register(p2));
+      changed = true;
+      if (made.cut) cut = true;
+    }
+  }
+  // Fonts the PDF draws itself: the letters taken go from this drawing's copy of the font as well
+  // (one can draw a whole word, or a picture).
+  for (const [nm, use] of type3) {
+    (job.taint || job.again)?.sawLetters(job.doc.context, use.dict, use.kept);
+    if (![...use.gone].some((c) => !use.kept.has(c))) continue;
+    const left = type3Without(job, use.dict, use.kept, use.gone);
+    // (one set by a graphics state, or by the drawing around this one: see dropLetters)
+    if (typeof nm === 'string') privateRes('Font').set(N(nm), left);
   }
   if (!changed) return null;
   edits.sort((x, y) => x.from - y.from);
@@ -894,7 +1251,524 @@ async function rewriteContent(job, bytes, res, ctm0, gs0, depth = 0) {
     t.forEach((tk, i) => { if (tk.t === 'op' && tk.v === 'gs' && t[i - 1]?.t === 'name') used.add(t[i - 1].v); });
     for (const nm of replacedGs) if (!used.has(nm)) privates.get('ExtGState').delete(N(nm));
   }
+  if (cut) job.cut.add(outBytes);
   return outBytes;
+}
+
+// ---------- layers ----------
+
+// Whether a layer (or a rule about several) is off as the PDF opens.
+const offLayers = new WeakMap();
+function layerOff(doc, oc) {
+  if (!(oc instanceof PDFDict)) return false;
+  const ctx = doc.context;
+  if (!offLayers.has(doc)) {
+    const D = doc.catalog.lookup(N('OCProperties'))?.lookup?.(N('D'));
+    const list = (k) => { const v = D instanceof PDFDict ? D.lookup(N(k)) : null; return new Set(v instanceof PDFArray ? v.asArray().map((x) => ctx.lookup(x)) : []); };
+    offLayers.set(doc, { all: D instanceof PDFDict && D.get(N('BaseState'))?.toString() === '/OFF', on: list('ON'), off: list('OFF') });
+  }
+  const { all, on, off } = offLayers.get(doc);
+  const isOff = (g) => off.has(g) || (all && !on.has(g));
+  if (oc.get(N('Type'))?.toString() !== '/OCMD') return isOff(oc);
+  const rule = (x, deep) => { // (/VE: true if it shows)
+    const v = ctx.lookup(x);
+    if (!(v instanceof PDFArray)) return !isOff(v);
+    if (deep > 20) return true;
+    const [op, ...rest] = v.asArray();
+    const how = ctx.lookup(op)?.toString();
+    return how === '/Not' ? !rule(rest[0], deep + 1) : how === '/And' ? rest.every((y) => rule(y, deep + 1)) : rest.some((y) => rule(y, deep + 1));
+  };
+  if (oc.lookup(N('VE')) instanceof PDFArray) return !rule(oc.get(N('VE')), 0);
+  const g = oc.lookup(N('OCGs'));
+  const groups = (g instanceof PDFArray ? g.asArray().map((x) => ctx.lookup(x)) : [g]).filter((x) => x instanceof PDFDict);
+  if (!groups.length) return false;
+  const how = oc.get(N('P'))?.toString();
+  return !(how === '/AllOn' ? !groups.some(isOff) : how === '/AnyOff' ? groups.some(isOff) : how === '/AllOff' ? groups.every(isOff) : !groups.every(isOff));
+}
+
+// ---------- shading ----------
+
+// Tables of colors that shading runs through: its functions that are lists of samples.
+const isTable = (o) => o instanceof PDFStream && o.dict.lookupMaybe(N('FunctionType'), PDFNumber)?.asNumber() === 0;
+function tablesOf(ctx, shade) {
+  const out = [];
+  const go = (f, deep) => {
+    const o = ctx.lookup(f);
+    if (deep > 5 || !o) return;
+    if (o instanceof PDFArray) for (const x of o.asArray()) go(x, deep + 1);
+    else if (isTable(o)) out.push(o);
+    else if (o instanceof PDFDict && o.has(N('Functions'))) go(o.get(N('Functions')), deep + 1);
+  };
+  go((shade instanceof PDFStream ? shade.dict : shade).get(N('Function')), 0);
+  return out;
+}
+// A function of one number that keeps only the colors it gives within `spans` ([[from, to]]): the others become
+// the nearest of those. Returns the same one if it has no others.
+function tableWithin(ctx, given, spans) {
+  const f = ctx.lookup(given);
+  if (f instanceof PDFArray) { const list = f.asArray().map((x) => tableWithin(ctx, x, spans)); return list.every((x, i) => x === f.get(i)) ? given : ctx.obj(list); }
+  const d = f instanceof PDFStream ? f.dict : f;
+  if (!(d instanceof PDFDict)) return given;
+  const nums = (k) => d.lookupMaybe(N(k), PDFArray)?.asArray().map((x) => ctx.lookup(x).asNumber());
+  const dom = nums('Domain') || [0, 1];
+  if (dom.length !== 2) return given;
+  const mine = spans.map(([a, b]) => [Math.max(dom[0], Math.min(dom[1], a)), Math.max(dom[0], Math.min(dom[1], b))]);
+  const near = (used, i) => used.reduce((best, x) => (Math.abs(x - i) < Math.abs(best - i) ? x : best), used[0]);
+  if (isTable(f)) {
+    const [size] = nums('Size');
+    const enc0 = nums('Encode') || [0, size - 1];
+    const each = d.lookup(N('BitsPerSample')).asNumber() * (nums('Range').length / 2);
+    const at = (t) => enc0[0] + ((t - dom[0]) * (enc0[1] - enc0[0])) / (dom[1] - dom[0] || 1);
+    const by = d.lookupMaybe(N('Order'), PDFNumber)?.asNumber() === 3 ? 1 : 0;
+    const keep = new Set();
+    for (const s of mine) { const [a, b] = s.map(at).sort((x, y) => x - y); for (let i = Math.max(0, Math.floor(a + 1e-6) - by); i <= Math.min(size - 1, Math.ceil(b - 1e-6) + by); i++) keep.add(i); }
+    if (keep.size >= size) return given;
+    const used = [...keep].sort((a, b) => a - b);
+    const from = decodeStream(f);
+    const out = new Uint8Array(Math.ceil((size * each) / 8));
+    const get = (k) => (from[k >> 3] >> (7 - (k & 7))) & 1;
+    if (used.length) for (let i = 0; i < size; i++) { const j = keep.has(i) ? i : near(used, i); for (let k = 0; k < each; k++) if (get(j * each + k)) out[(i * each + k) >> 3] |= 128 >> ((i * each + k) & 7); }
+    if (from.length >= out.length && out.every((v, i) => v === from[i])) return given;
+    const made = ctx.flateStream(out, {});
+    for (const [k, v] of d.entries()) if (!NOT_COPIED.includes(k.asString().slice(1))) made.dict.set(k, v);
+    return ctx.register(made);
+  }
+  const list = d.lookup(N('Functions'));
+  if (!(list instanceof PDFArray)) return given;
+  const cuts = [dom[0], ...(nums('Bounds') || []), dom[1]];
+  const e = nums('Encode');
+  const parts = list.asArray().map((x, i) => {
+    const [a, b] = [cuts[i], cuts[i + 1]];
+    const at = (t) => e[i * 2] + ((t - a) * (e[i * 2 + 1] - e[i * 2])) / (b - a || 1);
+    const its = mine.filter(([p, q]) => q >= a && p <= b).map(([p, q]) => [at(Math.max(p, a)), at(Math.min(q, b))].sort((x, y) => x - y));
+    return its.length ? tableWithin(ctx, x, its) : null;
+  });
+  const used = parts.map((x, i) => (x ? i : -1)).filter((i) => i >= 0);
+  if (!used.length || parts.every((x, i) => x === list.get(i))) return given;
+  const made = d.clone(ctx);
+  made.set(N('Functions'), ctx.obj(parts.map((x, i) => x || parts[near(used, i)])));
+  return ctx.register(made);
+}
+// Where something shows, as boxes on the page within `bound`: [{ box, sure }], shown: see shadeOutside. Edges of
+// clips that aren't plain boxes are followed to about a point. null: it all shows.
+function cellsShown(shown, bound) {
+  const views = shown.map((s) => (s.subs ? narrowView(s.view, s.subs, s.subs.evenOdd) : s.box ? narrowView(s.view, [cornersOf(s.box)]) : s.view));
+  if (views.some((v) => !v)) return null;
+  const least = Math.max(1, Math.max(bound[2] - bound[0], bound[3] - bound[1]) / 400);
+  const out = [];
+  let work = 3e6;
+  // (each view with only the edges of its clips that are near)
+  const all = views.map((v) => ({ box: v.box, paths: v.paths.map((subs) => ({ subs, edges: subs.flatMap((pts) => pts.map((p, i) => [p, pts[(i + 1) % pts.length]])) })) }));
+  const go = (b, list) => {
+    const q = cornersOf(b);
+    const mid = [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2];
+    const some = [];
+    for (const v of list) {
+      if (!(v.box[0] < b[2] && v.box[2] > b[0] && v.box[1] < b[3] && v.box[3] > b[1])) continue;
+      let whole = boxWithin(b, v.box);
+      const paths = [];
+      let hidden = false;
+      for (const { subs, edges } of v.paths) {
+        work -= edges.length + 20;
+        const mine = edges.filter(([x, y]) => Math.max(x[0], y[0]) >= b[0] && Math.min(x[0], y[0]) <= b[2] && Math.max(x[1], y[1]) >= b[1] && Math.min(x[1], y[1]) <= b[3] && convexMeet([x, y], q));
+        if (mine.length) { paths.push({ subs, edges: mine }); whole = false; } else if (!insidePath(subs, mid)) { hidden = true; break; }
+      }
+      if (hidden) continue;
+      if (whole) { out.push(b); return; }
+      some.push({ box: v.box, paths });
+    }
+    if (!some.length) return;
+    if (work < 0) throw new Error('This page has shading behind a clip too detailed for PlanMark to follow.');
+    if (!some.some((v) => v.paths.length)) { // (plain boxes: exactly)
+      const u = bboxOf(some.flatMap((v) => [[Math.max(b[0], v.box[0]), Math.max(b[1], v.box[1])], [Math.min(b[2], v.box[2]), Math.min(b[3], v.box[3])]]));
+      if (some.length === 1 || Math.max(b[2] - b[0], b[3] - b[1]) <= least) { out.push(u); return; }
+    }
+    if (Math.max(b[2] - b[0], b[3] - b[1]) <= least) { out.push(b); return; }
+    const w = b[2] - b[0] > b[3] - b[1];
+    go(w ? [b[0], b[1], mid[0], b[3]] : [b[0], b[1], b[2], mid[1]], some);
+    go(w ? [mid[0], b[1], b[2], b[3]] : [b[0], mid[1], b[2], b[3]], some);
+  };
+  go(bound, all);
+  return out;
+}
+// How far along a gradient the parts of the page in `cells` are: [[from, to]] of what goes in its function.
+function spansOf(ctx, dict, inv, cells) {
+  const nums = (k) => dict.lookupMaybe(N(k), PDFArray)?.asArray().map((x) => ctx.lookup(x).asNumber());
+  const c = nums('Coords');
+  const dom = nums('Domain') || [0, 1];
+  const ext = dict.lookupMaybe(N('Extend'), PDFArray)?.asArray().map((x) => String(ctx.lookup(x)) === 'true') || [false, false];
+  const axial = dict.lookup(N('ShadingType')).asNumber() === 2;
+  const place = ([x, y]) => {
+    if (axial) { const [dx, dy] = [c[2] - c[0], c[3] - c[1]]; const l = dx * dx + dy * dy; return l ? ((x - c[0]) * dx + (y - c[1]) * dy) / l : 0; }
+    // (the last circle of the row that goes through the point)
+    const [dx, dy, dr] = [c[3] - c[0], c[4] - c[1], c[5] - c[2]];
+    const [px, py] = [x - c[0], y - c[1]];
+    const A = dx * dx + dy * dy - dr * dr;
+    const B = px * dx + py * dy + c[2] * dr;
+    const C = px * px + py * py - c[2] * c[2];
+    let roots;
+    if (Math.abs(A) < 1e-9) roots = B ? [C / (2 * B)] : [];
+    else { const q = B * B - A * C; roots = q < 0 ? [] : [(B + Math.sqrt(q)) / A, (B - Math.sqrt(q)) / A]; }
+    return roots.filter((s) => c[2] + s * dr >= 0 && (s >= 0 || ext[0]) && (s <= 1 || ext[1])).sort((a, b) => b - a)[0] ?? null;
+  };
+  const out = [];
+  for (const b of cells) {
+    const n = axial ? 1 : Math.max(2, Math.min(64, Math.ceil(Math.max(b[2] - b[0], b[3] - b[1]) / 4)));
+    const row = Array.from({ length: n + 1 }, (_, j) => Array.from({ length: n + 1 }, (_x, i) => place(apply(inv, [b[0] + ((b[2] - b[0]) * i) / n, b[1] + ((b[3] - b[1]) * j) / n]))));
+    for (let j = 0; j < n; j++) {
+      for (let i = 0; i < n; i++) {
+        const v = [row[j][i], row[j][i + 1], row[j + 1][i], row[j + 1][i + 1]].filter((x) => x !== null).map((x) => Math.min(1, Math.max(0, x)));
+        if (!v.length) continue;
+        // (between the points of a round one it can go a little further)
+        const more = axial ? 0 : 0.25 * (Math.max(...v) - Math.min(...v)) + 1e-3;
+        out.push([Math.min(...v) - more, Math.max(...v) + more].map((s) => dom[0] + Math.min(1, Math.max(0, s)) * (dom[1] - dom[0])));
+      }
+    }
+  }
+  return out;
+}
+
+// The numbers a mesh is made of, as triangles: [[{ p: [x, y], c: [colors] } x 3]]. Curved patches are cut into
+// small ones. null: it can't be read.
+function meshTriangles(stream) {
+  const ctx = stream.dict.context;
+  const num = (k) => stream.dict.lookupMaybe(N(k), PDFNumber)?.asNumber();
+  const D = stream.dict.lookupMaybe(N('Decode'), PDFArray)?.asArray().map((x) => ctx.lookup(x).asNumber());
+  const [type, bx, bc, bf] = ['ShadingType', 'BitsPerCoordinate', 'BitsPerComponent', 'BitsPerFlag'].map(num);
+  if (!D || D.length < 6 || !bx || !bc || (type !== 5 && !bf)) return null;
+  const b = decodeStream(stream);
+  const comps = (D.length - 4) / 2;
+  let at = 0;
+  const end = b.length * 8;
+  const bits = (n) => { let v = 0; for (let k = n; k > 0;) { const take = Math.min(k, 8 - (at & 7)); v = v * 2 ** take + ((b[at >> 3] >> (8 - (at & 7) - take)) & (2 ** take - 1)); at += take; k -= take; } return v; };
+  const value = (n, i) => D[i] + (bits(n) * (D[i + 1] - D[i])) / (2 ** n - 1);
+  const point = () => { const x = value(bx, 0); return [x, value(bx, 2)]; };
+  const color = () => Array.from({ length: comps }, (_, i) => value(bc, 4 + i * 2));
+  const even = () => { at = Math.ceil(at / 8) * 8; };
+  const out = [];
+  const room = (n) => at + n <= end;
+  if (type === 4) {
+    const size = bf + 2 * bx + comps * bc;
+    let t = [];
+    while (room(size)) {
+      const f = bits(bf) & 3;
+      const v = { p: point(), c: color() };
+      even();
+      if (t.length < 3) t.push(v); else if (f === 0) t = [v]; else t = f === 1 ? [t[1], t[2], v] : [t[0], t[2], v];
+      if (t.length === 3) out.push(t);
+      if (out.length > 1e6) return null;
+    }
+    return out;
+  }
+  if (type === 5) {
+    const w = num('VerticesPerRow');
+    if (!(w >= 2)) return null;
+    let last = null;
+    while (room(w * (2 * bx + comps * bc))) {
+      const row = [];
+      for (let i = 0; i < w; i++) { row.push({ p: point(), c: color() }); even(); }
+      for (let i = 0; last && i + 1 < w; i++) out.push([last[i], last[i + 1], row[i]], [last[i + 1], row[i + 1], row[i]]);
+      last = row;
+      if (out.length > 1e6) return null;
+    }
+    return out;
+  }
+  // Patches: 12 points around the edge (from a corner, along each side in turn) and 4 inside, in rows here.
+  const RING = [[0, 0], [0, 1], [0, 2], [0, 3], [1, 3], [2, 3], [3, 3], [3, 2], [3, 1], [3, 0], [2, 0], [1, 0], [1, 1], [1, 2], [2, 2], [2, 1]];
+  const all = type === 7 ? 16 : 12;
+  let ring = null;
+  let cols = null;
+  while (room(bf)) {
+    const f = bits(bf) & 3;
+    if (f && !ring) return null;
+    const had = f ? 4 : 0;
+    if (!room((all - had) * 2 * bx + (f ? 2 : 4) * comps * bc)) break;
+    const pts = f ? [0, 1, 2, 3].map((i) => ring[(f * 3 + i) % 12]) : [];
+    while (pts.length < all) pts.push(point());
+    const cs = f ? [cols[f], cols[(f + 1) % 4]] : [];
+    while (cs.length < 4) cs.push(color());
+    even();
+    ring = pts;
+    cols = cs;
+    const P = [[], [], [], []];
+    RING.forEach(([i, j], k) => { P[i][j] = pts[k]; });
+    if (type === 6) {
+      const q = (i, j) => P[i][j];
+      const mid = (a, b1, b2, c1, c2, d1, d2, e) => [0, 1].map((k) => (-4 * a[k] + 6 * (b1[k] + b2[k]) - 2 * (c1[k] + c2[k]) + 3 * (d1[k] + d2[k]) - e[k]) / 9);
+      P[1][1] = mid(q(0, 0), q(0, 1), q(1, 0), q(0, 3), q(3, 0), q(3, 1), q(1, 3), q(3, 3));
+      P[1][2] = mid(q(0, 3), q(0, 2), q(1, 3), q(0, 0), q(3, 3), q(3, 2), q(1, 0), q(3, 0));
+      P[2][1] = mid(q(3, 0), q(3, 1), q(2, 0), q(3, 3), q(0, 0), q(0, 1), q(2, 3), q(0, 3));
+      P[2][2] = mid(q(3, 3), q(3, 2), q(2, 3), q(3, 0), q(0, 3), q(0, 2), q(2, 0), q(0, 0));
+    }
+    const K = 12;
+    const B = (t) => [(1 - t) ** 3, 3 * t * (1 - t) ** 2, 3 * t * t * (1 - t), t ** 3];
+    const net = [];
+    for (let i = 0; i <= K; i++) {
+      net.push([]);
+      for (let j = 0; j <= K; j++) {
+        const [u, v] = [B(i / K), B(j / K)];
+        const p = [0, 0];
+        for (let x = 0; x < 4; x++) for (let y = 0; y < 4; y++) { p[0] += u[x] * v[y] * P[x][y][0]; p[1] += u[x] * v[y] * P[x][y][1]; }
+        net[i].push({ p, c: cs[0].map((_, k) => ((K - i) * ((K - j) * cs[0][k] + j * cs[1][k]) + i * ((K - j) * cs[3][k] + j * cs[2][k])) / (K * K)) });
+      }
+    }
+    for (let i = 0; i < K; i++) for (let j = 0; j < K; j++) out.push([net[i][j], net[i][j + 1], net[i + 1][j]], [net[i][j + 1], net[i + 1][j + 1], net[i + 1][j]]);
+    if (out.length > 1e6) return null;
+  }
+  return out;
+}
+// Triangles as a mesh of its own, like `from` in all else.
+function meshOf(job, from, tris) {
+  const ctx = job.doc.context;
+  const pts = tris.flatMap((t) => t.map((v) => v.p));
+  const b = bboxOf(pts);
+  const D = from.dict.lookup(N('Decode')).asArray().slice(4).map((x) => ctx.lookup(x).asNumber());
+  const comps = D.length / 2;
+  const size = 9 + 2 * comps;
+  const out = new Uint8Array(tris.length * 3 * size);
+  const view = new DataView(out.buffer);
+  const part = (v, lo, hi) => (hi === lo ? 0 : Math.min(1, Math.max(0, (v - lo) / (hi - lo))));
+  tris.flat().forEach((v, i) => {
+    const o = i * size;
+    view.setUint32(o + 1, Math.round(part(v.p[0], b[0], b[2]) * 0xffffffff));
+    view.setUint32(o + 5, Math.round(part(v.p[1], b[1], b[3]) * 0xffffffff));
+    for (let k = 0; k < comps; k++) view.setUint16(o + 9 + k * 2, Math.round(part(v.c[k], D[k * 2], D[k * 2 + 1]) * 65535));
+  });
+  const made = ctx.flateStream(out, {});
+  for (const [k, v] of from.dict.entries()) if (![...NOT_COPIED, 'VerticesPerRow'].includes(k.asString().slice(1))) made.dict.set(k, v);
+  const set = { ShadingType: 4, BitsPerCoordinate: 32, BitsPerComponent: 16, BitsPerFlag: 8, Decode: [b[0], b[2], b[1], b[3], ...D] };
+  for (const [k, v] of Object.entries(set)) made.dict.set(N(k), ctx.obj(v));
+  return ctx.register(made);
+}
+
+// A shading minus the boxes: null if it has nothing under them. M: from its space to the page (inv: back).
+// shown: where it shows, [{ view, box (of the shape painted with it, if any) }]. pattern: used as a color.
+// Returns { cut, clip (what to clip it to) or ref (what to draw in its place) }; neither: nothing's left.
+function shadeOutside(job, shade, M, inv, shown, pattern = false) {
+  const ctx = job.doc.context;
+  const dict = shade instanceof PDFStream ? shade.dict : shade;
+  const bb = dict.lookupMaybe(N('BBox'), PDFArray)?.asArray().map((x) => ctx.lookup(x).asNumber());
+  const edge = bb?.length === 4 ? norm4(bb) : null;
+  if (!isMesh(shade)) {
+    // Its colors come from a formula, all over the plane: it's clipped. (One whose formula is a table of
+    // colors both ways is a picture; a table one way loses the colors that don't show.)
+    const tables = tablesOf(ctx, shade);
+    const picture = dict.lookupMaybe(N('ShadingType'), PDFNumber)?.asNumber() === 1 && tables.length > 0;
+    const known = tables.some((t) => job.again?.has(t));
+    if (pattern && picture && job.boxes.length) throw new Error('This page has a shaded pattern that PlanMark can\'t take only part of.');
+    if (pattern && !tables.length) return null; // (the shapes painted with it are cut)
+    const far = { box: [-1e5, -1e5, 1e5, 1e5], paths: [] };
+    const where = shown.map((x) => ({ ...x, view: edge ? narrowView(x.view || far, [cornersOf(edge).map((p) => apply(M, p))]) : x.view || far }));
+    const box = bboxOf(where.flatMap(({ view: v, box: x }) => (x ? [[Math.max(v.box[0], x[0]), Math.max(v.box[1], x[1])], [Math.min(v.box[2], x[2]), Math.min(v.box[3], x[3])]] : [[v.box[0], v.box[1]], [v.box[2], v.box[3]]])));
+    if (box[0] >= box[2] || box[1] >= box[3]) return pattern ? null : { cut: false };
+    // (clips that aren't plain boxes: where they are is only known roughly, so any box near counts)
+    const hit = job.boxes.some((r) => boxesMeet(box, r));
+    if (!hit && !known) return null;
+    const cells = hit ? outsideCells(job.boxes, box) : [box];
+    if (!cells.length && !pattern) { for (const t of tables) job.taint?.add(t); return { cut: picture }; }
+    if (picture) { if (!hit) return null; throw new Error('This page has a shaded picture that PlanMark can\'t take only part of.'); }
+    const made = {};
+    if (tables.length) {
+      const seen = (cellsShown(where, box) || [box]).flatMap((c) => outsideCells(job.boxes, c));
+      const f = tableWithin(ctx, dict.get(N('Function')), spansOf(ctx, dict, inv, seen));
+      if (f !== dict.get(N('Function'))) { const d2 = dict.clone(ctx); d2.set(N('Function'), f); made.ref = ctx.register(d2); if (hit) for (const t of tables) job.taint?.add(t); }
+    }
+    if (pattern || !hit) return made.ref ? { cut: hit, ref: made.ref } : null;
+    return { cut: !!made.ref, ...made, clip: cells.map((c) => cornersOf(c).map((p, i) => { const q = apply(inv, p); return `${fmt(q[0])} ${fmt(q[1])} ${i ? 'l' : 'm'}`; }).join(' ') + ' h').join(' ') };
+  }
+  // (a great many places, such as every letter of a text: the box around them all)
+  if (shown.length > 200) shown = [{ box: bboxOf(shown.flatMap((s) => [[s.box[0], s.box[1]], [s.box[2], s.box[3]]])), view: null }];
+  const near = job.trim || job.again?.has(shade) || job.taint?.has(shade);
+  if (!job.boxes.length && !near) return null;
+  const tris = meshTriangles(shade);
+  if (!tris) throw new Error('This page has shading that PlanMark can\'t read.');
+  const onPage = (t) => t.map((v) => apply(M, v.p));
+  const under = tris.some((t) => { const q = onPage(t); return job.boxes.some((r) => polyMeetsBox(q, r)); });
+  if (!under && !near) return null;
+  // What's under a box goes, and what doesn't show anywhere.
+  const all = bboxOf(tris.flatMap(onPage));
+  let cells = cellsShown(shown, all);
+  if (cells?.length === 1 && boxWithin(all, cells[0])) cells = null;
+  if (cells && cells.length * tris.length > 2e7) throw new Error('This page has shading behind a clip too detailed for PlanMark to follow.');
+  const back = (p) => apply(inv, p);
+  const left = [];
+  let changed = false;
+  for (const t of tris) {
+    let parts = [t.map((v) => v.p)];
+    if (edge && !parts[0].every((p) => p[0] >= edge[0] && p[0] <= edge[2] && p[1] >= edge[1] && p[1] <= edge[3])) { parts = [clipPolyToBox(parts[0], edge)]; changed = true; }
+    parts = parts.filter((q) => q.length > 2).map((q) => q.map((p) => apply(M, p)));
+    if (parts[0] && cells) {
+      const b = bboxOf(parts[0]);
+      const mine = cells.filter((c) => boxesMeet(b, c));
+      if (!mine.some((c) => boxWithin(b, c))) { parts = mine.map((c) => clipPolyToBox(parts[0], c)).filter((q) => q.length > 2); changed = true; }
+    }
+    parts = parts.flatMap((q) => {
+      if (!job.boxes.some((r) => polyMeetsBox(q, r))) return [q];
+      changed = true;
+      const b = bboxOf(q);
+      return outsideCells(job.boxes, [b[0] - 1, b[1] - 1, b[2] + 1, b[3] + 1]).map((c) => clipPolyToBox(q, c)).filter((x) => x.length > 2);
+    });
+    const [A, B, C] = t.map((v) => v.p);
+    const det = (B[0] - A[0]) * (C[1] - A[1]) - (C[0] - A[0]) * (B[1] - A[1]);
+    if (!det) { changed = true; continue; } // (a line: it paints nothing)
+    const at = (page) => { const p = back(page); const u = ((p[0] - A[0]) * (C[1] - A[1]) - (C[0] - A[0]) * (p[1] - A[1])) / det; const v = ((B[0] - A[0]) * (p[1] - A[1]) - (p[0] - A[0]) * (B[1] - A[1])) / det; return { p, c: t[0].c.map((c, k) => c + u * (t[1].c[k] - c) + v * (t[2].c[k] - c)) }; };
+    for (const q of parts) { const vs = q.map(at); for (let i = 1; i + 1 < vs.length; i++) left.push([vs[0], vs[i], vs[i + 1]]); }
+  }
+  if (!changed) return null;
+  if (under) job.taint?.add(shade, job.boxes, M);
+  if (left.length) {
+    const ref = meshOf(job, shade, left);
+    // (colors out of a table: only the ones still used)
+    const f = dict.get(N('Function'));
+    if (f && tablesOf(ctx, shade).length) {
+      ctx.lookup(ref).dict.set(N('Function'), tableWithin(ctx, f, left.map((t) => { const v = t.map((x) => x.c[0]); return [Math.min(...v), Math.max(...v)]; })));
+      if (under) for (const t of tablesOf(ctx, shade)) job.taint?.add(t);
+    }
+    return { cut: under, ref };
+  }
+  // (nothing left: as a color, one that paints nothing)
+  return { cut: under, ref: pattern ? meshOf(job, shade, [[0, 1, 2].map(() => ({ p: back([0, 0]), c: tris[0][0].c.map(() => 0) }))]) : null };
+}
+
+// ---------- fonts the PDF draws itself (Type 3) ----------
+
+const encodingOf = (font) => { const e = font.lookup(N('Encoding')); return e instanceof PDFDict ? e : null; };
+// The names of accented letters: Eacute. And of a few letters that aren't in glyphNameText's list.
+const MARKS = { '\u0301': 'acute', '\u0300': 'grave', '\u0302': 'circumflex', '\u0303': 'tilde', '\u0308': 'dieresis', '\u030a': 'ring', '\u0327': 'cedilla', '\u030c': 'caron' };
+const MORE_NAMES = { ß: 'germandbls', Æ: 'AE', æ: 'ae', Ø: 'Oslash', ø: 'oslash', Œ: 'OE', œ: 'oe', Ð: 'Eth', ð: 'eth', Þ: 'Thorn', þ: 'thorn', ı: 'dotlessi', '¡': 'exclamdown', '¿': 'questiondown', '«': 'guillemotleft', '»': 'guillemotright', '‹': 'guilsinglleft', '›': 'guilsinglright', ª: 'ordfeminine', º: 'ordmasculine', '¹': 'onesuperior', '²': 'twosuperior', '³': 'threesuperior', '¬': 'logicalnot', '¤': 'currency', '¦': 'brokenbar', ƒ: 'florin', '‰': 'perthousand', '´': 'acute', '¨': 'dieresis', '¯': 'macron', '¸': 'cedilla', ˆ: 'circumflex', '˜': 'tilde' };
+// The drawing of each letter: Map(code → its name): what /Differences says, and for the rest the
+// font's base encoding, as far as the font has a drawing by that name.
+function type3Names(ctx, font) {
+  const out = new Map();
+  const byText = new Map();
+  for (const k of font.lookupMaybe(N('CharProcs'), PDFDict)?.keys() || []) {
+    const nm = nameText(k);
+    byText.set(`/${nm}`, k);
+    const t = glyphNameText(nm);
+    if (t && !byText.has(t)) byText.set(t, k);
+  }
+  const e = font.lookup(N('Encoding'));
+  const base = e instanceof PDFName ? e : encodingOf(font)?.lookup(N('BaseEncoding'));
+  const { diff: _d, glyphNames: _g, toUnicode: _u, ...plain } = fontInfo(font);
+  plain.std = !base || base.toString() === '/StandardEncoding';
+  for (let c = 32; c < 256; c++) {
+    const t = decodeText(plain, [c]);
+    const [letter, mark] = [...t.normalize('NFD')];
+    const k = byText.get(t) || byText.get(`/${MORE_NAMES[t]}`) || (MARKS[mark] && byText.get(`/${letter}${MARKS[mark]}`));
+    if (k) out.set(c, k);
+  }
+  const diffs = encodingOf(font)?.lookupMaybe(N('Differences'), PDFArray);
+  let code = 0;
+  for (const x of diffs?.asArray() || []) {
+    const v = ctx.lookup(x);
+    if (v instanceof PDFNumber) code = v.asNumber(); else if (v instanceof PDFName) out.set(code++, v);
+  }
+  return out;
+}
+
+// The box around what a letter draws, for text of size 1 (or null: it draws nothing).
+const inkSeen = new WeakMap();
+function type3Ink(job, font, code, res) {
+  if (!font) return null;
+  if (!inkSeen.has(font)) inkSeen.set(font, { names: type3Names(job.doc.context, font), boxes: new Map() });
+  const { names, boxes } = inkSeen.get(font);
+  if (!boxes.has(code)) {
+    const nm = names.get(code);
+    const proc = nm && font.lookupMaybe(N('CharProcs'), PDFDict)?.lookupMaybe(nm, PDFStream);
+    const m = font.lookupMaybe(N('FontMatrix'), PDFArray)?.asArray().map((x) => job.doc.context.lookup(x).asNumber()) || [0.001, 0, 0, 0.001, 0, 0];
+    const pts = [];
+    if (proc) inkOf(job, proc, font.lookupMaybe(N('Resources'), PDFDict) || res, m, pts, 0);
+    boxes.set(code, pts.length ? bboxOf(pts) : null);
+  }
+  return boxes.get(code);
+}
+// Points around all that a drawing paints, clips left aside (so never less than what shows).
+function inkOf(job, stream, res, ctm0, into, depth) {
+  if (depth > 12) throw new Error('This page has text in a font nested too deep to check.');
+  const ctx = job.doc.context;
+  let g = { m: ctm0, lw: 1, size: 0, tl: 0 };
+  const stack = [];
+  let tm = [1, 0, 0, 1, 0, 0];
+  let path = [];
+  let a = [];
+  const put = (pts, m) => { for (const p of pts) into.push(apply(m, p)); };
+  const unit = [[0, 0], [1, 0], [1, 1], [0, 1]];
+  for (const tk of tokenize(decodeStream(stream))) {
+    if (tk.t !== 'op') { a.push(tk); continue; }
+    const n = a.filter((x) => x.t === 'num').map((x) => x.v);
+    const name = a.find((x) => x.t === 'name')?.v;
+    switch (tk.v) {
+      case 'q': stack.push({ ...g }); break;
+      case 'Q': if (stack.length) g = stack.pop(); break;
+      case 'cm': if (n.length === 6) g.m = mul(g.m, n); break;
+      case 'w': g.lw = n[0] ?? g.lw; break;
+      case 'm': case 'l': case 'c': case 'v': case 'y': for (let i = 0; i + 1 < n.length; i += 2) path.push(apply(g.m, [n[i], n[i + 1]])); break;
+      case 're': path.push(...cornersOf([n[0], n[1], n[0] + n[2], n[1] + n[3]]).map((p) => apply(g.m, p))); break;
+      case 'BI…EI': put(unit, g.m); break;
+      case 'sh': into.push([-FAR, -FAR], [FAR, FAR]); break; // (it fills whatever the clip is)
+      case 'Do': {
+        const x = name && res?.lookupMaybe(N('XObject'), PDFDict)?.lookupMaybe(N(name), PDFStream);
+        if (!x) break;
+        if (x.dict.get(N('Subtype'))?.toString() === '/Image') { put(unit, g.m); break; }
+        const mat = x.dict.lookupMaybe(N('Matrix'), PDFArray)?.asArray().map((v) => ctx.lookup(v).asNumber());
+        inkOf(job, x, x.dict.lookupMaybe(N('Resources'), PDFDict) || res, mat ? mul(g.m, mat) : g.m, into, depth + 1);
+        break;
+      }
+      // Text in another font: anywhere it could reach.
+      case 'BT': tm = [1, 0, 0, 1, 0, 0]; break;
+      case 'Tf': g.size = n[0] ?? g.size; break;
+      case 'TL': g.tl = n[0] ?? 0; break;
+      case 'Td': case 'TD': tm = mul(tm, [1, 0, 0, 1, n[0], n[1]]); break;
+      case 'T*': tm = mul(tm, [1, 0, 0, 1, 0, -g.tl]); break;
+      case 'Tm': if (n.length === 6) tm = n; break;
+      case 'Tj': case 'TJ': case "'": case '"': {
+        const r = Math.abs(g.size) * (1 + a.reduce((k, x) => k + (x.t === 'str' ? x.v.length : x.t === 'num' ? Math.abs(x.v) / 1000 : 0), 0));
+        put([[-r, -r], [r, -r], [r, r], [-r, r]], mul(g.m, tm));
+        break;
+      }
+      default:
+        if (!PAINT.has(tk.v)) break;
+        if (tk.v !== 'n' && path.length) {
+          const b = bboxOf(path);
+          const by = /^[SsBb]/.test(tk.v) ? (g.lw / 2) * Math.max(Math.hypot(g.m[0], g.m[1]), Math.hypot(g.m[2], g.m[3])) : 0;
+          into.push([b[0] - by, b[1] - by], [b[2] + by, b[3] + by]);
+        }
+        path = [];
+    }
+    a = [];
+  }
+}
+
+// A copy of such a font with only the letters in `kept`, without those in `gone` (Sets of codes).
+function type3Without(job, font, kept, gone) {
+  const ctx = job.doc.context;
+  const copy = font.clone(ctx);
+  const all = type3Names(ctx, font);
+  const names = new Map([...all].filter(([c]) => kept.has(c)));
+  const had = font.lookupMaybe(N('CharProcs'), PDFDict);
+  const procs = ctx.obj({});
+  for (const nm of names.values()) { const p = had?.get(nm); if (p) procs.set(nm, p); }
+  // Drawings whose code isn't known may be those of a letter that stays (then they stay as well), but
+  // never of one that goes.
+  const known = new Set([...all.values()].map(String));
+  const others = (had?.entries() || []).filter(([k]) => !known.has(String(k)));
+  if (others.length && [...gone].some((c) => !all.has(c))) throw new Error('This page has letters PlanMark can\'t tell apart in a font the PDF draws itself.');
+  if ([...kept].some((c) => !all.has(c))) for (const [k, p] of others) procs.set(k, p);
+  copy.set(N('CharProcs'), procs);
+  const e = font.lookup(N('Encoding'));
+  const base = e instanceof PDFName ? e : encodingOf(font)?.lookup(N('BaseEncoding'));
+  copy.set(N('Encoding'), ctx.obj({ Type: 'Encoding', ...(base instanceof PDFName ? { BaseEncoding: base } : {}), Differences: [...names].sort((x, y) => x[0] - y[0]).flat() }));
+  const says = fontInfo(font).toUnicode;
+  copy.delete(N('ToUnicode'));
+  const words = says ? [...kept].filter((c) => says.get(c)) : [];
+  if (words.length) {
+    const h = (v, n) => v.toString(16).padStart(n, '0');
+    const rows = words.map((c) => `<${h(c, 2)}> <${[...Array(says.get(c).length).keys()].map((i) => h(says.get(c).charCodeAt(i), 4)).join('')}>`);
+    let t = '/CIDInit /ProcSet findresource begin 12 dict begin begincmap 1 begincodespacerange <00> <ff> endcodespacerange\n';
+    for (let i = 0; i < rows.length; i += 100) t += `${Math.min(100, rows.length - i)} beginbfchar\n${rows.slice(i, i + 100).join('\n')}\nendbfchar\n`;
+    copy.set(N('ToUnicode'), ctx.register(ctx.flateStream(`${t}endcmap end end`)));
+  }
+  return ctx.register(copy);
 }
 
 // A clipping path minus the boxes (its parts outside them), in the path's own space: the points
@@ -918,7 +1792,10 @@ function clipOutside(job, subs, inv) {
 
 // A tiling pattern's cell, redacted wherever a copy of it falls under a box (the boxes are moved by
 // whole tile steps onto the cell; with very many copies, the whole cell's content goes).
-async function redactPattern(job, pat, base, depth) {
+// shown (for a redaction): where the pattern is painted, [{ subs, box, view }]. A tile that shows whole
+// away from the boxes holds nothing that's only under them, so it stays; else what goes from it is what
+// shows nowhere.
+async function redactPattern(job, pat, base, depth, shown = null) {
   const ctx = job.doc.context;
   const nums = (k) => pat.dict.lookupMaybe(N(k), PDFArray)?.asArray().map((x) => ctx.lookup(x).asNumber());
   const M = nums('Matrix') || [1, 0, 0, 1, 0, 0];
@@ -929,6 +1806,7 @@ async function redactPattern(job, pat, base, depth) {
   const toPage = mul(base, M);
   const inv = invert(toPage);
   if (!inv) return null;
+  if (job.again && !shown?.length) return tileOutside(job, pat, job.again.cutsIn(pat, [1, 0, 0, 1, 0, 0]), null, [1, 0, 0, 1, 0, 0], depth, true);
   const cell = [Math.min(bb[0], bb[2]), Math.min(bb[1], bb[3]), Math.max(bb[0], bb[2]), Math.max(bb[1], bb[3])];
   const cellPage = bboxOf([[cell[0], cell[1]], [cell[2], cell[1]], [cell[2], cell[3]], [cell[0], cell[3]]].map((p) => apply(toPage, p)));
   const boxes = []; const fills = [];
@@ -951,16 +1829,72 @@ async function redactPattern(job, pat, base, depth) {
   });
   if (tooMany) { boxes.length = 0; fills.length = 0; boxes.push([cellPage[0] - 1, cellPage[1] - 1, cellPage[2] + 1, cellPage[3] + 1]); fills.push([0, 0, 0]); }
   if (!boxes.length) return null;
+  if (shown) {
+    const hidden = hiddenInTile({ cell, xs, ys, toPage, inv }, boxes, job.boxes, shown);
+    if (!hidden.length) return null;
+    boxes.splice(0, boxes.length, ...hidden);
+    fills.splice(0, fills.length, ...hidden.map(() => null));
+  }
+  const at = shown ? [1, 0, 0, 1, 0, 0] : toPage; // (those are in the tile's own space)
+  return tileOutside(job, pat, boxes, fills, at, depth, !!shown);
+}
+// A pattern's tile without what's in `boxes` (at: from the tile's space to theirs).
+async function tileOutside(job, pat, boxes, fills, at, depth, now) {
+  if (!boxes.length) return null;
+  const ctx = job.doc.context;
   const sub = Object.create(job);
-  Object.assign(sub, { boxes, fills, isText: boxes.map(() => false), took: boxes.map(() => null), polys: null, fresh: (b) => job.fresh(b) });
+  Object.assign(sub, { boxes, fills: fills || boxes.map(() => null), isText: boxes.map(() => false), took: boxes.map(() => null), polys: null, again: null, taint: job.taint, fresh: (b) => job.fresh(b) });
   const pres0 = pat.dict.lookupMaybe(N('Resources'), PDFDict);
   const pres = pres0 ? pres0.clone(ctx) : ctx.obj({});
-  const out = await rewriteContent(sub, decodeStream(pat), pres, toPage, {}, depth + 1);
+  const n0 = job.images.length;
+  const out = await rewriteContent(sub, decodeStream(pat), pres, at, {}, depth + 1);
+  if (now && out) for (const im of job.images.splice(n0)) await redactImage(sub, im);
   if (!out) return null;
+  if (job.cut.has(out)) job.taint?.add(pat, boxes, at);
   const made = ctx.flateStream(out, {});
-  for (const [k, v] of pat.dict.entries()) if (!['/Filter', '/DecodeParms', '/Length'].includes(k.asString())) made.dict.set(k, v);
+  for (const [k, v] of pat.dict.entries()) if (!NOT_COPIED.includes(k.asString().slice(1))) made.dict.set(k, v);
   made.dict.set(N('Resources'), pres);
   return ctx.register(made);
+}
+
+// The parts of a pattern's tile (boxes in its own space) that are under a box in some copy of it and show
+// in none. under: the boxes moved onto the tile; boxes: where they are; shown: see redactPattern.
+function hiddenInTile({ cell, xs, ys, toPage, inv }, under, boxes, shown) {
+  const sees = (p) => shown.some((s) => p[0] >= s.box[0] && p[0] <= s.box[2] && p[1] >= s.box[1] && p[1] <= s.box[3] && insidePath(s.subs, p) && !outOfView(s.view, [p, p, p, p], 0))
+    && !boxes.some((r) => p[0] > r[0] && p[0] < r[2] && p[1] > r[1] && p[1] < r[3]);
+  // The copies of the tile that are painted at all (as steps from the first).
+  const steps = new Map();
+  for (const s of shown) {
+    const v = s.view?.box;
+    const b = bboxOf(cornersOf(v ? [Math.max(v[0], s.box[0]), Math.max(v[1], s.box[1]), Math.min(v[2], s.box[2]), Math.min(v[3], s.box[3])] : s.box).map((p) => apply(inv, p)));
+    const span = (lo, hi, c0, c1, step) => (step > 1e-9 ? [Math.ceil((lo - c1) / step), Math.floor((hi - c0) / step)] : [0, 0]);
+    const [i0, i1] = span(b[0], b[2], cell[0], cell[2], xs);
+    const [j0, j1] = span(b[1], b[3], cell[1], cell[3], ys);
+    for (let i = i0; i <= i1 && steps.size < 4000; i++) for (let j = j0; j <= j1 && steps.size < 4000; j++) steps.set(`${i},${j}`, [i * xs, j * ys]);
+  }
+  const at = (p, [dx, dy]) => apply(toPage, [p[0] + dx, p[1] + dy]);
+  const [w, h] = [cell[2] - cell[0], cell[3] - cell[1]];
+  const dots = [];
+  for (let i = 0; i < 7; i++) for (let j = 0; j < 7; j++) dots.push([cell[0] + w * (0.01 + (0.98 * i) / 6), cell[1] + h * (0.01 + (0.98 * j) / 6)]);
+  for (const d of steps.values()) if (!boxes.some((r) => polyMeetsBox(cornersOf(cell).map((p) => at(p, d)), r)) && dots.every((p) => sees(at(p, d)))) return [];
+  // Else bit by bit.
+  const mine = under.map((r) => bboxOf(cornersOf(r).map((p) => apply(inv, p))));
+  const cuts = (k) => [...new Set([...Array(17).keys()].map((i) => cell[k] + ((cell[k + 2] - cell[k]) * i) / 16).concat(mine.flatMap((b) => [b[k], b[k + 2]]).filter((v) => v > cell[k] && v < cell[k + 2])))].sort((a, b) => a - b).slice(0, 200);
+  const [X, Y] = [cuts(0), cuts(1)];
+  let bits = [];
+  for (let i = 0; i + 1 < X.length; i++) {
+    for (let j = 0; j + 1 < Y.length; j++) {
+      const c = [X[i], Y[j], X[i + 1], Y[j + 1]];
+      const q = cornersOf(c).map((p) => apply(toPage, p));
+      if (under.some((r) => polyMeetsBox(q, r))) bits.push(c);
+    }
+  }
+  let work = 3e6;
+  for (const d of steps.values()) {
+    if (!bits.length || (work -= bits.length * 9 * shown.length) < 0) break;
+    bits = bits.filter((c) => { for (const u of [0.1, 0.5, 0.9]) for (const v of [0.1, 0.5, 0.9]) if (sees(at([c[0] + (c[2] - c[0]) * u, c[1] + (c[3] - c[1]) * v], d))) return false; return true; });
+  }
+  return bits;
 }
 
 // A Snapshot's trim: a tiling pattern (used in content drawn with `base`) cleaned to its own tile box.
@@ -1005,13 +1939,14 @@ async function sanitizePattern(job, pat, base, depth, use) {
   } finally { Object.assign(job, kept); }
   if (!out) return null;
   const made = ctx.flateStream(out, {});
-  for (const [k, v] of pat.dict.entries()) if (!['/Filter', '/DecodeParms', '/Length'].includes(k.asString())) made.dict.set(k, v);
+  for (const [k, v] of pat.dict.entries()) if (!NOT_COPIED.includes(k.asString().slice(1))) made.dict.set(k, v);
   made.dict.set(N('Resources'), pres);
   return ctx.register(made);
 }
 
 // The painted path minus the boxes, written back in the path's own (user) space.
-function rebuildPath(job, subs, op, inv) {
+// (secure, for a redaction: lines count as wide as they're drawn, see strokesOutside)
+function rebuildPath(job, subs, op, inv, secure = null) {
   const U = (p) => apply(inv, p);
   const pt = (p) => { const q = U(p); return `${fmt(q[0])} ${fmt(q[1])}`; };
   const fills = ['f', 'F', 'f*', 'B', 'B*', 'b', 'b*'].includes(op);
@@ -1033,7 +1968,8 @@ function rebuildPath(job, subs, op, inv) {
     }
     if (s) out += `${s}${evenOdd ? 'f*' : 'f'} `;
   }
-  if (strokes) {
+  if (strokes && secure) out += strokesOutside(job, subs, op, inv, secure);
+  else if (strokes) {
     let s = '';
     for (const sp of subs) {
       const pts = (op === 's' || op === 'b' || op === 'b*' || sp.closed) && sp.pts.length > 2 ? [...sp.pts, sp.pts[0]] : sp.pts;
@@ -1058,6 +1994,259 @@ function rebuildPath(job, subs, op, inv) {
   return out || 'n';
 }
 
+// ---------- lines as wide as they're drawn ----------
+
+const dashOf = (list, from) => { const d = (list || []).filter((x) => typeof x === 'number').map(Math.abs); return d.some((x) => x > 0) ? { list: d, from: from || 0 } : null; };
+const scaleOf = (m) => Math.max(Math.hypot(m[0], m[1]), Math.hypot(m[2], m[3]));
+const halfWidth = (gs) => (Math.abs(gs.lw) / 2) * scaleOf(gs.ctm); // (on the page)
+const isClosed = (sp, op) => sp.closed || op === 's' || op === 'b' || op === 'b*';
+// A closed or open line's points, the first again at the end of a closed one.
+const lineOf = (sp, op) => (isClosed(sp, op) && sp.pts.length > 2 ? [...sp.pts, sp.pts[0]] : sp.pts);
+
+// Everything a stroke paints, as shapes on the page with straight sides (all wound the same way): its
+// pieces, dashes, corners and ends. inv: from the page to the space the line's width is in.
+function strokeShapes(subs, op, gs, inv) {
+  const h = Math.abs(gs.lw) / 2;
+  const out = [];
+  const put = (pts) => {
+    const q = pts.map((p) => apply(gs.ctm, p));
+    let turn = 0;
+    q.forEach((p, i) => { const n = q[(i + 1) % q.length]; turn += p[0] * n[1] - n[0] * p[1]; });
+    if (Math.abs(turn) > 1e-9) out.push(turn < 0 ? q.reverse() : q);
+  };
+  const round = (c) => put(Array.from({ length: 48 }, (_, i) => [c[0] + h * Math.cos((i * Math.PI) / 24), c[1] + h * Math.sin((i * Math.PI) / 24)]));
+  for (const sp of subs) {
+    const pts = [];
+    for (const p of lineOf(sp, op).map((x) => apply(inv, x))) if (!pts.length || Math.hypot(p[0] - pts[pts.length - 1][0], p[1] - pts[pts.length - 1][1]) > 1e-9) pts.push(p);
+    if (pts.length === 1) {
+      const [x, y] = pts[0];
+      if (gs.cap === 1) round(pts[0]); else if (gs.cap === 2) put([[x - h, y - h], [x + h, y - h], [x + h, y + h], [x - h, y + h]]);
+      continue;
+    }
+    if (pts.length < 2) continue;
+    const closed = isClosed(sp, op);
+    const dir = [];
+    for (let i = 0; i + 1 < pts.length; i++) { const l = Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]); dir.push([(pts[i + 1][0] - pts[i][0]) / l, (pts[i + 1][1] - pts[i][1]) / l, l]); }
+    const cap = (p, d, sign) => {
+      if (gs.cap === 1) round(p);
+      else if (gs.cap === 2) { const e = [p[0] + sign * d[0] * h, p[1] + sign * d[1] * h]; put([[p[0] - d[1] * h, p[1] + d[0] * h], [e[0] - d[1] * h, e[1] + d[0] * h], [e[0] + d[1] * h, e[1] - d[0] * h], [p[0] + d[1] * h, p[1] - d[0] * h]]); }
+    };
+    const corner = (p, a, b) => {
+      const cr = a[0] * b[1] - a[1] * b[0];
+      const co = a[0] * b[0] + a[1] * b[1];
+      if (Math.abs(cr) < 1e-9 && co > 0) return;
+      if (gs.join === 1 && co < 0.97) { round(p); return; }
+      const side = cr > 0 ? -1 : 1; // (the outside of the bend)
+      const n1 = [-a[1] * side * h, a[0] * side * h];
+      const n2 = [-b[1] * side * h, b[0] * side * h];
+      const tip = [];
+      const half = Math.sqrt(Math.max(0, (1 + co) / 2)); // (1 / how far the point reaches, in half widths)
+      if (gs.join === 0 && half > 1e-6 && 1 / half <= gs.miter) tip.push([p[0] + (n1[0] + n2[0]) / (1 + co), p[1] + (n1[1] + n2[1]) / (1 + co)]);
+      put([p, [p[0] + n1[0], p[1] + n1[1]], ...tip, [p[0] + n2[0], p[1] + n2[1]]]);
+    };
+    // Along the line, dash by dash.
+    const list = gs.dash ? (gs.dash.list.length % 2 ? [...gs.dash.list, ...gs.dash.list] : gs.dash.list) : null;
+    let k = 0;
+    let left = Infinity;
+    if (list) {
+      const all = list.reduce((x, y) => x + y, 0);
+      left = ((gs.dash.from % all) + all) % all;
+      while (left >= list[k]) { left -= list[k]; k = (k + 1) % list.length; }
+      left = list[k] - left;
+      if (dir.reduce((n, d) => n + d[2], 0) / all > 20000) throw new Error('A dashed line on this page has too many dashes to go through.');
+    }
+    const firstOn = k % 2 === 0;
+    if (firstOn && !(closed && !list)) cap(pts[0], dir[0], -1);
+    dir.forEach((d, i) => {
+      let at = 0;
+      while (at < d[2] - 1e-9) {
+        const go = Math.min(left, d[2] - at);
+        const p = [pts[i][0] + d[0] * at, pts[i][1] + d[1] * at];
+        const q = [p[0] + d[0] * go, p[1] + d[1] * go];
+        if (k % 2 === 0) put([[p[0] - d[1] * h, p[1] + d[0] * h], [q[0] - d[1] * h, q[1] + d[0] * h], [q[0] + d[1] * h, q[1] - d[0] * h], [p[0] + d[1] * h, p[1] - d[0] * h]]);
+        at += go;
+        left -= go;
+        while (left <= 1e-9) { if (k % 2 === 0) cap(q, d, 1); k = (k + 1) % list.length; left = list[k]; if (k % 2 === 0) cap(q, d, -1); }
+      }
+      if (k % 2) return;
+      if (i + 1 < dir.length) corner(pts[i + 1], d, dir[i + 1]);
+      else if (closed && firstOn) corner(pts[0], d, dir[0]);
+      else cap(pts[i + 1], d, 1);
+    });
+  }
+  return out;
+}
+
+// A path made of the parts of lines that `keeps(a, b)` lets stay ([t0, t1] ranges of each piece),
+// stroked: a dashed one's dashes stay where they were.
+function strokeParts(subs, op, gs, inv, keeps) {
+  const pt = (p) => { const q = apply(inv, p); return `${fmt(q[0])} ${fmt(q[1])}`; };
+  let s = '';
+  let cutAny = false;
+  const dash = (at) => `[${gs.dash.list.map(fmt).join(' ')}] ${fmt(at)} d `;
+  for (const sp of subs) {
+    const pts = lineOf(sp, op);
+    const parts = pts.slice(1).map((b, i) => keeps(pts[i], b));
+    const whole = parts.every((l) => l.length === 1 && l[0][0] <= 0 && l[0][1] >= 1);
+    if (!whole) cutAny = true;
+    if (whole) {
+      if (pts.length < 2 && !sp.pts.length) continue;
+      s += `${gs.dash ? dash(gs.dash.from) : ''}${pt(sp.pts[0])} m ${sp.pts.slice(1).map((p) => `${pt(p)} l`).join(' ')} ${isClosed(sp, op) ? 'h ' : ''}${gs.dash ? 'S ' : ''}`;
+      continue;
+    }
+    let gone = 0; // (how far along the line, in its own space)
+    let open = false;
+    const end = () => { if (open && gs.dash) s += 'S '; open = false; };
+    let order = parts.map((list, i) => [list, i]);
+    // (a closed one, still there where it starts and ends, goes round from a gap: that corner stays joined)
+    if (!gs.dash && isClosed(sp, op) && parts[0][0]?.[0] <= 1e-9 && parts[parts.length - 1].at(-1)?.[1] >= 1 - 1e-9) {
+      const k = parts.findIndex((l) => !(l.length === 1 && l[0][0] <= 1e-9 && l[0][1] >= 1 - 1e-9));
+      const from = (l) => l[0] <= 1e-9;
+      order = [[parts[k].filter((l) => !from(l)), k], ...order.slice(k + 1), ...order.slice(0, k), [parts[k].filter(from), k]];
+    }
+    order.forEach(([list, i]) => {
+      const a = pts[i];
+      const b = pts[i + 1];
+      const on = (t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+      const [u, v] = [apply(inv, a), apply(inv, b)];
+      const len = Math.hypot(v[0] - u[0], v[1] - u[1]);
+      for (const [t0, t1] of list) {
+        if (!open || t0 > 1e-9) { end(); s += `${gs.dash ? dash(gs.dash.from + gone + len * t0) : ''}${pt(on(t0))} m `; open = true; }
+        s += `${pt(on(t1))} l `;
+        if (t1 < 1 - 1e-9) end();
+      }
+      if (!list.length) end();
+      gone += len;
+    });
+    end();
+  }
+  if (s && gs.dash) s += dash(gs.dash.from); else if (s) s += 'S ';
+  return { text: s, cutAny };
+}
+
+// A redaction's strokes minus the boxes. Thin lines are cut where they enter a box. A thicker one that
+// any part of reaches under a box is made a filled shape, so that all of it outside stays and none of
+// it inside does.
+function strokesOutside(job, subs, op, inv, { gs, privateRes, here }) {
+  const h = halfWidth(gs);
+  const thin = (list, boxes) => strokeParts(list, op, gs, inv, (a, b) => {
+    const l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+    const n = [(-(b[1] - a[1]) / l) * h, ((b[0] - a[0]) / l) * h];
+    // (what neither side of it, nor its middle, has under a box)
+    let keep = [[0, 1]];
+    for (const k of h > 0.5 ? [0] : [0, 1, -1]) {
+      const out = outsideRanges([a[0] + n[0] * k, a[1] + n[1] * k], [b[0] + n[0] * k, b[1] + n[1] * k], boxes);
+      keep = keep.flatMap(([x, y]) => out.map(([p, q]) => [Math.max(x, p), Math.min(y, q)]).filter(([p, q]) => q > p));
+    }
+    return keep;
+  }).text;
+  if (h <= 0.5) return thin(subs, job.boxes);
+  const plain = [];
+  let s = '';
+  for (const sp of subs) {
+    const shapes = strokeShapes([sp], op, gs, inv);
+    const under = (p) => job.boxes.some((r) => polyMeetsBox(p, r));
+    if (!shapes.some(under)) { plain.push(sp); continue; }
+    const pt = (p) => { const q = apply(inv, p); return `${fmt(q[0])} ${fmt(q[1])}`; };
+    const put = (poly) => { if (poly.length > 2) s += `${pt(poly[0])} m ${poly.slice(1).map((p) => `${pt(p)} l`).join(' ')} h `; };
+    for (const p of shapes) {
+      if (!under(p)) { put(p); continue; }
+      const b = bboxOf(p);
+      for (const cell of outsideCells(job.boxes, [b[0] - 1, b[1] - 1, b[2] + 1, b[3] + 1])) put(clipPolyToBox(p, cell));
+    }
+  }
+  let out = plain.length ? thin(plain, []) : '';
+  if (s) {
+    let clear = '';
+    if (gs.seen !== gs.seenFill) { const nm = job.fresh('GS'); privateRes('ExtGState').set(N(nm), job.doc.context.obj({ Type: 'ExtGState', ca: gs.seen })); clear = `/${nm} gs `; }
+    // (a color kind named by the drawing around this one: listed here as well, under a name of its own)
+    let { space } = gs.ink;
+    if (gs.ink.patOf && gs.ink.patOf !== here) throw new Error('This page has a thick patterned line that PlanMark can\'t cut.');
+    if (gs.ink.cs && gs.ink.csOf !== here) { const nm = job.fresh('CS'); privateRes('ColorSpace').set(N(nm), gs.ink.cs); space = `/${nm} cs `; }
+    out += `q ${clear}${space}${gs.ink.color} ${s}f Q `;
+  }
+  return out;
+}
+
+// A path with what the clips in force hide of it cut away, or null if they hide none of it. (For
+// drawings something was redacted from elsewhere: the hidden end of a line may be just that.)
+function trimPath(subs, op, gs) {
+  const inv = invert(gs.ctm);
+  const { view } = gs;
+  if (!inv || !view || op === 'n') return null;
+  let cutAny = false;
+  const grow = (b, by) => [b[0] - by, b[1] - by, b[2] + by, b[3] + by];
+  const fill = () => {
+    const b = bboxOf(subs.flatMap((sp) => sp.pts));
+    const v = grow(view.box, 1);
+    const at = [Math.max(b[0] - 1, v[0]), Math.max(b[1] - 1, v[1]), Math.min(b[2] + 1, v[2]), Math.min(b[3] + 1, v[3])];
+    let cells = [at];
+    let some = !boxWithin(b, v);
+    if (view.paths.length) {
+      const n = 24;
+      cells = [];
+      for (let j = 0; j < n; j++) {
+        let run = null;
+        for (let i = 0; i < n; i++) {
+          const c = [at[0] + ((at[2] - at[0]) * i) / n, at[1] + ((at[3] - at[1]) * j) / n, at[0] + ((at[2] - at[0]) * (i + 1)) / n, at[1] + ((at[3] - at[1]) * (j + 1)) / n];
+          if (outOfView(view, cornersOf(c), 0.5)) { run = null; some = true; continue; }
+          if (run) run[2] = c[2]; else { run = c; cells.push(run); }
+        }
+      }
+    }
+    if (some) cutAny = true;
+    const pt = (p) => { const q = apply(inv, p); return `${fmt(q[0])} ${fmt(q[1])}`; };
+    let s = '';
+    if (!some) for (const sp of subs) s += `${pt(sp.pts[0])} m ${sp.pts.slice(1).map((p) => `${pt(p)} l`).join(' ')} h `;
+    // (a hair of overlap between neighbouring cells hides seams)
+    else for (const c of cells.length > 1 && !op.endsWith('*') ? cells.map((x) => grow(x, 0.03)) : cells) for (const sp of subs) { const poly = sp.pts.length > 2 ? clipPolyToBox(sp.pts, c) : []; if (poly.length > 2) s += `${pt(poly[0])} m ${poly.slice(1).map((p) => `${pt(p)} l`).join(' ')} h `; }
+    return s;
+  };
+  let out = '';
+  if (!/^[Ss]$/.test(op)) { const s = fill(); if (s) out += `${s}${op.endsWith('*') ? 'f*' : 'f'} `; }
+  if (/^[SsBb]/.test(op)) {
+    const h = halfWidth(gs);
+    for (const sp of subs) {
+      // How far from its middle this line can paint: half its width, or its sharpest corner.
+      let far = 1.5 * h;
+      if (gs.join === 0) {
+        const p = lineOf(sp, op);
+        for (let i = 1; i < p.length; i++) {
+          const n = i + 1 < p.length ? p[i + 1] : isClosed(sp, op) ? p[1] : null;
+          if (!n) continue;
+          const a = [p[i][0] - p[i - 1][0], p[i][1] - p[i - 1][1]];
+          const b = [n[0] - p[i][0], n[1] - p[i][1]];
+          const half = Math.sqrt(Math.max(0, (1 + (a[0] * b[0] + a[1] * b[1]) / ((Math.hypot(...a) * Math.hypot(...b)) || 1)) / 2));
+          if (half > 1e-6 && 1 / half <= gs.miter) far = Math.max(far, h / half);
+        }
+      }
+      const by = 1 + far;
+      const v = grow(view.box, by);
+      const around = [[-FAR, -FAR, FAR, v[1]], [-FAR, v[3], FAR, FAR], [-FAR, v[1], v[0], v[3]], [v[2], v[1], FAR, v[3]]];
+      const got = strokeParts([sp], op, gs, inv, (a, b) => {
+        const list = outsideRanges(a, b, around);
+        if (!view.paths.length) return list;
+        // Halved until each piece shows, is hidden, or is short.
+        const on = (t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+        const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+        const short = Math.max(2, len / 256);
+        const keep = [];
+        const go = (t0, t1) => {
+          const [p, q] = [on(t0), on(t1)];
+          if (outOfView(view, [p, p, q, q], by)) return;
+          if ((t1 - t0) * len > short) { const m = (t0 + t1) / 2; go(t0, m); go(m, t1); return; }
+          if (keep.length && Math.abs(keep[keep.length - 1][1] - t0) < 1e-9) keep[keep.length - 1][1] = t1; else keep.push([t0, t1]);
+        };
+        for (const [t0, t1] of list) go(t0, t1);
+        return keep;
+      });
+      if (got.cutAny) cutAny = true;
+      out += got.text;
+    }
+  }
+  return cutAny ? out : null;
+}
+
 // ---------- images ----------
 
 // Renders an image XObject at its own pixel size (via PDF.js, so every encoding works), paints
@@ -1067,8 +2256,8 @@ async function redactImage(job, im) {
   const W0 = doc.context.lookup(im.stream.dict.get(N('Width')))?.asNumber?.() || 1;
   const H0 = doc.context.lookup(im.stream.dict.get(N('Height')))?.asNumber?.() || 1;
   const k = Math.min(1, Math.sqrt(120e6 / (W0 * H0)));
-  const W = Math.max(1, Math.round(W0 * k));
-  const H = Math.max(1, Math.round(H0 * k));
+  let W = Math.max(1, Math.round(W0 * k));
+  let H = Math.max(1, Math.round(H0 * k));
   const tmp = await PDFDocument.create();
   const copied = PDFObjectCopier.for(doc.context, tmp.context).copy(im.ref);
   const page = tmp.addPage([W, H]);
@@ -1078,17 +2267,33 @@ async function redactImage(job, im) {
   const pdf = await pdfjsLib.getDocument({ data: bytes, isEvalSupported: false }).promise;
   const pg = await pdf.getPage(1);
   const vp = pg.getViewport({ scale: 1 });
-  const canvas = document.createElement('canvas');
+  let canvas = document.createElement('canvas');
   canvas.width = W;
   canvas.height = H;
-  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  let ctx = canvas.getContext('2d', { willReadFrequently: true });
   await pg.render({ canvasContext: ctx, viewport: vp, background: 'rgba(0,0,0,0)' }).promise;
   pdf.destroy();
+  // A coarse picture (dots wider than a point) gets finer ones first, so a box cuts it at its own edge
+  // and not a whole dot further.
+  if (job.secure) {
+    const fine = [[im.ctm[0], im.ctm[1], W], [im.ctm[2], im.ctm[3], H]].map(([x, y, n]) => { const dot = Math.hypot(x, y) / n; return dot > 1 ? Math.min(Math.ceil(dot * 2), Math.ceil(4000 / n)) : 1; });
+    if (fine[0] > 1 || fine[1] > 1) {
+      const big = document.createElement('canvas');
+      big.width = W * fine[0];
+      big.height = H * fine[1];
+      const bc = big.getContext('2d', { willReadFrequently: true });
+      bc.imageSmoothingEnabled = false;
+      bc.drawImage(canvas, 0, 0, big.width, big.height);
+      [canvas, ctx, W, H] = [big, bc, big.width, big.height];
+    }
+  }
   // Boxes in the image's unit square → pixels (y down).
   const inv = invert(im.ctm);
   if (!inv) return; // (never: a flat image isn't sent here)
   const boxes = im.boxes || job.boxes;
   const fills = im.fills || job.fills;
+  // A stencil mask is painted in the color in force: it stays a mask, with nothing to paint there.
+  const mask = String(im.stream.dict.get(N('ImageMask'))) === 'true';
   // (each box cut to the picture's own extent first: the same pixels, without huge numbers)
   const ext = bboxOf([[0, 0], [1, 0], [1, 1], [0, 1]].map((p) => apply(im.ctm, p)));
   boxes.forEach((r0, bi) => {
@@ -1097,6 +2302,7 @@ async function redactImage(job, im) {
     const css = `rgb(${(fills[bi] || [1, 1, 1]).map((v) => Math.round(v * 255)).join(',')})`; // erased: paper white
     ctx.fillStyle = css;
     ctx.strokeStyle = css;
+    if (mask) ctx.globalCompositeOperation = 'destination-out';
     const corners = [[r[0], r[1]], [r[2], r[1]], [r[2], r[3]], [r[0], r[3]]].map((p) => apply(inv, p)).map(([u, v]) => [u * W, (1 - v) * H]);
     ctx.beginPath();
     corners.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
@@ -1105,6 +2311,24 @@ async function redactImage(job, im) {
     ctx.fill();
     ctx.stroke();
   });
+  // (and what's outside each of the shapes it's cut to, if any: white. A hair is left at their edge.)
+  for (const subs of im.shapes || []) {
+    const hides = document.createElement('canvas');
+    hides.width = W;
+    hides.height = H;
+    const mc = hides.getContext('2d');
+    mc.fillStyle = '#fff';
+    mc.fillRect(0, 0, W, H);
+    mc.globalCompositeOperation = 'destination-out';
+    // (what shows, and one dot more all around it)
+    for (const [dx, dy] of [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+      mc.beginPath();
+      for (const pts of subs) { pts.map((p) => apply(inv, p)).forEach(([u, v], i) => (i ? mc.lineTo(u * W + dx, (1 - v) * H + dy) : mc.moveTo(u * W + dx, (1 - v) * H + dy))); mc.closePath(); }
+      mc.fill(subs.evenOdd ? 'evenodd' : 'nonzero');
+    }
+    if (mask) ctx.globalCompositeOperation = 'destination-out';
+    ctx.drawImage(hides, 0, 0);
+  }
   const data = ctx.getImageData(0, 0, W, H).data;
   let gray = true;
   let alpha = false;
@@ -1128,6 +2352,14 @@ async function redactImage(job, im) {
     const { Filter: _f, ...rest } = d;
     return doc.context.register(doc.context.flateStream(raw, rest));
   };
+  if (mask) {
+    const row = Math.ceil(W / 8);
+    const bits = new Uint8Array(row * H).fill(255); // (1: not painted)
+    for (let i = 3, n = 0; i < data.length; i += 4, n++) if (data[i] > 127) bits[Math.floor(n / W) * row + ((n % W) >> 3)] &= ~(128 >> ((n % W) & 7));
+    im.target().set(N(im.name), await image(bits, { Type: 'XObject', Subtype: 'Image', Width: W, Height: H, BitsPerComponent: 1, ImageMask: true, Filter: 'FlateDecode' }));
+    job.count.images++;
+    return;
+  }
   if (am) dict.SMask = await image(am, { Type: 'XObject', Subtype: 'Image', Width: W, Height: H, BitsPerComponent: 8, ColorSpace: 'DeviceGray', Filter: 'FlateDecode' });
   const ref = await image(px, dict);
   im.target().set(N(im.name), ref);
@@ -1188,6 +2420,376 @@ function sweep(doc) {
   return removed;
 }
 
+// The originals something under a box was cut from, by what they hold: a second copy of one counts too,
+// also squeezed or spaced differently.
+class Tainted {
+  constructor() {
+    this.seen = new Set();
+    this.marks = new Set();       // what each holds, as a short number
+    this.cuts = new Map();        // and what was taken from it: the boxes, in its own space
+    this.sizes = new Set();       // the pictures' sizes (so only pictures of one of them are unpacked)
+    this.from = new WeakMap();    // a cleaned copy -> what it's a copy of
+    this.partly = new Set();      // drawings with something in them that shows only in part
+    this.visible = new Set();     // the drawings of letters that are known to show
+    this.letters = null;          // the drawings of letters taken, of fonts the PDF draws itself (another such list)
+  }
+  // boxes: what was taken from it, to: from its own space to theirs.
+  add(stream, boxes = [], to = [1, 0, 0, 1, 0, 0]) {
+    const inv = boxes.length && markOf(stream) && invert(to);
+    if (inv) {
+      const had = this.cuts.get(markOf(stream)) || new Map();
+      for (const r of boxes) { const b = bboxOf(cornersOf(r).map((p) => apply(inv, p))); had.set(b.map((v) => v.toFixed(3)).join(), b); }
+      this.cuts.set(markOf(stream), had);
+    }
+    if (this.seen.has(stream)) return;
+    this.seen.add(stream);
+    const m = markOf(stream);
+    if (!m) return; // (a few bytes, such as a lone q, say nothing)
+    this.marks.add(m);
+    if (sizeOf(stream)) this.sizes.add(sizeOf(stream));
+  }
+  // Where it, or the original it's a copy of, had something taken: boxes in the space m leads to.
+  cutsIn(stream, m) {
+    const out = [];
+    for (let s = stream, n = 0; s && n < 50; s = this.from.get(s), n++) for (const b of this.cuts.get(markOf(s))?.values() || []) out.push(bboxOf(cornersOf(b).map((p) => apply(m, p))));
+    return out;
+  }
+  has(stream) {
+    if (!this.marks.size || !(stream instanceof PDFStream)) return false;
+    const size = sizeOf(stream);
+    return (!size || this.sizes.has(size)) && this.marks.has(markOf(stream));
+  }
+  // A letter's drawing. (Not one of the originals itself: a letter is on many pages. A picture in it is.)
+  addLetter(ctx, font, code, res) {
+    const nm = font && type3Names(ctx, font).get(code);
+    const proc = nm && font.lookupMaybe(N('CharProcs'), PDFDict)?.lookupMaybe(nm, PDFStream);
+    if (!proc) return;
+    this.letters ||= new Tainted();
+    this.letters.add(proc);
+    const list = (font.lookupMaybe(N('Resources'), PDFDict) || res)?.lookupMaybe(N('XObject'), PDFDict);
+    for (const n of list ? namesIn(decodeStream(proc), true).XObject : []) { const x = list.lookup(N(n)); if (x instanceof PDFStream && String(x.dict.get(N('ImageMask'))) !== 'true') this.add(x); }
+  }
+  sawLetters(ctx, font, codes) {
+    const names = font && codes.size ? type3Names(ctx, font) : null;
+    for (const c of names ? codes : []) { const p = names.has(c) && font.lookupMaybe(N('CharProcs'), PDFDict)?.lookup(names.get(c)); if (p instanceof PDFStream) this.visible.add(markOf(p) || p); }
+  }
+  hasLetter(proc) { return !!this.letters && (this.letters.seen.has(proc) || this.letters.has(proc)); }
+  // One of them, or a copy of one that was already cleaned of something.
+  tainted(stream) { for (let s = stream, n = 0; s && n < 50; s = this.from.get(s), n++) if (this.has(s)) return true; return false; }
+  madeFrom(copy, original) { this.from.set(copy, original); if (this.partly.has(original)) this.partly.add(copy); }
+}
+const isMesh = (o) => o instanceof PDFStream && o.dict.has(N('ShadingType'));
+const sizeOf = (st) => (st.dict.get(N('Subtype'))?.toString() === '/Image' ? `${st.dict.lookup(N('Width'))}x${st.dict.lookup(N('Height'))}` : null);
+const marksSeen = new WeakMap();
+function markOf(stream) {
+  if (!marksSeen.has(stream)) {
+    // (pictures and meshes byte for byte; a drawing by what it says, however that's written)
+    const plain = !!sizeOf(stream) || isMesh(stream) || isTable(stream);
+    marksSeen.set(stream, null); // (one that draws itself)
+    const b = unpacked(stream);
+    let h1 = 2166136261; let h2 = 5381; let n = 0;
+    const put = (v) => { h1 = Math.imul(h1 ^ v, 16777619); h2 = (Math.imul(h2, 33) + v) | 0; n++; };
+    if (plain) for (let i = 0; i < b.length; i++) put(b[i]);
+    else {
+      const list = stream.dict.lookup(N('Resources'))?.lookup?.(N('XObject'));
+      saidIn(b, put, (nm) => {
+        const x = list instanceof PDFDict ? list.lookup(N(nm)) : null;
+        const n0 = n;
+        for (const c of (x instanceof PDFStream && markOf(x)) || '?') put(c.charCodeAt(0));
+        n = n0; // (its length is the drawing's own)
+      });
+    }
+    marksSeen.set(stream, n > 8 ? `${plain ? 'i' : 'd'}${n}:${h1 >>> 0}:${h2 >>> 0}` : null);
+  }
+  return marksSeen.get(stream);
+}
+// A drawing's bytes, one by one to put(), written one way whatever way they came: blanks, new lines and
+// comments left out (one blank before each word or number), numbers and text the shortest way. Names are left
+// out: the same font or picture can have another one. What a named drawing is, draws(name) adds.
+function saidIn(b, put, draws) {
+  let name = '';
+  const n = b.length;
+  const blank = (c) => c === 32 || c === 10 || c === 13 || c === 9 || c === 0 || c === 12;
+  const ends = (c) => blank(c) || c === 40 || c === 41 || c === 60 || c === 62 || c === 91 || c === 93 || c === 123 || c === 125 || c === 47 || c === 37;
+  const digit = (c) => c >= 48 && c <= 57;
+  const nib = (c) => (digit(c) ? c - 48 : (c | 32) >= 97 && (c | 32) <= 102 ? (c | 32) - 87 : -1);
+  let i = 0;
+  while (i < n) {
+    const c = b[i];
+    if (blank(c)) { i++; continue; }
+    if (c === 37) { while (i < n && b[i] !== 10 && b[i] !== 13) i++; continue; }
+    if (c === 40) { // (text)
+      put(40);
+      let deep = 1;
+      for (i++; i < n; i++) {
+        let v = b[i];
+        if (v === 92) {
+          v = b[++i];
+          if (v >= 48 && v <= 55) {
+            v -= 48;
+            for (let k = 0; k < 2 && b[i + 1] >= 48 && b[i + 1] <= 55; k++) v = v * 8 + b[++i] - 48;
+            put(v & 255);
+          } else if (v === 13) { if (b[i + 1] === 10) i++; } else if (v !== 10 && i < n) put({ 110: 10, 114: 13, 116: 9, 98: 8, 102: 12 }[v] ?? v);
+          continue;
+        }
+        if (v === 40) deep++; else if (v === 41 && --deep === 0) { i++; break; }
+        put(v);
+      }
+      put(41);
+      continue;
+    }
+    if (c === 60 && b[i + 1] !== 60) { // <text>
+      put(40);
+      let had = -1;
+      for (i++; i < n && b[i] !== 62; i++) { const v = nib(b[i]); if (v < 0) continue; if (had < 0) had = v; else { put(had * 16 + v); had = -1; } }
+      if (had >= 0) put(had * 16);
+      put(41);
+      i++;
+      continue;
+    }
+    if (c !== 47 && ends(c)) { put(c); i++; continue; }
+    let e = i + 1;
+    while (e < n && !ends(b[e])) e++;
+    // (a number: digits and one point, a sign before them)
+    let k = c === 43 || c === 45 ? i + 1 : i;
+    const from = k;
+    while (k < e && digit(b[k])) k++;
+    const point = k;
+    if (k < e && b[k] === 46) { k++; while (k < e && digit(b[k])) k++; }
+    put(32);
+    if (k === e && k - from > (point < e ? 1 : 0)) {
+      let a = from;
+      while (a < point && b[a] === 48) a++;
+      let z = e;
+      if (point < e) { while (z > point + 1 && b[z - 1] === 48) z--; if (z === point + 1) z = point; }
+      if (a === point && z <= point) put(48);
+      else { if (c === 45) put(45); for (let x = a; x < z; x++) put(b[x]); }
+    } else if (c === 47) { put(47); name = latin1(b.subarray(i + 1, e)).replace(/#([0-9a-fA-F]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16))); } else for (let x = i; x < e; x++) put(b[x]);
+    if (e - i === 2 && c === 68 && b[i + 1] === 111) draws(name);
+    // (a small picture inside the drawing: its own bytes as they are, up to its end)
+    if (e - i === 2 && c === 73 && b[i + 1] === 68) {
+      for (e++; e < n && !(b[e] === 69 && b[e + 1] === 73 && blank(b[e - 1]) && (e + 2 >= n || ends(b[e + 2]))); e++) put(b[e]);
+    }
+    i = e;
+  }
+}
+// What a stream holds, out of every wrapping but a picture's own kind (JPEG and the like).
+const PLAIN_FILTERS = new Set(['/FlateDecode', '/Fl', '/LZWDecode', '/LZW', '/ASCII85Decode', '/A85', '/ASCIIHexDecode', '/AHx', '/RunLengthDecode', '/RL']);
+function unpacked(stream) {
+  const kept = stream instanceof PDFRawStream ? stream.contents : stream.getContents();
+  if (!(stream instanceof PDFRawStream)) { try { return decodeStream(stream.dict.has(N('Filter')) ? PDFRawStream.of(stream.dict, kept) : stream); } catch { return kept; } }
+  const ctx = stream.dict.context;
+  const list = (k) => { const v = stream.dict.lookup(N(k)); return v instanceof PDFArray ? v.asArray().map((x) => ctx.lookup(x)) : v ? [v] : []; };
+  const filters = list('Filter');
+  let n = 0;
+  while (n < filters.length && PLAIN_FILTERS.has(filters[n].toString())) n++;
+  if (!n) return kept;
+  try {
+    const dict = stream.dict.clone(ctx);
+    dict.set(N('Filter'), ctx.obj(filters.slice(0, n)));
+    const out = decodeStream(PDFRawStream.of(dict, kept));
+    const how = list('DecodeParms')[n - 1];
+    const num = (k, d) => (how instanceof PDFDict && how.lookup(N(k)) instanceof PDFNumber ? how.lookup(N(k)).asNumber() : d);
+    return unpredict(out, { predictor: num('Predictor', 1), colors: num('Colors', 1), bpc: num('BitsPerComponent', 8), columns: num('Columns', 1) }) || out;
+  } catch { return kept; }
+}
+// What PlanMark keeps on a page beside its drawing: the markups flattened into it, as they were (their
+// words too), and where the read text is. No use once the drawing is written anew.
+const KEPT_COPIES = ['PMFlat', 'PMOcr'];
+
+// Pages can take their resources from the page tree above them, which then keeps everything it lists.
+// Each page gets its own list instead (the same one, until it's changed).
+function ownResources(doc) {
+  const key = N('Resources');
+  for (const { node } of doc.getPages()) {
+    const r = node.get(key) ? null : node.getInheritableAttribute(key);
+    if (r) node.set(key, r);
+  }
+  const seen = new Set();
+  const stack = [doc.catalog.lookup(N('Pages'))];
+  while (stack.length) {
+    const d = stack.pop();
+    if (!(d instanceof PDFDict) || seen.has(d)) continue;
+    seen.add(d);
+    const kids = d.lookup(N('Kids'));
+    if (!(kids instanceof PDFArray)) continue; // (a page)
+    d.delete(key);
+    for (const k of kids.asArray()) stack.push(doc.context.lookup(k));
+  }
+}
+
+const pageStreams = (doc, node) => {
+  const c = node.lookup(N('Contents'));
+  return (c instanceof PDFArray ? c.asArray().map((r) => doc.context.lookup(r)) : [c]).filter((x) => x instanceof PDFStream);
+};
+function joinStreams(streams) {
+  const parts = streams.flatMap((st) => [decodeStream(st), enc.encode('\n')]);
+  const all = new Uint8Array(parts.reduce((n, c) => n + c.length, 0));
+  let o = 0;
+  for (const c of parts) { all.set(c, o); o += c.length; }
+  return all;
+}
+
+// The names a drawing uses, by what they name. exact: read properly. Otherwise every name in it counts
+// for everything: for pages that aren't redacted, where a drawing that's damaged halfway must not
+// lose what it draws after that.
+const NAMED = { sh: 'Shading', Do: 'XObject', gs: 'ExtGState', scn: 'Pattern', SCN: 'Pattern', Tf: 'Font', BDC: 'Properties', DP: 'Properties' };
+function namesIn(bytes, exact) {
+  if (exact) {
+    const used = { XObject: new Set(), ExtGState: new Set(), Pattern: new Set(), Shading: new Set(), Font: new Set(), Properties: new Set() };
+    let last = null;
+    for (const tk of tokenize(bytes)) {
+      if (tk.t === 'name') last = tk.v; // (the name nearest the operator: a font's size comes after it)
+      else if (tk.t === 'op') { if (last !== null && NAMED[tk.v]) used[NAMED[tk.v]].add(last); last = null; }
+    }
+    return used;
+  }
+  const all = new Set();
+  const end = (c) => c <= 32 || c === 47 || c === 40 || c === 41 || c === 60 || c === 62 || c === 91 || c === 93 || c === 123 || c === 125 || c === 37;
+  for (let i = bytes.indexOf(47); i >= 0; i = bytes.indexOf(47, i + 1)) {
+    let e = i + 1;
+    while (e < bytes.length && !end(bytes[e])) e++;
+    if (e - i < 200) all.add(latin1(bytes.subarray(i + 1, e)).replace(/#([0-9a-fA-F]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16))));
+  }
+  return { XObject: all, ExtGState: all, Pattern: all, Shading: all, Font: all, Properties: all };
+}
+
+// Drops what's listed in the PDF for its pages to draw but that they never do, on every page and in
+// the drawings inside them: it can be an old copy of what was redacted, and no viewer shows it.
+// exact: the pages (nodes) gone over. Returns { drawn, on }: every drawing and picture that is used, and
+// for each page (its number) the ones there.
+function tidy(doc, exact) {
+  const ctx = doc.context;
+  const drawn = new Set();
+  const on = new Map();
+  const isType3 = (d) => d instanceof PDFDict && d.get(N('Subtype'))?.toString() === '/Type3';
+  // One list of resources, used by `streams`: gone through, and what isn't used taken off it. Returns
+  // the new list, or null if it stays as it is.
+  const inside = new Map(); // what's drawn in each drawing with a list of its own -> a Set
+  const go = (streams, res, sure, mine) => {
+    const used = { XObject: new Set(), ExtGState: new Set(), Pattern: new Set(), Shading: new Set(), Font: new Set(), Properties: new Set() };
+    const queue = [...streams];
+    const met = new Set();
+    let all = false; // (something can't be read: everything stays)
+    const list = (k) => res?.lookup(N(k));
+    // Something drawn from this list: with one of its own it's gone through by itself, else it shares this.
+    const draws = (x) => {
+      if (!(x instanceof PDFStream) || met.has(x)) return;
+      met.add(x);
+      drawn.add(x);
+      mine.add(x);
+      if (x.dict.get(N('Subtype'))?.toString() === '/Image') return;
+      const own = x.dict.lookup(N('Resources'));
+      if (!(own instanceof PDFDict)) { queue.push(x); return; }
+      if (!inside.has(x)) {
+        const its = new Set();
+        inside.set(x, its);
+        const made = go([x], own, sure, its);
+        if (made) x.dict.set(N('Resources'), made);
+      }
+      for (const y of inside.get(x)) mine.add(y);
+    };
+    // A font whose letters are drawings: with a list of its own it's gone through by itself as well.
+    const letters = (v) => {
+      if (!isType3(v)) return;
+      const procs = v.lookupMaybe(N('CharProcs'), PDFDict)?.values().map((p) => ctx.lookup(p)).filter((p) => p instanceof PDFStream) || [];
+      const own = v.lookup(N('Resources'));
+      if (!(own instanceof PDFDict)) { if (!met.has(v)) queue.push(...procs); met.add(v); return; }
+      if (!inside.has(v)) {
+        const its = new Set();
+        inside.set(v, its);
+        const made = go(procs, own, sure, its);
+        if (made) v.set(N('Resources'), made);
+      }
+      for (const y of inside.get(v)) mine.add(y);
+    };
+    while (queue.length) {
+      const st = queue.pop();
+      let names;
+      try { names = namesIn(decodeStream(st), sure); } catch { all = true; continue; }
+      for (const k of Object.keys(used)) {
+        const d = list(k);
+        if (!(d instanceof PDFDict)) continue;
+        for (const nm of names[k]) {
+          if (used[k].has(nm) || !d.has(N(nm))) continue;
+          used[k].add(nm);
+          const v = d.lookup(N(nm));
+          const mesh = k === 'Shading' ? v : k === 'Pattern' && v instanceof PDFDict ? v.lookup(N('Shading')) : null;
+          for (const x of mesh instanceof PDFStream ? [mesh, ...tablesOf(ctx, mesh)] : mesh instanceof PDFDict ? tablesOf(ctx, mesh) : []) { drawn.add(x); mine.add(x); }
+          if (k === 'XObject' || k === 'Pattern') draws(v);
+          else if (k === 'ExtGState' && v instanceof PDFDict) { draws(maskOf(v)?.lookup(N('G'))); const f = v.lookup(N('Font')); if (f instanceof PDFArray && f.size()) letters(f.lookup(0)); } else if (k === 'Font') letters(v);
+        }
+      }
+    }
+    if (all || !res) return null;
+    let made = null;
+    for (const k of Object.keys(used)) {
+      const d = list(k);
+      if (!(d instanceof PDFDict)) continue;
+      // (Fonts: only ones the PDF draws itself hold drawings. Properties: only where names are read properly.)
+      const go1 = [...d.entries()].filter(([nm, v]) => !used[k].has(nameText(nm)) && (k === 'Font' ? isType3(ctx.lookup(v)) : k !== 'Properties' || sure));
+      if (!go1.length) continue;
+      made ||= res.clone(ctx);
+      const left = d.clone(ctx);
+      for (const [nm] of go1) left.delete(nm);
+      made.set(N(k), left);
+    }
+    return made;
+  };
+  doc.getPages().forEach(({ node }, i) => {
+    const mine = new Set();
+    on.set(i, mine);
+    const streams = pageStreams(doc, node);
+    for (const s of streams) { drawn.add(s); mine.add(s); }
+    const res = node.lookup(N('Resources'));
+    const lists = res instanceof PDFDict && ['XObject', 'Pattern', 'Shading', 'ExtGState', 'Font'].some((k) => {
+      const d = res.lookup(N(k));
+      return d instanceof PDFDict && d.values().some((v) => { const o = ctx.lookup(v); return k === 'ExtGState' ? !!maskOf(o) || (o instanceof PDFDict && o.has(N('Font'))) : k === 'Font' ? isType3(o) : o instanceof PDFStream || k === 'Shading' || o?.has?.(N('Shading')); });
+    });
+    if (lists || exact.has(node)) {
+      const made = go(streams, res instanceof PDFDict ? res : null, exact.has(node), mine);
+      if (made) node.set(N('Resources'), made);
+    }
+    // What markups look like (one that's never shown doesn't count).
+    const annots = node.lookup(N('Annots'));
+    for (const ref of annots instanceof PDFArray ? annots.asArray() : []) {
+      const an = ctx.lookup(ref);
+      if (!(an instanceof PDFDict) || (an.lookupMaybe(N('F'), PDFNumber)?.asNumber() ?? 0) & 2) continue;
+      for (const { stream: st, used } of looksOf(ctx, an)) {
+        if (!used) continue;
+        drawn.add(st);
+        mine.add(st);
+        const own = st.dict.lookup(N('Resources'));
+        if (!(own instanceof PDFDict)) continue;
+        if (!inside.has(st)) {
+          const its = new Set();
+          inside.set(st, its);
+          const made = go([st], own, false, its);
+          if (made) st.dict.set(N('Resources'), made);
+        }
+        for (const y of inside.get(st)) mine.add(y);
+      }
+    }
+  });
+  return { drawn, on };
+}
+const nameText = (nm) => nm.asString().slice(1).replace(/#([0-9a-fA-F]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16)));
+
+// What a markup can look like: [{ stream, used (it's the one that shows), drop(), swap(ref) }].
+function looksOf(ctx, an) {
+  const ap = an.lookup(N('AP'));
+  if (!(ap instanceof PDFDict)) return [];
+  const out = [];
+  const state = an.lookup(N('AS'))?.toString();
+  for (const [k, v] of ap.entries()) {
+    const o = ctx.lookup(v);
+    const normal = k.toString() === '/N';
+    if (o instanceof PDFStream) out.push({ stream: o, used: normal, drop: () => ap.delete(k), swap: (ref) => ap.set(k, ref) });
+    else if (o instanceof PDFDict) for (const [nm, x] of o.entries()) { const st = ctx.lookup(x); if (st instanceof PDFStream) out.push({ stream: st, used: normal && nm.toString() === state, drop: () => o.delete(nm), swap: (ref) => o.set(nm, ref) }); }
+  }
+  return out;
+}
+
 function overlayOps(job, page, boxes, fontName) {
   let s = '';
   boxes.forEach((x, i) => {
@@ -1195,6 +2797,8 @@ function overlayOps(job, page, boxes, fontName) {
     const [r, g, b] = job.fills[i];
     s += `q ${fmt(r)} ${fmt(g)} ${fmt(b)} rg ${fmt(x[0])} ${fmt(x[1])} ${fmt(x[2] - x[0])} ${fmt(x[3] - x[1])} re f Q\n`;
   });
+  // (a path the page, or a drawing on it, began and never painted would be filled along with the first box)
+  if (s) s = `q 0 0 m n Q\n${s}`;
   const text = (job.overlayText || '').trim();
   if (text && fontName) {
     const rot = (((page.getRotation().angle % 360) + 360) % 360);
@@ -1234,6 +2838,12 @@ async function redactNow(bytes, byPage, { overlayText = '', approxWidth, keepAnn
   const font = overlayText ? await doc.embedFont(StandardFonts.HelveticaBold) : null;
   const total = { glyphs: 0, paths: 0, images: 0, annots: 0 };
   const touched = new Set();
+  // A redaction (not Erase, Move or Snapshot): see the top of this file.
+  const secure = !keepAnnots && !sanitize && !whole && !kinds && !polys && [...byPage.values()].some((l) => l.some((b) => b.fill !== null));
+  const taint = secure ? new Tainted() : null;
+  const nodes = new Set();
+  if (secure) ownResources(doc);
+  const inView = (page) => { const m = page.getMediaBox(); return { box: norm4([m.x, m.y, m.x + m.width, m.y + m.height]), paths: [] }; };
   for (const [index, given] of byPage) {
     // (a box with no height or width covers nothing, so it takes nothing: not the text it runs along)
     const boxes0 = given.filter(({ rect: r }) => Math.abs(r[2] - r[0]) > 1e-6 && Math.abs(r[3] - r[1]) > 1e-6);
@@ -1254,20 +2864,19 @@ async function redactNow(bytes, byPage, { overlayText = '', approxWidth, keepAnn
     job.took = boxes0.map(() => null);
     job.overlayText = overlayText;
     job.font = font;
+    job.secure = secure;
+    job.taint = taint;
     const node = page.node;
+    nodes.add(node);
     const res0 = doc.context.lookupMaybe(node.getInheritableAttribute(N('Resources')), PDFDict);
     const res = res0 ? res0.clone(doc.context) : doc.context.obj({});
-    const contents = node.lookup(N('Contents'));
     // Erase / Move leave PlanMark's crop, header and watermark pieces as they are (so they can still be
     // removed). A redaction goes through everything: a header could hold the very text redacted.
     const sp = keepAnnots ? splitOwned(node) : null;
-    const streams = sp ? sp.mid.map((r) => doc.context.lookup(r)) : contents instanceof PDFArray ? contents.asArray().map((r) => doc.context.lookup(r)) : contents ? [contents] : [];
-    const joined = [];
-    for (const st of streams) { joined.push(decodeStream(st)); joined.push(enc.encode('\n')); }
-    const all = new Uint8Array(joined.reduce((n, c) => n + c.length, 0));
-    let o = 0;
-    for (const c of joined) { all.set(c, o); o += c.length; }
-    const out = (await rewriteContent(job, all, res, [1, 0, 0, 1, 0, 0], {})) || all;
+    const streams = sp ? sp.mid.map((r) => doc.context.lookup(r)) : pageStreams(doc, node);
+    const all = joinStreams(streams);
+    const out = (await rewriteContent(job, all, res, [1, 0, 0, 1, 0, 0], secure ? { view: inView(page) } : {})) || all;
+    if (secure && job.cut.has(out)) for (const st of streams) taint.add(st, boxes);
     for (const im of job.images) await redactImage(job, im);
     // Balance any q the drawing left open, then draw the boxes.
     const depth = qDepth(out);
@@ -1289,6 +2898,7 @@ async function redactNow(bytes, byPage, { overlayText = '', approxWidth, keepAnn
     const z = pause ? await deflate(body) : null;
     const bodyRef = doc.context.register(z ? doc.context.stream(z, { Filter: 'FlateDecode' }) : doc.context.flateStream(body));
     node.set(N('Contents'), sp ? doc.context.obj([...sp.pre, bodyRef, ...sp.post]) : bodyRef);
+    if (secure) for (const k of KEPT_COPIES) node.delete(N(k));
     if (!sp) for (const k of OWNED_KEYS) node.delete(N(k)); // merged into the drawing now: nothing separate to take out
     node.set(N('Resources'), res);
     for (const k of ['Thumb', 'PieceInfo', 'Metadata']) node.delete(N(k)); // private copies an editing app kept, the page's own XMP
@@ -1331,9 +2941,233 @@ async function redactNow(bytes, byPage, { overlayText = '', approxWidth, keepAnn
     total.images += job.count.images;
   }
   cleanDocument(doc, touched);
+  if (secure) {
+    const again = await cleanCopies(doc, nodes, taint, inView, approxWidth);
+    sweep(doc);
+    const { drawn, on } = again;
+    // Nothing may still hold what was cut from it, unless a page shows it.
+    for (const [, o] of doc.context.enumerateIndirectObjects()) {
+      if (o instanceof PDFStream && !drawn.has(o) && taint.has(o)) throw new Error('A copy of what you redacted is kept in a part of this PDF that PlanMark can\'t clean.');
+    }
+    total.again = [...on].filter(([, list]) => [...list].some((o) => taint.has(o))).map(([i]) => i);
+    total.cleaned = again.cleaned;
+    total.ghosts = again.ghosts; // (for the check: where what can't be seen may have gone)
+    total.sheets = new Map([...byPage.keys(), ...again.cleaned].map((i) => [i, inView(doc.getPage(i)).box])); // (for the check: the sheet's edges)
+  }
   sweep(doc);
   if (hidden) { total.hidden = removeHidden(doc); sweep(doc); }
   return { bytes: await doc.save({ useObjectStreams: false }), count: total };
+}
+
+// After the boxes: what's never drawn goes, and where a page still draws an original something was cut
+// from, what's out of sight there goes too (it can be the very thing redacted). What shows, stays.
+// Where each letter of the fonts the PDF draws itself is shown: Map(font → Map(code → Set of where)), where:
+// a page's number, or a markup's look (its stream).
+function lettersShown(doc) {
+  const ctx = doc.context;
+  const fonts = new Map();
+  let where = null;
+  let met = null; // what was gone through for it: stream → [[resources, font it starts with]]
+  const isType3 = (d) => d instanceof PDFDict && d.get(N('Subtype'))?.toString() === '/Type3';
+  const inside = (st, res, font) => {
+    const had = met.get(st) || [];
+    if (had.some(([r, f]) => r === res && f === font)) return;
+    had.push([res, font]);
+    met.set(st, had);
+    let bytes;
+    try { bytes = decodeStream(st); } catch { return; }
+    walk(bytes, res, font);
+  };
+  const walk = (bytes, res, font0) => {
+    const of = (k, nm) => (nm ? res?.lookupMaybe(N(k), PDFDict)?.lookup(N(nm)) : null);
+    let font = font0;
+    const stack = [];
+    let name = null;
+    let strs = [];
+    for (const tk of tokenize(bytes)) {
+      if (tk.t === 'name') { name = tk.v; continue; }
+      if (tk.t === 'str') { strs.push(tk.v); continue; }
+      if (tk.t !== 'op') continue;
+      if (tk.v === 'q') stack.push(font);
+      else if (tk.v === 'Q') { if (stack.length) font = stack.pop(); } else if (tk.v === 'Tf') font = of('Font', name) || null;
+      else if (tk.v === 'gs') {
+        const ext = of('ExtGState', name);
+        const set = ext instanceof PDFDict ? ext.lookup(N('Font')) : null;
+        if (set instanceof PDFArray && set.size()) font = set.lookup(0) || font;
+        const g = maskOf(ext)?.lookup(N('G'));
+        if (g instanceof PDFStream) inside(g, g.dict.lookupMaybe(N('Resources'), PDFDict) || res, null);
+      } else if (tk.v === 'Do' || tk.v === 'scn' || tk.v === 'SCN') {
+        const x = of(tk.v === 'Do' ? 'XObject' : 'Pattern', name);
+        if (x instanceof PDFStream && !sizeOf(x)) inside(x, x.dict.lookupMaybe(N('Resources'), PDFDict) || res, tk.v === 'Do' ? font : null);
+      } else if (strs.length && /^(Tj|TJ|'|")$/.test(tk.v) && isType3(font)) {
+        if (!fonts.has(font)) fonts.set(font, new Map());
+        const codes = fonts.get(font);
+        for (const v of strs) {
+          for (const c of v) {
+            if (!codes.has(c)) codes.set(c, new Set());
+            if (codes.get(c).has(where)) continue;
+            codes.get(c).add(where);
+            const nm = namesOf(font).get(c);
+            const proc = nm && font.lookupMaybe(N('CharProcs'), PDFDict)?.lookup(nm);
+            if (proc instanceof PDFStream) inside(proc, font.lookupMaybe(N('Resources'), PDFDict) || res, null);
+          }
+        }
+      }
+      name = null;
+      strs = [];
+    }
+  };
+  const known = new Map();
+  const namesOf = (font) => { if (!known.has(font)) known.set(font, type3Names(ctx, font)); return known.get(font); };
+  doc.getPages().forEach(({ node }, i) => {
+    where = i;
+    met = new Map();
+    walk(joinStreams(pageStreams(doc, node)), node.lookupMaybe(N('Resources'), PDFDict), null);
+    const annots = node.lookup(N('Annots'));
+    for (const ref of annots instanceof PDFArray ? annots.asArray() : []) {
+      const an = ctx.lookup(ref);
+      // (a markup that never shows, or a look not in use, isn't somewhere a letter shows)
+      if (!(an instanceof PDFDict) || (an.lookupMaybe(N('F'), PDFNumber)?.asNumber() ?? 0) & 2) continue;
+      for (const { stream: st, used } of looksOf(ctx, an)) { if (!used) continue; where = st; met = new Map(); inside(st, st.dict.lookupMaybe(N('Resources'), PDFDict), null); }
+    }
+  });
+  return fonts;
+}
+// Where a letter that was taken is still drawn (see lettersShown): Map(where → Set of their drawings).
+function takenShown(doc, taint, fonts) {
+  const out = new Map();
+  for (const [font, codes] of fonts) {
+    const names = type3Names(doc.context, font);
+    const procs = font.lookupMaybe(N('CharProcs'), PDFDict);
+    for (const [c, at] of codes) {
+      const p = names.has(c) && procs?.lookup(names.get(c));
+      if (!(p instanceof PDFStream) || !taint.hasLetter(p)) continue;
+      for (const w of at) { if (!out.has(w)) out.set(w, new Set()); out.get(w).add(markOf(p) || p); }
+    }
+  }
+  return out;
+}
+// Every such font in the PDF that has the drawing of a letter that was taken keeps only the letters
+// shown somewhere, whatever names it (a page, a graphics state, a markup). Returns the pages it's on.
+function dropLetters(doc, taint) {
+  const ctx = doc.context;
+  const fonts = lettersShown(doc);
+  const pages = new Set();
+  const seen = new Set();
+  const stack = ctx.enumerateIndirectObjects().map(([, o]) => o);
+  while (stack.length) {
+    const o = stack.pop();
+    if (o instanceof PDFArray) { stack.push(...o.asArray().filter((x) => x instanceof PDFDict || x instanceof PDFArray)); continue; }
+    const d = o instanceof PDFStream ? o.dict : o;
+    if (!(d instanceof PDFDict) || seen.has(d)) continue;
+    seen.add(d);
+    for (const v of d.values()) if (v instanceof PDFDict || v instanceof PDFArray) stack.push(v);
+    if (d.get(N('Subtype'))?.toString() !== '/Type3') continue;
+    const procs = d.lookup(N('CharProcs'));
+    if (!(procs instanceof PDFDict) || !procs.values().some((p) => taint.hasLetter(ctx.lookup(p)))) continue;
+    const shown = fonts.get(d) || new Map();
+    const names = type3Names(ctx, d);
+    const kept = new Set(shown.keys());
+    // (all of them show somewhere: it stays as it is)
+    const drawn = new Set([...kept].map((c) => names.has(c) && procs.lookup(names.get(c))));
+    if (procs.values().every((p) => drawn.has(ctx.lookup(p)) || !taint.hasLetter(ctx.lookup(p)))) continue;
+    const left = ctx.lookup(type3Without({ doc }, d, kept, new Set([...names.keys()].filter((c) => !kept.has(c)))));
+    // (the letters whose codes aren't known can only stay if none of them was taken)
+    const sure = new Set([...kept].map((c) => String(names.get(c))));
+    for (const [k, p] of left.lookup(N('CharProcs')).entries()) if (!sure.has(String(k)) && taint.hasLetter(ctx.lookup(p))) throw new Error('This page has letters PlanMark can\'t tell apart in a font the PDF draws itself.');
+    for (const [k, v] of left.entries()) d.set(k, v);
+    if (!left.has(N('ToUnicode'))) d.delete(N('ToUnicode'));
+    inkSeen.delete(d);
+    for (const at of shown.values()) for (const w of at) if (typeof w === 'number') pages.add(w);
+  }
+  return pages;
+}
+
+async function cleanCopies(doc, nodes, taint, inView, approxWidth) {
+  const letters = taint.letters ? takenShown(doc, taint, lettersShown(doc)) : new Map();
+  let found = tidy(doc, nodes);
+  const cleaned = [];
+  const ghosts = new Map();
+  const isImage = (o) => !!sizeOf(o) || isMesh(o) || isTable(o);
+  for (const [index, list] of found.on) {
+    const page = doc.getPage(index);
+    const { node } = page;
+    // (a letter that was taken, not yet seen to show anywhere: here it may be out of sight as well)
+    // (a page gone over already has lost what's out of sight, all but the hidden parts of its pictures,
+    // lines and shapes)
+    if (![...list].some((o) => (!nodes.has(node) || isImage(o) ? taint.has(o) : taint.partly.has(o) && taint.tainted(o))) && (nodes.has(node) || ![...(letters.get(index) || [])].some((p) => !taint.visible.has(p)))) continue;
+    const job = new Job(doc, [], approxWidth);
+    Object.assign(job, { secure: true, again: taint, fills: [], isText: [], took: [] });
+    const res = node.lookupMaybe(N('Resources'), PDFDict)?.clone(doc.context) || doc.context.obj({});
+    const sp = splitOwned(node);
+    const streams = sp ? sp.mid.map((r) => doc.context.lookup(r)) : pageStreams(doc, node);
+    job.trim = streams.some((st) => taint.tainted(st));
+    if (job.trim) job.haunt(streams.flatMap((st) => taint.cutsIn(st, [1, 0, 0, 1, 0, 0])));
+    const out = await rewriteContent(job, joinStreams(streams), res, [1, 0, 0, 1, 0, 0], { view: inView(page) });
+    if (!out) continue;
+    for (const im of job.images) await redactImage(job, im);
+    const ref = doc.context.register(doc.context.flateStream(out));
+    node.set(N('Contents'), sp ? doc.context.obj([...sp.pre, ref, ...sp.post]) : ref);
+    node.set(N('Resources'), res);
+    for (const k of KEPT_COPIES) node.delete(N(k));
+    cleaned.push(index);
+    ghosts.set(index, job.haunted);
+  }
+  const looks = await cleanLooks(doc, taint, approxWidth, letters);
+  // (the pages whose fonts lost letters are checked too: nothing that shows may be missing)
+  if (taint.letters) for (const i of dropLetters(doc, taint)) if (!cleaned.includes(i)) cleaned.push(i);
+  if (cleaned.length || looks || taint.letters) found = tidy(doc, nodes);
+  return { ...found, cleaned, ghosts };
+}
+
+// The same for what markups look like: looks that aren't in use and hold such an original go, and one in
+// use loses what its own edge hides. Returns whether any changed.
+async function cleanLooks(doc, taint, approxWidth, letters = new Map()) {
+  const ctx = doc.context;
+  const holds = new Map(); // a drawing -> whether it is, or draws, one of the originals
+  const has = (st) => {
+    if (holds.has(st)) return holds.get(st);
+    holds.set(st, false);
+    const seen = new Set();
+    const stack = [st];
+    let found = false;
+    while (stack.length && !found) {
+      const o = ctx.lookup(stack.pop());
+      if (!o || seen.has(o)) continue;
+      seen.add(o);
+      if (o instanceof PDFStream) { if (taint.has(o)) found = true; const r = o.dict.get(N('Resources')); if (r) stack.push(r); if (o.dict.get(N('SMask'))) stack.push(o.dict.get(N('SMask'))); } else if (o instanceof PDFDict) stack.push(...o.values());
+      else if (o instanceof PDFArray) stack.push(...o.asArray());
+    }
+    holds.set(st, found);
+    return found;
+  };
+  let changed = false;
+  for (const { node } of doc.getPages()) {
+    const annots = node.lookup(N('Annots'));
+    for (const ref of annots instanceof PDFArray ? annots.asArray() : []) {
+      const an = ctx.lookup(ref);
+      if (!(an instanceof PDFDict)) continue;
+      for (const look of looksOf(ctx, an)) {
+        const st = look.stream;
+        if (!has(st) && !letters.has(st)) continue;
+        if (!look.used) { look.drop(); changed = true; continue; }
+        const bb = st.dict.lookupMaybe(N('BBox'), PDFArray)?.asArray().map((n) => ctx.lookup(n).asNumber());
+        if (bb?.length !== 4) continue;
+        const job = new Job(doc, [], approxWidth);
+        Object.assign(job, { secure: true, again: taint, fills: [], isText: [], took: [] });
+        const res = st.dict.lookupMaybe(N('Resources'), PDFDict)?.clone(ctx) || ctx.obj({});
+        const out = await cleanGroup(job, st, bb, res, [1, 0, 0, 1, 0, 0], { view: { box: norm4(bb), paths: [] } }, 0);
+        if (!out) continue;
+        for (const im of job.images) await redactImage(job, im);
+        const made = ctx.flateStream(out, {});
+        for (const [k, v] of st.dict.entries()) if (!NOT_COPIED.includes(k.asString().slice(1))) made.dict.set(k, v);
+        made.dict.set(N('Resources'), res);
+        look.swap(ctx.register(made));
+        changed = true;
+      }
+    }
+  }
+  return changed;
 }
 
 const qDepth = (b) => {

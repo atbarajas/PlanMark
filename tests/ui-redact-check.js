@@ -1,5 +1,6 @@
 // Redact's safety check in the real app: the Apply window names a word the box's edge cuts, and text
 // away from the boxes that would go stops it, with nothing changed (the marks and the drawing stay).
+// When the drawing also shows on another page, the message afterwards names it.
 // Run with `python3 serve.py` going, then: node tests/ui-redact-check.js. Exits 1 on a failure.
 const { chromium } = require('playwright');
 const path = require('path');
@@ -28,6 +29,12 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
   const two = d.addPage([600, 400]);
   two.node.set(N('Resources'), ctx.obj({ Font: { F2: { Type: 'Font', Subtype: 'Type0', BaseFont: 'Arial', Encoding: cmap, ToUnicode: uni, DescendantFonts: [kid] } } }));
   two.node.set(N('Contents'), ctx.register(ctx.stream('BT /F2 24 Tf 100 300 Td (PLAN AND PROFILE) Tj ET')));
+  // A drawing with STEEL DECK in it, on two sheets.
+  const both = await PDFDocument.create();
+  const bf = await both.embedFont(StandardFonts.Helvetica);
+  const shared = both.context.register(both.context.stream('BT /F1 24 Tf 100 300 Td (STEEL DECK) Tj ET', { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, 600, 400], Resources: { Font: { F1: bf.ref } } }));
+  for (let i = 0; i < 2; i++) { const g = both.addPage([600, 400]); g.node.set(N('Resources'), both.context.obj({ XObject: { X0: shared } })); g.node.set(N('Contents'), both.context.register(both.context.stream('/X0 Do'))); }
+  const twice = { name: 'Plan.pdf', mimeType: 'application/pdf', buffer: Buffer.from(await both.save({ useObjectStreams: false })) };
   const pdf = async (keep) => { const c = await PDFDocument.create(); const [p] = await c.copyPages(await PDFDocument.load(await d.save()), [keep]); c.addPage(p); return { name: 'Plan.pdf', mimeType: 'application/pdf', buffer: Buffer.from(await c.save({ useObjectStreams: false })) }; };
 
   const b = await chromium.launch();
@@ -41,7 +48,7 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
     await p.waitForTimeout(800);
     const later = p.locator('button[value=later]');
     if (await later.isVisible()) { await later.click(); await p.waitForTimeout(300); }
-    await p.setInputFiles('#fileInput', await pdf(keep));
+    await p.setInputFiles('#fileInput', keep === 'twice' ? twice : await pdf(keep));
     await p.waitForSelector('#viewer .page');
     await p.waitForTimeout(1500);
     await p.evaluate(() => document.activeElement?.blur());
@@ -83,6 +90,14 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
   check(/Nothing was redacted, and the PDF is as it was\. On page 1, \d+ letters outside the boxes/.test(said), 'text outside the box that would go stops it, and says which page', said);
   check(await marks() === 1, 'the mark is still there', await marks());
   check(!(await p.locator('#rdApply').isHidden()), 'still waiting to be applied');
+
+  // The same drawing on two sheets, redacted on the first: the message says where else it shows.
+  said = '';
+  await mark('twice', 80, 60, 400, 120);
+  await p.click('#redactDlg button[value=ok]');
+  await p.waitForFunction(() => /Save to make it permanent/.test(document.querySelector('#hint').textContent), null, { timeout: 20000 });
+  const hint = await p.locator('#hint').textContent();
+  check(/The same drawing or picture also shows on page 2: check it there too\./.test(hint) && !said, 'a drawing that also shows on another page: the message names it', hint);
   await b.close();
   console.log(failed ? `${failed} failed` : 'all passed');
   process.exit(failed ? 1 : 0);

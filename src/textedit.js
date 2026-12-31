@@ -378,7 +378,7 @@ export function glyphWidth(font, code) {
   return font.type0 || font.widths.size ? font.dw : font.dw || 500;
 }
 
-function decodeText(font, codes) {
+export function decodeText(font, codes) {
   return codes.map((c) => {
     if (font.toUnicode?.has(c)) return font.toUnicode.get(c);
     if (font.type0) return '�';
