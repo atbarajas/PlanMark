@@ -27,12 +27,13 @@ const { chromium } = require('playwright');
       const { exportPdf } = await import('/src/pdfio.js');
       const doc = await PDFDocument.create();
       const items = [];
-      list.forEach(({ unit: u, per, label }, page) => {
+      list.forEach(({ unit: u, per, label, two, view, bare, line: [x0, x1] = [144, 432] }, page) => {
         const pg = doc.addPage([792 / u, 612 / u]);
         pg.drawLine({ start: { x: 144 / u, y: 300 / u }, end: { x: 432 / u, y: 300 / u } });
         if (u !== 1) pg.node.set(PDFName.of('UserUnit'), doc.context.obj(u));
-        items.push({ id: `v${page}`, type: 'viewport', pageScale: true, page, rect: [0, 0, 792 / u, 612 / u], name: 'Page scale', color: '#868e96', scale: { inchesPerPt: per, display: 'ft', label } });
-        items.push({ id: `l${page}`, type: 'measure', page, pts: [[144 / u, 300 / u], [432 / u, 300 / u]], color: '#1c62b9', width: 1, payItem: '1', payPeriod: '2026-12' });
+        if (view) items.push({ id: `w${page}`, type: 'viewport', page, rect: view.rect, name: 'Plan', color: '#868e96', scale: { inchesPerPt: view.per, display: 'ft', label: view.label } });
+        if (!bare) items.push({ id: `v${page}`, type: 'viewport', pageScale: true, page, rect: [0, 0, 792 / u, 612 / u], name: 'Page scale', color: '#868e96', scale: { inchesPerPt: per, display: 'ft', label, ...two } });
+        items.push({ id: `l${page}`, type: 'measure', page, pts: [[x0 / u, 300 / u], [x1 / u, 300 / u]], color: '#1c62b9', width: 1, payItem: '1', payPeriod: '2026-12' });
       });
       const s = opts.stitch;
       return [...await exportPdf(await doc.save(), items, { payItems: [{ no: '1', desc: 'Pipe', unit: 'LF', price: 10, qty: 500 }], ...(s ? { stitch: s } : {}) })];
@@ -167,8 +168,8 @@ const { chromium } = require('playwright');
     // Page 1's right side to page 2's left, along their whole height.
     const L = (id, page, unit, x, keep, pair) => ({ id, page, a: [x / unit, 0], b: [x / unit, 612 / unit], name: 'A', pair, keep, off: null });
     const stitch = (a, b) => {
-      const box = (page, u) => ({ id: `r${page}`, page, pts: [[0, 0], [792 / u, 0], [792 / u, 612 / u], [0, 612 / u]] });
-      return { regions: [box(0, a.unit), box(1, b.unit)], lines: [L('m0', 0, a.unit, 790, 1, 'm1'), L('m1', 1, b.unit, 2, -1, 'm0')] };
+      const box = (page, u, i = 0) => ({ id: `r${page}`, page, pts: [[i, i], [792 / u - i, i], [792 / u - i, 612 / u - i], [i, 612 / u - i]] });
+      return { regions: [box(0, a.unit), box(1, b.unit, b.inset)], lines: [L('m0', 0, a.unit, 790, 1, 'm1'), L('m1', 1, b.unit, 2 + (b.inset || 0), -1, 'm0')] };
     };
     const joined = async (a, b, yes) => {
       await open(await make([a, b], { stitch: stitch(a, b) }));
@@ -192,6 +193,45 @@ const { chromium } = require('playwright');
     got = await joined(OLD, OLD, true);
     const marks = (await issues()).filter((t) => /Set this scale again/.test(t)).length;
     check(same([got.asked.length, got.feet, marks], [0, [50, 50, 50, 50], 3]), 'both wrong the same way: as they measured, and the new page is marked too', { ...got, marks });
+
+    // ---- stitching sheets with viewports of their own (1" = 50' where the first sheet is at 1" = 20') ----
+    const TWENTY = { unit: 1, per: 240 / 72, label: '1" = 20\'' }; // 4 in: 80 ft
+    const fifty = (rect) => ({ rect, per: 600 / 72, label: '1" = 50\'' }); // 4 in: 200 ft
+    got = await joined(TWENTY, { ...TWENTY, inset: 30, view: fifty([10, 10, 780, 600]) }, true);
+    check(same([got.asked.length, got.feet], [0, [80, 200, 80, 200]]), 'a viewport right around the part kept comes along: 200 ft stays 200 ft, nothing asked', got);
+    got = await joined(TWENTY, { ...TWENTY, inset: 30, view: fifty([100, 10, 500, 600]) }, true);
+    check(same([got.asked.length, got.feet], [0, [80, 200, 80, 200]]), 'one across the part kept, with no corner on it, too', got);
+    // (a line of the first sheet's, up to the match line, with the next sheet's viewport reaching back over it)
+    got = await joined({ ...TWENTY, line: [502, 788] }, { ...TWENTY, view: fifty([-400, 100, 600, 500]) }, true);
+    check(same([got.asked.length, got.feet], [0, [79.44, 200, 79.44, 200]]), 'one that reaches past the match line stops at it: the first sheet\'s 79.44 ft stays', got);
+    got = await joined(TWENTY, { ...TWENTY, view: fifty([200, 100, 600, 500]), line: [144, 432] }, false);
+    check(same([got.asked.length, got.pages], [0, 3]), 'a line that starts outside the viewport goes by the sheet, there as here', got);
+    got = await joined({ ...TWENTY, bare: true }, TWENTY, true);
+    check(got.asked.length === 1 && /lose their scale/.test(got.asked[0]) && same(got.feet, [null, 80, null, null]), 'the first sheet has no page scale: asked before the other one\'s measurements lose theirs', got);
+
+    // ---- a two-way scale whose names can't be read, resized: each direction is checked on its own ----
+    await open(await make([{ unit: 2, per: 300 / 72, label: 'H Scale A · V Scale B', two: { yInchesPerPt: 300 / 72, xLabel: 'Scale A', yLabel: 'Scale B' } }]));
+    await size(5.5, 4.25);
+    const verify = async (a, b, says) => {
+      await p.click('#zoomPage'); await p.waitForTimeout(400);
+      await run('tool:verifyscale');
+      const q = await p.evaluate(() => { const e = document.querySelector('#viewer .page').getBoundingClientRect(); return [e.left, e.top, e.width, e.height]; });
+      const at = ([x, y]) => [q[0] + x * q[2], q[1] + y * q[3]];
+      const mid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+      await p.mouse.move(...at(a)); await p.mouse.down(); await p.mouse.move(...at(mid), { steps: 3 }); await p.mouse.move(...at(b), { steps: 3 }); await p.mouse.up();
+      await p.waitForSelector('#verDlg[open]');
+      await p.fill('#verLen', says);
+      const t = await p.textContent('#verExact');
+      await p.click('#verExact'); await p.waitForTimeout(300);
+      return t;
+    };
+    const asks = async () => { const l = await issues(); await p.click('#checkClose'); return l; };
+    got = await asks();
+    check(got.length === 1 && /can't check it on this sheet/.test(got[0]), 'names that can\'t be read: check both directions', got);
+    got = [await verify([144 / 792, 0.7], [432 / 792, 0.7], "50'"), await asks()];
+    check(/^Keep it at/.test(got[0]) && got[1].length === 1 && /can't check its vertical scale/.test(got[1][0]), 'across checked: up is still to be checked', got);
+    got = [await verify([0.7, 180 / 612], [0.7, 468 / 612], "50'"), await asks(), await feet()];
+    check(/^Keep it at/.test(got[0]) && same(got.slice(1), [[], [50]]), 'both checked: nothing left, and nothing changed', got);
   } finally { await browser.close(); }
   console.log(failed ? `${failed} FAILED` : 'All passed');
   process.exit(failed ? 1 : 0);

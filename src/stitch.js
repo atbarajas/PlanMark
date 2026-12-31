@@ -115,6 +115,24 @@ export async function stitchPages(bytes, sheets, { at = null, margin = 0 } = {})
 
 // ---- stitching by regions and match lines (stitchplan.js) ----
 
+// Where stitchRegions puts each piece: { finals (each piece's page's points → the new page's), width, height,
+// shrink }. box, rot: the first piece's page's crop box { x, y, width, height } and rotation.
+export function placeRegions(box, rot, pieces, margin = 36) {
+  // The first sheet as it's shown (its rotation), y up: the new page's way up.
+  const dm = displayMap(box, rot);
+  const R = matrixOf((p) => { const d = dm.toDisp(p); return [d[0], -d[1]]; });
+  const Ms = pieces.map((pc) => compose(R, pc.toRoot));
+  const world = pieces.map((pc, k) => pc.poly.map((p) => apply(Ms[k], p)));
+  const all = world.flat();
+  if (!all.length || pieces.some((pc) => pc.poly.length < 3)) throw new Error('Nothing of the sheets is left to stitch: check the regions, and which side of each match line is kept.');
+  const [x0, y0, x1, y1] = bounds(all);
+  const shrink = Math.min(1, (MAX - 2 * margin) / (x1 - x0), (MAX - 2 * margin) / (y1 - y0));
+  const F = [shrink, 0, 0, shrink, margin - x0 * shrink, margin - y0 * shrink];
+  const width = (x1 - x0) * shrink + 2 * margin;
+  const height = (y1 - y0) * shrink + 2 * margin;
+  return { finals: Ms.map((M) => compose(F, M)), width, height, shrink };
+}
+
 // One new page of joined regions: pieces [{ page, poly (that page's own PDF points), toRoot (affine:
 // that page's points → the first piece's page's points) }]. The first piece's sheet sets which way is
 // up (its rotation). Past 200 in on a side, everything is shrunk to fit (shrink < 1; the scale goes with
@@ -130,19 +148,7 @@ export async function stitchRegions(bytes, pieces, { at = null, margin = 36 } = 
   const pages = doc.getPages();
   const root = pages[pieces[0].page];
   if (!root) throw new Error(`There's no page ${pieces[0].page + 1}.`);
-  // The first sheet as it's shown (its rotation), y up: the new page's way up.
-  const dm = displayMap(root.getCropBox(), root.getRotation().angle);
-  const R = matrixOf((p) => { const d = dm.toDisp(p); return [d[0], -d[1]]; });
-  const Ms = pieces.map((pc) => compose(R, pc.toRoot));
-  const world = pieces.map((pc, k) => pc.poly.map((p) => apply(Ms[k], p)));
-  const all = world.flat();
-  if (!all.length || pieces.some((pc) => pc.poly.length < 3)) throw new Error('Nothing of the sheets is left to stitch: check the regions, and which side of each match line is kept.');
-  const [x0, y0, x1, y1] = bounds(all);
-  const shrink = Math.min(1, (MAX - 2 * margin) / (x1 - x0), (MAX - 2 * margin) / (y1 - y0));
-  const F = [shrink, 0, 0, shrink, margin - x0 * shrink, margin - y0 * shrink];
-  const W = (x1 - x0) * shrink + 2 * margin;
-  const H = (y1 - y0) * shrink + 2 * margin;
-  const finals = Ms.map((M) => compose(F, M));
+  const { finals, width: W, height: H, shrink } = placeRegions(root.getCropBox(), root.getRotation().angle, pieces, margin);
   const embedded = [];
   for (let k = 0; k < pieces.length; k++) {
     const pg = pages[pieces[k].page];

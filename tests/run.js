@@ -52,7 +52,7 @@ import * as cad from '../src/cad.js';
 import * as sess from '../src/session.js';
 import { COPY, pickForCopy } from '../src/recovery.js';
 import { toPayUnit, payUnitKnown, payUnitKind, parseLength, ratioToInchesPerPt, scaleLabel, parseScaleLabel, SCALE_PRESETS } from '../src/units.js';
-import { scaleDoubt, doubtMatters, doubtLeft, scaleForPage, scaleItem, swapScale, stitchedScale, stitchMisfits } from '../src/pagescale.js';
+import { scaleDoubt, doubtMatters, doubtLeft, scaleForPage, scaleItem, swapScale, stitchedScale, stitchMisfits, stitchedBox, scaleChanges } from '../src/pagescale.js';
 import { PDFDocument, StandardFonts, PDFName, PDFString, PDFHexString, PDFRef, PDFArray, PDFDict, PDFRawStream, decodePDFRawStream, PDFParser, PDFStreamWriter } from '../vendor/pdf-lib.esm.min.js';
 import * as pdfLibAll from '../vendor/pdf-lib.esm.min.js';
 import { layoutSheets, imposePdf } from '../src/printlayout.js';
@@ -9746,6 +9746,37 @@ test('Check takeoff: every kind of scale set before its sheet\'s units were coun
   eq(titles(sheetScale(1, oldScale(25, { label: 'Scale A' }))), ['Check this scale']);
 }));
 
+test('a right scale is never called wrong, however its name is rounded', () => onUnits(() => {
+  const bad = [];
+  for (const [display, ratios] of [['ft-in', [3.03, 4.03, 4.0625, 18.51]], ['ft', [3.03, 4.03, 0.7]], ['in', [0.33333, 3.03]], ['yd', [3.03, 77.7]], ['m', [0.41501086, 0.69500601, 3.03, 75.123]]]) {
+    for (const ratio of ratios) for (const page of [1, 2]) for (const cal of ['', ' (calibrated)']) {
+      const inchesPerPt = ratioToInchesPerPt(ratio, PAGE_UNITS[page]);
+      const v = sheetScale(page, { inchesPerPt, display, label: `${scaleLabel(inchesPerPt, display, PAGE_UNITS[page])}${cal}` });
+      if (scaleDoubt(v)) bad.push([ratio, v.scale.label]);
+    }
+  }
+  eq(bad, []);
+}));
+
+test('a two-way scale that can\'t be checked: each direction stays in doubt until it\'s looked at', () => onUnits(() => {
+  const pair = (xLabel, yLabel, doubt) => sheetScale(1, { inchesPerPt: 300 / 72, yInchesPerPt: 36 / 72, xLabel, yLabel, label: `H ${xLabel} · V ${yLabel}`, ...(doubt ? { doubt } : {}) });
+  const d = scaleDoubt(scaleItem(pair('Scale A', 'Scale B'), 0.5));
+  eq(d, { label: 'H Scale A · V Scale B', x: 1, y: 1, unknown: 'xy' });
+  const up = doubtLeft(d, { x: false, y: true });
+  eq(up, { ...d, unknown: 'y' }, 'across done, up not');
+  ok(doubtMatters(up));
+  eq([doubtLeft(d, { x: true, y: false }).unknown, doubtLeft(d, { x: true, y: true }).unknown], ['x', 'xy']);
+  eq(doubtLeft(up, { x: true, y: false }), null, 'then up: done');
+  eq(swapScale(pair('A', 'B', up).scale).doubt.unknown, 'x', 'turned: the other direction');
+  // One that's off and one that can't be read: both are said, one after the other.
+  const mixed = scaleDoubt(pair('1" = 25\'', 'Scale B'));
+  eq([mixed.x, mixed.y, mixed.unknown], [2, 1, 'y']);
+  eq(doubtLeft(mixed, { x: false, y: true }), { ...mixed, x: 1 });
+  eq(scaleDoubt(pair('1" = 25\' (calibrated)', 'Scale B')).unknown, 'y', 'and beside one that\'s only misnamed');
+  ok(/can't check its vertical scale/.test(checkTakeoff([pair('1" = 12.5\'', 'Scale B')])[0].text));
+  eq(scaleDoubt(pair('A', 'B', { label: 'A', x: 1, y: 1, unknown: true })).unknown, 'xy', 'said some other way in a file: both');
+}));
+
 test('a scale in doubt stays so when its page is resized, turned or saved, until it\'s set again', async () => {
   await onUnits(async () => {
     const line = { id: 'l', type: 'measure', page: 1, pts: [[72, 150], [216, 150]] }; // (4 in on paper: 100 ft at 1" = 25')
@@ -9843,6 +9874,29 @@ test('stitching: one scale only when it does for every sheet, by direction too; 
   eq(profileAt(c, 0, map([36, 36])), { sta: 1000, elev: 100 });
   const side = stitchedScale({ ...sheetScale(0, { ...tall, xLabel: '1" = 25\'', yLabel: '1" = 3\'', label: 'H 1" = 25\' · V 1" = 3\'' }), profile: { pt: [0, 0], sta: 0, elev: 0 } }, ([x, y]) => [-y, x]);
   eq([side.scale.inchesPerPt * 72, side.scale.yInchesPerPt * 72, side.profile], [36, 300, undefined], 'turned a quarter: across is up now, and no stations read the wrong way');
+}));
+
+test('stitching: a viewport comes along wherever it is on the part kept, and no further; what still changes is found', () => onUnits(() => {
+  const poly = [[50, 50], [350, 50], [350, 250], [50, 250]];
+  const map = ([x, y]) => [x + 500, y];
+  const box = (rect, p = poly, m = map) => stitchedBox({ rect }, p, m)?.map((n) => +n.toFixed(6));
+  eq(box([0, 0, 400, 300]), [550, 50, 850, 250], 'right around it');
+  eq(box([100, 0, 200, 300]), [600, 50, 700, 250], 'across it, no corner inside');
+  eq(box([300, 200, 100, 100]), [600, 100, 800, 200], 'inside it');
+  eq(box([200, 100, 900, 200]), [700, 100, 850, 200], 'past its edge');
+  eq([box([360, 0, 400, 300]), box([350, 50, 400, 250])], [null, null], 'beside it');
+  eq(box([0, 0, 400, 300], poly, ([x, y]) => [-y, x]), [-250, 50, -50, 350], 'turned a quarter');
+  // Page 2's (1" = 50') measurement on a new page, by the scales that page ends up with.
+  const at = (n, page) => ({ inchesPerPt: (12 * n) / 72, display: 'ft', label: `1" = ${n}'`, page });
+  const line = { id: 'l', type: 'measure', page: 0, pts: [[100, 100], [244, 100]] };
+  const own = { id: 'w', type: 'viewport', page: 0, rect: [0, 0, 400, 300], scale: at(50) };
+  const to = { ...line, page: 7, pts: line.pts.map(map) };
+  const root = { ...sheetScale(7, at(20)), rect: [0, 0, 1000, 300] };
+  const found = (after, before = [own]) => scaleChanges(before, after, [{ from: line, to, map }], 0.03).map((c) => [c.times && +c.times.toFixed(3), c.v?.id ?? null]);
+  eq(found([root]), [[0.4, 'v7']], 'its viewport left behind: 200 ft would read 80 ft');
+  eq(found([root, { ...own, page: 7, rect: box(own.rect) }]), [], 'brought along');
+  eq(found([]), [[null, null]], 'no scale there at all');
+  eq(found([root], []), [], 'none before either: nothing to lose');
 }));
 
 test('a page with units of its own: its scale is saved in those units, named as on paper, and other apps\' read so', async () => {

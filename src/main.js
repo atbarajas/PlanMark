@@ -70,8 +70,8 @@ import { writeLinked, readLinked, excelEdits, norm as xlNorm, FIXED_COLUMNS } fr
 import { handleMessage, claudeConfig, claudeHas, clientName, OTHER_AI_APPS, otherAiSetup } from './mcp.js';
 import * as pageOps from './pages.js';
 import { batesSettings, formatBates, batesPlan, batesRange, withBatesSlot, withoutBates, usesBates, batesFileOrder } from './bates.js';
-import { scaleDoubt, doubtMatters, doubtLeft, doubtWords, isCalibrated, scaleTimes, scaleForPage, scaleItem, swapScale, stitchedScale, stitchMisfits } from './pagescale.js';
-import { stitchPages, stitchRegions } from './stitch.js';
+import { scaleDoubt, doubtMatters, doubtLeft, doubtWords, onlyUnknown, unknownPart, isCalibrated, scaleTimes, scaleForPage, scaleItem, swapScale, stitchedScale, stitchMisfits, stitchedBox, scaleChanges } from './pagescale.js';
+import { stitchPages, stitchRegions, placeRegions } from './stitch.js';
 import * as cad from './cad.js';
 import { sameRev, validLine, sessionDir, journalName, journalClient, validSessionId, MAX_LINE, later, compareOps, newClientId, itemMap, diffItems, Clock, tooFar, revOf, parseJournal, applyOps, rebaseSnapshot, sessionRecord } from './session.js';
 import { drawingPrints, printsDiffer, printOf } from './drawingprint.js';
@@ -15783,7 +15783,7 @@ function doubtNote(v, d) {
   const { is, meant } = doubtWords(v.scale, d, paperUnit(v.page));
   const check = 'Check a length you know with Verify Scale, which can also put its name right.';
   const called = v.scale.doubt ? 'was called' : 'is called';
-  if (d.unknown) return `This scale ${called} “${d.label}”, which PlanMark can't check on this sheet. It measures at ${is}. ${check}`;
+  if (onlyUnknown(d)) return `This scale ${called} “${d.label}”, and PlanMark can't check ${unknownPart(v.scale, d)} on this sheet. It measures at ${is}. ${check}`;
   if (d.cal) return `This scale was calibrated, so its measurements are probably right, but it ${called} ${d.label} and measures at ${is}. ${check}`;
   const mine = state.items.filter((m) => EST_KIND[m.type] && m.type !== 'count' && m.pts?.length && viewportFor(state.items, m)?.id === v.id);
   const paid = mine.filter((m) => m.payItem).length;
@@ -16650,7 +16650,7 @@ async function verifyScale(pv, a, b) {
       const pct = Math.abs(r.off * 100);
       if (pct <= 1.5) {
         h += `<p class="verok">${icon('check', 'sm')} The scale checks out (${pct < 0.05 ? 'exact' : `within ${pct.toFixed(1)}%`}).</p>`;
-        if (doubt && (doubt.unknown || (along === 'y' ? doubt.y : doubt.x) !== 1)) { // right, but called something else
+        if (doubt && (doubt.unknown?.includes(along || 'x') || (along === 'y' ? doubt.y : doubt.x) !== 1)) { // right, but called something else
           const real = scaleLabel(curIpp, cur.display, unit);
           h += `<p>${cur.doubt ? 'It was called' : 'It\'s called'} ${esc(cur.doubt ? doubt.label : curLabel)}, which isn't what it measures at. ${cur.doubt ? 'Keeping' : 'Naming'} it ${esc(real)} changes no measurement.</p>`;
           useExact.hidden = false;
@@ -16702,7 +16702,7 @@ async function verifyScale(pv, a, b) {
       const other = along === 'x' ? 'yLabel' : 'xLabel';
       if (isCalibrated(s.label) && !isCalibrated(s.yLabel) && n[other] && !isCalibrated(n[other])) n[other] = `${n[other]} (calibrated)`;
       scale = { ...n, label: combinedLabel(n.xLabel || s.label, n.yLabel) };
-      const left = s.doubt && doubtLeft(doubt.unknown ? null : doubt, { x: along === 'y', y: along === 'x' });
+      const left = s.doubt && doubtLeft(doubt, { x: along === 'y', y: along === 'x' });
       if (left) scale.doubt = left; else delete scale.doubt;
     } else scale = { inchesPerPt: ipp, display: vp.scale.display, label };
     applyViewport(vp, false, vp.name, scale);
@@ -20933,19 +20933,64 @@ function stitchNudge(kind, d) {
   if (stView) renderStitchedView();
 }
 
-// The sheets of a chain whose lengths would change under the first one's page scale: a line for each.
+// The sheets of a chain whose lengths would change under the first one's page scale: { page: a line for it }.
 // (A region inside a viewport of its own goes by that, which comes along with the markups.)
 function stitchScaleTrouble(g, withMarkups) {
   const pageOf = (p) => pageScaleItem(p)?.scale;
   const rootPage = g.pieces[0].region.page;
-  if (!pageOf(rootPage)) return [];
+  if (!pageOf(rootPage)) return {};
   const pieces = g.pieces.map((pc) => {
     const over = [...new Set(pc.poly.map((q) => viewportAt(state.items, pc.region.page, q)))];
     const own = over.length === 1 && over[0] && !over[0].pageScale ? over[0] : null;
     return { page: pc.region.page, toRoot: pc.toRoot, scale: own ? (withMarkups ? null : own.scale) : pageOf(pc.region.page) };
   });
-  return stitchMisfits({ page: rootPage, scale: pageOf(rootPage) }, pieces, SAME_LENGTH)
-    .map(({ i, times }) => `• ${stPageName(pieces[i].page)} (${pieces[i].scale.label}): lengths would read ${+times.toFixed(2)} times what they do now at ${stPageName(rootPage)}'s ${pageOf(rootPage).label}`);
+  return Object.fromEntries(stitchMisfits({ page: rootPage, scale: pageOf(rootPage) }, pieces, SAME_LENGTH)
+    .map(({ i, times }) => [pieces[i].page, `• ${stPageName(pieces[i].page)} (${pieces[i].scale.label}): lengths would read ${+times.toFixed(2)} times what they do now at ${stPageName(rootPage)}'s ${pageOf(rootPage).label}`]));
+}
+
+// The stitched page's markups. maps: each piece's sheet's points → the new page's (`page`; size: [w, h]).
+// oneScale: with the first sheet's page scale. Returns { items, changes }: changes, the measurements that
+// don't measure there what they do on their sheets (see scaleChanges).
+function stitchedItems(items, g, maps, page, size, { oneScale, withMarkups }) {
+  const build = (pad) => {
+    const out = [];
+    const copies = [];
+    const root = g.pieces[0].region.page;
+    // The page's scale: the first region's sheet scale, for the size it ended up (shrunk to fit a page, maybe).
+    const ps = oneScale && items.find((it) => it.type === 'viewport' && it.pageScale && it.page === root && it.scale);
+    if (ps) out.push({ ...stitchedCopy(ps, maps[0], page), rect: [0, 0, ...size] });
+    if (withMarkups) g.pieces.forEach((pc, k) => {
+      const mine = items.filter((it) => it.page === pc.region.page && it.type !== 'link' && !it.type?.startsWith('__') && !(it.type === 'viewport' && it.pageScale));
+      // The scales over the part kept, however much of each it is: the smallest first, which is the one that
+      // counts where two of them end up the same size.
+      const size = (v) => Math.abs((v.rect[2] - v.rect[0]) * (v.rect[3] - v.rect[1]));
+      for (const v of mine.filter((it) => it.type === 'viewport').sort((a, b) => size(a) - size(b))) {
+        const rect = stitchedBox(v, pc.poly, maps[k], pad);
+        if (rect) out.push({ ...stitchedCopy(v, maps[k], page), rect });
+      }
+      for (const it of mine) {
+        if (it.type === 'viewport') continue;
+        // Markups with any point on the part kept (the rest were cut off with it).
+        const pts = it.pts?.length ? it.pts : it.rect ? rectPoly(sortRect(it.rect)) : null;
+        if (!pts || !pts.some((p) => stInPoly(pc.poly, p))) continue;
+        const to = stitchedCopy(it, maps[k], page);
+        out.push(to);
+        copies.push({ from: it, to, map: maps[k] });
+      }
+    });
+    return { items: out, copies, changes: scaleChanges(items, out, copies, SAME_LENGTH) };
+  };
+  // (a measurement may end right on the match line, where two scales meet: a hair more or less of each settles most)
+  let r = build(0.01);
+  if (r.changes.length) { const less = build(-0.01); if (less.changes.length < r.changes.length) r = less; }
+  if (oneScale) return r;
+  // Without a page scale, none may read wrong: one that still would (under the next sheet's scale, which
+  // can't follow a slanted match line) goes without instead.
+  for (;;) {
+    const wrong = new Set(scaleChanges(items, r.items, r.copies, SAME_LENGTH).map((c) => c.v).filter(Boolean));
+    if (!wrong.size) return r;
+    r.items = r.items.filter((it) => !wrong.has(it));
+  }
 }
 
 // Stitch to new page: this sheet's chain as one page (a copy of each region's drawing, joined up),
@@ -20957,10 +21002,29 @@ async function makeStitchPage(groupArg = null) {
   const at = state.pages.length;
   const withMarkups = store.get('stitchMarkups', true);
   const rootRot = state.pages[g.pieces[0].region.page]?.rotate || 0;
-  // The new page gets the first sheet's scale. Sheets that aren't at it where they join (one of them has the
-  // wrong scale, say) would change what they measure: say so first, and then leave the new page without one.
-  const off = stitchScaleTrouble(g, withMarkups);
-  if (off.length && !confirm(`These sheets' scales don't agree where they join, so one scale can't be right for the whole new page:\n\n${off.join('\n')}\n\nCheck the scales first (Verify Scale), and that each match line is drawn over the same length on both sheets.\n\nStitch anyway, with no scale on the new page? Its measurements read in inches on paper until you set one.`)) return undefined;
+  // The new page gets the first sheet's scale, and the sheets' own viewports with the markups. If a sheet or a
+  // measurement would then measure something else, or have no scale (one of the sheets has the wrong scale,
+  // say), say so first, and then leave the new page without one.
+  const rootPage = g.pieces[0].region.page;
+  const [bx, by, bX, bY] = state.pages[rootPage].pdfPage.view;
+  let plan;
+  try { plan = placeRegions({ x: bx, y: by, width: bX - bx, height: bY - by }, rootRot, g.pieces, 36); } catch (e) { alert(e.message); return undefined; }
+  const maps = plan.finals.map((m) => (p) => apply(m, p));
+  const lines = stitchScaleTrouble(g, withMarkups);
+  const differ = Object.keys(lines).length > 0;
+  const { changes } = stitchedItems(state.items, g, maps, at, [plan.width, plan.height], { oneScale: true, withMarkups });
+  for (const page of new Set(changes.map((c) => c.from.page))) {
+    if (lines[page]) continue;
+    const mine = changes.filter((c) => c.from.page === page);
+    const c = mine.find((x) => x.times) || mine[0];
+    const n = plural(mine.length, 'measurement');
+    lines[page] = `• ${stPageName(page)}: ${n} would ${c.times ? `read differently (${+c.times.toFixed(2)} times as long, at ${c.v.scale.label})` : 'have no scale there'}`;
+  }
+  const off = Object.values(lines);
+  const clash = differ || changes.some((c) => c.times);
+  if (off.length && !confirm(clash
+    ? `These sheets' scales don't agree where they join, so one scale can't be right for the whole new page:\n\n${off.join('\n')}\n\nCheck the scales first (Verify Scale), and that each match line is drawn over the same length on both sheets.\n\nStitch anyway, with no scale on the new page? Its measurements read in inches on paper until you set one.`
+    : `Some measurements would lose their scale on the new page:\n\n${off.join('\n')}\n\nThe new page gets its scale from ${stPageName(rootPage)}, so set that sheet's page scale first.\n\nStitch anyway? They read in inches on paper until you set a scale on the new page.`)) return undefined;
   const oneScale = !off.length;
   const names = [...new Set(g.pieces.map((p) => p.region.page))].map((i) => (hasLabels() ? pageLabel(i) : null));
   return pageOp('Stitching the sheets…', async (bytes) => {
@@ -20969,26 +21033,7 @@ async function makeStitchPage(groupArg = null) {
       bytes: r.bytes,
       remap: (items) => {
         if (state.pageLabels && names.every(Boolean)) { state.pageLabels[at] = names.join(' + ').slice(0, 60); state.labelsDirty = true; }
-        const out = [...items];
-        // The page's scale: the first region's sheet scale, for the size it ended up (shrunk to fit a page, maybe).
-        const root = g.pieces[0].region.page;
-        const ps = oneScale && items.find((it) => it.type === 'viewport' && it.pageScale && it.page === root && it.scale);
-        if (ps) {
-          const c = stitchedCopy(ps, r.maps[0], at);
-          c.rect = [0, 0, r.width, r.height];
-          out.push(c);
-        }
-        if (!withMarkups) return out;
-        g.pieces.forEach((pc, k) => {
-          for (const it of items) {
-            if (it.page !== pc.region.page || it.type === 'link' || it.type?.startsWith('__') || (it.type === 'viewport' && it.pageScale)) continue;
-            // Markups with any point on the part kept (the rest were cut off with it).
-            const pts = it.pts?.length ? it.pts : it.rect ? rectPoly(sortRect(it.rect)) : null;
-            if (!pts || !pts.some((p) => stInPoly(pc.poly, p))) continue;
-            out.push(stitchedCopy(it, r.maps[k], at));
-          }
-        });
-        return out;
+        return [...items, ...stitchedItems(items, g, r.maps, at, [r.width, r.height], { oneScale, withMarkups }).items];
       },
     };
   }, at);

@@ -1809,6 +1809,8 @@ screen) makes a new PDF without opening a file.
     adjusted to match. Undo removes the page.
     - If the sheets' scales don't agree where they join (more than 3% apart), it says which and asks:
       stitched anyway, the new page has no scale until you set one.
+      A sheet's own viewports come along as far as its kept part goes. If a measurement would still read
+      differently on the new page, or lose its scale, PlanMark asks first.
   - Undo takes back each step. Adapted from redcolumn (Apache License 2.0; see src/stitchplan.js and
     src/matchline.js).
 - **Bates numbers** (Page › Bates Numbering…, or Insert › Bates numbers): one running number on
