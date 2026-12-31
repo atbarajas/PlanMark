@@ -87,6 +87,55 @@ const path = require('path');
     await answer();
     check(!await bar(s), `with another PDF in front, nothing is said about that one (${await bar(s) || 'no notice'})`);
     await s.page.context().close();
+
+    // Two checks at once: the older one's answer comes last, from before the coworker saved.
+    s = await start('Late');
+    answer = await comeBack(s);
+    fs.writeFileSync(s.file, theirs);
+    await s.page.evaluate(() => window.planmark.checkDiskNow());
+    await answer();
+    check(/^“Late\.pdf” was changed/.test(await bar(s)), 'an older check that answers late doesn\'t take the notice away');
+    await s.page.context().close();
+
+    // "Keep mine" is about the version the notice told of.
+    s = await start('Kept');
+    fs.writeFileSync(s.file, theirs);
+    await s.page.evaluate(() => window.planmark.checkDiskNow());
+    const when = fs.statSync(s.file).mtime;
+    fs.writeFileSync(s.file, Buffer.concat([theirs, Buffer.from('\n% and newer still')]));
+    fs.utimesSync(s.file, when, when); // (the same time, only the size tells)
+    await s.page.click('#dkKeep');
+    await s.page.waitForTimeout(500);
+    check(/^“Kept\.pdf” was changed/.test(await bar(s)), 'Keep mine, with a still newer version there: that one is told too');
+    await s.page.click('#dkKeep');
+    await s.page.waitForTimeout(500);
+    await s.page.evaluate(() => window.planmark.checkDiskNow());
+    check(!await bar(s), 'Keep mine again: quiet about the version you were told of');
+    s.page.evaluate(() => window.planmark.save()).catch(() => {});
+    check(!!await s.page.waitForSelector('#conflictDlg[open]', { timeout: 5000 }).catch(() => null), 'saving still asks before replacing it');
+    await s.page.context().close();
+
+    // The notice belongs to its PDF: gone while another one is in front, back with it.
+    s = await start('Theirs');
+    const other = path.join(dir, 'Other.pdf');
+    fs.writeFileSync(other, sample);
+    await s.page.evaluate(([x, f]) => window.planmark.openBytes(new Uint8Array(x), 'Other.pdf', { path: f }), [[...sample], other]);
+    await s.page.waitForTimeout(500);
+    const tab = async (name) => { await s.page.locator('.tab:visible', { hasText: name }).first().click(); await s.page.waitForTimeout(500); };
+    await tab('Theirs');
+    fs.writeFileSync(s.file, theirs);
+    await s.page.evaluate(() => window.planmark.checkDiskNow());
+    const before = await bar(s);
+    await tab('Other');
+    check(/^“Theirs\.pdf”/.test(before) && !await bar(s), `another tab in front: no notice there (${await bar(s) || 'none'})`);
+    await tab('Theirs');
+    check(/^“Theirs\.pdf” was changed/.test(await bar(s)), 'back to its PDF: the notice is back');
+    s.page.on('dialog', (d) => d.accept());
+    await s.page.click('#dkReload');
+    await s.page.waitForTimeout(1500);
+    const after = await s.page.evaluate(() => [window.planmark.state.fileName, window.planmark.state.items.some((it) => it.id === 'mine'), [...document.querySelectorAll('.tab')].map((t) => t.dataset.sid).length]);
+    check(after[0] === 'Theirs.pdf' && !after[1] && after[2] === 2 && !await bar(s), `Reload opens their version, and the other PDF stays open (${after.join(', ')})`);
+    await s.page.context().close();
   } catch (e) { check(false, e.message); } finally {
     await browser.close();
     fs.rmSync(dir, { recursive: true, force: true });
