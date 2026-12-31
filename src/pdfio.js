@@ -6513,10 +6513,48 @@ function writeOutline(doc, tree) {
   doc.catalog.set(N('Outlines'), rootRef);
 }
 
+// How many points one unit of a page's drawing is: 1, unless its /UserUnit says otherwise (very big sheets,
+// mostly: a PDF's numbers used to stop at 200 inches). Read as PDF.js does. It isn't inherited.
+export function pageUnit(page) {
+  const u = page.node.lookup(N('UserUnit'));
+  return u instanceof PDFNumber && u.asNumber() > 0 ? u.asNumber() : 1;
+}
+
+// The part of a page that shows, in its own units, as PDF.js and PDFium have it: its crop box as far as
+// that's on the sheet (its media box), or the whole sheet if none of it is.
+export function shownBox(page) {
+  const norm = (b) => ({ x0: Math.min(b.x, b.x + b.width), y0: Math.min(b.y, b.y + b.height), x1: Math.max(b.x, b.x + b.width), y1: Math.max(b.y, b.y + b.height) });
+  const m = norm(page.getMediaBox());
+  const c = norm(page.getCropBox());
+  const b = { x0: Math.max(m.x0, c.x0), y0: Math.max(m.y0, c.y0), x1: Math.min(m.x1, c.x1), y1: Math.min(m.y1, c.y1) };
+  const { x0, y0, x1, y1 } = b.x1 > b.x0 && b.y1 > b.y0 ? b : m;
+  return { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
+}
+
+// For paper: a page with units of its own (see pageUnit) made the same page in plain points. What prints it
+// can leave the unit out (PDFium does), and "actual size" would then be the wrong size. The drawing goes
+// in one form, made bigger or smaller as a whole: patterns and shadings only follow a form's size, not a
+// "cm" in the page's own drawing. Only for pages whose annotations are drawn in already (see printAnnots).
+async function pageInPoints(doc, page) {
+  const u = pageUnit(page);
+  if (u === 1) return;
+  const boxes = ['MediaBox', 'CropBox', 'BleedBox', 'TrimBox', 'ArtBox'].filter((k) => page.node.lookup(N(k)) instanceof PDFArray);
+  if (page.node.Contents()) {
+    const m = page.getMediaBox();
+    const f = await doc.embedPage(page, { left: m.x, bottom: m.y, right: m.x + m.width, top: m.y + m.height }, [u, 0, 0, u, 0, 0]);
+    await f.embed(); // now, while the page still has its own drawing
+    page.node.set(N('Resources'), doc.context.obj({ XObject: { Pg: f.ref } }));
+    page.node.set(N('Contents'), doc.context.register(doc.context.stream('q /Pg Do Q')));
+  }
+  for (const k of boxes) page.node.set(N(k), doc.context.obj(page.node.lookup(N(k), PDFArray).asArray().map((v) => doc.context.lookup(v, PDFNumber).asNumber() * u)));
+  page.node.delete(N('UserUnit'));
+}
+
 // One PDF made of pages from several: parts [{ bytes, page }] in the order wanted (the same bytes
 // object for pages of the same file, so its shared fonts and images are copied once), with an
 // outline and page labels as exportPdf writes them.
-// forPrint: the set is only for paper, so a layer its file leaves out of printing is off in it.
+// forPrint: the set is only for paper, so a layer its file leaves out of printing is off in it, and every
+// sheet is in plain points (see pageInPoints).
 export async function combinePdfs(parts, { outline, pageLabels, forPrint = false } = {}) {
   const out = await PDFDocument.create();
   const srcs = new Map(); // bytes -> { doc, pages: [page indexes] }
@@ -6539,6 +6577,7 @@ export async function combinePdfs(parts, { outline, pageLabels, forPrint = false
     if (used.has(pg)) pg = (await out.copyPages(s.doc, [p.page]))[0]; // the same page twice
     used.add(pg);
     out.addPage(pg);
+    if (forPrint) await pageInPoints(out, pg);
   }
   writeOutline(out, outline);
   writePageLabels(out, pageLabels);

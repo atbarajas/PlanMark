@@ -11034,6 +11034,149 @@ test('print sheets: turned pages print the way they show, grayscale drops color'
   ok(Math.abs(g[0] - g[1]) < 4 && Math.abs(g[1] - g[2]) < 4 && g[0] < 200, `grayscale: red prints gray (${g})`);
 });
 
+// A made-up sheet, 5 × 4 inches as it shows, in a PDF whose units are `unit` points (/UserUnit): a magenta box
+// of 2 × 1 inch, a cyan bar of 3 × 0.25, a green 1-inch square of stripes 0.25 apart (a pattern), and red
+// outside the part that shows (off > 0). The same on paper whatever the unit.
+async function unitSheet(doc, unit, { rot = 0, off = 0 } = {}) {
+  const { rgb, degrees } = pdfLibAll;
+  const v = (n) => n / unit;
+  const pg = doc.addPage([v(360 + 2 * off), v(288 + 2 * off)]);
+  if (off) {
+    pg.drawRectangle({ x: 0, y: 0, width: v(off - 4), height: v(288 + 2 * off), color: rgb(1, 0, 0) });
+    pg.setCropBox(v(off), v(off), v(360), v(288));
+  }
+  pg.drawRectangle({ x: v(off + 36), y: v(off + 180), width: v(144), height: v(72), color: rgb(1, 0, 1) });
+  pg.drawRectangle({ x: v(off + 36), y: v(off + 36), width: v(216), height: v(18), color: rgb(0, 1, 1) });
+  const pat = doc.context.register(doc.context.stream(`0 1 0 rg 0 0 ${v(9)} ${v(18)} re f`, { Type: 'Pattern', PatternType: 1, PaintType: 1, TilingType: 1, BBox: [0, 0, v(18), v(18)], XStep: v(18), YStep: v(18), Resources: {}, Matrix: [1, 0, 0, 1, v(off), v(off)] }));
+  pg.node.normalizedEntries().Resources.set(PDFName.of('Pattern'), doc.context.obj({ P1: pat }));
+  pg.pushOperators(pdfLibAll.PDFOperator.of('q', []), pdfLibAll.PDFOperator.of('/Pattern cs /P1 scn', []), pdfLibAll.rectangle(v(off + 252), v(off + 72), v(72), v(72)), pdfLibAll.fill(), pdfLibAll.PDFOperator.of('Q', []));
+  if (unit !== 1) pg.node.set(PDFName.of('UserUnit'), doc.context.obj(unit));
+  pg.setRotation(degrees(rot));
+  return pg;
+}
+// Each page as it's drawn, at 1 pixel a point: its size, and the box around each color ([x, y, w, h], from the top left).
+async function measured(bytes) {
+  const doc = await pdfjsLib.getDocument({ data: bytes.slice(), isEvalSupported: false }).promise;
+  const out = [];
+  for (let n = 1; n <= doc.numPages; n++) {
+    const p = await doc.getPage(n);
+    const vp = p.getViewport({ scale: 1 });
+    const c = document.createElement('canvas'); c.width = Math.round(vp.width); c.height = Math.round(vp.height);
+    const g = c.getContext('2d', { willReadFrequently: true });
+    await p.render({ canvasContext: g, viewport: vp }).promise;
+    const px = g.getImageData(0, 0, c.width, c.height).data;
+    const page = { size: [c.width, c.height], unit: p.userUnit, inks: {} };
+    for (let i = 0; i < px.length; i += 4) {
+      const k = { '100': 'red', '101': 'magenta', '011': 'cyan', '010': 'green' }[[0, 1, 2].map((j) => (px[i + j] > 200 ? 1 : px[i + j] < 55 ? 0 : 'x')).join('')];
+      if (!k) continue;
+      const x = (i / 4) % c.width; const y = Math.floor(i / 4 / c.width);
+      const b = (page.inks[k] ||= [x, y, x, y]);
+      b[0] = Math.min(b[0], x); b[1] = Math.min(b[1], y); b[2] = Math.max(b[2], x); b[3] = Math.max(b[3], y);
+    }
+    for (const [k, b] of Object.entries(page.inks)) page.inks[k] = [b[0], b[1], b[2] - b[0] + 1, b[3] - b[1] + 1];
+    // How many green stripes: along the middle of their square, whichever way they run.
+    const [gx, gy, gw, gh] = page.inks.green || [0, 0, 0, 0];
+    const green = (x, y) => { const i = (y * c.width + x) * 4; return px[i] < 128 && px[i + 1] > 128 && px[i + 2] < 128; };
+    const runs = (n, at) => { let r = 0; for (let k = 0; k < n; k++) if (at(k) && !(k && at(k - 1))) r++; return r; };
+    page.stripes = Math.max(runs(gw, (k) => green(gx + k, gy + (gh >> 1))), runs(gh, (k) => green(gx + (gw >> 1), gy + k)));
+    out.push(page);
+  }
+  await doc.destroy();
+  return out;
+}
+const UNITS = [1, 0.5, 1.5, 2, 3];
+const UNIT_CASES = [{}, { rot: 90 }, { rot: 180, off: 40 }, { rot: 270, off: 40 }, { off: 40 }];
+// The measured page has the sheet's marks at `s` times their size, wherever they are.
+function marksAt(page, s, turned, what) {
+  const dims = (k, w, h) => {
+    const b = page.inks[k];
+    ok(b, `${what}: ${k} is there`);
+    near(b[2], (turned ? h : w) * s, 2.1, `${what}: ${k} across`);
+    near(b[3], (turned ? w : h) * s, 2.1, `${what}: ${k} down`);
+  };
+  dims('magenta', 144, 72);
+  dims('cyan', 216, 18);
+  eq(page.stripes, 4, `${what}: the pattern's stripes`);
+  ok(!page.inks.red, `${what}: nothing from outside the part that shows`);
+}
+const samePlaces = (a, b, what) => {
+  eq(a.size, b.size, `${what}: the paper`);
+  for (const k of ['magenta', 'cyan', 'green']) a.inks[k].forEach((v, i) => near(v, b.inks[k][i], 1.1, `${what}: where ${k} is`));
+  eq(a.stripes, b.stripes, `${what}: the pattern's stripes`);
+};
+
+test('print sheets: a PDF with units of its own (UserUnit) prints at its real size', async () => {
+  const doc = await PDFDocument.create();
+  const list = UNIT_CASES.flatMap((c) => UNITS.map((unit) => ({ ...c, unit }))); // (all in one PDF)
+  for (const c of list) await unitSheet(doc, c.unit, c);
+  const bytes = await doc.save();
+  const pages = (await measured(bytes)).map((p) => ({ w: p.size[0], h: p.size[1] }));
+  const margins = { l: 18, r: 54, t: 18, b: 90 };
+  for (const [how, o, paper, want] of [
+    ['actual', { scale: 'actual' }, { w: 612, h: 792 }, () => 1],
+    ['shrink, with room', { scale: 'shrink' }, { w: 612, h: 792 }, () => 1],
+    ['shrink, too big', { scale: 'shrink' }, { w: 300, h: 400 }, (t) => (t ? Math.min(228 / 288, 292 / 360) : Math.min(328 / 360, 192 / 288))],
+    ['fit', { scale: 'fit' }, { w: 612, h: 792 }, (t) => (t ? Math.min(540 / 288, 684 / 360) : Math.min(720 / 360, 504 / 288))],
+    ['50%', { scale: 'custom', percent: 50 }, { w: 612, h: 792 }, () => 0.5],
+  ]) {
+    const got = await measured(await imposePdf(bytes, layoutSheets(pages, { paper, margins, orient: 'auto', mode: 'scale', ...o })));
+    eq(got.length, list.length, how);
+    got.forEach((p, i) => {
+      const { unit, rot = 0, off = 0 } = list[i];
+      const what = `${how}, unit ${unit}, turned ${rot}, cropped ${off}`;
+      const turned = rot % 180 !== 0;
+      eq([p.unit, ...p.size], [1, ...(turned ? [paper.w, paper.h] : [paper.h, paper.w])], `${what}: the paper picked`);
+      marksAt(p, want(turned), turned, what);
+      samePlaces(p, got[i - (i % UNITS.length)], what); // (as the one in plain points)
+    });
+  }
+  // Only the part in view, a few pages of it, tiles, and several on a sheet: the same as in plain points.
+  const only = async (unit, o, n = 1) => {
+    const d = await PDFDocument.create();
+    for (let i = 0; i < n; i++) await unitSheet(d, unit, { rot: 90, off: 40 });
+    return measured(await imposePdf(await d.save(), layoutSheets(Array.from({ length: n }, () => ({ w: 288, h: 360 })), { paper: { w: 612, h: 792 }, margins, orient: 'portrait', ...o })));
+  };
+  for (const [what, o, n] of [['current view', { mode: 'scale', scale: 'actual', region: [30, 20, 240, 330] }], ['several on a sheet', { mode: 'nup', nup: 4 }, 3]]) {
+    const plain = await only(1, o, n);
+    for (const unit of [0.5, 2]) (await only(unit, o, n)).forEach((p, i) => samePlaces(p, plain[i], `${what}, unit ${unit}`));
+  }
+  const tiles = { mode: 'tile', percent: 200, orient: 'portrait' };
+  const plain = await only(1, tiles); const twice = await only(2, tiles);
+  eq(twice.map((p) => [p.size, p.inks]), plain.map((p) => [p.size, p.inks]), 'tiles');
+});
+
+test('print sheets: a crop box that reaches past the sheet', async () => {
+  const doc = await PDFDocument.create();
+  const pg = await unitSheet(doc, 1);
+  pg.setCropBox(-50, -30, 500, 400); // (PDF readers show the sheet, 360 × 288)
+  const got = await measured(await imposePdf(await doc.save(), layoutSheets([{ w: 360, h: 288 }], { paper: { w: 360, h: 288 }, margins: {}, orient: 'landscape', mode: 'scale', scale: 'actual' })));
+  eq(got[0].inks.magenta, [36, 36, 144, 72], 'the drawing isn\'t moved');
+});
+
+test('a set for paper is in plain points, a set as a PDF keeps its sheets\' own units', async () => {
+  const doc = await PDFDocument.create();
+  const list = UNIT_CASES.flatMap((c) => UNITS.map((unit) => ({ ...c, unit })));
+  for (const c of list) await unitSheet(doc, c.unit, c);
+  const bytes = await doc.save();
+  const before = hex(bytes);
+  const was = await measured(bytes);
+  const raw72 = async (b) => (await PDFDocument.load(b)).getPages().map((p) => { const { width, height } = p.getCropBox(); return [Math.round(width), Math.round(height)]; });
+  const parts = [...list.map((_, i) => ({ bytes, page: i })), { bytes, page: 3 }]; // (one of them twice)
+  const paper = await combinePdfs(parts, { forPrint: true });
+  const got = await measured(paper);
+  eq(await raw72(paper), parts.map(() => [360, 288]), 'what a printer that knows no units goes by');
+  got.forEach((p, i) => {
+    const { unit, rot = 0, off = 0 } = list[i] || list[3];
+    const what = `unit ${unit}, turned ${rot}, cropped ${off}`;
+    eq(p.unit, 1, what);
+    marksAt(p, 1, rot % 180 !== 0, what);
+    samePlaces(p, was[i] || was[3], what);
+  });
+  const kept = await measured(await combinePdfs(parts));
+  eq(kept.slice(0, list.length), was, 'made into one PDF');
+  eq(hex(bytes), before, 'the sheets\' own file');
+});
+
 test('print sheets: cropped pages, other apps\' markups, hidden layers, blank pages, labels, limits', async () => {
   const render = async (bytes) => {
     const doc = await pdfjsLib.getDocument({ data: bytes.slice(), isEvalSupported: false }).promise;
