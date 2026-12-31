@@ -28721,7 +28721,7 @@ async function mergeMarkupsDialog() {
       const here = theirs.filter((it) => it.page < state.pages.length);
       offPage += theirs.length - here.length;
       // (which of this PDF's layers each is on; one it lacks is added, but not in a live session)
-      const L = await matchLayers(bytes, res.bytes, here, { rename: state.renamedLayers, add: !state.live });
+      const L = await matchLayers(bytes, res.bytes, here, { rename: state.renamedLayers, layers: state.layers, add: !state.live });
       bytes = L.bytes;
       for (const it of here) {
         if (L.left.has(it)) { noLayer++; continue; }

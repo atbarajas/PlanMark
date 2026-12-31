@@ -5748,6 +5748,37 @@ test('markups merged from another copy of a PDF go on the same layer or rule in 
   eq([m.same({ page: 0 }, t.items[2]), m.same({ page: 0 }, { page: 0 })], [false, true], 'no layer, and a rule');
 });
 
+test('a markup merged onto a hidden layer already in the PDF stays on it through page changes before a save', async () => {
+  const id = async (bytes) => { const d = await PDFDocument.load(bytes); const x = PDFHexString.of('00112233445566778899AABBCCDDEEFF'); d.context.trailerInfo.ID = d.context.obj([x, x]); return d.save(); };
+  // (page 2's own markup is on the hidden one too, so the document knows that layer, but not page 1)
+  for (const [how, own] of [['no markup on it yet', [[0, 'a', 'mine']]], ['one on another page', [[0, 'a', 'mine'], [1, 'b', 'other']]]]) {
+    const base = await takenIn(await id(await markedPdf(UTIL, own, { pages: 2 })));
+    const theirs = await takenIn(await id(await markedPdf(UTIL, [[0, 'b', 'merged']], { pages: 2 })));
+    const m = await matchLayers(base.bytes, theirs.bytes, theirs.items);
+    const items = [...base.items, ...theirs.items];
+    const rest = own.length > 1 ? 'other:b' : '';
+    eq(await marksOn(await exportPdf(m.bytes, items, { layers: MIXED })), `mine:a merged:b | ${rest}`, `saved, ${how}`);
+    const swapped = items.map((it) => ({ ...it, page: 1 - it.page }));
+    eq(await marksOn(await exportPdf(await pageOps.reorderPages(m.bytes, [1, 0]), swapped, { layers: MIXED })), `${rest} | mine:a merged:b`, `pages moved, ${how}`);
+    eq(await marksOn(await exportPdf(await pageOps.deletePages(m.bytes, [1]), items.filter((it) => !it.page), { layers: MIXED })), 'mine:a merged:b', `the other page deleted, ${how}`);
+    eq(await marksOn(await exportPdf(await pageOps.extractPages(m.bytes, [0]), items.filter((it) => !it.page), { layers: MIXED })), 'mine:a merged:b', `the page copied out, ${how}`);
+    const into = await pageOps.insertFrom(await layeredPdf({ z: { name: 'Utilities' } }, [[['z', 'green']]], noConfig), 1, m.bytes);
+    eq((await marksOn(await exportPdf(into.bytes, items.map((it) => ({ ...it, page: it.page + 1 })), {}))).split(' | ')[1], 'mine:a merged:b', `put into another PDF, ${how}`);
+    eq((await matchLayers(m.bytes, theirs.bytes, theirs.items)).bytes === m.bytes, true, 'merged again: the PDF needs no change');
+  }
+});
+
+test('a markup known only by its layer\'s name counts as on the layer it\'s saved on, when merging', async () => {
+  const base = await takenIn(await markedPdf(UTIL, [[0, 'c', 'x']]));
+  const theirs = await takenIn(await markedPdf(UTIL, [[0, 'a', 'on'], [0, 'b', 'off']]));
+  const m = await matchLayers(base.bytes, theirs.bytes, theirs.items, { layers: MIXED });
+  for (const layerKey of [undefined, '']) {
+    const mine = { page: 0, layer: 'Utilities', layerKey };
+    eq(theirs.items.map((it) => m.same(mine, it)), [true, false], 'the one that shows');
+  }
+  eq(await marksOn(await exportPdf(base.bytes, [{ ...RECT, page: 0, layer: 'Utilities', comment: 'new' }], { layers: MIXED })), 'new:a', 'as it\'s saved');
+});
+
 test('a Bluebeam Cloud+ with its text and its cloud on different layers isn\'t made one markup', async () => {
   for (const [on, types] of [['a', ['cloudplus']], ['b', ['callout', 'cloud']]]) {
     const doc = await PDFDocument.load(await markedPdf(UTIL, []));

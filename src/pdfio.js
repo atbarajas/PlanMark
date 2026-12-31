@@ -6854,10 +6854,10 @@ export async function readLayerKeys(bytes) {
 // is on in that one, and gives it that one's layerKey. By what the layer is, never only by its name where
 // several have it. A layer or rule this PDF doesn't have is copied into it, on or off as in the other.
 // bytes, from: this PDF and the other, as open here; items: the other's markups (changed in place).
-// rename: as in layerFinder. add: false when this PDF can't be changed now (in a live session).
-// Returns { bytes, added: whether they're new, left: Set of the markups whose layer would have to be added but
+// rename: as in layerFinder. layers: this PDF's, as in the Layers panel. add: false when this PDF can't be changed now (in a live session).
+// Returns { bytes, added: whether a layer or rule was added, left: Set of the markups whose layer would have to be added but
 // can't, same(mine, theirs): whether a markup here and one of those are on the same layer or rule }.
-export async function matchLayers(bytes, from, items, { rename = [], add = true } = {}) {
+export async function matchLayers(bytes, from, items, { rename = [], layers = [], add = true } = {}) {
   const [doc, src] = await Promise.all([bytes, from].map((b) => PDFDocument.load(b, { updateMetadata: false, parseSpeed: ParseSpeeds.Fastest })));
   const ctx = doc.context;
   const name = (d, r) => decode(d.context.lookup(r).get(N('Name'))) || '';
@@ -6946,28 +6946,48 @@ export async function matchLayers(bytes, from, items, { rename = [], add = true 
     notes.push([it, ref]);
   }
   // (a PDF with no id of its own: the one its keys go by is kept from now on)
-  if (add && notes.length && !steady) { doc.catalog.set(PMLAYERFILE, N(layerFileId(doc) || '0')); added = true; }
-  if (added) {
-    for (const [it, ref] of notes) {
-      noteLayerKey(ctx, doc.catalog, it.layerKey, ref);
-      const page = doc.getPages()[it.page];
-      if (page) noteLayerKey(ctx, page.node, it.layerKey, ref);
-    }
-    settleLayers(doc, [marks]);
+  let changed = added;
+  if (add && notes.length && !steady) { doc.catalog.set(PMLAYERFILE, N(layerFileId(doc) || '0')); changed = true; }
+  // (noted on their pages also when the layer was here already, as they need it once a page is copied out)
+  if (add) for (const [it, ref] of notes) for (const at of [doc.catalog, doc.getPages()[it.page]?.node]) {
+    if (!at || dictAt(at, 'PMLayerKeys')?.has(N(it.layerKey))) continue;
+    noteLayerKey(ctx, at, it.layerKey, ref);
+    changed = true;
   }
+  if (added) settleLayers(doc, [marks]);
   const mine = layerFinder(doc, rename);
+  // This PDF's layers by name, as applyLayers has them when saving.
+  let names = null;
+  const byNameNow = () => {
+    const refs = new Map();
+    refs.every = new Map();
+    refs.off = new Set();
+    refs.onPage = layersByPage(doc);
+    const shows = shownByFile(doc);
+    const given = new Map(layers.map((l) => [l.name, l]));
+    for (const ref of listedLayers(doc)) {
+      const nm = layerNameNow(ctx.lookup(ref), rename);
+      if (!refs.has(nm)) { refs.set(nm, ref); refs.every.set(nm, []); }
+      refs.every.get(nm).push(ref);
+      const L = given.get(nm);
+      if (!(L && !L.mixed?.visible ? L.visible !== false : shows(ref))) refs.off.add(String(ref));
+    }
+    return refs;
+  };
   const place = (it) => {
     const L = mine(it);
     if (L) return layerSays(ctx, L.ref);
-    const all = it.layer ? listedLayers(doc).filter((r) => layerNameNow(ctx.lookup(r), rename) === it.layer) : [];
-    return all.length === 1 ? layerSays(ctx, all[0]) : null; // (null: only its name says)
+    if (!it.layer) return null;
+    names ||= byNameNow();
+    const on = layerOf(names, { page: it.page, layer: it.layer }); // (known by its name: the one it's saved on)
+    return on ? layerSays(ctx, on) : null;
   };
   const same = (a, b) => {
     const [x, y] = [place(a), place(b)];
-    // (one only known by name: the same name, which a rule doesn't have)
+    // (a name no layer in this PDF has yet: the same name, which a rule doesn't have)
     return x && y ? x === y : (a.layer || '') === (b.layer || '') && (!!a.layer || !(x || y));
   };
-  return { bytes: added ? await doc.save({ updateFieldAppearances: false }) : bytes, added, left, same };
+  return { bytes: changed ? await doc.save({ updateFieldAppearances: false }) : bytes, added, left, same };
 }
 
 // The layers of a flattened drawing's markups, for when they're put back: (markup, its place in the list,

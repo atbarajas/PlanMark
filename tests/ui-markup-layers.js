@@ -185,6 +185,26 @@ pdf = Buffer.from(`${pdf}xref\n0 24\n${Array.from({ length: 24 }, (_, n) => (at[
     check(await shot(), '- - - green', 'it\'s on that one now');
     check(await layersIn(await save()), 'B, B, rule A+B, Notes', 'and saved on it');
 
+    // One drawn here on that name and saved, then moved to the hidden one of that name in another app: a merge
+    // takes the move, though PlanMark (still open) knows it by its layer's name alone.
+    fs.writeFileSync(file, pdf);
+    await open();
+    await page.evaluate(() => { for (const it of [...window.planmark.state.items]) if (it.comment !== 'm3') window.planmark.deleteItemForTest(it.id); });
+    await page.evaluate(() => { const { page: p, layer, layerKey, id, ...x } = window.planmark.state.items[0]; window.planmark.addItemForTest({ ...x, id: 'drawnhere1', page: 0, rect: [10, 10, 90, 190], comment: 'mine', layer: 'Utilities', created: '2026-01-01T00:00:00.000Z', modified: '2026-01-01T00:00:00.000Z' }); });
+    const drawn = await save();
+    check(await layersIn(drawn), 'A, Notes', 'one drawn here is saved on the one that shows');
+    fs.writeFileSync(theirs, Buffer.from(await page.evaluate(async (b) => {
+      const { PDFDocument, PDFName } = await import('/vendor/pdf-lib.esm.min.js');
+      const N = (k) => PDFName.of(k);
+      const d = await PDFDocument.load(new Uint8Array(b));
+      const a = d.getPages()[0].node.lookup(N('Annots')).asArray().map((r) => d.context.lookup(r)).find((x) => x.lookup(N('Contents'))?.decodeText() === 'mine');
+      a.set(N('OC'), d.catalog.lookup(N('OCProperties')).lookup(N('OCGs')).get(1));
+      return [...await d.save()];
+    }, [...drawn])));
+    check(await merge(), 'Added 0 markups.', 'merged after another app moved it to the hidden one');
+    check(await shot(), '- - - green', 'it\'s hidden now');
+    check(await layersIn(await save()), 'B, Notes', 'and saved on that one');
+
     // One on a rule, copied and pasted while new markups go on a layer.
     fs.writeFileSync(file, pdf);
     await open();
