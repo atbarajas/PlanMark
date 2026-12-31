@@ -139,6 +139,28 @@ export function scaleLabel(inchesPerPt, display, unit = 1) {
   }
 }
 
+// The scale a name says (real length / paper length), with how far off the name's own rounding can
+// make it: { ratio, within }. Reads what scaleLabel writes, the presets' names and other apps' "1 in =
+// 20 ft"; null for anything else (never a guess).
+export function parseScaleLabel(label) {
+  const t = String(label ?? '').trim().replace(/[′’‘]/g, "'").replace(/[″“”]/g, '"').replace(/\s+/g, ' ');
+  const NUM = '\\d*\\.?\\d+';
+  let m = new RegExp(`^1 ?: ?(${NUM})( \\(full size\\))?$`).exec(t);
+  if (m) return +m[1] > 0 ? { ratio: +m[1], within: 0.005 / +m[1] } : null; // (to two places)
+  m = new RegExp(`^(\\d+ \\d+/\\d+|\\d+/\\d+|${NUM}) ?(?:"|in\\b\\.?) ?= ?(.+)$`).exec(t);
+  if (!m) return null;
+  const paper = parseFraction(m[1]);
+  const said = m[2];
+  let real = null; let within = 0;
+  const one = new RegExp(`^(${NUM}) ?('|"|ft|in|yd|m|cm|mm)$`).exec(said);
+  if (one) {
+    const u = { "'": 'ft', '"': 'in' }[one[2]] || one[2];
+    real = +one[1] * UNIT_IN[u];
+    within = +one[1] > 0 ? 0.00005 / +one[1] : 0; // (to four)
+  } else if (/^\d+'[ -]*(?:\d+(?: \d+\/\d+)?|\d+\/\d+)"$/.test(said)) real = parseLength(said, 'ft');
+  return paper > 0 && Number.isFinite(paper) && real > 0 && Number.isFinite(real) ? { ratio: real / paper, within } : null;
+}
+
 // Areas: input is real square inches.
 const nfd = (n, d) => n.toLocaleString(undefined, { minimumFractionDigits: d, maximumFractionDigits: d });
 

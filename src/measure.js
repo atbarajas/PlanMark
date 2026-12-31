@@ -133,6 +133,7 @@ export const setRotationLookup = (fn) => { rotationOf = fn; };
 let unitOf = () => 1;
 export const setUnitLookup = (fn) => { unitOf = fn; };
 export const paperUnit = (page) => unitOf(page) || 1;
+export const pageTurn = (page) => rotationOf(page) || 0;
 const paperInches = (page) => paperUnit(page) / 72; // in one unit of the page
 // Measures with another document's page turns and units (a sheet of a set that isn't the one open).
 export function withRotations(fn, run, units = () => 1) {
