@@ -38988,7 +38988,7 @@ $('#dkKeep').onclick = () => {
 function underWay() {
   const d = state.draft;
   const drawn = d && { ...d, closing: 0, pts: d.clicking && d.pts ? d.pts.slice(0, -1) : d.pts };
-  return drawn || state.textEdit ? JSON.stringify([drawn, state.textEdit && [state.textEdit.page, state.textEdit.quad, $('#teInput').value]]) : '';
+  return drawn || state.textEdit ? JSON.stringify([drawn, state.textEdit && [state.textEdit.page, state.textEdit.quad, $('#teInput').value, $('#teFont').value, $('#teColor').value, $('#teReflow').checked]]) : '';
 }
 $('#dkReload').onclick = async () => {
   if (!noticeHere()) { hideDiskBar(); checkDiskNow(); return; }
@@ -39010,6 +39010,8 @@ $('#dkReload').onclick = async () => {
   if (active !== tab) return; // (another document came to the front: that one isn't closed)
   if (state.fileHandle?.path !== path || state.fileStamp !== opened || state.live) { checkDiskNow(); return; } // (saved meanwhile: what was read is old)
   if (drag && (LIFT_DRAGS.has(drag.kind) || MANY_DRAGS.has(drag.kind))) finishDragNow();
+  // A form field, or a box in a panel, takes what's typed once it's left: so it's left now.
+  if (document.activeElement?.matches('input, textarea, select')) document.activeElement.blur();
   finishEdit();
   const edited = (state.dirty && state.editSeq !== seq) || (underWay() && underWay() !== begun) || hasStrayEditor(tab);
   if (edited && !confirm(`You changed “${state.fileName}” while it was being read from disk. Reload it anyway? Those changes will be lost.\n\n${keep()}`)) { checkDiskNow(); return; }

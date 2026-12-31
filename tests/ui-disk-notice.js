@@ -11,9 +11,10 @@ const path = require('path');
   const dir = fs.mkdtempSync(path.join(__dirname, '.tmp-disk-notice-'));
   const browser = await chromium.launch();
   const sample = fs.readFileSync(path.join(__dirname, '../samples/sample-plan.pdf'));
+  const form = fs.readFileSync(path.join(__dirname, 'fixtures/form-boxes.pdf'));
   const theirs = Buffer.concat([sample, Buffer.from('\n% a coworker\'s newer version')]);
   try {
-    const start = async (name) => {
+    const start = async (name, pdf = sample) => {
       const page = await (await browser.newContext({ viewport: { width: 1400, height: 900 } })).newPage();
       const s = { page, file: path.join(dir, `${name}.pdf`), copy: path.join(dir, `${name} copy.pdf`), hold: null, said: [], answers: [] };
       // The Save window answers with the copy's name; an answer about a file can be held back.
@@ -41,8 +42,8 @@ const path = require('path');
       await page.goto('http://127.0.0.1:8765/index.html');
       await page.waitForTimeout(800);
       if (await page.$('#recoverDlg[open]')) await page.click('#recoverDlg button[value=later]');
-      fs.writeFileSync(s.file, sample);
-      await page.evaluate(([x, f]) => window.planmark.openBytes(new Uint8Array(x), f.split('/').pop(), { path: f }), [[...sample], s.file]);
+      fs.writeFileSync(s.file, pdf);
+      await page.evaluate(([x, f]) => window.planmark.openBytes(new Uint8Array(x), f.split('/').pop(), { path: f }), [[...pdf], s.file]);
       await page.waitForTimeout(500);
       await page.evaluate(() => window.planmark.addItemForTest({ id: 'mine', type: 'rect', page: 0, rect: [100, 100, 200, 160], color: '#ff0000', width: 2, opacity: 1, layer: '' }));
       return s;
@@ -161,8 +162,8 @@ const path = require('path');
     }
 
     // Reload while the file takes its time: work done meanwhile isn't dropped without asking.
-    const reload = async (name, meanwhile, how = 'read', before = null) => {
-      const t = await start(name);
+    const reload = async (name, meanwhile, how = 'read', before = null, pdf = sample) => {
+      const t = await start(name, pdf);
       await t.page.evaluate(() => window.planmark.save()); // (nothing unsaved)
       fs.writeFileSync(t.file, theirs);
       await t.page.evaluate(() => window.planmark.checkDiskNow());
@@ -210,13 +211,32 @@ const path = require('path');
     check(s.asIs === 1 && s.said.length === 1 && !s.now.draft, `only the pointer moved: asked once (${s.said.length})`);
     await s.page.context().close();
 
-    s = await reload('Text edit', async (t) => {
-      t.answers = [false];
+    const editText = async (t) => {
       const q = await t.page.evaluate(async () => { const c = await (await window.planmark.state.pdf.getPage(1)).getTextContent(); const i = c.items.find((x) => x.str.trim().length > 6 && x.transform[1] === 0); return [i.transform[4] + i.width / 2, i.transform[5] + i.height / 3]; });
       await tool(t, 'edittext'); await tap(t, ...q); await t.page.waitForTimeout(500);
-      await t.page.fill('#teInput', 'Words typed meanwhile');
-    });
+    };
+    s = await reload('Text edit', async (t) => { t.answers = [false]; await editText(t); await t.page.fill('#teInput', 'Words typed meanwhile'); });
     check(s.asIs === 0 && s.said.length === 1 && s.now.typed === 'Words typed meanwhile', `the PDF's own text being edited: asked, and the words are kept (${s.said.length} asked, ${s.now.typed})`);
+    await s.page.context().close();
+
+    for (const [what, sel, change] of [['font', '#teFont', (t) => t.page.selectOption('#teFont', 'std:Courier')], ['color', '#teColor', (t) => t.page.fill('#teColor', '#ff0000')]]) {
+      let was;
+      s = await reload(`Text ${what}`, async (t) => { t.answers = [false]; was = await t.page.inputValue(sel); await change(t); }, 'read', editText);
+      const is = await s.page.inputValue(sel);
+      check(s.asIs === 1 && s.said.length === 2 && s.now.typed !== null && is !== was, `only the ${what} changed in a text edit already begun: asked again, and it's kept (${s.asIs} + ${s.said.length - s.asIs}, ${was} to ${is})`);
+      await s.page.context().close();
+    }
+
+    // Typed in a form field, or a markup's box in a panel, and not left yet: it isn't in the document so far.
+    const field = '.formlayer input.ff:not([disabled])';
+    const typeIn = async (t) => { t.answers = [false]; await t.page.locator(field).first().click(); await t.page.keyboard.type('Typed meanwhile'); };
+    s = await reload('Form', typeIn, 'read', null, form);
+    const values = () => s.page.evaluate(() => JSON.stringify(window.planmark.state.formValues));
+    check(s.asIs === 0 && s.said.length === 1 && /while it was being read/.test(s.said[0]) && /Typed meanwhile/.test(await values()) && s.now.dirty, `a form field being typed in: asked, and the words are kept, unsaved (${s.said.length} asked)`);
+    await s.page.context().close();
+
+    s = await reload('Form left alone', async (t) => { await t.page.locator(field).first().click(); }, 'read', null, form);
+    check(s.said.length === 0, 'in a form field with nothing typed: reloaded without asking');
     await s.page.context().close();
 
     s = await reload('Saved meanwhile', async (t) => {
