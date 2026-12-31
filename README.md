@@ -2297,6 +2297,10 @@ Split a takeoff by area, phase or station range:
     or save it, and when its page is copied. A new markup goes on one that shows.
   - A markup another app put on a rule about several layers ("only while both are on") keeps that rule. Its
     Layer in the Details panel says **Several layers (set in the PDF)** until you pick another.
+  - **Merge markups**, and markups carried onto a revised drawing, go on the same layer in this PDF. A layer or
+    rule it doesn't have is added, hidden if it was hidden. (During a live session it can't be, so those
+    markups are left out, and PlanMark says so.) A markup that only went to another layer counts as changed.
+  - A Bluebeam Cloud+ with its text and a cloud on different layers comes in as a group of separate markups.
 - Flattening keeps a markup on its layer, so a flattened markup layer can still be turned off.
 - **Pick several layers**: click a layer, **Shift-click** another to take everything between, or
   **⌘-click** (Ctrl-click on Windows) to add or take one. The eye on a picked layer, and the buttons

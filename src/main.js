@@ -2,7 +2,7 @@ import * as pdfjsLib from '../vendor/pdf.min.mjs';
 import {
   importPdf, exportPdf, rewritePdf, flattenItems, unflattenPages, countFlattened, addOcrText, contentLayerNames, flattenForm, printPdf, combinePdfs,
   listForeign, takeForeign, idsInUse, releaseLooks, editForeign, isoDate as pdfDateIso, readState,
-  withLayerStates, readLayerProps, readLayerKeys, layerGroupShows, pageContentSizes, fieldsIntoPages, isPayColumn, payDataIn,
+  withLayerStates, readLayerProps, readLayerKeys, layerGroupShows, matchLayers, pageContentSizes, fieldsIntoPages, isPayColumn, payDataIn,
 } from './pdfio.js';
 import { pageTextItems, searchItems, searchText, subQuad, widthFrac, findReplaceText, findReplaceRuns } from './textsearch.js';
 import {
@@ -825,7 +825,7 @@ function commit() {
     if (state.live?.known.has(it.id)) continue; // someone else's markup, from the session: not made here
     it.created = nowIso();
     it.author ||= me();
-    if (state.activeLayer && !it.layer) it.layer = state.activeLayer;
+    if (state.activeLayer && !it.layer && !onLayerRule(it)) it.layer = state.activeLayer; // (a copy of one on a rule stays on it)
   }
   // Numbered markups (Revu-style sequences) that close up when one is deleted: numbered again, in this step.
   // (a number typed over on the page first: then it counts as that number)
@@ -28689,7 +28689,7 @@ async function unlockFormDialog() {
 // made by other apps in the other copy aren't brought over (they're listed in the summary).
 const stableJson = (v) => (Array.isArray(v) ? `[${v.map(stableJson).join(',')}]`
   : v && typeof v === 'object' ? `{${Object.keys(v).filter((k) => v[k] !== undefined).sort().map((k) => `${JSON.stringify(k)}:${stableJson(v[k])}`).join(',')}}` : JSON.stringify(v));
-// (layerKey: how this PDF, or the other one, knows the layer; another file's isn't a difference)
+// (layerKey: how this PDF, or the other one, knows the layer; another file's isn't a difference: where it matters, see matchLayers)
 const sameMarkup = (a, b) => stableJson({ ...a, page: 0, layerKey: 0 }) === stableJson({ ...b, page: 0, layerKey: 0 });
 const keepLayerKey = (it, had) => { if (had.layerKey && (had.layer || '') === (it.layer || '')) it.layerKey = had.layerKey; };
 async function mergeMarkupsDialog() {
@@ -28697,64 +28697,97 @@ async function mergeMarkupsDialog() {
   let paths;
   try { paths = await pickPaths(['pdf'], true); } catch (err) { alert(err.message); return; }
   if (!paths?.length) return;
-  const mine = new Map(state.items.map((it) => [it.id, it]));
-  const added = []; const updated = []; let same = 0; let kept = 0; let offPage = 0; let other = 0;
+  const added = []; const updated = new Set(); let same = 0; let kept = 0; let offPage = 0; let other = 0; let moved = 0; let noLayer = 0;
   const byAuthor = new Map();
   const notes = [];
-  begin();
+  const tab = active;
+  const was = new Map(state.items.map((it) => [it.id, stableJson(it)]));
+  let base = null; // the PDF as it is, and with the layers it needs for them
+  let bytes = null;
+  // (worked out on copies: nothing's changed here until it's all been read)
+  const mine = new Map(state.items.map((it) => [it.id, structuredClone(it)]));
   try {
+    base = await settledBase();
+    bytes = base;
     for (const path of paths) {
       if (path === state.fileHandle?.path) continue;
       busy(`Reading ${baseName(path)}…`);
-      const { bytes } = await readPath(path);
-      const res = await importPdf(bytes, () => '#1c62b9');
+      const res = await importPdf((await readPath(path)).bytes, () => '#1c62b9');
       (res.assets || []).forEach(addAsset);
       other += res.foreignCount ?? res.foreign?.length ?? 0;
       const n = res.pageCount ?? null;
       if (n && n !== state.pages.length) notes.push(`${baseName(path)} has ${n} pages; this PDF has ${state.pages.length}. Markups go on the same page number.`);
-      for (const raw of res.items) {
-        const it = normalizeItem(raw);
-        if (it.page >= state.pages.length) { offPage++; continue; }
+      const theirs = res.items.map(normalizeItem);
+      const here = theirs.filter((it) => it.page < state.pages.length);
+      offPage += theirs.length - here.length;
+      // (which of this PDF's layers each is on; one it lacks is added, but not in a live session)
+      const L = await matchLayers(bytes, res.bytes, here, { rename: state.renamedLayers, add: !state.live });
+      bytes = L.bytes;
+      for (const it of here) {
+        if (L.left.has(it)) { noLayer++; continue; }
         const have = mine.get(it.id);
         if (!have) {
-          state.items.push(it);
           mine.set(it.id, it);
           added.push(it);
           const a = it.author || 'Unknown';
           byAuthor.set(a, (byAuthor.get(a) || 0) + 1);
           continue;
         }
-        if (sameMarkup(have, it)) { same++; continue; }
+        const sameLayer = L.same(have, it);
+        const sameRest = sameMarkup({ ...have, layer: 0 }, { ...it, layer: 0 });
+        if (sameLayer && sameRest) { same++; continue; }
         // In both, but different: replies from both; the rest from whichever was changed last.
         const replies = [...(have.replies || [])];
         for (const r of it.replies || []) if (!replies.some((x) => x.id === r.id || (x.text === r.text && x.author === r.author))) replies.push(r);
         const theirsNewer = (it.modified || '') > (have.modified || '');
         const before = stableJson(have);
-        keepLayerKey(it, have);
+        const { layer, layerKey } = have;
         if (theirsNewer) Object.assign(have, it);
+        // (put on another layer in another app, which doesn't date it: neither is newer, and that's taken)
+        if (!sameLayer && (theirsNewer || (sameRest && (it.modified || '') === (have.modified || '')))) {
+          if (it.layer) have.layer = it.layer; else delete have.layer;
+          have.layerKey = it.layerKey || ''; // (none: said, as in putOnLayer)
+          moved++;
+        } else {
+          if (layer) have.layer = layer; else delete have.layer;
+          if (layerKey !== undefined) have.layerKey = layerKey; else delete have.layerKey;
+        }
         if (replies.length) have.replies = replies.sort((x, y) => String(x.date).localeCompare(String(y.date)));
-        if (stableJson(have) !== before) updated.push(have); else kept++;
+        if (stableJson(have) !== before) { if (!added.includes(have)) updated.add(have); } else kept++;
       }
     }
   } catch (err) {
     console.error(err);
-    alert(`Couldn't merge the markups.\n\n${err.message || err}`);
+    alert(`Couldn't merge the markups, so nothing was changed.\n\n${err.message || err}`);
+    return;
   } finally { busy(null); }
-  if (!added.length && !updated.length) {
-    pending = null;
+  const lacking = noLayer ? `${noLayer} ${noLayer === 1 ? 'is on a layer' : 'are on layers'} this PDF doesn't have, and ${noLayer === 1 ? 'was' : 'were'} left out. Merge again once the live session has ended.` : '';
+  if (!added.length && !updated.size) {
     const all = same + kept;
-    alert(`Nothing new to merge${all ? `: the ${all} PlanMark markup${all > 1 ? 's' : ''} in the other cop${paths.length > 1 ? 'ies' : 'y'} ${all > 1 ? 'are' : 'is'} already here${kept ? ` (${kept} differ${kept === 1 ? 's' : ''} from yours; yours ${kept === 1 ? 'was' : 'were'} kept)` : ''}` : ''}.${other ? `\n\n${other} markup${other > 1 ? 's' : ''} made in other apps ${other > 1 ? 'weren\'t' : 'wasn\'t'} brought over.` : ''}`);
+    alert([`Nothing new to merge${all ? `: the ${all} PlanMark markup${all > 1 ? 's' : ''} in the other cop${paths.length > 1 ? 'ies' : 'y'} ${all > 1 ? 'are' : 'is'} already here${kept ? ` (${kept} differ${kept === 1 ? 's' : ''} from yours; yours ${kept === 1 ? 'was' : 'were'} kept)` : ''}` : ''}.${other ? `\n\n${other} markup${other > 1 ? 's' : ''} made in other apps ${other > 1 ? 'weren\'t' : 'wasn\'t'} brought over.` : ''}`, lacking].filter(Boolean).join('\n\n'));
     return;
   }
-  commit();
-  renderAll();
+  const swap = new Map([...updated].map((it) => [it.id, it]));
+  const merged = (items) => [...items.map((it) => swap.get(it.id) || it), ...added];
+  // (a coworker in a live session, say, may have changed one of these meanwhile)
+  const now = new Map(state.items.map((it) => [it.id, it]));
+  if (active !== tab || [...swap.keys()].some((id) => !now.has(id) || stableJson(now.get(id)) !== was.get(id)) || added.some((it) => now.has(it.id))) { alert('Not merged: these markups changed here meanwhile. Try again.'); return; }
+  if (bytes !== base) {
+    if (!await pageOp('Merging the markups…', async (at) => (at === base ? { bytes, remap: merged, sameDrawing: true } : null), null, 'annotate')) return;
+  } else {
+    begin();
+    state.items = merged(state.items);
+    commit();
+    renderAll();
+  }
   const who = [...byAuthor].map(([a, k]) => `${a}: ${k}`).join(', ');
   alert([
     `Added ${added.length} markup${added.length === 1 ? '' : 's'}${who ? ` (${who})` : ''}.`,
-    updated.length ? `Updated ${updated.length} that ${updated.length === 1 ? 'was' : 'were'} changed in the other copy (newer status or comments).` : '',
+    updated.size ? `Updated ${updated.size} that ${updated.size === 1 ? 'was' : 'were'} changed in the other copy (newer status or comments${moved ? ', or another layer' : ''}).` : '',
     same ? `${same} ${same === 1 ? 'was' : 'were'} already here.` : '',
     kept ? `${kept} differ${kept === 1 ? 's' : ''} from yours; yours ${kept === 1 ? 'was' : 'were'} kept.` : '',
     offPage ? `${offPage} on pages this PDF doesn't have ${offPage === 1 ? 'was' : 'were'} skipped.` : '',
+    lacking,
     other ? `${other} made in other apps ${other === 1 ? 'wasn\'t' : 'weren\'t'} brought over.` : '',
     ...notes,
     'Undo takes it back; Save keeps it.',
@@ -31295,7 +31328,7 @@ async function syncLayers(pdf, bytes) {
   state.layerKeys = keys?.all.size ? keys : null;
   if (state.activeLayer && !list.some((l) => l.name === state.activeLayer)) state.activeLayer = '';
   if (changed) { nativeForLayers(); rerenderPages(); } else if (!layersAsSaved()) nativeForLayers();
-  if (state.layerKeys) renderAll(); // (which markups show goes by their own layers, known only now)
+  if (state.layerKeys && state.items.some((it) => it.layerKey)) renderAll(); // (which markups show goes by their own layers, known only now)
   renderLayers();
 }
 
@@ -33698,12 +33731,15 @@ async function applyDrawings(rows, opts) {
         if (opts.carry) {
           const map = pageMapper(oldPage, newPage, T);
           const hasVp = nd.items.some((it) => it.type === 'viewport' && it.page === r.page);
+          const over = [];
           for (const it of [...old.items]) {
             if (it.page !== prev.page || it.superseded || it.type === 'link' || it.type === 'field' || (it.type === 'viewport' && hasVp)) continue;
             const c = moveItem(it, map, r.page, it.type === 'viewport' ? {} : { carriedFrom: from });
             nd.items.push(c);
+            over.push(c);
             if (it.type !== 'viewport') { carried++; rep1.carried++; rep1.carriedItems.push(c); }
           }
+          if (over.some((c) => c.layerKey)) nd.bytes = (await matchLayers(nd.bytes, old.bytes, over)).bytes; // (each on its own layer there too)
           touched.add(r.path);
         }
       }

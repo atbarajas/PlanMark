@@ -1,6 +1,7 @@
 // UI check: another app's markups on two layers of one name (one on, one off), on a rule about both, and on
 // a layer of another name. Opening the PDF makes them PlanMark's, and each stays on its own layer: on screen,
-// switched in the Layers panel, in print, a Snapshot, a copied page, a save, after Undo and opened again.
+// switched in the Layers panel, in print, a Snapshot, a copied page, a merge, a paste, a save, after Undo and
+// opened again.
 // Run with serve.py running: node tests/ui-markup-layers.js
 const { chromium } = require('playwright');
 const fs = require('fs');
@@ -32,14 +33,15 @@ pdf = Buffer.from(`${pdf}xref\n0 24\n${Array.from({ length: 24 }, (_, n) => (at[
     const page = await (await browser.newContext({ viewport: { width: 1400, height: 900 } })).newPage();
     page.setDefaultTimeout(15000);
     page.on('pageerror', (e) => check(e.message, '', 'no page error'));
-    page.on('dialog', (d) => d.accept());
+    const said = [];
+    page.on('dialog', (d) => { said.push(d.message()); d.accept(); });
     fs.writeFileSync(file, pdf);
-    const open = async () => {
+    const open = async (n = 4) => {
       await page.goto(`${BASE}/index.html`);
       await page.waitForTimeout(800);
       if (await page.$('#recoverDlg[open]')) await page.click('#recoverDlg button[value="later"]');
       await page.evaluate(([b, f]) => window.planmark.openBytes(new Uint8Array(b), 'markups.pdf', { path: f }), [[...fs.readFileSync(file)], file]);
-      await page.waitForFunction(() => window.planmark.state.items.length === 4);
+      await page.waitForFunction((k) => window.planmark.state.items.length === k, n);
       await page.waitForTimeout(1000);
       await page.click('[data-ltab="layers"]');
     };
@@ -145,6 +147,58 @@ pdf = Buffer.from(`${pdf}xref\n0 24\n${Array.from({ length: 24 }, (_, n) => (at[
     await page.evaluate(() => { const S = window.planmark.state; const id = S.items.find((i) => i.comment === 'm1').id; window.planmark.editItemForTest(id, { layer: 'Notes' }); });
     check(await shot(), 'green red - green', 'one put on another layer shows with it');
     check(await layersIn(await save()), 'A, Notes, rule A+B, Notes', 'and is saved on it');
+    // Merged from another copy into one without them, and from one where another app put a markup on the other
+    // layer of the same name.
+    fs.writeFileSync(file, pdf);
+    await open();
+    const theirs = path.join(dir, 'theirs.pdf');
+    const first4 = await save();
+    fs.writeFileSync(theirs, first4);
+    const merge = async () => {
+      said.length = 0;
+      await page.evaluate((f) => { window.__devPick = async () => [f]; window.planmarkHost.command('mergeMarkups'); }, theirs);
+      for (let i = 0; i < 60 && !said.length; i++) await page.waitForTimeout(250);
+      await page.waitForTimeout(800);
+      return (said[0] || '').split('\n')[0];
+    };
+    check(await merge(), 'Nothing new to merge: the 4 PlanMark markups in the other copy are already here.', 'merged: nothing new');
+    await page.evaluate(() => { const S = window.planmark.state; for (const it of [...S.items]) window.planmark.deleteItemForTest(it.id); });
+    await save();
+    await open(0);
+    check(await merge(), 'Added 4 markups (A: 4).', 'merged into a copy without them');
+    check(await shot(), same, 'the hidden ones stay hidden');
+    await page.keyboard.press('Control+z'); await page.waitForTimeout(1200);
+    check(String(await page.evaluate(() => window.planmark.state.items.length)), '0', 'undone');
+    await page.keyboard.press('Control+Shift+z'); await page.waitForTimeout(1200);
+    check(await shot(), same, 'and done again');
+    check(await layersIn(await save()), own, 'and saved, each on its own layer');
+    fs.writeFileSync(theirs, Buffer.from(await page.evaluate(async (b) => {
+      const { PDFDocument, PDFName } = await import('/vendor/pdf-lib.esm.min.js');
+      const N = (k) => PDFName.of(k);
+      const d = await PDFDocument.load(new Uint8Array(b));
+      const list = d.getPages()[0].node.lookup(N('Annots')).asArray().map((r) => d.context.lookup(r)).filter((a) => String(a.get(N('Subtype'))) === '/Square');
+      const at = (t) => list.find((a) => a.lookup(N('Contents')).decodeText() === t);
+      at('m0').set(N('OC'), at('m1').get(N('OC')));
+      return [...await d.save()];
+    }, [...first4])));
+    check(await merge(), 'Added 0 markups.', 'merged after one was put on the other layer of that name');
+    check(await shot(), '- - - green', 'it\'s on that one now');
+    check(await layersIn(await save()), 'B, B, rule A+B, Notes', 'and saved on it');
+
+    // One on a rule, copied and pasted while new markups go on a layer.
+    fs.writeFileSync(file, pdf);
+    await open();
+    await eye('Utilities'); await eye('Utilities');
+    await page.selectOption('#lyActive', 'Notes');
+    await page.waitForTimeout(400);
+    const b0 = await page.locator('.page').first().boundingBox();
+    await page.mouse.click(b0.x + b0.width * 0.625, b0.y + b0.height / 2);
+    await page.keyboard.press('Control+c');
+    await page.keyboard.press('Control+v');
+    await page.waitForFunction(() => window.planmark.state.items.length === 5);
+    check(await page.evaluate(() => { const [a, b] = [2, 4].map((i) => window.planmark.state.items[i]); return `${b.layer || 'no name'}, ${b.layerKey === a.layerKey && !!b.layerKey}`; }), 'no name, true', 'a copy of one on a rule stays on the rule');
+    check(String((await layersIn(await save())).split('rule A+B').length - 1), '2', 'and is saved so');
+
     // A Snapshot of the whole page, pasted, with the markups themselves taken away.
     fs.writeFileSync(file, pdf);
     await open();

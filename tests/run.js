@@ -4,7 +4,7 @@
 // They exercise the file code directly (no clicking): opening and saving, every markup type,
 // measurements, password-protected PDFs, redaction, headers & footers and page changes.
 import * as pdfjsLib from '../vendor/pdf.min.mjs';
-import { applyOutsideEdits, collapseSymbols, backgroundFromAppearance, importPdf, exportPdf, editForeign, listForeign, takeForeign, measureScaleOf, combinePdfs, contentLayerNames, readState, readLayerProps, withLayerStates, statusState, isoDate as pdfDateIso, upgradeItem, flattenItems, unflattenPages, countFlattened, flattenForm, printPdf, contentUses, parentTreeWork, payDataIn } from '../src/pdfio.js';
+import { applyOutsideEdits, collapseSymbols, backgroundFromAppearance, importPdf, exportPdf, editForeign, listForeign, takeForeign, measureScaleOf, combinePdfs, contentLayerNames, readState, readLayerProps, withLayerStates, statusState, isoDate as pdfDateIso, upgradeItem, flattenItems, unflattenPages, countFlattened, flattenForm, printPdf, contentUses, parentTreeWork, payDataIn, matchLayers } from '../src/pdfio.js';
 import { md5, rc4, aesCbc, decryptPdf, encryptPdf, protectPdf, checkOwnerPassword, newSecurity, permissionBits, permissionChoices } from '../src/crypt.js';
 import { calOfItems, pasteGeometry, realPasteAt, pasteMap } from '../src/pastecal.js';
 import { withRotations } from '../src/measure.js';
@@ -5699,6 +5699,70 @@ test('flattened markups stay on their own layers, and go back on them when unfla
   // Another app's markup flattened as it is.
   const src = await markedPdf(UTIL, [[0, 'b', 'off']]);
   eq((await squaresShown(await editForeign(src, (await listForeign(src))[0][0].ref, { flatten: true }))), await squaresShown(src), 'one flattened by itself stays hidden');
+});
+
+test('markups merged from another copy of a PDF go on the same layer or rule in this one, or on one added for them', async () => {
+  const marks = [[0, 'a', 'on'], [0, 'b', 'off'], [0, 'all', 'all'], [0, 've', 've'], [0, 'c', 'note'], [1, null, 'plain']];
+  const want = 'on:a off:b all:rule(AllOn a,b) ve:rule(And(a,Not(b))) note:c | plain:-';
+  const theirs = async (layers, list = marks, opts = {}) => { const t = await takenIn(await markedPdf(layers, list, { pages: 2, make: RULES, ...opts })); const s = await exportPdf(t.bytes, t.items, {}); return importPdf(s, color); };
+  const offIn = async (bytes) => { const doc = await PDFDocument.load(bytes); return (doc.catalog.lookup(PDFName.of('OCProperties')).lookup(PDFName.of('D')).lookup(PDFName.of('OFF'))?.asArray() || []).map((r) => String(doc.context.lookup(r).get(PDFName.of('Tag'))).slice(1)).join(); };
+  const bare = await layeredPdf(UTIL, [[['a', 'green']], [['b', 'red']]], noConfig);
+  // A copy without any of those markups.
+  let t = await theirs(UTIL);
+  let m = await matchLayers(bare, t.bytes, t.items);
+  let out = await exportPdf(m.bytes, t.items, { layers: MIXED });
+  const tagless = async (bytes) => { // (which of the layers with that name, by its place in the list: the plain copy has no tags)
+    const doc = await PDFDocument.load(bytes);
+    const list = doc.catalog.lookup(PDFName.of('OCProperties')).lookup(PDFName.of('OCGs')).asArray();
+    list.forEach((r, i) => doc.context.lookup(r).set(PDFName.of('Tag'), PDFName.of('abcdefg'[i])));
+    return marksOn(await doc.save());
+  };
+  eq(await tagless(out), want, 'a copy without them');
+  // In a live session the PDF stays as it is: only a rule it lacks is left out.
+  t = await theirs(UTIL);
+  m = await matchLayers(bare, t.bytes, t.items, { add: false });
+  eq([m.added, m.bytes === bare, [...m.left].map((i) => i.comment)], [false, true, ['all', 've']], 'nothing added');
+  eq(t.items.filter((i) => i.comment === 'off')[0].layerKey !== undefined, true);
+  // A PDF whose layers of that name are numbered otherwise, as many and on or off alike: by their order.
+  const other = await PDFDocument.load(await markedPdf(UTIL, []));
+  const moved = await PDFDocument.create();
+  for (let i = 0; i < 7; i++) moved.context.register(moved.context.obj({}));
+  const [pg] = await moved.copyPages(other, [0]);
+  moved.addPage(pg);
+  const refs = Object.entries(UTIL).map(([k, L]) => moved.context.register(moved.context.obj({ Type: 'OCG', Name: PDFString.of(L.name), Tag: k })));
+  moved.catalog.set(PDFName.of('OCProperties'), moved.context.obj({ OCGs: refs, D: { Order: refs, OFF: [refs[1]] } }));
+  t = await theirs(UTIL, marks.slice(0, 4));
+  m = await matchLayers(await moved.save(), t.bytes, t.items);
+  eq((await marksOn(await exportPdf(m.bytes, t.items, {}))).split(' | ')[0], want.split(' note')[0], 'numbered otherwise');
+  // One with a single layer of that name, shown: the hidden one is added, and stays hidden.
+  const one = await layeredPdf({ z: { name: 'Notes' }, a: { name: 'Utilities' } }, [[], []], noConfig);
+  t = await theirs(UTIL, marks.slice(1, 2));
+  m = await matchLayers(one, t.bytes, t.items);
+  out = await exportPdf(m.bytes, t.items, {});
+  eq([m.added, await marksOn(out), await offIn(out)], [true, 'off:b | ', 'b'], 'added, hidden');
+  // Whether one here and one there are on the same layer.
+  const mine = await theirs(UTIL, marks.slice(0, 3));
+  t = await theirs(UTIL, [[0, 'b', 'on'], [0, 'b', 'off'], [0, 'none', 'all']]);
+  m = await matchLayers(mine.bytes, t.bytes, t.items);
+  eq(mine.items.map((it, i) => m.same(it, t.items[i])), [false, true, false], 'a layer changed there is a difference');
+  eq([m.same({ page: 0 }, t.items[2]), m.same({ page: 0 }, { page: 0 })], [false, true], 'no layer, and a rule');
+});
+
+test('a Bluebeam Cloud+ with its text and its cloud on different layers isn\'t made one markup', async () => {
+  for (const [on, types] of [['a', ['cloudplus']], ['b', ['callout', 'cloud']]]) {
+    const doc = await PDFDocument.load(await markedPdf(UTIL, []));
+    const c = doc.context;
+    const layer = Object.fromEntries(doc.catalog.lookup(PDFName.of('OCProperties')).lookup(PDFName.of('OCGs')).asArray().map((r, i) => ['abc'[i], r]));
+    const S = (t) => PDFString.of(t);
+    const textRef = c.register(c.obj({ Type: 'Annot', F: 4, Subtype: 'FreeText', IT: 'FreeTextCallout', ITEx: 'PolyText', Subj: S('Cloud+'), NM: S('PLUSTEXT'), Rect: [40, 60, 90, 80], CL: [20, 40, 30, 55, 40, 60], Contents: S('REV 3'), DA: S('1 0 0 rg /Helv 10 Tf'), OC: layer.a }));
+    const cloud = c.register(c.obj({ Type: 'Annot', F: 4, Subtype: 'Polygon', IT: 'PolygonCloud', ITEx: 'PolyText', Subj: S('Cloud+'), NM: S('PLUSCLOUD'), BE: { S: 'C', I: 2 }, Vertices: [10, 10, 40, 10, 40, 40, 10, 40], Rect: [0, 0, 50, 50], C: [1, 0, 0], IRT: textRef, RT: 'Group', OC: layer[on] }));
+    doc.getPages()[0].node.set(PDFName.of('Annots'), c.obj([textRef, cloud]));
+    const t = await takenIn(await doc.save());
+    eq(t.items.map((i) => i.type).sort(), types, `the cloud on ${on}`);
+    const back = await PDFDocument.load(await exportPdf(t.bytes, t.items, { layers: MIXED }));
+    eq(back.getPages()[0].node.lookup(PDFName.of('Annots')).asArray().map((r) => back.context.lookup(r)).filter((d) => ['/FreeText', '/Polygon'].includes(String(d.get(PDFName.of('Subtype'))))).map((d) => String(back.context.lookup(d.get(PDFName.of('OC'))).get(PDFName.of('Tag')))).sort(), ['/a', `/${on}`], 'saved');
+    if (on === 'b') ok(t.items[0].group && t.items[0].group === t.items[1].group, 'still a group');
+  }
 });
 
 test('an older PlanMark in a live session doesn\'t take a markup off its own layer', () => {
