@@ -82,6 +82,12 @@ export function assetUrl(id) {
   return null;
 }
 
+// Waits until these assets have a picture (or can't get one), for a drawing that's made once and not
+// again when they're ready, as the screen is.
+export async function assetsReady(ids) {
+  await Promise.all([...new Set(ids)].map((id) => (assetUrl(id) ? null : assets.get(id)?.preparing)));
+}
+
 // ---------- PDF artwork, sharp at any size ----------
 // A PDF stamp (a pasted Snapshot or Snapshot Content, a signature saved as a PDF…) is lines and text,
 // so like the page under it, it should stay sharp however big it's made or however far you zoom in.
