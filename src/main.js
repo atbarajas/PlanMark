@@ -13047,8 +13047,9 @@ const xlLinks = () => store.get('excelLinks', {});
 const xlPdfPath = () => state.fileHandle?.path || null;
 const xlPath = () => (HOST && state.pdf && xlPdfPath() ? xlLinks()[xlPdfPath()] || null : null);
 const xlRuns = new Map(); // workbook path → { stamp, bytes, want, status, problem, left, last,
-// rev (goes up with every change here), hold (what's not being written: see xlHold), ok (the hold let through) }
-const xlRun = (path) => { if (!xlRuns.has(path)) xlRuns.set(path, { stamp: null, bytes: null, want: true, status: '', problem: '', left: [], last: '', rev: 0, hold: null, ok: null }); return xlRuns.get(path); };
+// rev (goes up with every change here), hold (what's not being written: see xlHold), ok (the hold let through),
+// pdf (the opened PDF it was last looked at for) }
+const xlRun = (path) => { if (!xlRuns.has(path)) xlRuns.set(path, { stamp: null, bytes: null, want: true, status: '', problem: '', left: [], last: '', rev: 0, hold: null, ok: null, pdf: null }); return xlRuns.get(path); };
 let xlBusy = false;
 let xlTimer = 0;
 // Values taken from Excel that PlanMark hasn't written back yet (Excel had the workbook open):
@@ -13183,6 +13184,7 @@ async function xlTick() {
   if (pending || drag || state.draft || state.editing) { clearTimeout(xlTimer); xlTimer = setTimeout(xlTick, 1500); return; }
   const doc = active;
   const run = xlRun(path);
+  if (run.pdf !== state.pdf) { run.pdf = state.pdf; run.want = true; } // (opened again: it may not be as it was)
   xlBusy = true;
   try {
     const st = await setHost({ cmd: 'fileInfo', path });
@@ -13296,6 +13298,7 @@ function renderXlDlg() {
   const held = !!run && !run.problem && run.status === 'check' && !!run.hold;
   $('#xlCheck').hidden = !held;
   $('#xlAnyway').hidden = !held;
+  $('#xlCheck').parentElement.hidden = !held; // (no empty row)
   const can = !!(HOST && state.pdf && xlPdfPath());
   $('#xlNew').disabled = !can;
   $('#xlExisting').disabled = !can;
@@ -13319,14 +13322,14 @@ $('#xlNew').onclick = async () => {
   const cols = xlColumns();
   const hold = xlHold(cols);
   if (!quantitiesOk(hold?.n)) return;
-  const pdf = xlPdfPath();
+  const [pdf, shown] = [xlPdfPath(), state.pdf];
   const w = await writeLinked(null, { pdf: state.fileName || '', columns: cols, rows: xlRows(cols) });
   if (w.problem) { alert(w.problem); return; }
   let res;
   try { res = await setHost({ cmd: 'saveFile', data: await toBase64(w.bytes), name: `${(state.fileName || 'Takeoff').replace(/\.pdf$/i, '')} - takeoff.xlsx`, ext: 'xlsx', dir: docDir(), link: true }); } catch (err) { alert(err.message || String(err)); return; }
   if (!res?.path) return;
   xlSetLink(res.path, pdf);
-  xlRuns.set(res.path, { stamp: Number.isFinite(res.mtime) ? { mtime: res.mtime, size: res.size } : null, bytes: w.bytes, want: false, status: 'ok', problem: '', left: w.left, last: '', rev: 0, hold, ok: hold });
+  xlRuns.set(res.path, { stamp: Number.isFinite(res.mtime) ? { mtime: res.mtime, size: res.size } : null, bytes: w.bytes, want: false, status: 'ok', problem: '', left: w.left, last: '', rev: 0, hold, ok: hold, pdf: shown });
   renderXlDlg();
   updateXlChip();
 };

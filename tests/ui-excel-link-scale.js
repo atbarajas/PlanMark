@@ -127,8 +127,18 @@ async function host(m) {
     let got = [asked.length, await cells(['F', 'N', 'P']), await comment(), await chip()];
     check(same(got, [0, ['100', 'Field note', 'F4*10'], 'Field note', 'Excel linked']), 'a right scale: 100 ft in the workbook, nothing asked', got);
 
-    // ---- the PDF with the scale from before, opened where that one was ----
+    // ---- the PDF with the scale from before, opened where that one was: without closing PlanMark, then with ----
     put(PDF, old);
+    writes = 0;
+    await p.evaluate(() => window.planmarkHost.command('closeTab'));
+    await p.waitForSelector('.page canvas', { state: 'detached' });
+    check(asked.length === 1 && /save/i.test(asked[0]), 'closing it asks only about the note from Excel, not saved in the PDF', asked);
+    asked.length = 0;
+    await p.evaluate((f) => window.planmarkHost.open(f), token(PDF));
+    await p.waitForSelector('.page canvas', { state: 'attached' });
+    await p.waitForTimeout(look);
+    got = [asked.length, writes, await chip()];
+    check(same(got, [0, 0, 'Excel: check the scale']), 'closed and opened again at the wrong scale: not written, and the chip says why', got);
     let was = files.get(XL).bytes; writes = 0;
     await start();
     await p.waitForTimeout(look);
@@ -164,7 +174,7 @@ async function host(m) {
 
     // ---- told to go on: just these quantities ----
     await p.click('#xlAnyway'); await p.waitForTimeout(1000);
-    got = [asked.length, writes, await cells(['F', 'N', 'P']), await p.isVisible('#xlAnyway')];
+    got = [asked.length, writes, await cells(['F', 'N', 'P']), await p.evaluate(() => !!document.querySelector('#xlAnyway').parentElement.offsetHeight)];
     check(same(got, [0, 1, ['50', 'Second note', 'F4*10'], false]), 'Update the workbook anyway: written, with what\'s the person\'s kept', got);
     await done();
     await edit('l', { subject: 'Gutter' }); await p.waitForTimeout(look);
