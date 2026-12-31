@@ -157,6 +157,9 @@ export function applyOps(items, ops, revs, ok = () => true) {
     revs.set(id, rev);
     const i = at.get(id);
     const before = i !== undefined ? items[i] : null;
+    // (from an older PlanMark, which doesn't know which of the PDF's layers a markup is on: the one it was on,
+    // while it's still on a layer of that name)
+    if (op.k === 'put' && before?.layerKey && !('layerKey' in op.item) && (before.layer || '') === (op.item.layer || '')) op.item.layerKey = before.layerKey;
     if (op.k === 'put') {
       if (i !== undefined) items[i] = op.item; else { at.set(id, items.length); items.push(op.item); }
     } else if (i !== undefined) { items[i] = null; at.delete(id); removed = true; }

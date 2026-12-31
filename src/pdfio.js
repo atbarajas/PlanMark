@@ -238,6 +238,8 @@ export async function importPdf(bytes, colorFor, { password = '' } = {}) {
   // Layers left out of the file's layer list come back into it, so the Layers panel (and every
   // viewer) knows them; the repaired list is saved with the next save.
   if (repairLayerList(doc)) stripped = true;
+  if (keepLayerFile(doc)) stripped = true;
+  const layerOn = layerReader(doc);
   const pmFieldRefs = new Set(); // form fields PlanMark made: they come back as editable items
   // Custom columns: PlanMark's, and Bluebeam's own (values typed in Bluebeam come back into markups).
   const bbCols = bluebeamColumns(doc);
@@ -293,6 +295,7 @@ export async function importPdf(bytes, colorFor, { password = '' } = {}) {
           }
         }
         const it = d.has(PM) ? parsePM(d) : null;
+        if (it && it.type !== 'field') putLayer(it, layerOn(d, annots.get(i)), doc, node);
         if (it && d.has(N('PMMarked'))) markedSaved.add(String(annots.get(i)));
         // (its look as saved, before edits made elsewhere to the text box: an arrow differing from it was edited)
         if (it && d.has(N('PMArrows'))) arrowOwners.set(String(annots.get(i)), { color: it.color, width: leaderLine(it).width, leaderEnd: it.leaderEnd, dash: borderDash(leaderLine(it)), ls: bluebeamLineStyle(leaderLine(it))?.spec ?? null });
@@ -538,7 +541,8 @@ const rgb = (hex) => {
 
 // Its author: none written for a markup that came in from another app with none (it stays blank there).
 const authorEntry = (it) => (it.author === '' ? {} : { T: hexText(it.author || 'PlanMark') });
-const pmJson = (it) => { const { page, ...rest } = it; return hexText(JSON.stringify(rest)); };
+// (layerKey: which of the PDF's layers it's on, said by the annotation's /OC: see layerFinder)
+const pmJson = (it) => { const { page, layerKey, ...rest } = it; return hexText(JSON.stringify(rest)); };
 
 function numberFormat(ctx, U, C, extra = {}) {
   return ctx.obj({ Type: 'NumberFormat', U: hexText(U), C, D: 100, ...extra });
@@ -1110,11 +1114,12 @@ function fileHiddenLayers(doc) {
   } catch { /* a damaged layer list: every layer taken as shown */ }
   return out;
 }
-function setExportShown(ctx, layers, doc = null) {
+function setExportShown(ctx, layers, doc, { rename = [], leaveOut = null } = {}) {
   const given = new Map((layers || []).map((l) => [l.name, l.visible !== false]));
-  const inFile = doc ? fileHiddenLayers(doc) : new Set();
+  const inFile = fileHiddenLayers(doc);
+  const own = ownLayerShows(doc, { layers, rename, leaveOut });
   const hiddenLayer = (nm) => (given.has(nm) ? !given.get(nm) : inFile.has(nm));
-  exportShown.set(ctx, (it) => !it.hidden && !(it.layer && hiddenLayer(it.layer)));
+  exportShown.set(ctx, (it) => !it.hidden && (own(it) ?? !(it.layer && hiddenLayer(it.layer))));
 }
 // Review stamps are mostly their letters' outlines (about 27 KB each), and a set stamped page after
 // page repeats the same stamp. So a review stamp's drawing is made once, in the stamp's own
@@ -2301,7 +2306,7 @@ const leaderLine = (it) => ({ ...it, noBox: false, ...(it.width > 0 ? {} : { wid
 const arrowItem = (it, L) => {
   const { width, lineStyle, linePattern, lineDash, lineScale } = leaderLine(it);
   return JSON.parse(JSON.stringify({ type: 'polyline', pts: [...L.path, L.tip], startEnd: 'none', endEnd: L.end, color: it.color, width, lineStyle, linePattern, lineDash, lineScale,
-    lineOpacity: it.lineOpacity, endSize: it.endSize, endFill: it.endFill, layer: it.layer, author: it.author, created: it.created, modified: it.modified, hidden: it.hidden, locked: it.locked }));
+    lineOpacity: it.lineOpacity, endSize: it.endSize, endFill: it.endFill, layer: it.layer, layerKey: it.layerKey, author: it.author, created: it.created, modified: it.modified, hidden: it.hidden, locked: it.locked }));
 };
 
 // ---------- text boxes of shapes only PlanMark has ----------
@@ -2512,12 +2517,12 @@ function readShapes(pmAt, owners, bits, { arrows, arrowOwners, found, looks }, r
     if (!extra.length) continue;
     const g = group || `shape-${uid()}`;
     it.group = g;
-    const { layer, author } = it;
+    const { layer, layerKey, author } = it;
     const parts = extra.map((x) => {
       const y = { ...x };
       for (const k of [...PART_DROP, 'part']) delete y[k];
       if (x.comment && x.type !== 'text') y.comment = x.comment;
-      return { ...y, id: uid(), page, group: g, ...(layer ? { layer } : {}), ...(author !== undefined ? { author } : {}), ...(x.hidden ? { hidden: true } : {}), ...(x.locked ? { locked: true } : {}) };
+      return { ...y, id: uid(), page, group: g, ...(layer ? { layer } : {}), ...(layerKey ? { layerKey } : {}), ...(author !== undefined ? { author } : {}), ...(x.hidden ? { hidden: true } : {}), ...(x.locked ? { locked: true } : {}) };
     });
     found.splice(found.indexOf(it) + 1, 0, ...parts); // (read back to front: under the words)
   }
@@ -2721,7 +2726,7 @@ export async function exportPdf(baseBytes, items, { getAsset, layers, layerState
   // (pace: made a little at a time, so the screen keeps moving: gentle.js)
   const doc = await PDFDocument.load(baseBytes, { updateMetadata: false, parseSpeed: pace ? pace.speed : ParseSpeeds.Fastest });
   const ctx = doc.context;
-  setExportShown(ctx, layers, doc); // (read before the layers are changed below)
+  setExportShown(ctx, layers, doc, { rename: renameLayers }); // (read before the layers are changed below)
   const res = await makeRes(doc, items, getAsset, null);
   res.looks = looks; // (this document's kept drawings: keepLook)
   res.dr = drPlan(doc); // (the /DA font names: drName)
@@ -2776,6 +2781,7 @@ export async function exportPdf(baseBytes, items, { getAsset, layers, layerState
   const toWrite = writeMarkupAnnots(doc, res, items, layerRefs, { bbOrder, columnData, add: (page, ref) => page.node.addAnnot(ref) });
   await applyForm(doc, items.filter((it) => it.type === 'field'), formValues, getFont);
   storeAssets(doc, res, items, getAsset, { prunePhotos: true });
+  forgetLayerKeys(doc); // (each annotation says its own layer now)
   // Form fields' looks are redrawn while saving (as new objects): the old ones go on the next save.
   // The stamps' PDF artwork (Snapshot, Snapshot Content, a signature saved as a PDF) is put in first:
   // pdf-lib copies an embedded page's objects in at once but only points at them when it writes the
@@ -2875,7 +2881,7 @@ export async function payDataIn(bytes) {
 // one, Alt picks a part, Ungroup takes it apart): one markup per part, in place, each under the symbol's
 // name, the first leading (writeGroups). The first also carries the symbol itself (with its replies,
 // status and so on), so PlanMark reads them back as one symbol (collapseSymbols).
-const SYMBOL_KEEP = ['author', 'created', 'modified', 'hidden', 'locked', 'layer'];
+const SYMBOL_KEEP = ['author', 'created', 'modified', 'hidden', 'locked', 'layer', 'layerKey'];
 const SYMBOL_LEAD = ['comment', 'replies', 'status', 'statusLog', 'assignee', 'due', 'photos', 'checked', 'checkedBy', 'checkedAt', 'cols', 'payItem', 'payQty'];
 function symbolAnnotItems(it, rot) {
   let pieces;
@@ -2883,7 +2889,7 @@ function symbolAnnotItems(it, rot) {
   if (!pieces.length) return [it];
   const keep = Object.fromEntries(SYMBOL_KEEP.filter((k) => it[k] !== undefined).map((k) => [k, it[k]]));
   const lead = Object.fromEntries(SYMBOL_LEAD.filter((k) => it[k] !== undefined).map((k) => [k, it[k]]));
-  const { page: _p, ...symbol } = it;
+  const { page: _p, layerKey: _k, ...symbol } = it;
   return pieces.map((p, i) => ({ ...p, ...keep, id: `${it.id}~${i}`, page: it.page, subject: it.subject || 'Symbol',
     group: it.group || `sym-${it.id}`, symPart: { of: it.id, i, n: pieces.length }, ...(i ? {} : { ...lead, symbol }) }));
 }
@@ -3587,18 +3593,9 @@ export async function fieldsIntoPages(bytes, oc = null) {
     });
   };
   // Whether a field's layer (or a set of layers it depends on) is off.
-  const id = (v) => (v instanceof PDFRef ? `${v.objectNumber}R${v.generationNumber || ''}` : null); // (as PDF.js names them)
-  const expr = (arr, depth = 0) => arr.asArray().map((v, i) => { // a /VE: [/And | /Or | /Not, layer or another one, …]
-    const o = doc.context.lookup(v);
-    return i === 0 && o instanceof PDFName ? o.decodeText() : o instanceof PDFArray ? (depth < 10 ? expr(o, depth + 1) : null) : id(v);
-  }).filter(Boolean);
   const isOff = (ref) => {
-    const d = doc.context.lookup(ref);
-    if (!oc || !(d instanceof PDFDict)) return false;
-    if (d.lookup(PDFName.of('Type')) !== PDFName.of('OCMD')) return !!id(ref) && !oc.isVisible({ type: 'OCG', id: id(ref) });
-    const [ve, list, p] = ['VE', 'OCGs', 'P'].map((k) => d.lookup(PDFName.of(k)));
-    const ids = (list instanceof PDFArray ? list.asArray() : [d.get(PDFName.of('OCGs'))]).map(id).filter(Boolean);
-    return !oc.isVisible({ type: 'OCMD', ids, policy: p instanceof PDFName ? p.decodeText() : null, expression: ve instanceof PDFArray ? expr(ve) : null });
+    const g = oc && layerGroup(doc.context, ref);
+    return !!g && !oc.isVisible(g);
   };
   let made = 0;
   let hid = 0;
@@ -3686,7 +3683,7 @@ export async function fieldsIntoPages(bytes, oc = null) {
 // (not hidden, not set not to be seen) rather than as they print.
 // pageOf: as in flattenItems. fieldsView: form fields drawn in as they show on screen (fields set not
 // to print kept, ones set not to be seen left out), always, before the markups go over them.
-export async function printPdf(baseBytes, items, { pages, markups = true, drawing = true, getAsset, layers, formValues, getFont, bakeAnnots = false, keepLinks = false, skipped = null, all = items, annotView = false, pageOf = null, fieldsView = false, looks, leaveOut = null } = {}) {
+export async function printPdf(baseBytes, items, { pages, markups = true, drawing = true, getAsset, layers, formValues, getFont, bakeAnnots = false, keepLinks = false, skipped = null, all = items, annotView = false, pageOf = null, fieldsView = false, looks, leaveOut = null, renameLayers = [] } = {}) {
   let bytes = baseBytes;
   if (!drawing) { // markups only: the same pages (size, turn), blank
     const blank = await PDFDocument.load(bytes, { updateMetadata: false });
@@ -3700,7 +3697,14 @@ export async function printPdf(baseBytes, items, { pages, markups = true, drawin
     bytes = await blank.save();
   }
   const hidden = new Set((layers || []).filter((l) => !l.visible).map((l) => l.name));
-  const show = (it) => it.type !== 'viewport' && !it.hidden && (it.type !== 'link' || linkVisible(it)) && it.type !== 'field' && !(it.layer && hidden.has(it.layer));
+  // (a markup on a layer of its own among several with one name, or on a rule about several: by that)
+  let own = () => null;
+  if (renameLayers?.length || items.some((it) => it.layerKey)) {
+    const ldoc = await PDFDocument.load(bytes, { updateMetadata: false, parseSpeed: ParseSpeeds.Fastest });
+    if (renameLayers?.length) { applyLayers(ldoc, { rename: renameLayers }); bytes = await ldoc.save({ updateFieldAppearances: false }); }
+    own = ownLayerShows(ldoc, { layers, leaveOut });
+  }
+  const show = (it) => it.type !== 'viewport' && !it.hidden && (it.type !== 'link' || linkVisible(it)) && it.type !== 'field' && (own(it) ?? !(it.layer && hidden.has(it.layer)));
   // The form's values first, then the markups over them: a highlight (or any markup) drawn over a
   // field's value stays on top of it, as on screen, rather than the field's box covering it.
   // (a form no one has typed in is otherwise left as it is: the printer draws its boxes)
@@ -3748,6 +3752,7 @@ export async function printPdf(baseBytes, items, { pages, markups = true, drawin
     if (pruneResources(doc) && dropping) skipped?.push('Unpruned'); // (to tell the user: see pruneResources)
     dropUnreachable(doc); // a saved copy of some pages mustn't carry the others inside it
   }
+  forgetLayerKeys(doc);
   return doc.save({ updateFieldAppearances: formOk });
 }
 
@@ -5712,6 +5717,7 @@ export async function takeForeign(bytes, refs, { keep = false, looks = null, tak
   const want = new Set(refs);
   const items = [];
   const from = []; // [ref, ids of the items made from it]
+  const layerOn = layerReader(doc);
   const bbCols = bluebeamColumns(doc); // (their Bluebeam column values come along)
   const cols = bbCols.length ? fileColumns(doc).columns : [];
   // A markup keeps the other app's own id (/NM) as its id, so it's saved back under it: Bluebeam (and
@@ -5769,6 +5775,8 @@ export async function takeForeign(bytes, refs, { keep = false, looks = null, tak
       const vals = got?.vals;
       const made = itemsFromAnnot(d, pi, page.getRotation().angle).map((it, k) => ({ id: k ? fresh() : ownId(d), ...it, ...(g ? { group: groupKey(pi, g), ...groupNameOf(annots, g) } : {}), ...(vals && Object.keys(vals).length ? { cols: { ...vals } } : {}), ...(got?.pay ? { payItem: got.pay } : {}) }));
       if (!made.length) continue;
+      const on = layerOn(d, annots.get(i));
+      for (const m of made) putLayer(m, on, keep ? null : doc, page.node);
       for (const m of made) rememberLook(m, d, looks); // (in a font not installed here: its own drawing kept while unchanged)
       from.push([ref, made.map((m) => m.id)]);
       drop.add(ref);
@@ -5788,7 +5796,7 @@ export async function takeForeign(bytes, refs, { keep = false, looks = null, tak
       settleStatus(made[0]);
       made[0].replies?.sort((x, y) => String(x.date).localeCompare(String(y.date)));
       items.push(...made);
-      madeAt.set(ref, { d, made });
+      madeAt.set(ref, { d, made, on: on ? layerSays(doc.context, on.v) : '' });
     }
     cloudPlusFromBluebeam(madeAt, items, from);
     if (!keep) for (let i = annots.size() - 1; i >= 0; i--) if (drop.has(String(annots.get(i)))) annots.remove(i);
@@ -5812,6 +5820,8 @@ function cloudPlusFromBluebeam(madeAt, items, from) {
     const parts = [...madeAt].filter(([, o]) => String(o.d.get(N('IT')) || '') === '/PolygonCloud' && String(o.d.get(N('IRT')) || '') === ref
       && o.made.length === 1 && ['cloud', 'polygon'].includes(o.made[0].type) && o.made[0].pts?.length > 2);
     if (!parts.length) continue;
+    // (one markup has one layer: with a part on another one, they stay a group of markups, each on its own)
+    if (parts.some(([, o]) => o.on !== madeAt.get(ref).on)) continue;
     const c0 = parts[0][1].made[0];
     // (the note's leader to the first cloud: its bend, when Bluebeam's /CL has one)
     const cl = calloutPts(d).flat();
@@ -6392,7 +6402,7 @@ export async function editForeign(bytes, ref, op) {
       const d = annots.lookupMaybe(i, PDFDict);
       if (op.flatten) {
         // Draw it into the page as it looks, then remove it (with its pop-up and replies).
-        drawAnnotIntoPage(doc, page, d);
+        drawAnnotIntoPage(doc, page, d, { oc: ocOf(ctx, d.get(N('OC'))) }); // (still on its layer)
         op = { remove: true };
       }
       if (op.remove) {
@@ -6677,6 +6687,375 @@ export function shownByFile(doc) {
   };
 }
 
+// ---- which layer a markup is on ----
+// A markup says its layer by name (`layer`), as the Layers panel does. But several layers in a PDF can
+// have one name, one of them hidden or left out of printing, and a markup can be on a rule about several
+// layers instead (a membership, /OCMD). So a markup that comes from a PDF also has a `layerKey`: which
+// layer, or rule, it's really on. In the PDF as it's open here (never in a saved one, where each
+// annotation's /OC says it) /PMLayerKeys leads from the keys to the layers: on each page, so that it goes
+// along when pages are copied and what's in the PDF is numbered anew, and for the whole document, for
+// markups that have gone to another page since.
+// A key counts only while the markup's layer has the name it says (an older PlanMark in a live session
+// changes only the name), so putting it on another layer is enough to be on that one.
+const PMLAYERKEYS = PDFName.of('PMLayerKeys');
+
+// A layer or a rule as PDF.js has them: { type: 'OCG', id } or { type: 'OCMD', ids, policy, expression }.
+// null for anything else, which a viewer ignores.
+const layerId = (v) => (v instanceof PDFRef ? `${v.objectNumber}R${v.generationNumber || ''}` : null);
+function layerGroup(ctx, v) {
+  const d = ctx.lookup(ocOf(ctx, v) || undefined);
+  if (!(d instanceof PDFDict)) return null;
+  if (String(d.get(N('Type'))) === '/OCG') return { type: 'OCG', id: layerId(v) };
+  const expr = (arr, depth = 0) => arr.asArray().map((x, i) => { // a /VE: [/And | /Or | /Not, layer or another one, …]
+    const o = ctx.lookup(x);
+    return i === 0 && o instanceof PDFName ? o.decodeText() : o instanceof PDFArray ? (depth < 10 ? expr(o, depth + 1) : null) : layerId(x);
+  }).filter(Boolean);
+  const [ve, list, p] = ['VE', 'OCGs', 'P'].map((k) => d.lookup(N(k)));
+  const ids = (list instanceof PDFArray ? list.asArray() : [d.get(N('OCGs'))]).map(layerId).filter(Boolean);
+  return { type: 'OCMD', ids, policy: p instanceof PDFName ? p.decodeText() : null, expression: ve instanceof PDFArray ? expr(ve) : null };
+}
+// In words, to compare: a layer, or what a rule asks for of which layers.
+function layerSays(ctx, v) {
+  const g = layerGroup(ctx, v);
+  if (!g) return '';
+  return g.type === 'OCG' ? g.id : g.expression?.length ? JSON.stringify(g.expression) : `${g.policy || 'AnyOn'} ${[...new Set(g.ids)].sort().join()}`;
+}
+// Whether what's on a layer or rule shows. on(id): whether that layer does.
+export function layerGroupShows(g, on) {
+  if (g.type === 'OCG') return on(g.id);
+  const rule = (e) => {
+    if (!Array.isArray(e)) return on(e);
+    const [op, ...of] = e;
+    if (op === 'Not') return of.length ? !rule(of[0]) : true;
+    return op === 'And' ? of.every(rule) : op === 'Or' ? of.some(rule) : true;
+  };
+  if (g.expression?.length) return rule(g.expression);
+  if (!g.ids.length) return true;
+  return g.policy === 'AllOn' ? g.ids.every(on) : g.policy === 'AnyOff' ? !g.ids.every(on) : g.policy === 'AllOff' ? !g.ids.some(on) : g.ids.some(on);
+}
+
+// Which file a key is from, so that two files put together don't have the same ones: the file's own id, or
+// (it needn't have one) its layers and pages.
+const PMLAYERFILE = PDFName.of('PMLayerFile');
+function layerFileId(doc) {
+  const ctx = doc.context;
+  try {
+    const id = ctx.lookup(ctx.trailerInfo.ID);
+    if (id instanceof PDFArray && id.size()) return fnv(String(ctx.lookup(id.get(0))));
+    const layers = (listAt(dictAt(doc.catalog, 'OCProperties'), 'OCGs')?.asArray() || []).map((r) => `${r} ${decode(ctx.lookup(r)?.get?.(N('Name'))) || ''}`);
+    const pages = doc.getPages().map((p) => {
+      const c = ctx.lookup(p.node.get(N('Contents')));
+      const parts = c instanceof PDFArray ? c.asArray().map((x) => ctx.lookup(x)) : [c];
+      return `${p.ref} ${p.getWidth()} ${p.getHeight()} ${parts.map((x) => x?.contents?.length ?? '').join()}`;
+    });
+    return fnv([...layers, ...pages].join('\n'));
+  } catch { return ''; }
+}
+// Kept with the PDF while it's open here, as its pages come and go.
+function keepLayerFile(doc) {
+  if (doc.catalog.has(PMLAYERFILE)) return false;
+  const on = doc.getPages().some((p) => (listAt(p.node, 'Annots')?.asArray() || []).some((r) => { const d = doc.context.lookup(r); return d instanceof PDFDict && d.has(N('OC')); }));
+  if (on) doc.catalog.set(PMLAYERFILE, N(layerFileId(doc) || '0'));
+  return on;
+}
+
+// Reads the layer an annotation is on: (annotation, its reference) → { key, v, name }, or null for none.
+// name: '' for a rule. The key is made of the document's own id and the layer's place in it, so everyone
+// who opens the same file has the same ones.
+function layerReader(doc) {
+  const ctx = doc.context;
+  let of = null;
+  const fileId = () => kindAt(doc.catalog, 'PMLayerFile', PDFName)?.decodeText() || layerFileId(doc);
+  const read = (d, ref) => {
+    const v = ocOf(ctx, d.get(N('OC')));
+    if (!v || !(v instanceof PDFRef || ref instanceof PDFRef)) return null;
+    of ??= fileId();
+    const o = ctx.lookup(v);
+    const at = v instanceof PDFRef ? `${v.objectNumber}.${v.generationNumber}` : `a${ref.objectNumber}.${ref.generationNumber}`;
+    return { key: `L${of}-${at}`, v, name: String(o.get(N('Type'))) === '/OCG' ? decode(o.get(N('Name'))) || '' : '' };
+  };
+  read.keyOf = (v) => `L${of ??= fileId()}-${v.objectNumber}.${v.generationNumber}`; // (a layer's or rule's own)
+  return read;
+}
+const listedLayers = (doc) => (listAt(dictAt(doc.catalog, 'OCProperties'), 'OCGs')?.asArray() || []).filter((r) => r instanceof PDFRef && doc.context.lookup(r) instanceof PDFDict);
+// Puts a markup on the layer read (none: by its name alone, as it says). doc, node: the document and page
+// to note the key in, when they may be changed.
+function putLayer(it, on, doc, node) {
+  delete it.layerKey;
+  if (!on) return;
+  if (on.name) it.layer = on.name; else delete it.layer;
+  it.layerKey = on.key;
+  if (!doc) return;
+  if (!(on.v instanceof PDFRef)) on.v = doc.context.register(on.v);
+  noteLayerKey(doc.context, node, on.key, on.v);
+  noteLayerKey(doc.context, doc.catalog, on.key, on.v);
+}
+function noteLayerKey(ctx, dict, key, ref) {
+  let m = dictAt(dict, 'PMLayerKeys');
+  if (!m) { m = ctx.obj({}); dict.set(PMLAYERKEYS, m); }
+  if (!m.has(N(key))) m.set(N(key), ref);
+}
+// The keys on pages just copied in, for the whole document too.
+function shareLayerKeys(doc) {
+  for (const page of doc.getPages()) for (const [k, ref] of dictAt(page.node, 'PMLayerKeys')?.entries() || []) noteLayerKey(doc.context, doc.catalog, k.decodeText(), ref);
+}
+// Before pages are copied out of a PDF open here: the layers of other apps' markups still in it are noted on
+// their pages, as the copies are numbered anew.
+function noteLayersInPages(doc) {
+  if (!doc.catalog.has(PMLAYERFILE)) return;
+  const read = layerReader(doc);
+  for (const page of doc.getPages()) for (const r of listAt(page.node, 'Annots')?.asArray() || []) {
+    const d = doc.context.lookup(r);
+    const on = d instanceof PDFDict && d.has(N('OC')) ? read(d, r) : null;
+    if (!on) continue;
+    if (!(on.v instanceof PDFRef)) { on.v = doc.context.register(on.v); d.set(N('OC'), on.v); }
+    noteLayerKey(doc.context, page.node, on.key, on.v);
+  }
+}
+function forgetLayerKeys(doc) {
+  doc.catalog.delete(PMLAYERKEYS);
+  doc.catalog.delete(PMLAYERFILE);
+  for (const page of doc.getPages()) page.node.delete(PMLAYERKEYS);
+}
+// All the keys a document knows: { pages: [Map(key → ref)], all: Map }. Also those of annotations still in it
+// (another app's markups, on screen as PlanMark's before they're taken out of the PDF).
+function layerKeysIn(doc) {
+  const ctx = doc.context;
+  const read = layerReader(doc);
+  const all = new Map();
+  const add = (m, k, ref) => { if (!m.has(k)) m.set(k, ref); if (!all.has(k)) all.set(k, ref); };
+  const from = (m, dict) => { for (const [k, ref] of dictAt(dict, 'PMLayerKeys')?.entries() || []) add(m, k.decodeText(), ref); };
+  from(new Map(), doc.catalog);
+  for (const ref of listedLayers(doc)) if (!all.has(read.keyOf(ref))) all.set(read.keyOf(ref), ref); // (also those no markup is on yet)
+  const pages = doc.getPages().map((page) => {
+    const m = new Map();
+    try {
+      from(m, page.node);
+      for (const r of listAt(page.node, 'Annots')?.asArray() || []) {
+        const d = ctx.lookup(r);
+        const on = d instanceof PDFDict && d.has(N('OC')) ? read(d, r) : null;
+        if (on) add(m, on.key, on.v);
+      }
+    } catch { /* a damaged part: skipped */ }
+    return m;
+  });
+  return { pages, all };
+}
+const layerNameNow = (o, rename) => (rename || []).reduce((nm, [from, to]) => (nm === from ? to : nm), decode(o.get(N('Name'))) || '');
+// Finds the layer or rule a markup is on: (markup) → { ref, rule }, or null when only its name says.
+// rename: layers renamed here that the document still has under their old names.
+function layerFinder(doc, rename = []) {
+  let keys = null;
+  return (it) => {
+    if (!it?.layerKey) return null;
+    keys ||= layerKeysIn(doc);
+    const ref = keys.pages[it.page]?.get(it.layerKey) || keys.all.get(it.layerKey);
+    const o = doc.context.lookup(ref);
+    if (!(o instanceof PDFDict)) return null;
+    const rule = String(o.get(N('Type'))) === '/OCMD';
+    return (rule ? '' : layerNameNow(o, rename)) === (it.layer || '') ? { ref, rule } : null;
+  };
+}
+// Whether the layer or rule a markup is on shows, with the layers as given (see applyLayers) and any other
+// as the document has it: (markup) → true or false, or null when only its name says. Read now: later
+// changes to the lists don't count.
+function ownLayerShows(doc, { layers = [], leaveOut = null, rename = [] } = {}) {
+  const ctx = doc.context;
+  const find = layerFinder(doc, rename);
+  const asInFile = shownByFile(doc);
+  const given = new Map((layers || []).map((l) => [l.name, l]));
+  const on = (id) => {
+    const [, n, g] = /^(\d+)R(\d*)$/.exec(id);
+    const ref = PDFRef.of(+n, +g || 0);
+    const o = ctx.lookup(ref);
+    if (!(o instanceof PDFDict)) return true;
+    const L = given.get(layerNameNow(o, rename));
+    if (leaveOut && L?.mixed?.[leaveOut.toLowerCase()] && leftOutOf(o, leaveOut)) return false;
+    return !L || L.mixed?.visible ? asInFile(ref) : L.visible !== false;
+  };
+  return (it) => {
+    const L = find(it);
+    const g = L && layerGroup(ctx, L.ref);
+    return g ? layerGroupShows(g, on) : null;
+  };
+}
+// The layers and rules markups are on, for the screen: { pages: [Map(key → { name, group })], all,
+// leftOut: Map(PDF.js's id of a layer → { print, export }: left out of them) }. name: '' for a rule.
+export async function readLayerKeys(bytes) {
+  const doc = await readDoc(bytes);
+  const ctx = doc.context;
+  const { pages, all } = layerKeysIn(doc);
+  const leftOut = new Map();
+  if (all.size) for (const r of listAt(dictAt(doc.catalog, 'OCProperties'), 'OCGs')?.asArray() || []) {
+    const o = ctx.lookup(r);
+    if (o instanceof PDFDict) leftOut.set(layerId(r), { print: leftOutOf(o, 'Print'), export: leftOutOf(o, 'Export') });
+  }
+  const of = (m) => new Map([...m].flatMap(([k, v]) => { const group = layerGroup(ctx, v); return group ? [[k, { name: group.type === 'OCG' ? decode(ctx.lookup(v).get(N('Name'))) || '' : '', group }]] : []; }));
+  return { pages: pages.map(of), all: of(all), leftOut };
+}
+// Markups brought in from another copy of a PDF, or another PDF: finds the layer or rule in this one that each
+// is on in that one, and gives it that one's layerKey. By what the layer is, never only by its name where
+// several have it. A layer or rule this PDF doesn't have is copied into it, on or off as in the other.
+// bytes, from: this PDF and the other, as open here; items: the other's markups (changed in place).
+// rename: as in layerFinder. layers: this PDF's, as in the Layers panel. add: false when this PDF can't be changed now (in a live session).
+// Returns { bytes, added: whether a layer or rule was added, left: Set of the markups whose layer would have to be added but
+// can't, same(mine, theirs): whether a markup here and one of those are on the same layer or rule }.
+export async function matchLayers(bytes, from, items, { rename = [], layers = [], add = true } = {}) {
+  const [doc, src] = await Promise.all([bytes, from].map((b) => PDFDocument.load(b, { updateMetadata: false, parseSpeed: ParseSpeeds.Fastest })));
+  const ctx = doc.context;
+  const name = (d, r) => decode(d.context.lookup(r).get(N('Name'))) || '';
+  const byName = (d) => { const m = new Map(); for (const r of listedLayers(d)) { const nm = name(d, r); if (!m.has(nm)) m.set(nm, []); m.get(nm).push(r); } return m; };
+  const here = byName(doc);
+  const there = byName(src);
+  const shown = [shownByFile(doc), shownByFile(src)];
+  const fileOf = (d) => kindAt(d.catalog, 'PMLayerFile', PDFName)?.decodeText() || layerFileId(d);
+  const sameFile = fileOf(doc) === fileOf(src);
+  const find = layerFinder(src);
+  const read = layerReader(doc);
+  const marks = markLayers(src);
+  const got = new Map(); // that PDF's reference → this one's (null: to be added, but can't be)
+  const keys = new Map(); // this PDF's reference → its key
+  for (const [key, v] of layerKeysIn(doc).all) if (!keys.has(String(v))) keys.set(String(v), key);
+  let added = false;
+  // The layer here that's the same one as that (null if none is).
+  const twin = (ref) => {
+    const nm = name(src, ref);
+    const a = there.get(nm) || [];
+    const b = here.get(nm) || [];
+    const inA = new Set(a.map(String));
+    const inB = new Set(b.map(String));
+    const [few, many] = inA.size < inB.size ? [inA, inB] : [inB, inA];
+    // (numbered alike, as in two copies of one file)
+    if (few.size && (few.size === many.size || sameFile) && [...few].every((k) => many.has(k))) return inB.has(String(ref)) ? b.find((x) => String(x) === String(ref)) : null;
+    // (numbered anew by the app that saved it: by their order, if as many and on or off alike)
+    if (a.length !== b.length || !(a.length === 1 || a.every((x, i) => shown[1](x) === shown[0](b[i])))) return null;
+    return b[a.findIndex((x) => String(x) === String(ref))] || null;
+  };
+  const copied = new Map(); // (a layer added for one markup or rule is there for the rest)
+  const layer = (ref) => {
+    if (copied.has(String(ref))) return copied.get(String(ref));
+    let to = twin(ref);
+    if (!to && add) {
+      to = ctx.register(PDFObjectCopier.for(src.context, ctx).copy(src.context.lookup(ref)));
+      added = true;
+    }
+    copied.set(String(ref), to);
+    return to;
+  };
+  let rules = null;
+  const rule = (ref) => {
+    const o = src.context.lookup(ref);
+    let missing = false;
+    const part = (v, deep = 0) => { // (a /VE's: /And …, a layer, or another one)
+      const x = src.context.lookup(v);
+      if (x instanceof PDFArray) return deep > 10 ? undefined : ctx.obj(x.asArray().map((y, i) => (i === 0 ? src.context.lookup(y) : part(y, deep + 1))).filter(Boolean));
+      if (!(v instanceof PDFRef) || String(x?.get?.(N('Type'))) !== '/OCG') return undefined;
+      const to = layer(v);
+      if (!to) missing = true;
+      return to || undefined;
+    };
+    const g = o.lookup(N('OCGs'));
+    const of = (g instanceof PDFArray ? g.asArray() : [o.get(N('OCGs'))]).map((v) => (v ? part(v) : null)).filter(Boolean);
+    const ve = o.lookup(N('VE')) instanceof PDFArray ? part(o.get(N('VE'))) : null;
+    if (missing) return null;
+    const made = ctx.obj({ Type: 'OCMD', OCGs: of, ...(o.lookup(N('P')) instanceof PDFName ? { P: o.lookup(N('P')) } : {}), ...(ve ? { VE: ve } : {}) });
+    const says = layerSays(ctx, made);
+    rules ||= [...layerKeysIn(doc).all.values()].filter((v) => String(ctx.lookup(v)?.get?.(N('Type'))) === '/OCMD');
+    const had = rules.find((v) => layerSays(ctx, v) === says);
+    if (had) return had;
+    if (!add) return null;
+    added = true;
+    const to = ctx.register(made);
+    rules.push(to);
+    return to;
+  };
+  const left = new Set();
+  const notes = [];
+  const steady = doc.catalog.has(PMLAYERFILE) || ctx.lookup(ctx.trailerInfo.ID) instanceof PDFArray;
+  for (const it of items) {
+    const on = find(it);
+    if (!on) { delete it.layerKey; continue; }
+    // (a name no layer here has, and one that shows: made when it's saved, as for a new markup)
+    if (!on.rule && !here.has(it.layer) && there.get(it.layer)?.length === 1 && shown[1](on.ref)) {
+      const o = src.context.lookup(on.ref);
+      if (!leftOutOf(o, 'Print') && !leftOutOf(o, 'Export')) { delete it.layerKey; continue; }
+    }
+    const k = String(on.ref);
+    if (!got.has(k)) got.set(k, on.rule ? rule(on.ref) : layer(on.ref));
+    const ref = got.get(k);
+    if (!ref) { left.add(it); continue; }
+    if (on.rule) delete it.layer; else it.layer = layerNameNow(ctx.lookup(ref), rename);
+    it.layerKey = keys.get(String(ref)) || read.keyOf(ref);
+    notes.push([it, ref]);
+  }
+  // (a PDF with no id of its own: the one its keys go by is kept from now on)
+  let changed = added;
+  if (add && notes.length && !steady) { doc.catalog.set(PMLAYERFILE, N(layerFileId(doc) || '0')); changed = true; }
+  // (noted on their pages also when the layer was here already, as they need it once a page is copied out)
+  if (add) for (const [it, ref] of notes) for (const at of [doc.catalog, doc.getPages()[it.page]?.node]) {
+    if (!at || dictAt(at, 'PMLayerKeys')?.has(N(it.layerKey))) continue;
+    noteLayerKey(ctx, at, it.layerKey, ref);
+    changed = true;
+  }
+  if (added) settleLayers(doc, [marks]);
+  const mine = layerFinder(doc, rename);
+  // This PDF's layers by name, as applyLayers has them when saving.
+  let names = null;
+  const byNameNow = () => {
+    const refs = new Map();
+    refs.every = new Map();
+    refs.off = new Set();
+    refs.onPage = layersByPage(doc);
+    const shows = shownByFile(doc);
+    const given = new Map(layers.map((l) => [l.name, l]));
+    for (const ref of listedLayers(doc)) {
+      const nm = layerNameNow(ctx.lookup(ref), rename);
+      if (!refs.has(nm)) { refs.set(nm, ref); refs.every.set(nm, []); }
+      refs.every.get(nm).push(ref);
+      const L = given.get(nm);
+      if (!(L && !L.mixed?.visible ? L.visible !== false : shows(ref))) refs.off.add(String(ref));
+    }
+    return refs;
+  };
+  const place = (it) => {
+    const L = mine(it);
+    if (L) return layerSays(ctx, L.ref);
+    if (!it.layer) return null;
+    names ||= byNameNow();
+    const on = layerOf(names, { page: it.page, layer: it.layer }); // (known by its name: the one it's saved on)
+    return on ? layerSays(ctx, on) : null;
+  };
+  const same = (a, b) => {
+    const [x, y] = [place(a), place(b)];
+    // (a name no layer in this PDF has yet: the same name, which a rule doesn't have)
+    return x && y ? x === y : (a.layer || '') === (b.layer || '') && (!!a.layer || !(x || y));
+  };
+  return { bytes: changed ? await doc.save({ updateFieldAppearances: false }) : bytes, added, left, same };
+}
+
+// The layers of a flattened drawing's markups, for when they're put back: (markup, its place in the list,
+// how many) → as layerReader. From the annotations kept in the drawing (see meltedOn), else each one's own drawing.
+function flatLayers(doc, node, rec) {
+  const read = layerReader(doc);
+  const byId = new Map();
+  const st = doc.context.lookup(rec.get(N('Content')));
+  const annots = st instanceof PDFStream ? listAt(st.dict, 'Annots') : null;
+  for (const r of annots?.asArray() || []) {
+    const d = doc.context.lookup(r);
+    const it = d instanceof PDFDict && d.has(PM) ? parsePM(d) : null;
+    const on = it && read(d, r);
+    if (on) for (const id of [it.id, it.symPart?.of]) if (id && !byId.has(id)) byId.set(id, on);
+  }
+  const names = listAt(rec, 'Names');
+  const xobjs = dictAt(node.Resources(), 'XObject');
+  return (it, k, n) => {
+    if (annots) return byId.get(it.id) || null;
+    const ref = names?.size() === n ? xobjs?.get(names.get(k)) : null;
+    const x = doc.context.lookup(ref);
+    return x instanceof PDFStream ? read(x.dict, ref) : null;
+  };
+}
+
 // Pages copied from one PDF into another bring copies of the layers they draw with, but not whether
 // those were on or off, which is kept with the whole document. So before copying, markLayers puts a
 // number on each of the source's layers (the copies carry it), and once the pages are in, settleLayers
@@ -6689,6 +7068,7 @@ export function markLayers(doc, { forPrint = false } = {}) {
   const ctx = doc.context;
   const marks = new Map(); // number → { shown, rules }
   try {
+    noteLayersInPages(doc);
     const list = (o, k) => listAt(o, k)?.asArray() || [];
     const rules = list(dictAt(dictAt(doc.catalog, 'OCProperties'), 'D'), 'AS').map((r) => ctx.lookup(r)).filter((r) => kindAt(r, 'Event', PDFName))
       .map((r) => ({ event: kindAt(r, 'Event', PDFName), category: list(r, 'Category').map((x) => ctx.lookup(x)).filter((x) => x instanceof PDFName), ocgs: new Set(list(r, 'OCGs').map(String)) }));
@@ -6705,6 +7085,7 @@ export function markLayers(doc, { forPrint = false } = {}) {
 }
 export function settleLayers(doc, sources) {
   const ctx = doc.context;
+  shareLayerKeys(doc);
   repairLayerList(doc);
   const came = [];
   for (const [ref, o] of ctx.enumerateIndirectObjects()) {
@@ -6820,10 +7201,13 @@ export function repairLayerList(doc) {
   return missing.length;
 }
 
-// The layer a markup goes on: of the layers with its layer's name (combined sheets each bring their
+// The layer a markup goes on: the very one it came on (see layerFinder), hidden or not. For one that's only
+// known by its layer's name (new here, or from an older PlanMark): of the layers with that name (combined sheets each bring their
 // own copy of a CAD layer), the one its own page draws with, so turning that sheet's layer off in
 // another viewer hides it too; else the first.
 function layerOf(refs, it) {
+  const own = refs?.own?.(it);
+  if (own) return own;
   if (!it?.layer || !refs) return null;
   const all = refs.every?.get(it.layer);
   if (!(all?.length > 1)) return refs.get(it.layer) || null;
@@ -6886,6 +7270,9 @@ function applyLayers(doc, { layers = [], items = [], remove = [], rename = [], s
   const ctx = doc.context;
   const asInFile = shownByFile(doc);
   const refs = new Map();
+  const removed = new Set();
+  const find = layerFinder(doc); // (asked once the layers are renamed)
+  refs.own = (it) => { const L = find(it); return L && !removed.has(String(L.ref)) ? L.ref : null; };
   const wanted = [...layers];
   // (a layer only named by markups, not in the layers given: made if the file lacks it, shown; if the
   // file has it, it keeps its own on/off, as in a batch job that gives no layers)
@@ -6910,7 +7297,7 @@ function applyLayers(doc, { layers = [], items = [], remove = [], rename = [], s
     const gone = [];
     for (let i = ocgs.size() - 1; i >= 0; i--) {
       const ref = ocgs.get(i);
-      if (remove.includes(nameOf(ref))) { gone.push(ref); ocgs.remove(i); }
+      if (remove.includes(nameOf(ref))) { gone.push(ref); removed.add(String(ref)); ocgs.remove(i); }
     }
     const stripped = new Set();
     const strip = (arr) => {
@@ -6988,7 +7375,8 @@ function applyLayers(doc, { layers = [], items = [], remove = [], rename = [], s
   if (intents && !intents.includes('/View') && !intents.includes('/All')) d.set(N('Intent'), ctx.obj([...new Set(['View', ...intents.map((x) => x.replace(/^\//, ''))])].map((x) => N(x))));
   // Locked layers (/D /Locked), and layers left out of printing or exporting: each layer's /Usage, with
   // the /AS rules that make viewers apply them when printing or exporting.
-  const listedRefs = wanted.filter((l) => refs.has(l.name));
+  // (Not for a layer of the file's that only a markup here names: that says nothing about printing it.)
+  const listedRefs = wanted.filter((l) => refs.has(l.name) && listed.has(l.name));
   const locked = listedRefs.filter((l) => l.locked).flatMap((l) => allOf(l.name));
   const lockArr = d.lookupMaybe(N('Locked'), PDFArray);
   const keepLock = [];
@@ -7118,9 +7506,9 @@ export async function readLayerProps(bytes) {
 
 // A copy of the PDF that opens with these layers shown or hidden (its /OCProperties /D), for the
 // Mac or Windows drawing engine, which can't hide layers itself but does follow the PDF's own settings.
-export async function withLayerStates(bytes, layers) {
+export async function withLayerStates(bytes, layers, rename = []) {
   const doc = await PDFDocument.load(bytes, { updateMetadata: false, ignoreEncryption: true });
-  applyLayers(doc, { layers, forDrawing: true });
+  applyLayers(doc, { layers, rename, forDrawing: true });
   return doc.save({ objectsPerTick: 2000 });
 }
 
@@ -7248,7 +7636,7 @@ function freeXObjectName(node, base) {
 export async function flattenItems(baseBytes, items, all, { keepData = true, getAsset, layers, renameLayers, updateFieldAppearances = true, pageOf = null, skipped = null, reportPages = null, looks, leaveOut = null } = {}) {
   const doc = await PDFDocument.load(baseBytes, { updateMetadata: false });
   const ctx = doc.context;
-  setExportShown(ctx, layers, doc); // (no layers given, as in a batch: the file's own)
+  setExportShown(ctx, layers, doc, { rename: renameLayers, leaveOut }); // (no layers given, as in a batch: the file's own)
   const res = await makeRes(doc, items, getAsset, looks);
   const told = reportPages && new Set(reportPages);
   for (const it of items) if (it.type === 'stamp' && it.kind !== 'text' && it.asset && !it.hidden && !res.xobjs.has(it.asset) && (!told || told.has(pageOf ? pageOf(it.page) : it.page))) skipped?.push('StampArtwork');
@@ -7314,7 +7702,7 @@ export async function flattenItems(baseBytes, items, all, { keepData = true, get
     const record = ctx.obj({
       Content: streamRef,
       Names: names,
-      ...(keepData ? { Items: hexText(JSON.stringify(list.map(({ page: _p, ...rest }) => rest))) } : {}),
+      ...(keepData ? { Items: hexText(JSON.stringify(list.map(({ page: _p, layerKey: _k, ...rest }) => rest))) } : {}),
     });
     const existing = page.node.lookupMaybe(PMFLAT, PDFArray);
     if (existing) existing.push(record); else page.node.set(PMFLAT, ctx.obj([record]));
@@ -7382,12 +7770,13 @@ export async function unflattenPages(baseBytes, pageIndices) {
       const json = decode(rec.lookup(PDFName.of('Items')));
       if (!json) { keep.push(rec); continue; }
       const ref = rec.get(PDFName.of('Content'));
+      const layerFor = flatLayers(doc, node, rec);
       const contents = contentsArray(node);
       for (let k = contents.size() - 1; k >= 0; k--) if (String(contents.get(k)) === String(ref)) contents.remove(k); // (the same object, however it was read)
       const xobjs = node.Resources()?.lookupMaybe(PDFName.of('XObject'), PDFDict);
       const names = rec.lookupMaybe(PDFName.of('Names'), PDFArray);
       if (xobjs && names) for (let k = 0; k < names.size(); k++) xobjs.delete(names.get(k));
-      try { for (const it of JSON.parse(json)) restored.push({ ...it, page: pi }); } catch { /* damaged record */ }
+      try { JSON.parse(json).forEach((x, k, all) => { const it = { ...x, page: pi }; putLayer(it, layerFor(it, k, all.length), doc, node); restored.push(it); }); } catch { /* damaged record */ }
     }
     if (keep.length) node.set(PMFLAT, doc.context.obj(keep)); else node.delete(PMFLAT);
     // Bluebeam's (and any PlanMark one without a record of its own left): the drawing out, the

@@ -1282,7 +1282,7 @@ export function boxShapePieces(it, rot) {
   const up = { ...it, angle: 0 };
   const angle = it.angle ? { angle: it.angle } : {};
   const pick = (keys) => Object.fromEntries(keys.filter((k) => it[k] !== undefined).map((k) => [k, it[k]]));
-  const common = { ...pick(['page', 'layer', 'author', 'created', 'modified', 'hidden', 'locked', 'lineOpacity']), color: it.color, subject: it.subject || subjectOf(it) };
+  const common = { ...pick(['page', 'layer', 'layerKey', 'author', 'created', 'modified', 'hidden', 'locked', 'lineOpacity']), color: it.color, subject: it.subject || subjectOf(it) };
   const f = frame(it.rect, rot);
   const M = frameMatrix(f.o, rot);
   // A box given from the shape's top-left as shown, on the page: turned with the shape, about its own middle.
@@ -1821,7 +1821,7 @@ export function symbolFromPieces(list, rot = 0, base = {}) {
   return out;
 }
 // What a part doesn't keep of the markup it was (its place in the document and the review).
-export const PART_DROP = ['id', 'page', 'layer', 'cols', 'payItem', 'payQty', 'group', 'locked', 'hidden', 'checked', 'checkedBy', 'checkedAt', 'subject', 'symPart', 'symbol',
+export const PART_DROP = ['id', 'page', 'layer', 'layerKey', 'cols', 'payItem', 'payQty', 'group', 'locked', 'hidden', 'checked', 'checkedBy', 'checkedAt', 'subject', 'symPart', 'symbol',
   'author', 'created', 'modified', 'comment', 'replies', 'status', 'statusLog', 'assignee', 'due', 'photos'];
 const normRot = (r) => ((Math.round((r || 0) / 90) * 90) % 360 + 360) % 360;
 

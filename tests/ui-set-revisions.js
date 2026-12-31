@@ -48,7 +48,7 @@ const same = (a, b, what) => { const ok = JSON.stringify(a) === JSON.stringify(b
     if (set) await page.click('#dsRecent li[data-path] .rcn');
     // Add drawings (the first time: New set). before(): changes in the window before Add.
     t.add = async (files, before) => {
-      const paths = Object.entries(files).map(([f, p]) => { const q = path.join(dir, f); fs.writeFileSync(q, pdf(p), 'latin1'); return q; });
+      const paths = Object.entries(files).map(([f, p]) => { const q = path.join(dir, f); fs.writeFileSync(q, Buffer.isBuffer(p) ? p : pdf(p), 'latin1'); return q; });
       await page.evaluate((f) => { window.__devPick = () => f; document.querySelector('#hint').textContent = ''; }, paths);
       await page.click(t.first ? '#dsNew' : '#dsAdd');
       t.first = false;
@@ -125,6 +125,30 @@ const same = (a, b, what) => { const ok = JSON.stringify(a) === JSON.stringify(b
       await t.add(r('C-101', 'Z'));
       await t.add({ 'next.pdf': [['C-101', '']] });
       same(await t.state(), [['C-101', 'Z', 0, 1], ['C-101', 'AA', 0, 0]], 'after Rev Z comes Rev AA: Z is stamped');
+    },
+    // Markups on two layers of one name (one hidden), carried onto a revision that has only the one that shows.
+    layers: async () => {
+      const t = await open('layers');
+      const make = (rev, n, marks) => t.page.evaluate(async ([b, k, m]) => {
+        const { exportPdf } = await import('/src/pdfio.js');
+        const { PDFDocument, PDFName, PDFString } = await import('/vendor/pdf-lib.esm.min.js');
+        const N = (x) => PDFName.of(x);
+        const items = m.map((id, i) => ({ id, type: 'rect', page: 0, rect: [120 + i * 60, 120, 160 + i * 60, 160], color: '#ff0000', width: 2, author: 'A', created: '2026-01-01T00:00:00.000Z', modified: '2026-01-01T00:00:00.000Z' }));
+        const d = await PDFDocument.load(await exportPdf(new TextEncoder().encode(b), items, {}));
+        const L = Array.from({ length: k }, () => d.context.register(d.context.obj({ Type: 'OCG', Name: PDFString.of('Utilities') })));
+        d.catalog.set(N('OCProperties'), d.context.obj({ OCGs: L, D: { Order: L, OFF: L.slice(1) } }));
+        (d.getPages()[0].node.lookup(N('Annots'))?.asArray() || []).map((x) => d.context.lookup(x)).filter((a) => String(a.get(N('Subtype'))) === '/Square').forEach((a, i) => a.set(N('OC'), L[i]));
+        return [...await d.save()];
+      }, [pdf([['C-101', rev]]), n, marks]).then((b) => Buffer.from(b));
+      await t.add({ 'C-101 Rev 0.pdf': await make(0, 2, ['shown1', 'hidden']) });
+      await t.add({ 'C-101 Rev 1.pdf': await make(1, 1, []) });
+      same(await t.page.evaluate(async (b) => {
+        const { PDFDocument, PDFName } = await import('/vendor/pdf-lib.esm.min.js');
+        const N = (x) => PDFName.of(x);
+        const d = await PDFDocument.load(new Uint8Array(b));
+        const off = (d.catalog.lookup(N('OCProperties')).lookup(N('D')).lookup(N('OFF'))?.asArray() || []).map(String);
+        return d.getPages()[0].node.lookup(N('Annots')).asArray().map((x) => d.context.lookup(x)).filter((a) => String(a.get(N('Subtype'))) === '/Square').map((a) => [a.lookup(N('Rect')).lookup(0).asNumber() < 150 ? 'first' : 'second', off.includes(String(a.get(N('OC')))) ? 'hidden' : 'shown']);
+      }, [...fs.readFileSync(path.join(t.dir, 'C-101 Rev 1.pdf'))]), [['first', 'shown'], ['second', 'hidden']], 'markups carried onto a revision: one on a hidden layer stays hidden');
     },
     mixed: async () => {
       const t = await open('mixed');
