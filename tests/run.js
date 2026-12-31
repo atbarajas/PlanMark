@@ -4817,6 +4817,16 @@ test('redaction: a shape the page began and never painted isn\'t filled along wi
     const { bytes } = await redactChecked(b, boxesOf({ 0: SHOWN_BOX }), blackOut);
     eq(await changedOutside(b, bytes, [SHOWN_BOX]), 0, content);
   }
+  // One the page meant as a clip and never closed off doesn't clip the box away either.
+  for (const content of ['50 50 100 60 re W', '50 50 100 60 re W*', 'BT /F1 12 Tf 20 200 Td (KEEP) Tj']) {
+    const b = await redactFixture(`BT /F1 12 Tf 200 300 Td (SECRET) Tj ET ${content}`);
+    const { bytes } = await redactChecked(b, boxesOf({ 0: SHOWN_BOX }), blackOut);
+    const at = await dotsOf(bytes, 0); const i = ((400 - 305) * 2 * at.w + 230 * 2) * 4;
+    eq([...at.d.slice(i, i + 3)], [0, 0, 0], `${content}: the box is drawn`);
+    // (PDF.js forgives it, other viewers don't: what ends the page's own shape is closed in before the box)
+    ok(/\bq 0 0 m n Q\s+q [\d. ]+ rg/.test(raw(decodePDFRawStream((await PDFDocument.load(bytes)).getPage(0).node.Contents()).decode())), `${content}: ended by itself`);
+    eq(await changedOutside(b, bytes, [SHOWN_BOX]), 0, content);
+  }
 });
 
 test('flattening a hidden layer keeps the settings the rest of the page uses', async () => {

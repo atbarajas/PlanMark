@@ -2798,7 +2798,7 @@ function overlayOps(job, page, boxes, fontName) {
     s += `q ${fmt(r)} ${fmt(g)} ${fmt(b)} rg ${fmt(x[0])} ${fmt(x[1])} ${fmt(x[2] - x[0])} ${fmt(x[3] - x[1])} re f Q\n`;
   });
   // (a path the page, or a drawing on it, began and never painted would be filled along with the first box)
-  if (s) s = `0 0 m n\n${s}`;
+  if (s) s = `q 0 0 m n Q\n${s}`;
   const text = (job.overlayText || '').trim();
   if (text && fontName) {
     const rot = (((page.getRotation().angle % 360) + 360) % 360);
