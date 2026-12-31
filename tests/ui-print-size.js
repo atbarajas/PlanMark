@@ -6,17 +6,23 @@ const fs = require('fs');
 const path = require('path');
 
 // Pages of 7.5 × 9.5 inches as they show, with a magenta box of 2 × 1 inch in the middle and red outside the
-// crop box: [unit (points), turn, crop offset (points)].
+// crop box: [unit (points), turn, crop offset (points)]. Two markups of 1 inch from another app, a green stamp
+// and a blue box, touch each other near a corner.
 const PAGES = [[1, 0, 0], [2, 0, 0], [2, 90, 36], [0.5, 270, 36], [1.5, 180, 36]];
 function sheets(list) {
-  const o = ['<</Type/Catalog/Pages 2 0 R>>', `<</Type/Pages/Count ${list.length}/Kids[${list.map((_, i) => `${3 + 2 * i} 0 R`).join(' ')}]>>`];
+  const o = ['<</Type/Catalog/Pages 2 0 R>>', `<</Type/Pages/Count ${list.length}/Kids[${list.map((_, i) => `${3 + 5 * i} 0 R`).join(' ')}]>>`];
   list.forEach(([u, turn, off], i) => {
     const [w, h] = turn % 180 ? [684, 540] : [540, 684]; // (before it's turned)
     const [bw, bh] = turn % 180 ? [72, 144] : [144, 72];
     const v = (...n) => n.map((x) => +(x / u).toFixed(4)).join(' ');
     const draw = `${off ? `1 0 0 rg 0 0 ${v(off - 6, h)} re f ` : ''}1 0 1 rg ${v(off + (w - bw) / 2, off + (h - bh) / 2, bw, bh)} re f`;
-    o.push(`<</Type/Page/Parent 2 0 R/MediaBox[0 0 ${v(w + 2 * off, h + 2 * off)}]/CropBox[${v(off, off, off + w, off + h)}]/Rotate ${turn}${u === 1 ? '' : `/UserUnit ${u}`}/Resources<<>>/Contents ${4 + 2 * i} 0 R>>`);
+    o.push(`<</Type/Page/Parent 2 0 R/MediaBox[0 0 ${v(w + 2 * off, h + 2 * off)}]/CropBox[${v(off, off, off + w, off + h)}]/Rotate ${turn}${u === 1 ? '' : `/UserUnit ${u}`}/Resources<<>>/Contents ${4 + 5 * i} 0 R/Annots[${5 + 5 * i} 0 R ${6 + 5 * i} 0 R]>>`);
     o.push(`<</Length ${draw.length}>>stream\n${draw}\nendstream`);
+    const [x, y] = [off + 54, off + 54];
+    o.push(`<</Type/Annot/Subtype/Stamp/F 4/Rect[${v(x, y, x + 72, y + 72)}]/AP<</N ${7 + 5 * i} 0 R>>>>`);
+    o.push(`<</Type/Annot/Subtype/Square/F 4/Rect[${v(x + 72, y, x + 144, y + 72)}]/C[0 0 1]/IC[0 0 1]/BS<</W 0>>>>`);
+    const look = `0 1 0 rg 0 0 ${v(72, 72)} re f`;
+    o.push(`<</Type/XObject/Subtype/Form/BBox[0 0 ${v(72, 72)}]/Resources<<>>/Length ${look.length}>>stream\n${look}\nendstream`);
   });
   let b = '%PDF-1.6\n';
   const at = o.map((x, i) => { const p = b.length; b += `${i + 1} 0 obj\n${x}\nendobj\n`; return p; });
@@ -55,20 +61,22 @@ function sheets(list) {
           const g = c.getContext('2d', { willReadFrequently: true });
           await p.render({ canvasContext: g, viewport: vp }).promise;
           const px = g.getImageData(0, 0, c.width, c.height).data;
-          let [x0, y0, x1, y1, red] = [1e9, 1e9, -1, -1, false];
+          let [x0, y0, x1, y1, red, green, blue] = [1e9, 1e9, -1, -1, false, 0, 0];
           for (let i = 0; i < px.length; i += 4) {
+            if (px[i] < 55 && px[i + 1] > 200 && px[i + 2] < 55) green++;
+            if (px[i] < 55 && px[i + 1] < 55 && px[i + 2] > 200) blue++;
             if (px[i] < 200 || px[i + 1] > 55) continue;
             if (px[i + 2] < 55) { red = true; continue; }
             if (px[i + 2] < 200) continue;
             const x = (i / 4) % c.width; const y = Math.floor(i / 4 / c.width);
             x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y);
           }
-          all.push({ page: [c.width, c.height], box: [x1 - x0 + 1, y1 - y0 + 1], red });
+          all.push({ page: [c.width, c.height], box: [x1 - x0 + 1, y1 - y0 + 1], mid: [(x0 + x1 + 1) / 2 - c.width / 2, (y0 + y1 + 1) / 2 - c.height / 2], marks: [green, blue].map((n) => +(Math.sqrt(n) / 72).toFixed(2)), red });
         }
         return all;
       }, bytes);
     };
-    const right = (got, n, size, s) => got.length === n && got.every((p) => p.page.join() === size.join() && Math.abs(p.box[0] - 144 * s) <= 2 && Math.abs(p.box[1] - 72 * s) <= 2 && !p.red);
+    const right = (got, n, size, s) => got.length === n && got.every((p) => p.page.join() === size.join() && Math.abs(p.box[0] - 144 * s) <= 2 && Math.abs(p.box[1] - 72 * s) <= 2 && p.marks.every((m) => Math.abs(m - s) < 0.05) && !p.red);
 
     await page.goto('http://127.0.0.1:8765/index.html');
     await start();
@@ -94,10 +102,27 @@ function sheets(list) {
     check(right(got, 5, letter, 0.5), 'Print, 50%: half as big', got);
     got = await print('range', { scale: 'actual', range: '2, 4-5' });
     check(right(got, 3, letter, 1), 'Print, some of the pages', got);
-    await page.evaluate(() => document.querySelectorAll('.page')[1].scrollIntoView({ block: 'center' }));
+    await page.fill('#pgNum', '2'); await page.keyboard.press('Enter');
     await page.waitForTimeout(400);
     got = await print('view', { scale: 'actual', pages: 'view' });
-    check(got.length === 1 && Math.abs(got[0].box[0] - 144) <= 2 && Math.abs(got[0].box[1] - 72) <= 2, 'Print, the part in view of a sheet with units of its own', got);
+    check(got.length === 1 && await page.textContent('#prCur') === 'page 2' && Math.abs(got[0].box[0] - 144) <= 2 && Math.abs(got[0].box[1] - 72) <= 2, 'Print, the part in view of a sheet with units of its own', got);
+
+    // Zoomed in, and off to one side: only what's in view, in the same place about the middle of the paper.
+    for (let i = 0; i < 20 && parseInt(await page.textContent('#zoomLabel'), 10) < 180; i++) { await page.click('#zoomIn'); await page.waitForTimeout(150); }
+    const seen = await page.evaluate(async () => {
+      const el = document.querySelector('#viewer .page[data-index="1"]'); const view = document.querySelector('#viewer');
+      let r = el.getBoundingClientRect(); const v = view.getBoundingClientRect();
+      view.scrollLeft += (r.left + r.right) / 2 - (v.left + v.right) / 2 - 60;
+      view.scrollTop += (r.top + r.bottom) / 2 - (v.top + v.bottom) / 2 + 90;
+      await new Promise((ok) => setTimeout(ok, 500));
+      r = el.getBoundingClientRect();
+      const mid = (a0, a1, b0, b1) => (Math.max(a0, b0) + Math.min(a1, b1)) / 2;
+      const k = 540 / r.width;
+      return { part: Math.min(r.bottom, v.bottom) - Math.max(r.top, v.top) < 0.8 * r.height, mid: [((r.left + r.right) / 2 - mid(r.left, r.right, v.left, v.right)) * k, ((r.top + r.bottom) / 2 - mid(r.top, r.bottom, v.top, v.bottom)) * k] };
+    });
+    got = await print('view-zoomed', { scale: 'actual', pages: 'view' });
+    const off = got[0].mid.map((m, i) => Math.abs(m - seen.mid[i]));
+    check(seen.part && await page.textContent('#prCur') === 'page 2' && Math.abs(got[0].box[0] - 144) <= 2 && Math.abs(got[0].box[1] - 72) <= 2 && off.every((d) => d <= 2), 'and zoomed in: only that part, at its real size and in its place', { seen, got });
 
     const set = path.join(dir, 'units.planmarkset');
     fs.writeFileSync(set, JSON.stringify({ planmarkSet: 1, name: 'units', sheets: PAGES.map((_, i) => ({ id: `s${i}`, number: `C-${i + 1}`, title: '', versions: [{ id: `v${i}`, file: 'sheets.pdf', page: i, rev: '0' }] })) }));
