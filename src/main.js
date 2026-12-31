@@ -1653,7 +1653,7 @@ function nativeLoad(bytes, layerKey = '', pdf = state.pdf) {
   return n;
 }
 // Which layers are hidden now, as a key ('' when they're as the PDF has them).
-const layerKey = () => (layersAsSaved() ? '' : JSON.stringify(state.layers.filter((l) => !l.visible).map((l) => l.name).sort()));
+const layerKey = () => (layersAsSaved() ? '' : JSON.stringify(state.layers.filter((l) => !l.visible || l.mixed?.visible).map((l) => (l.visible ? `(some) ${l.name}` : l.name)).sort()));
 // The system engine can't hide a layer itself, but follows a PDF's own on/off settings: after a layer
 // is shown or hidden it gets a copy of the PDF saying so (quick to make), and keeps drawing fast.
 function nativeForLayers() {
@@ -1671,6 +1671,8 @@ function layersAsSaved() {
   const cfg = state.ocConfig;
   if (!cfg) return true;
   if (!state.ocDefault) return false;
+  // (one that's off and only meant for designing: the system engine shows it anyway, so it gets a copy)
+  if (Object.values(cfg.getGroups() || {}).some((g) => g.visible === false && g.intent && !g.intent.includes('View') && !g.intent.includes('All'))) return false;
   for (const [id, g] of Object.entries(cfg.getGroups() || {})) if ((state.ocDefault.get(id) ?? true) !== (g.visible !== false)) return false;
   return true;
 }
@@ -25501,7 +25503,7 @@ async function openPrint() {
   try {
     const bytes = await printPdf(await settledBase(), state.items, {
       pages, markups: markups !== 'without', drawing: markups !== 'only', getAsset, formValues: state.formValues, getFont: HOST ? fontFile : null,
-      layers: state.layers.map(({ name, visible, print }) => ({ name, visible: visible && print !== false })), // Print column
+      layers: state.layers.map(({ name, visible, print, mixed }) => ({ name, visible: visible && print !== false, mixed: print !== false ? mixed : null })), leaveOut: 'Print', // Print column
       bakeAnnots: !['end', 'start', 'replace'].includes(dest), // sheets carry only the pages' content
       skipped,
     });
@@ -27149,7 +27151,7 @@ async function fieldsInArea(pv, r, pageBytes = null) {
 async function vectorSnapshot(pv, r, poly) {
   const meets = (b) => b[0] <= r[2] && b[2] >= r[0] && b[1] <= r[3] && b[3] >= r[1];
   const near = (it) => { const b = itemBox(it); return !b || meets(b); };
-  const layers = state.layers.map(({ name, visible }) => ({ name, visible: visible !== false }));
+  const layers = state.layers.map(({ name, visible, mixed }) => ({ name, visible: visible !== false, mixed }));
   const items = state.items.filter((it) => it.page === pv.index && it.type !== 'viewport' && it.type !== 'field' && !it.hidden && !onHiddenLayer(it) && near(it));
   const fields = state.items.filter((it) => it.type === 'field' && it.page === pv.index && !it.hidden && !onHiddenLayer(it));
   const skipped = [];
@@ -27165,9 +27167,10 @@ async function vectorSnapshot(pv, r, poly) {
   const left = skipped.filter((k) => k !== 'Unpruned'); // (that only makes the copy bigger)
   if (left.length) throw new Error(`couldn't draw in: ${[...new Set(left)].join(', ')}`);
   const hidden = new Set(layers.filter((l) => !l.visible).map((l) => l.name));
-  if (hidden.size) {
-    const res = await flattenLayers(bytes, hidden);
-    const stuck = (res.left || []).filter((n) => hidden.has(n));
+  const partly = new Set(layers.filter((l) => l.mixed?.visible).map((l) => l.name)); // (some with this name are off)
+  if (hidden.size || partly.size) {
+    const res = await flattenLayers(bytes, hidden, null, { asInFile: partly });
+    const stuck = (res.left || []).filter((n) => hidden.has(n) || partly.has(n));
     if (stuck.length) throw new Error(`hidden layers that couldn't be taken out: ${stuck.join(', ')}`);
     bytes = res.bytes;
   }
@@ -31216,13 +31219,28 @@ async function syncLayers(pdf, bytes) {
   const list = [];
   const add = (L) => { if (!list.some((x) => x.name === L.name)) list.push(L); };
   // Lock / Print / Export: as set in PlanMark this session, else as the PDF has them.
-  const opts = (name) => { const k = known.get(name); const f = lp.props.get(name) || {}; return { locked: k?.locked ?? !!f.locked, print: k?.print ?? f.print !== false, export: k?.export ?? f.export !== false }; };
+  // A name can be several layers in the PDF, some on and some off. Until it's switched here (own: what's
+  // still as the PDF has it), each stays as it is (mixed), and it counts as on if any of them is.
+  const shown = new Map(); // name → Set of the states its layers have
+  for (const [, g] of groups) { const nm = g.name || 'Unnamed layer'; if (!shown.has(nm)) shown.set(nm, new Set()); shown.get(nm).add(g.visible !== false); }
+  const opts = (name) => {
+    const k = known.get(name);
+    const f = lp.props.get(name) || {};
+    const own = { visible: !k || !!k.own?.visible, print: !k || !!k.own?.print, export: !k || !!k.own?.export };
+    const mixed = { visible: own.visible && shown.get(name)?.size > 1, print: own.print && !!f.mixed?.print, export: own.export && !!f.mixed?.export };
+    return {
+      visible: own.visible ? shown.get(name).has(true) : k.visible !== false,
+      locked: k?.locked ?? !!f.locked,
+      print: own.print ? f.print !== false : k.print !== false, export: own.export ? f.export !== false : k.export !== false,
+      own, mixed: mixed.visible || mixed.print || mixed.export ? mixed : null,
+    };
+  };
   for (const [, g] of groups) {
     const name = g.name || 'Unnamed layer';
-    add({ name, visible: known.get(name)?.visible ?? g.visible !== false, content: content.has(name), ...opts(name) });
+    add({ name, content: content.has(name), ...opts(name) });
   }
   if (!state.layerStatesTouched) state.layerStates = lp.states;
-  for (const L of state.layers) add({ ...L, content: content.has(L.name) });
+  for (const L of state.layers) add({ ...L, own: null, mixed: null, content: content.has(L.name) });
   for (const it of state.items) if (it.layer) add({ name: it.layer, visible: true, content: false });
   state.layers = list;
   // The pages were first drawn with the PDF's own layer settings; draw them again only if that
@@ -31230,13 +31248,15 @@ async function syncLayers(pdf, bytes) {
   state.ocDefault = new Map(groups.map(([id, g]) => [id, g.visible !== false])); // as the PDF has them
   let changed = false;
   for (const [id, g] of groups) {
-    const on = list.find((l) => l.name === (g.name || 'Unnamed layer'))?.visible !== false;
+    const L = list.find((l) => l.name === (g.name || 'Unnamed layer'));
+    if (L?.mixed?.visible) continue;
+    const on = L?.visible !== false;
     if (on !== (g.visible !== false)) changed = true;
     cfg.setVisibility(id, on);
   }
   state.ocConfig = cfg;
   if (state.activeLayer && !list.some((l) => l.name === state.activeLayer)) state.activeLayer = '';
-  if (changed) { nativeForLayers(); rerenderPages(); }
+  if (changed) { nativeForLayers(); rerenderPages(); } else if (!layersAsSaved()) nativeForLayers();
   renderLayers();
 }
 
@@ -31247,8 +31267,14 @@ function rerenderPages() {
   renderThumbs();
 }
 
+// Set here from now on, and no longer as the PDF has it (what: 'visible', 'print' or 'export').
+function setLayer(L, what, value) {
+  L[what] = value;
+  if (L.own) L.own = { ...L.own, [what]: false };
+  if (L.mixed) L.mixed = { ...L.mixed, [what]: false };
+}
 function setLayerVisible(names, visible) {
-  for (const L of state.layers) if (names.includes(L.name)) L.visible = visible;
+  for (const L of state.layers) if (names.includes(L.name)) setLayer(L, 'visible', visible);
   if (state.ocConfig) {
     for (const [id, g] of Object.entries(state.ocConfig.getGroups() || {})) {
       if (names.includes(g.name || 'Unnamed layer')) state.ocConfig.setVisibility(id, visible);
@@ -31274,7 +31300,7 @@ function renderLayers() {
   for (const it of state.items) if (it.layer) counts[it.layer] = (counts[it.layer] || 0) + 1;
   $('#lyList').innerHTML = state.layers.length
     ? state.layers.map((l) => `<li data-layer="${esc(l.name)}" class="${l.visible ? '' : 'off'}${l.locked ? ' locked' : ''}${l.name === state.activeLayer ? ' active' : ''}${layerSel.has(l.name) ? ' picked' : ''}">
-        <button class="eye" data-act="eye" title="${l.visible ? 'Hide' : 'Show'} this layer">${icon(l.visible ? 'eye' : 'eye-off', 'sm')}</button>
+        <button class="eye" data-act="eye" title="${l.mixed?.visible ? 'Several layers in this PDF have this name, and some are hidden. Click to hide them all' : `${l.visible ? 'Hide' : 'Show'} this layer`}">${icon(l.visible ? 'eye' : 'eye-off', 'sm')}</button>
         <span class="lname" title="${esc(l.name)}${l.content ? ' · part of the drawing itself (e.g. a CAD layer)' : ' · a markup layer'}">${esc(l.name)}</span>
         ${l.content ? '<span class="ltag" title="Part of the drawing itself (e.g. a CAD layer)">drawing</span>' : ''}
         ${counts[l.name] ? `<span class="lcount" title="Markups on this layer">${counts[l.name]}</span>` : ''}
@@ -31325,16 +31351,18 @@ async function flattenDrawingLayers() {
   const drawing = (picked.length ? picked : state.layers).filter((l) => l.content || !marked.has(l.name));
   if (!drawing.length) { alert(picked.length ? 'The picked layers only hold markups, so there\'s no drawing on them to flatten. (Markup layers aren\'t flattened.)' : 'This PDF has no drawing layers to flatten (layers that came with the drawing, e.g. from CAD).'); return; }
   const off = drawing.filter((l) => !l.visible);
+  const partly = drawing.filter((l) => l.mixed?.visible); // (several with this name, some of them hidden)
   const msg = `Flatten ${drawing.length} drawing layer${drawing.length === 1 ? '' : 's'}?\n\n`
     + 'What\'s on the showing layers becomes plain drawing, always on; the layers leave the Layers list.'
     + (off.length ? `\n\n${off.length} hidden layer${off.length === 1 ? ' is' : 's are'} DELETED with all the drawing on ${off.length === 1 ? 'it' : 'them'}: ${off.slice(0, 8).map((l) => l.name).join(', ')}${off.length > 8 ? ', …' : ''}. Show a layer first to keep it.` : '')
+    + (partly.length ? `\n\nSeveral layers are called ${partly.slice(0, 8).map((l) => `“${l.name}”`).join(', ')}${partly.length > 8 ? ', …' : ''}, and some of them are hidden: the hidden ones are DELETED too.` : '')
     + '\n\nMarkup layers stay; a drawing layer with markups on it keeps them, and stays in the list for them (its drawing is flattened). ⌘Z undoes it.';
   if (!confirm(msg)) return;
   const hidden = new Set(off.map((l) => l.name));
   const only = new Set(drawing.map((l) => l.name));
   let res = null;
   await pageOp('Flattening layers…', async (bytes) => {
-    res = await flattenLayers(bytes, hidden, only, { markupLayers: marked });
+    res = await flattenLayers(bytes, hidden, only, { markupLayers: marked, asInFile: new Set(partly.map((l) => l.name)) });
     layerSel = new Set();
     if (!res.flattened.length && !res.onMarkups.length) return null;
     const done = new Set(res.flattened);
@@ -31409,7 +31437,7 @@ $('#lyList').addEventListener('change', (e) => {
   const li = e.target.closest('li[data-layer]');
   if (!opt || !li) return;
   const names = layerSel.has(li.dataset.layer) && layerSel.size > 1 ? [...layerSel] : [li.dataset.layer];
-  for (const L of state.layers) if (names.includes(L.name)) L[opt] = e.target.checked;
+  for (const L of state.layers) if (names.includes(L.name)) setLayer(L, opt, e.target.checked);
   if (opt === 'locked' && e.target.checked) {
     if (names.includes(state.activeLayer)) state.activeLayer = '';
     if (state.sel && onLockedLayer(find(state.sel.id))) state.sel = null;
@@ -31420,11 +31448,17 @@ $('#lyList').addEventListener('change', (e) => {
   renderLayers();
 });
 // Layer states: switch which layers show; save, update or delete states (saved in the PDF).
-function showLayersAs(visibleOf) {
-  for (const L of state.layers) L.visible = visibleOf(L);
+// Without visibleOf: as the PDF has them.
+function showLayersAs(visibleOf = null) {
+  for (const L of state.layers) setLayer(L, 'visible', visibleOf ? visibleOf(L) : defaultLayerVisible(L));
   if (state.ocConfig) for (const [id, g] of Object.entries(state.ocConfig.getGroups() || {})) {
     const L = state.layers.find((l) => l.name === (g.name || 'Unnamed layer'));
-    if (L) state.ocConfig.setVisibility(id, L.visible);
+    if (L) state.ocConfig.setVisibility(id, visibleOf ? L.visible : state.ocDefault?.get(id) ?? L.visible);
+  }
+  if (!visibleOf && state.ocDefault && state.ocConfig) {
+    const has = new Map();
+    for (const [id, g] of Object.entries(state.ocConfig.getGroups() || {})) { const nm = g.name || 'Unnamed layer'; has.set(nm, (has.get(nm) || new Set()).add(state.ocDefault.get(id) ?? true)); }
+    for (const L of state.layers) if (has.has(L.name)) { L.own = { ...L.own, visible: true }; L.mixed = { ...L.mixed, visible: has.get(L.name).size > 1 }; }
   }
   if (state.sel && onHiddenLayer(find(state.sel.id))) state.sel = null;
   markDirty(true);
@@ -31436,14 +31470,14 @@ function showLayersAs(visibleOf) {
 }
 function defaultLayerVisible(L) {
   if (!state.ocDefault || !state.ocConfig) return true;
-  for (const [id, g] of Object.entries(state.ocConfig.getGroups() || {})) if ((g.name || 'Unnamed layer') === L.name) return state.ocDefault.get(id) ?? true;
-  return true;
+  const all = Object.entries(state.ocConfig.getGroups() || {}).filter(([, g]) => (g.name || 'Unnamed layer') === L.name);
+  return !all.length || all.some(([id]) => state.ocDefault.get(id) ?? true);
 }
-$('#lyReset').onclick = () => { state.layerStateCur = ''; showLayersAs(defaultLayerVisible); $('#hint').textContent = 'Layers are back to how the PDF has them.'; };
+$('#lyReset').onclick = () => { state.layerStateCur = ''; showLayersAs(); $('#hint').textContent = 'Layers are back to how the PDF has them.'; };
 $('#lyState').onchange = (e) => {
   const v = e.target.value;
   const hiddenNow = () => state.layers.filter((l) => !l.visible).map((l) => l.name);
-  if (v === '') { state.layerStateCur = ''; showLayersAs(defaultLayerVisible); return; }
+  if (v === '') { state.layerStateCur = ''; showLayersAs(); return; }
   if (v.startsWith('s:')) {
     const st = state.layerStates.find((x) => x.name === v.slice(2));
     if (!st) return;
@@ -38868,7 +38902,7 @@ function payColumnFor(d = state) {
 // `d` is a document's state: `state` for the active one, or a parked session.
 // `set`: the drawing set its pay items come from (the open one, or the copy a save or signature began with).
 const layerOpts = (d = state, set = dset) => ({
-  layers: d.layers.map(({ name, visible, locked, print, export: exp }) => ({ name, visible, locked, print, export: exp })), layerStates: d.layerStatesTouched ? d.layerStates || [] : undefined, // the file's own /Configs stay unless you changed the states
+  layers: d.layers.map(({ name, visible, locked, print, export: exp, mixed }) => ({ name, visible, locked, print, export: exp, mixed })), layerStates: d.layerStatesTouched ? d.layerStates || [] : undefined, // the file's own /Configs stay unless you changed the states
   removeLayers: d.removedLayers, renameLayers: d.renamedLayers,
   outline: d.outlineDirty ? d.bookmarks : undefined, pageLabels: d.labelsDirty ? d.pageLabels : undefined,
   columns: d.columns,
@@ -40302,7 +40336,7 @@ async function openSaveAs() {
     const unsure = [];
     let bytes = await printPdf(await settledBase(), state.items, {
       pages: pages.length === state.pages.length ? null : pages, markups, getAsset, formValues: state.formValues, getFont: HOST ? fontFile : null,
-      layers: state.layers.map(({ name, visible, export: exp }) => ({ name, visible: visible && exp !== false })), // Export column
+      layers: state.layers.map(({ name, visible, export: exp, mixed }) => ({ name, visible: visible && exp !== false, mixed: exp !== false ? mixed : null })), leaveOut: 'Export', // Export column
       skipped: unsure,
       bakeAnnots: archive, keepLinks: archive, // (an archive copy: other apps' markups and form fields drawn in too, links kept)
     });

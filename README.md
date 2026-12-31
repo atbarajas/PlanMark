@@ -2286,6 +2286,9 @@ Split a takeoff by area, phase or station range:
   - each markup points at its layer with /OC;
   - which layers are on is saved as the file's default view;
   - so Bluebeam, Acrobat and Preview show the same layers and hide the same things.
+- **Several layers with one name** (sheets put together often have them) share a line in the list. If
+  some of them are off in the PDF, each stays as it is, on screen, in print and in a save, until you
+  click that line's eye, which hides or shows them all.
 - Flattening keeps a markup on its layer, so a flattened markup layer can still be turned off.
 - **Pick several layers**: click a layer, **Shift-click** another to take everything between, or
   **⌘-click** (Ctrl-click on Windows) to add or take one. The eye on a picked layer, and the buttons
