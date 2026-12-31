@@ -5,6 +5,7 @@ using PlanMark;
 // match the same pixels of the whole page (tiles are how PlanMark asks for pages when zoomed in).
 if (args[0] == "--render-worker") { RenderWorker.Run(); return 0; }
 if (args[0] == "--pool") return PoolCheck(args[1]);
+if (args[0] == "--place") return PlaceCheck();
 if (args[0] == "--forms") return FormsCheck(args[1]);
 var outDir = args[0];
 Directory.CreateDirectory(outDir);
@@ -63,6 +64,36 @@ static int FormsCheck(string pdf)
     var piece = Pdfium.Draw(doc, 0, 720, 200, 50, 110, 90, 60);
     Check("a piece matches the whole page", Enumerable.Range(0, 60).All(y => piece.AsSpan(y * 360, 360).SequenceEqual(full.AsSpan((y + 110) * 2880 + 200, 360))));
     Pdfium.Close(doc);
+    return bad;
+}
+
+// Where printed sheets go on the paper (dotnet run -- --place): the right size, and inside what the printer can
+// reach unless it's Actual size, also with margins that aren't the same on both sides.
+static int PlaceCheck()
+{
+    int bad = 0, n = 0;
+    void Check(string name, bool ok) { n++; if (!ok) { bad++; Console.WriteLine($"FAIL {name}"); } }
+    static bool Near(double a, double b) => Math.Abs(a - b) < 1e-7;
+    // A sheet exactly as big as the part of Letter paper this printer reaches: moved into it, still full size.
+    var e = Placement.Place("shrink", 540, 684, 850, 1100, 25, 25, 750, 950);
+    Check($"a sheet that just fits: {e}", Near(e.x, 25) && Near(e.y, 25) && Near(e.w, 750) && Near(e.h, 950));
+    foreach (var mode in new[] { "fit", "shrink", "actual" })
+    foreach (var (pw, ph) in new (double, double)[] { (612, 792), (540, 684), (432, 576), (1224, 792), (2448, 1584), (792, 612), (576, 540) })
+    foreach (var (W, H) in new (double, double)[] { (850, 1100), (1100, 850), (1100, 1700), (1700, 1100), (2200, 3400), (3400, 2200) })
+    foreach (var (l, t, r, b) in new (double, double, double, double)[] { (0, 0, 0, 0), (25, 25, 75, 125), (75, 125, 25, 25), (12.5, 43, 34, 11.4), (50, 50, 50, 50) })
+    {
+        double aw = W - l - r, ah = H - t - b;
+        var p = Placement.Place(mode, pw, ph, W, H, l, t, aw, ah);
+        var name = $"{mode}, {pw} × {ph} on {W} × {H}, margins {l} {t} {r} {b}: {p}";
+        double real = 100.0 / 72, s = p.w / pw;
+        Check(name + ", stretched", Near(p.h, ph * s));
+        var inside = p.x >= l - 1e-7 && p.y >= t - 1e-7 && p.x + p.w <= W - r + 1e-7 && p.y + p.h <= H - b + 1e-7;
+        var full = Near(p.w, aw) || Near(p.h, ah);
+        var fits = pw * real <= aw + 1e-7 && ph * real <= ah + 1e-7;
+        Check(name, mode == "actual" ? Near(s, real) && Near(p.x, (W - p.w) / 2) && Near(p.y, (H - p.h) / 2)
+            : mode == "fit" || !fits ? inside && full : inside && Near(s, real));
+    }
+    Console.WriteLine($"{n} checks, {bad} failed");
     return bad;
 }
 
