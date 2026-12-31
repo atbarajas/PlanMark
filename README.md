@@ -981,11 +981,11 @@ What applying does on each page:
   so no coordinates under the box remain. A line counts as wide as it's drawn. Hatching outside the box
   stays as it was.
 - **Shading** (colors that run into each other): shading made of points loses the ones under the box, and
-  a plain gradient is cut at the box's edge. If a shaded picture can't be cut, PlanMark says so and redacts nothing.
+  a plain gradient is cut at the box's edge, along with the colors in its table that only showed there. If a shaded picture can't be cut, PlanMark says so and redacts nothing.
 - **Images** (e.g. scanned sheets): the pixels under the box are painted over and the image is
   saved anew.
 - **Copies you can't see:** a drawing or picture can be in the PDF more than once, with part of it hidden (as in
-  pasted snapshots), or be listed in the file without showing anywhere. The hidden parts of anything a
+  pasted snapshots), be see-through or on a hidden layer, or be listed in the file without showing anywhere. The hidden parts of anything a
   box took something from go too, on the other pages as well, and so do the drawings a redacted PDF
   lists but never shows. That includes the drawings of letters in fonts a PDF draws itself, unless the letter
   still shows somewhere. If the same drawing also shows in full somewhere else, it stays there, and the message
@@ -1001,7 +1001,7 @@ What applying does on each page:
 - **Words across the edge of a box:** an area box takes every letter it touches, whole. The Apply window
   names the words that would lose letters, so you can cancel and move the edge first.
 - **A check both ways:** before anything changes, PlanMark reads the redacted pages again. Every letter
-  outside the boxes must be where it was (within a point), and no text, lines or picture may be left
+  outside the boxes must be where it was (within a point), the drawing there must look the same, and no text, lines or picture may be left
   under a box. If not, or if a copy is kept somewhere PlanMark can't clean, nothing is
   redacted, the PDF stays as it was, and the message says why.
 - **What it doesn't do:** parts of a sheet hidden by a crop stay, because taking the crop off shows them again. The same words

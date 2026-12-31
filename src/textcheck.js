@@ -1,7 +1,8 @@
 // Where a page's letters are, read by PDF.js and not by the code that rewrites pages (redact.js), so
 // that one can check the other:
 //   - Redact's safety check (redactChecked), both ways round. What should stay: every letter away
-//     from the boxes must still be there, within a point of where it was. What should go: no letter,
+//     from the boxes must still be there, within a point of where it was, and the drawing must look the
+//     same there. What should go: no letter,
 //     line, picture or shading may be left under a box, nor a redacted word out of sight. If not, nothing is
 //     handed back: the PDF stays as it was and the message says which page it was.
 //   - the letters at a box's edge (cutWords): a box takes every letter it touches, whole, so a label
@@ -18,6 +19,7 @@ const norm = (r) => [Math.min(r[0], r[2]), Math.min(r[1], r[3]), Math.max(r[0], 
 // Every letter a page draws, in drawing order, also those in forms and those that don't show:
 // [{ ch, x, y, quad, size, run }]; x, y: where it stands, quad: the space it takes, run: which piece
 // of text it's from. (Page space, like markups. Spaces are left out.)
+// unseen: it's there but can't be seen (see-through, invisible text, a layer that's off).
 // Where it's known: ink: the box around what the letter really draws, hidden: a clip or the sheet's
 // edge keeps it out of sight, buried: well out of it.
 export async function pageLetters(pdf, index) {
@@ -144,6 +146,9 @@ function shadingUnder(ir, m, boxes, view) {
 // text: 'lines', 'a picture' or 'shading', or null. The boxes' own fill doesn't count, nor a picture of one color.
 async function readPage(pdf, index, boxes = [], sheet = null) {
   const page = await pdf.getPage(index + 1);
+  const layers = await pdf.getOptionalContentConfig();
+  const marked = []; // (marked content open: whether each is a layer that's off)
+  const clear = (v) => v < 0.004;
   const { fnArray, argsArray } = await page.getOperatorList({ annotationMode: pdfjsLib.AnnotationMode.DISABLE });
   const fonts = new Map();
   for (let i = 0; i < fnArray.length; i++) {
@@ -185,7 +190,7 @@ async function readPage(pdf, index, boxes = [], sheet = null) {
     }
   };
   let drawing = null; // the path being drawn, until it's painted or made a clip
-  let gs = { ...START, lw: 1, cap: 0, ctm: [1, 0, 0, 1, 0, 0], base: [1, 0, 0, 1, 0, 0], view: { box: sheet || page.view, paths: [] } };
+  let gs = { ...START, tr: 0, ca: 1, CA: 1, gone: false, lw: 1, cap: 0, ctm: [1, 0, 0, 1, 0, 0], base: [1, 0, 0, 1, 0, 0], view: { box: sheet || page.view, paths: [] } };
   const stack = [];
   let tm = [1, 0, 0, 1, 0, 0];
   let tlm = tm;
@@ -193,6 +198,13 @@ async function readPage(pdf, index, boxes = [], sheet = null) {
   const save = () => stack.push({ ...gs });
   const restore = () => { if (stack.length) gs = stack.pop(); };
   const line = (x, y) => { tlm = mul(tlm, [1, 0, 0, 1, x, y]); tm = tlm; };
+  // (there, but not to be seen: see-through, invisible text, or on a layer that's off)
+  const unseen = (font) => {
+    if (gs.gone || marked.includes(true)) return true;
+    if (font.isType3Font) return clear(gs.ca);
+    const how = gs.tr % 4;
+    return how === 3 || (how === 0 ? clear(gs.ca) : how === 1 ? clear(gs.CA) : clear(gs.ca) && clear(gs.CA));
+  };
   const show = (glyphs) => {
     const font = fonts.get(gs.font);
     if (!font || !glyphs) return;
@@ -229,7 +241,7 @@ async function readPage(pdf, index, boxes = [], sheet = null) {
         // (drawn with no width or no height at all: it shows nothing)
         const none = Math.abs((trm[0] * trm[3] - trm[1] * trm[2]) * gs.size * gs.size * gs.th) < 1e-6;
         const size = Math.hypot(q[3][0] - q[0][0], q[3][1] - q[0][1]) / 1.2;
-        out.push({ ch, x, y, quad: q, size, run, ink, blank: !!font.isType3Font && !b, hidden: none || outOfView(gs.view, shape, 0.25), buried: none || outOfView(gs.view, shape, 0.6 + 0.35 * size) });
+        out.push({ ch, x, y, quad: q, size, run, ink, blank: !!font.isType3Font && !b, unseen: unseen(font), hidden: none || outOfView(gs.view, shape, 0.25), buried: none || outOfView(gs.view, shape, 0.6 + 0.35 * size) });
       }
       at += step;
     }
@@ -243,8 +255,12 @@ async function readPage(pdf, index, boxes = [], sheet = null) {
       case OPS.transform: gs.ctm = mul(gs.ctm, a); break;
       case OPS.paintFormXObjectBegin: save(); if (a[0]) gs.ctm = mul(gs.ctm, a[0]); gs.base = gs.ctm; if (a[1]) gs.view = narrowView(gs.view, [corners(a[1]).map((p) => apply(gs.ctm, p))]); break;
       // (its matrix comes again with the form inside it, its edge only here)
-      case OPS.beginGroup: save(); if (a[0]?.bbox) { const m = a[0].matrix ? mul(gs.ctm, a[0].matrix) : gs.ctm; gs.view = narrowView(gs.view, [corners(a[0].bbox).map((p) => apply(m, p))]); } break;
+      case OPS.beginGroup: save(); if (clear(gs.ca)) gs.gone = true; gs.ca = 1; gs.CA = 1; if (a[0]?.bbox) { const m = a[0].matrix ? mul(gs.ctm, a[0].matrix) : gs.ctm; gs.view = narrowView(gs.view, [corners(a[0].bbox).map((p) => apply(m, p))]); } break;
       case OPS.clip: case OPS.eoClip: clip = true; evenOdd = fnArray[i] === OPS.eoClip; break;
+      case OPS.setTextRenderingMode: [gs.tr] = a; break;
+      case OPS.beginMarkedContent: marked.push(false); break;
+      case OPS.beginMarkedContentProps: marked.push(a[0] === 'OC' && !layers.isVisible(a[1])); break;
+      case OPS.endMarkedContent: marked.pop(); break;
       case OPS.setLineWidth: [gs.lw] = a; break;
       case OPS.setLineCap: [gs.cap] = a; break;
       case OPS.constructPath: drawing = [...(drawing || []), ...path(a[0], a[1])]; break;
@@ -264,7 +280,7 @@ async function readPage(pdf, index, boxes = [], sheet = null) {
         if (!left && await pictureUnder(page, a[0], gs.ctm, inner)) left = 'a picture';
         break;
       case OPS.paintFormXObjectEnd: case OPS.endGroup: restore(); break;
-      case OPS.setGState: for (const [k, v] of a[0]) { if (k === 'Font') [gs.font, gs.size] = v; else if (k === 'LW') gs.lw = v; else if (k === 'LC') gs.cap = v; } break;
+      case OPS.setGState: for (const [k, v] of a[0]) { if (k === 'Font') [gs.font, gs.size] = v; else if (k === 'LW') gs.lw = v; else if (k === 'LC') gs.cap = v; else if (k === 'ca' || k === 'CA') gs[k] = v; } break;
       case OPS.beginText: tm = [1, 0, 0, 1, 0, 0]; tlm = tm; break;
       case OPS.setFont: [gs.font, gs.size] = a; break;
       case OPS.setCharSpacing: [gs.tc] = a; break;
@@ -379,6 +395,59 @@ const sticksOut = (g, boxes) => [[0, 3], [1, 2]].some(([a, b]) => {
   return !boxes.some((r) => x >= r[0] - by && x <= r[2] + by && y >= r[1] - by && y <= r[3] + by);
 });
 
+// A page drawn small (at most 1500 dots along it), without its markups: { d (its dots), w, h, vp }.
+async function pictureOf(pdf, index) {
+  const page = await pdf.getPage(index + 1);
+  const one = page.getViewport({ scale: 1 });
+  const vp = page.getViewport({ scale: Math.min(2, 1500 / Math.max(one.width, one.height)) });
+  const c = document.createElement('canvas');
+  c.width = Math.max(1, Math.round(vp.width));
+  c.height = Math.max(1, Math.round(vp.height));
+  const x = c.getContext('2d', { willReadFrequently: true });
+  await page.render({ canvasContext: x, viewport: vp, background: '#fff', annotationMode: pdfjsLib.AnnotationMode.DISABLE }).promise;
+  const d = x.getImageData(0, 0, c.width, c.height).data;
+  page.cleanup();
+  return { d, w: c.width, h: c.height, vp };
+}
+// Whether a page's drawing looks different away from `areas` (boxes on the page): a line, a fill or a
+// picture that went, or came. (Not a dot here and there: edges can come out a shade or a dot apart.)
+async function drawingChanged(was, now, index, areas) {
+  const [A, B] = [await pictureOf(was, index), await pictureOf(now, index)];
+  const { w, h } = A;
+  if (B.w !== w || B.h !== h) return true;
+  const skip = new Uint8Array(w * h);
+  for (const r of areas) {
+    const b = around(corners(r).map((p) => A.vp.convertToViewportPoint(...p)));
+    for (let y = Math.max(0, Math.floor(b[1]) - 3); y < Math.min(h, b[3] + 3); y++) skip.fill(1, y * w + Math.max(0, Math.floor(b[0]) - 3), y * w + Math.max(0, Math.min(w, Math.ceil(b[2]) + 3)));
+  }
+  const far = (P, i, Q, j) => Math.max(Math.abs(P[i] - Q[j]), Math.abs(P[i + 1] - Q[j + 1]), Math.abs(P[i + 2] - Q[j + 2]));
+  // Whether Q shows P's dot, there or within two dots: about its color, or a line where P has one.
+  // (PDF.js can draw the same thin line thicker or fainter in one file than in the other.)
+  const near = (P, x, y, Q) => {
+    const lo = [[255, 255, 255], [255, 255, 255]]; const hi = [[0, 0, 0], [0, 0, 0]];
+    for (let v = Math.max(0, y - 2); v <= Math.min(h - 1, y + 2); v++) {
+      for (let u = Math.max(0, x - 2); u <= Math.min(w - 1, x + 2); u++) {
+        if (far(P, (y * w + x) * 4, Q, (v * w + u) * 4) < 60) return true;
+        [P, Q].forEach((I, n) => { for (let c = 0; c < 3; c++) { const t = I[(v * w + u) * 4 + c]; lo[n][c] = Math.min(lo[n][c], t); hi[n][c] = Math.max(hi[n][c], t); } });
+      }
+    }
+    const [inP, inQ] = [0, 1].map((n) => Math.max(...hi[n].map((t, c) => t - lo[n][c])));
+    return inP > 24 && inQ > 24 && inQ > 0.15 * inP;
+  };
+  const tiles = new Map();
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = y * w + x;
+      if (skip[i] || far(A.d, i * 4, B.d, i * 4) < 90 || (near(A.d, x, y, B.d) && near(B.d, x, y, A.d))) continue;
+      const k = (y >> 4) * w + (x >> 4);
+      const n = (tiles.get(k) || 0) + 1;
+      if (n >= 12) return true;
+      tiles.set(k, n);
+    }
+  }
+  return false;
+}
+
 // applyRedactions, checked: on each page it changed, the letters away from the boxes have to be where
 // they were, and nothing may be left under a box. Throws (naming the page: `nameOf(index)`) if not, so
 // nothing of it is used.
@@ -397,11 +466,16 @@ export async function redactChecked(bytes, byPage, { nameOf = (i) => `page ${i +
       const { letters: after, left } = await readPage(now, index, boxes, sheet);
       // (what's out of sight may go: a redaction takes it out)
       // (nor does one in a font the PDF draws itself count, if it draws nothing there)
-      const lost = movedLetters(before.filter((g) => !g.hidden && !g.blank && !nearBox(g, boxes)), after.filter((g) => !g.blank));
+      // (nor one that can't be seen, where a box took something from another copy of the same drawing)
+      const ghosts = result.count?.ghosts?.get(index) || [];
+      const lost = movedLetters(before.filter((g) => !g.hidden && !g.blank && !nearBox(g, boxes) && !(g.unseen && nearBox(g, ghosts))), after.filter((g) => !g.blank));
       if (lost.length) {
         const words = lost.slice(0, 24).map((g) => g.ch).join('');
         throw new Error(`${asItWas} On ${nameOf(index)}, ${lost.length === 1 ? 'a letter' : `${lost.length} letters`} outside the boxes would have moved or gone (“${words}${lost.length > 24 ? '…' : ''}”). Try a box around all of that text, or take that page's marks off to redact the others.`);
       }
+      // The same for the drawing. (A letter a box touches goes whole: it can reach out of the box.)
+      const whole = before.filter((g) => nearBox(g, boxes)).map((g) => { const b = around([...g.quad, ...(g.ink || [])]); const by = 0.35 * g.size; return [b[0] - by, b[1] - by, b[2] + by, b[3] + by]; });
+      if (await drawingChanged(was, now, index, [...boxes, ...whole])) throw new Error(`${asItWas} On ${nameOf(index)}, part of the drawing outside the boxes would have changed. Try the box a little bigger or smaller, or take that page's marks off to redact the others.`);
       // The words written on the boxes come last: they're ours.
       let end = after.length;
       if (label) {

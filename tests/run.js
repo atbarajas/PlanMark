@@ -4692,6 +4692,133 @@ test('redaction keeps a thick line outside the box in a color named by the drawi
   });
   await nothingLeft(b, { 0: SHOWN_BOX }, 'a hatch set around the drawing');
 });
+test('redaction leaves no copy of a mesh: what the hole of a clip hides goes too', async () => {
+  const hole = [195, 195, 255, 305];
+  const frame = `q 0 0 400 400 re ${hole[0]} ${hole[1]} 60 110 re W* n`;
+  for (const type of [4, 5, 6, 7]) {
+    for (const [how, draw] of [['itself', '/S sh'], ['in a drawing', '/X Do']]) {
+      const b = await twoPages(draw, `${frame} ${draw} Q`, ({ ctx }) => {
+        const S = meshFor(ctx, type, [200, 200, 100, 100]);
+        return { Shading: { S }, XObject: { X: formOf(ctx, '/S sh', [0, 0, 400, 400], { Shading: { S } }) } };
+      });
+      const { bytes } = await redactChecked(b, boxesOf({ 0: [195, 195, 305, 305] }), blackOut);
+      const left = await meshesIn(bytes);
+      ok(left.every((m) => m) && left.flat().every(([x]) => x > 254), `kind ${type}, ${how}: nothing of it from behind the hole`);
+      ok(left.flat().some(([x]) => x > 290), `kind ${type}, ${how}: what shows on page 2 stays`);
+      eq(await changedOutside(b, bytes, [[253, 195, 257, 305], [298, 195, 302, 305], [195, 198, 305, 202], [195, 298, 305, 302]], 1), 0, `kind ${type}, ${how}: page 2 looks as it did`);
+    }
+  }
+});
+test('redaction: a gradient\'s table of colors keeps only the ones that still show', async () => {
+  // 64 colors from x = 200 to 300, each its own, so each can be looked for.
+  const rgb = (i) => [i + 1, 127 - i, i * 2 + 1];
+  const has = (all, i) => all.includes(String.fromCharCode(...rgb(i)));
+  const table = (ctx) => ctx.register(ctx.stream(Uint8Array.from([...Array(64).keys()].flatMap(rgb)), { FunctionType: 0, Domain: [0, 1], Range: [0, 1, 0, 1, 0, 1], Size: [64], BitsPerSample: 8 }));
+  const shade = (ctx, kind) => {
+    const t = table(ctx);
+    const F = kind === 'in parts' ? { FunctionType: 3, Domain: [0, 1], Functions: [t], Bounds: [], Encode: [0, 1] } : t;
+    return ctx.obj(kind === 'round' ? { ShadingType: 3, ColorSpace: 'DeviceRGB', Coords: [200, 250, 0, 200, 250, 100], Function: F } : { ShadingType: 2, ColorSpace: 'DeviceRGB', Coords: [200, 0, 300, 0], Function: F });
+  };
+  const box = [240, 190, 305, 310];
+  for (const kind of ['straight', 'round', 'in parts']) {
+    for (const [how, ops] of [['sh', 'q 200 240 100 20 re W n /S sh Q'], ['a color', '/Pattern cs /P scn 200 240 100 20 re f']]) {
+      const lists = ({ ctx }) => { const S = shade(ctx, kind); return { Shading: { S }, Pattern: { P: { PatternType: 2, Shading: S } } }; };
+      const b = await redactFixture(ops, ({ ctx, res, ...k }) => { for (const [key, v] of Object.entries(lists({ ctx, ...k }))) res.set(N1(key), ctx.obj(v)); });
+      ok(has(await everything(b), 45), `${kind}, ${how}: the fixture has them`);
+      const { bytes } = await redactChecked(b, boxesOf({ 0: box }), blackOut);
+      const all = await everything(bytes);
+      ok(!has(all, 32) && !has(all, 45) && !has(all, 60), `${kind}, ${how}: colors under the box are gone`);
+      ok(has(all, 5) && has(all, 20), `${kind}, ${how}: the others stay`);
+      eq(await changedOutside(b, bytes, [box]), 0, `${kind}, ${how}: the rest looks as it did`);
+      const two = await twoPages(ops, `q 0 0 230 400 re W n ${ops} Q`, lists);
+      const out = await redactChecked(two, boxesOf({ 0: box }), blackOut);
+      const both = await everything(out.bytes);
+      ok(!has(both, 32) && !has(both, 60) && has(both, 5), `${kind}, ${how}: nor on page 2, where they're out of sight`);
+      eq(await changedOutside(two, out.bytes, [], 1), 0, `${kind}, ${how}: page 2 looks as it did`);
+    }
+  }
+});
+test('redaction leaves no copy: one that can\'t be seen (see-through, on a hidden layer, invisible text)', async () => {
+  const layers = (doc, ctx) => {
+    const [off, on] = ['Off', 'On'].map((Name) => ctx.register(ctx.obj({ Type: 'OCG', Name: pdfLibAll.PDFString.of(Name) })));
+    doc.catalog.set(N1('OCProperties'), ctx.obj({ OCGs: [off, on], D: { OFF: [off], Order: [off, on] } }));
+    return { off, on, both: ctx.register(ctx.obj({ Type: 'OCMD', OCGs: [off, on], P: 'AllOn' })) };
+  };
+  const make = (more = {}) => ({ doc, ctx, fonts }) => {
+    const { off, on, both } = layers(doc, ctx);
+    return {
+      XObject: { A: formOf(ctx, SHOWN, [0, 0, 400, 400], fonts), G: formOf(ctx, '/A Do', [0, 0, 400, 400], { XObject: { A: formOf(ctx, SHOWN, [0, 0, 400, 400], fonts) } }, { Group: { S: 'Transparency' } }), O: formOf(ctx, SHOWN, [0, 0, 400, 400], fonts, { OC: off }) },
+      ExtGState: { None: { ca: 0, CA: 0 }, Half: { ca: 0.5 } }, Properties: { Off: off, On: on, Both: both }, ...more,
+    };
+  };
+  for (const [what, second] of [
+    ['see-through', 'q /None gs /A Do Q'], ['a see-through group', 'q /None gs /G Do Q'], ['a hidden layer', '/OC /Off BDC /A Do EMC'], ['a layer inside a hidden one', '/OC /Off BDC /OC /On BDC /A Do EMC EMC'],
+    ['a drawing with its own layer', '/O Do'], ['two layers, one hidden', '/OC /Both BDC /A Do EMC'], ['invisible text', 'q BT 3 Tr ET /A Do Q'],
+  ]) {
+    const { bytes } = await nothingLeft(await twoPages('/A Do', second, make()), { 0: SHOWN_BOX }, what);
+    ok(joined((await pdfText(bytes)).slice(1)).includes('KEEP'), `${what}: the rest of the copy stays`);
+  }
+  for (const [what, second] of [['half see-through', 'q /Half gs /A Do Q'], ['a layer that shows', '/OC /On BDC /A Do EMC'], ['after a hidden layer', '/OC /Off BDC EMC /A Do'], ['a see-through one put back', 'q /None gs Q /A Do']]) {
+    const { count, bytes } = await redactChecked(await twoPages('/A Do', second, make()), boxesOf({ 0: SHOWN_BOX }), blackOut);
+    ok(joined((await pdfText(bytes)).slice(1)).includes('SECRET') && count.again.includes(1), `${what}: it shows, so it stays and the page is named`);
+  }
+  const px = new Uint8Array(20 * 20 * 3).fill(255);
+  for (let i = 0; i < 400; i++) if (i % 20 >= 12) px.set([255, 0, 0], i * 3);
+  const pic = await twoPages('q 200 0 0 200 0 200 cm /A Do Q', 'q /None gs 100 0 0 100 50 50 cm /A Do Q', ({ ctx }) => ({ ExtGState: { None: { ca: 0 } }, XObject: { A: ctx.register(ctx.stream(px, { Type: 'XObject', Subtype: 'Image', Width: 20, Height: 20, BitsPerComponent: 8, ColorSpace: 'DeviceRGB' })) } }));
+  ok(!(await everything((await redactChecked(pic, boxesOf({ 0: [115, 195, 205, 405] }), blackOut)).bytes)).includes('\xff\x00\x00\xff\x00\x00'), 'a see-through picture');
+});
+test('redaction leaves no copy: a drawing that calls its fonts and pictures by other names is still the same drawing', async () => {
+  const b = await twoPages('/A Do', 'q 0 0 150 400 re W n /B Do Q', ({ ctx, font }) => ({ XObject: {
+    A: formOf(ctx, SHOWN, [0, 0, 400, 400], { Font: { F1: font.ref } }), B: formOf(ctx, SHOWN.replace('/F1', '/Other99'), [0, 0, 400, 400], { Font: { Other99: font.ref } }),
+  } }));
+  await nothingLeft(b, { 0: SHOWN_BOX }, 'a font');
+  const nested = (same) => twoPages('/A Do', 'q 0 0 150 400 re W n /B Do Q', ({ ctx, fonts }) => {
+    const x = formOf(ctx, '0 0 9 9 re f', [0, 0, 400, 400], {}); const y = same ? formOf(ctx, '0 0 9 9 re f', [0, 0, 400, 400], {}) : formOf(ctx, '0 0 7 9 re f', [0, 0, 400, 400], {});
+    return { XObject: { A: formOf(ctx, `/In Do ${SHOWN}`, [0, 0, 400, 400], { ...fonts, XObject: { In: x } }), B: formOf(ctx, `/Out Do ${SHOWN}`, [0, 0, 400, 400], { ...fonts, XObject: { Out: y } }) } };
+  });
+  await nothingLeft(await nested(true), { 0: SHOWN_BOX }, 'a drawing inside');
+});
+test('redaction: a shape that\'s painted and then used as a clip keeps its paint outside the box', async () => {
+  const frame = '12 w 0.8 0 0 RG 0.95 0.95 0.6 rg 80 100 m 320 100 l 320 300 l 80 300 l h';
+  const after = '0 0 1 rg 60 80 60 60 re f';
+  const box = [180, 180, 230, 310];
+  for (const paint of ['W S', 'W n', 'W f', 'W B', 'W* S', '130 150 m 270 150 l 270 250 l 130 250 l h W* B*', 'W b*']) {
+    for (const where of [box, [60, 80, 200, 400], [150, 160, 170, 170]]) {
+      const b = await redactFixture(`q ${frame} ${paint} ${after} Q 0 0.5 0 rg 350 50 20 20 re f`);
+      const { bytes } = await redactChecked(b, boxesOf({ 0: where }), blackOut);
+      eq(await changedOutside(b, bytes, [where]), 0, `${paint}, box ${where}`);
+    }
+  }
+  // The same drawing on another page, seen in part.
+  const x = `q ${frame} W S ${after} Q`;
+  const b = await twoPages('/A Do', 'q 0 0 400 200 re W n /A Do Q', ({ ctx }) => ({ XObject: { A: formOf(ctx, x, [0, 0, 400, 400], {}) } }));
+  const two = await redactChecked(b, boxesOf({ 0: [60, 250, 340, 320] }), blackOut);
+  eq(await changedOutside(b, two.bytes, [], 1), 0, 'page 2 looks as it did');
+});
+test('redaction\'s check stops at a drawing that changed outside the boxes', async () => {
+  const words = 'BT /F1 12 Tf 200 300 Td (SECRET) Tj 0 -200 Td (KEEP) Tj ET';
+  const b = await redactFixture(`${words} 12 w 80 100 m 320 100 l S 1 w 50 60 m 350 60 l S 0.2 0.5 0.9 rg 50 200 60 60 re f`);
+  const swap = (from, to) => async (...a) => {
+    const r = await applyRedactions(...a); const d = await PDFDocument.load(r.bytes);
+    const c = raw(decodePDFRawStream(d.getPage(0).node.Contents()).decode()); ok(c.includes(from), `the fixture has ${from}`);
+    d.getPage(0).node.set(N1('Contents'), d.context.register(d.context.stream(c.replace(from, to)))); return { ...r, bytes: await d.save() };
+  };
+  const said = async (redact) => { try { await redactChecked(b, boxesOf({ 0: SHOWN_BOX }), { ...blackOut, ...(redact ? { redact } : {}) }); } catch (e) { return e.message; } return ''; };
+  for (const [what, from, to] of [['a thick line gone', '80 100 m 320 100 l S', ''], ['a thin line gone', '50 60 m 350 60 l S', ''], ['a fill gone', '50 200 60 60 re f', ''], ['a fill in another color', '0.2 0.5 0.9 rg', '0.9 0.5 0.2 rg'], ['something new', '50 60 m', '300 180 30 30 re f 50 60 m']]) {
+    const m = await said(swap(from, to));
+    ok(/^Nothing was redacted, and the PDF is as it was\. On page 1, part of the drawing outside the boxes/.test(m), `${what}: ${m || 'let through'}`);
+  }
+  eq(await said(), '', 'the real one passes');
+});
+test('redaction: a shape the page began and never painted isn\'t filled along with the box', async () => {
+  const x = ({ ctx, res }) => res.set(N1('XObject'), ctx.obj({ X: formOf(ctx, '0 w 50 50 100 60 re q Q', [0, 0, 400, 400], {}) }));
+  for (const content of ['q /X Do Q', '50 50 100 60 re', '/X Do BT /F1 12 Tf 20 200 Td (KEEP) Tj ET']) {
+    const b = await redactFixture(`BT /F1 12 Tf 200 300 Td (SECRET) Tj ET ${content}`, x);
+    const { bytes } = await redactChecked(b, boxesOf({ 0: SHOWN_BOX }), blackOut);
+    eq(await changedOutside(b, bytes, [SHOWN_BOX]), 0, content);
+  }
+});
+
 test('flattening a hidden layer keeps the settings the rest of the page uses', async () => {
   const doc = await PDFDocument.create();
   const pg = doc.addPage([400, 300]);
