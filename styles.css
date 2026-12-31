@@ -995,7 +995,7 @@ dialog .sgshow label input { width: auto; }
   border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,.18); padding: 4px; flex-direction: column; z-index: 1; }
 .ctxmenu.flipsub .csubmenu { left: auto; right: calc(100% - 4px); }
 .ctxmenu .csub:hover > .csubmenu { display: flex; }
-.ctxmenu .csub:hover > button:not(:disabled) { background: var(--hover); }
+.ctxmenu .csub:hover > button:not(:disabled) { background: var(--hover); color: var(--ink); }
 .ctxmenu .csub > button:disabled + .csubmenu { display: none; }
 .viewer.painting, .viewer.painting * { cursor: copy !important; }
 #mkList li.hiddenmk { opacity: .55; }
@@ -2972,7 +2972,7 @@ dialog.pjcmt { width: min(1000px, 92vw); }
 #sidebar section[data-panel="search"] .slook-grid input, #sidebar section[data-panel="search"] .slook-grid select { min-width: 0; width: 100%; }
 /* A menu that scrolls shows its submenus in #ctxSubMenu beside it (Safari clips them inside the list). */
 .ctxmenu.scrolls .csub > .csubmenu, .ctxmenu.scrolls .csub:hover > .csubmenu { display: none; }
-.ctxmenu.scrolls .csub.subopen > button:not(:disabled) { background: var(--hover); }
+.ctxmenu.scrolls .csub.subopen > button:not(:disabled) { background: var(--hover); color: var(--ink); }
 #ctxSubMenu { min-width: 230px; }
 #ctxSubMenu button > span:not(.ks):not(.ck):not(.mi) { white-space: nowrap; }
 /* Compare: what each change says (now / before) */

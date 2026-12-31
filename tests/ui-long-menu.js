@@ -27,6 +27,24 @@ const check = (cond, what) => { console.log(`${cond ? 'ok  ' : 'FAIL'} ${what}`)
     await p.mouse.click(t.x, t.y, { button: 'right' });
     await p.waitForTimeout(50);
   };
+  // How clearly a row's words stand out from what's behind them (1 = not at all; 4.5 = easy to read).
+  const contrast = (loc) => loc.evaluate((el) => {
+    const rgb = (c) => c.match(/[\d.]+/g).map(Number);
+    let on = el;
+    while (rgb(getComputedStyle(on).backgroundColor)[3] === 0) on = on.parentElement;
+    const lum = (c) => { const [r, g, b] = rgb(c).map((v) => (v / 255 <= 0.03928 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4)); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+    const [hi, lo] = [lum(getComputedStyle(el).color), lum(getComputedStyle(on).backgroundColor)].sort((x, y) => y - x);
+    return (hi + 0.05) / (lo + 0.05);
+  });
+  const readable = async (loc, what) => {
+    for (const theme of ['light', 'dark']) {
+      await p.evaluate((t) => { document.documentElement.dataset.theme = t; }, theme);
+      await p.waitForTimeout(300);
+      const c = await contrast(loc);
+      check(c >= 4.5, `${what} can be read while pointed at, ${theme} look (contrast ${c.toFixed(1)})`);
+    }
+    await p.evaluate(() => { delete document.documentElement.dataset.theme; });
+  };
 
   // 1. The toolbar menu is taller than this window: it stays inside the window and scrolls.
   await openAt();
@@ -43,6 +61,7 @@ const check = (cond, what) => { console.log(`${cond ? 'ok  ' : 'FAIL'} ${what}`)
   check(rb && rb.y + rb.height <= 520, 'Toolbar style row is inside the window after scrolling');
   await row.hover();
   await p.waitForTimeout(50);
+  await readable(row, 'a row with a submenu, in a scrolling menu,');
   const sub = await p.evaluate(() => {
     const s = document.querySelector('#ctxSubMenu');
     const r = s.getBoundingClientRect();
@@ -108,6 +127,8 @@ const check = (cond, what) => { console.log(`${cond ? 'ok  ' : 'FAIL'} ${what}`)
   await openAt();
   m = await menu();
   check(m.shown && !m.scrolls, 'on a tall window the menu does not scroll');
+  await row.hover();
+  await readable(row, 'a row with a submenu');
 
   // 4. The page's own right-click menu (it builds its rows itself) fits a short window the same way,
   // and the toolbar menu's limits from before don't stay on it.
