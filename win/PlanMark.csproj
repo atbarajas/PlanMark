@@ -14,7 +14,7 @@
     <ApplicationIcon>PlanMark.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
-    <Version>2026.12.23</Version>
+    <Version>2026.12.24</Version>
     <!-- the app shows this version exactly as written, leading zeros and all, so no "+commit" on the end -->
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <Product>PlanMark</Product>
