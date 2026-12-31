@@ -32197,6 +32197,12 @@ function updateOldRevBar() {
 
 // revs: 'latest' (each sheet's current revision), 'previous' (the older ones) or 'all'.
 const SET_REVS = { latest: 'Latest revision of each sheet', previous: 'Previous (superseded) revisions', all: 'All revisions, oldest first' };
+// Print set: how each sheet is sized for the paper, as in the Print window (the apps' own print windows do it).
+const SET_SIZES = {
+  fit: 'Each sheet is made smaller or bigger to fill the paper, so a scale ruler won\'t match.',
+  shrink: 'Sheets that fit the paper print to scale. Bigger ones are made smaller to fit.',
+  actual: 'Every sheet prints to scale. On paper that\'s too small, the edges are cut off.',
+};
 const sheetRevs = (sh, revs) => (revs === 'latest' ? [currentVersion(sh)] : revs === 'previous' ? sh.versions.filter((v) => v !== currentVersion(sh)) : [...sh.versions]);
 async function exportSetPdf(only = null, { print = false, revs = 'latest' } = {}) {
   if (!dset?.sheets.length) { alert('Open a drawing set first.'); return; }
@@ -32209,6 +32215,12 @@ async function exportSetPdf(only = null, { print = false, revs = 'latest' } = {}
   $('#spBookmarks').checked = store.get('setPdfBookmarks', true);
   $('#spLabels').checked = store.get('setPdfLabels', true);
   $('#spBmRow').hidden = print;
+  $('#spSizeRow').hidden = $('#spSizeNote').hidden = !print;
+  const kept = store.get('setPrintSize', 'fit');
+  $('#spSize').value = Object.hasOwn(SET_SIZES, kept) ? kept : 'fit';
+  const sizeNote = () => { $('#spSizeNote').textContent = `${SET_SIZES[$('#spSize').value]} You pick the paper next.`; };
+  $('#spSize').onchange = sizeNote;
+  sizeNote();
   const dirty = sessions.filter((x) => get(x, 'pdf') && get(x, 'dirty') && setSheetPaths().has(get(x, 'fileHandle')?.path));
   $('#spDirty').hidden = !dirty.length;
   $('#spDirty').textContent = dirty.length ? `${dirty.length === 1 ? 'A sheet has' : `${dirty.length} sheets have`} unsaved changes (${dirty.map((x) => get(x, 'fileName')).join(', ')}). They'll go in as last saved: save first to include the changes.` : '';
@@ -32217,6 +32229,8 @@ async function exportSetPdf(only = null, { print = false, revs = 'latest' } = {}
   store.set('setPdfMarkups', markups ? 'with' : 'without');
   store.set('setPdfBookmarks', $('#spBookmarks').checked);
   store.set('setPdfLabels', $('#spLabels').checked);
+  const scaling = $('#spSize').value;
+  if (print) store.set('setPrintSize', scaling);
   const list = $('#spWhich').value === 'picked' && picked ? picked : setOrder();
   revs = $('#spRevs').value;
   const pairs = list.flatMap((sh) => sheetRevs(sh, revs).map((v) => ({ sh, v })));
@@ -32282,8 +32296,8 @@ async function exportSetPdf(only = null, { print = false, revs = 'latest' } = {}
     });
     busy(null);
     if (print) {
-      if (HOST) { const r = await host({ cmd: 'print', data: await toBase64(bytes), scaling: 'fit', title: dset.name }); if (r === false) alert('Couldn\'t start printing.'); }
-      else if (window.__printSink) window.__printSink(bytes, 'fit');
+      if (HOST) { const r = await host({ cmd: 'print', data: await toBase64(bytes), scaling, title: dset.name }); if (r === false) alert('Couldn\'t start printing.'); }
+      else if (window.__printSink) window.__printSink(bytes, scaling);
       else window.open(URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' })), '_blank');
     } else {
       if (unprunedFiles.length && !confirm(`${UNPRUNED_NOTE}\n\n${unprunedFiles.slice(0, 8).join('\n')}${unprunedFiles.length > 8 ? '\n…' : ''}\n\nSave anyway?`)) return;
@@ -38212,7 +38226,7 @@ async function importRevuToolSets(files) {
 const SETUP_LISTS = { toolChest: (x) => x.id || x.name, lineTypes: (x) => x.id || x.name, hatches: (x) => x.id || x.name, assemblies: (x) => x.id || x.name, savedScales: (x) => x.label, cropPresets: (x) => x.name || x.id, stampStyles: (x) => x.name };
 const SETUP_KEYS = ['snapMove', 'fillClose', 'msClientId', 'precision', 'autoPan', 'msTenant', 'crosshair', 'toolStyles', 'linkLook', 'headerFooter', 'snap', 'snapDist', 'snapMarkups', 'snapOff', 'snapPolar', 'snapTrack', 'symSize', 'rails', 'ribbonLabels', 'toolLabels', 'toolbar', 'toolbarPlain', 'uiStyle',
   'theme', 'accent', 'corners', 'canvas', 'art', 'detailsLook', 'stylePopLook', 'columnProfile', 'mlCols', 'mlGroups', 'summaryGroup', 'assignees', 'redactText', 'reduceDpi', 'reduceQuality', 'reduceWhere', 'saveAsDpi', 'saveAsFormat',
-  'printScale', 'newPdf', 'insertPdfWhere', 'thinLines', 'fadeDrawing', 'countLabels', 'contentPoly', 'panelLayout',
+  'printScale', 'setPrintSize', 'newPdf', 'insertPdfWhere', 'thinLines', 'fadeDrawing', 'countLabels', 'contentPoly', 'panelLayout',
   'barsLayout', 'barsItems', 'barsCustom', 'barsFloat', 'barsNames', 'barsLocked', 'macBar', 'macGroups', 'macFamItems', 'railTools'];
 // Just the toolbars (Export Toolbars…): which layout, the toolbars, where they sit, your own and your changes.
 const BAR_SETUP_KEYS = ['toolbar', 'barsLayout', 'barsItems', 'barsCustom', 'barsFloat', 'barsNames', 'barsLocked', 'macBar', 'macGroups', 'macFamItems', 'railTools', 'ribbonLabels', 'toolLabels', 'rails'];
