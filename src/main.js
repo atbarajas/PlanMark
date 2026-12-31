@@ -32200,8 +32200,8 @@ const SET_REVS = { latest: 'Latest revision of each sheet', previous: 'Previous 
 // Print set: how each sheet is sized for the paper, as in the Print window (the apps' own print windows do it).
 const SET_SIZES = {
   fit: 'Each sheet is made smaller or bigger to fill the paper, so a scale ruler won\'t match.',
-  shrink: 'Sheets that fit the paper print to scale. Bigger ones are made smaller to fit.',
-  actual: 'Every sheet prints to scale. On paper that\'s too small, the edges are cut off.',
+  shrink: 'Sheets smaller than the paper print to scale. Ones as big as the paper, or bigger, are made smaller to fit inside its margins.',
+  actual: 'Every sheet prints to scale. What doesn\'t fit on the paper, or falls in the printer\'s margins, is cut off.',
 };
 const sheetRevs = (sh, revs) => (revs === 'latest' ? [currentVersion(sh)] : revs === 'previous' ? sh.versions.filter((v) => v !== currentVersion(sh)) : [...sh.versions]);
 async function exportSetPdf(only = null, { print = false, revs = 'latest' } = {}) {
