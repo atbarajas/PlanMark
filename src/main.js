@@ -25508,18 +25508,8 @@ async function openPrint() {
     const unpruned = skipped.includes('Unpruned') && ['new', 'end', 'start', 'replace'].includes(dest); // (a PDF written keeps the file's insides; paper doesn't)
     if (skipped.some((k) => k !== 'Unpruned') || unpruned) {
       busy(null);
-      const left = skipped.filter((k) => k !== 'FreeText-letters' && k !== 'Unpruned' && k !== 'Widget' && k !== 'FormNotFlat');
-      const letters = skipped.filter((k) => k === 'FreeText-letters').length;
-      const fieldsOut = skipped.filter((k) => k === 'Widget').length; // (a form field with a value that couldn't be drawn)
-      const s = (n, one, many) => `${n} ${n === 1 ? one : many}`;
-      const lines = [
-        ...(left.length ? [`• ${s(left.length, 'is', 'are')} left out (${[...new Set(left)].map((k) => KIND_LABELS[k] || k).join(', ')})`] : []),
-        ...(letters ? [`• ${s(letters, 'text box has', 'text boxes have')} letters the print font hasn't got (Δ, ≤…): they print as “?”`] : []),
-      ];
-      const head = lines.length ? `Some markups from another app won't print as they show:\n\n${lines.join('\n')}\n\n` : '';
-      const fieldNote = (fieldsOut ? `${s(fieldsOut, 'form field has a value that couldn\'t be drawn and is', 'form fields have values that couldn\'t be drawn and are')} left out of the print.\n\n` : '')
-        + (skipped.includes('FormNotFlat') ? 'The form couldn\'t be drawn into the page: printed or saved as a new PDF, its fields may not show at all; added into a PDF, they stay fields as the file has them, so new values may not show, and markups over a field may sit under it.\n\n' : '');
-      if (!confirm(`${head}${fieldNote}${unpruned ? `${UNPRUNED_NOTE}\n\n` : ''}${lines.length || fieldNote ? 'Print anyway?' : 'Save anyway?'}`)) return;
+      const note = leftOutOfPrint(skipped);
+      if (!confirm(`${note}${unpruned ? `${UNPRUNED_NOTE}\n\n` : ''}${note ? 'Print anyway?' : 'Save anyway?'}`)) return;
       busy('Preparing to print…');
     }
     if (dest === 'end' || dest === 'start' || dest === 'replace') { busy(null); await printIntoPdf(bytes, dest, pages.length); return; }
@@ -25553,6 +25543,20 @@ $('#btnPrint').onclick = openPrint;
 // When a copy of some pages couldn't be cleaned of the other pages' content (see pruneResources).
 const UNPRUNED_NOTE = 'Some of these pages have drawing data PlanMark can\'t check (a compressed picture inside the page), so they keep everything they could use. Content from pages you didn\'t choose may still be inside the file: not shown, but recoverable by someone who looks.';
 const KIND_LABELS = { StampArtwork: 'stamp artwork', Text: 'note', FreeText: 'text box', Stamp: 'stamp', FileAttachment: 'attachment', Sound: 'sound', Caret: 'insert mark', Redact: 'redaction', Polygon: 'polygon', PolyLine: 'polyline', Ink: 'pen', Square: 'rectangle', Circle: 'ellipse', Line: 'line' };
+// What printPdf couldn't draw (its `skipped`), in words for the question before printing ('' if nothing).
+function leftOutOfPrint(skipped) {
+  const left = skipped.filter((k) => k !== 'FreeText-letters' && k !== 'Unpruned' && k !== 'Widget' && k !== 'FormNotFlat');
+  const letters = skipped.filter((k) => k === 'FreeText-letters').length;
+  const fieldsOut = skipped.filter((k) => k === 'Widget').length; // (a form field with a value that couldn't be drawn)
+  const s = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+  const lines = [
+    ...(left.length ? [`• ${s(left.length, 'is', 'are')} left out (${[...new Set(left)].map((k) => KIND_LABELS[k] || k).join(', ')})`] : []),
+    ...(letters ? [`• ${s(letters, 'text box has', 'text boxes have')} letters the print font hasn't got (Δ, ≤…): they print as “?”`] : []),
+  ];
+  return (lines.length ? `Some markups from another app won't print as they show:\n\n${lines.join('\n')}\n\n` : '')
+    + (fieldsOut ? `${s(fieldsOut, 'form field has a value that couldn\'t be drawn and is', 'form fields have values that couldn\'t be drawn and are')} left out of the print.\n\n` : '')
+    + (skipped.includes('FormNotFlat') ? 'The form couldn\'t be drawn into the page: printed or saved as a new PDF, its fields may not show at all; added into a PDF, they stay fields as the file has them, so new values may not show, and markups over a field may sit under it.\n\n' : '');
+}
 
 // Print to an existing PDF: add the printed pages to its end or start, or replace its pages.
 async function printIntoPdf(bytes, how, added) {
@@ -32185,6 +32189,7 @@ async function exportSetPdf(only = null, { print = false, revs = 'latest' } = {}
   const printed = new Map(); // path -> { bytes, pages: [original page indexes, in order kept] }
   const missing = [];
   const unprunedFiles = [];
+  const leftOut = []; // (printing: what couldn't be drawn, in any of the files)
   try {
     let n = 0;
     for (const [path, pageSet] of byPath) {
@@ -32196,7 +32201,10 @@ async function exportSetPdf(only = null, { print = false, revs = 'latest' } = {}
         const pages = [...pageSet].filter((p) => p < res.pageCount).sort((a, b) => a - b);
         const items = res.items.map(normalizeItem);
         const unsure = [];
-        const out = await printPdf(res.bytes, markups ? items : [], { pages, markups, getAsset, skipped: unsure, looks: res.looks });
+        // Printing: signatures, form fields and other apps' markups are drawn into the pages, as in the Print
+        // window. Putting the sheets together leaves the form behind, and Windows draws no fields without it.
+        const out = await printPdf(res.bytes, items, { pages, markups, getAsset, skipped: unsure, looks: res.looks, bakeAnnots: print, getFont: HOST ? fontFile : null });
+        leftOut.push(...unsure);
         if (unsure.includes('Unpruned')) unprunedFiles.push(baseName(path));
         printed.set(path, { bytes: out, pages });
       } catch (err) { missing.push(`${baseName(path)}: ${err.message || err}`); }
@@ -32223,6 +32231,8 @@ async function exportSetPdf(only = null, { print = false, revs = 'latest' } = {}
       labels.push(sh.number ? `${sh.number}${revs !== 'latest' && v.rev ? ` Rev ${v.rev}` : ''}` : '');
     }
     if (!parts.length) { busy(null); alert(`No sheets could be read.${missing.length ? `\n\n${missing.slice(0, 6).join('\n')}` : ''}`); return; }
+    const note = print ? leftOutOfPrint(leftOut) : '';
+    if (note) { busy(null); if (!confirm(`${note}Print anyway?`)) return; }
     busy(`Putting ${parts.length} sheets together…`);
     const bytes = await combinePdfs(parts, {
       outline: !print && $('#spBookmarks').checked ? bm : undefined,

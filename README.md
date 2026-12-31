@@ -754,7 +754,8 @@ Tab `180` Enter, then double-click to close. It reads 1,000 sq ft.
   as one PDF…**): the current revision of every sheet, in the panel's order, in one PDF.
 - Choose markups **drawn into the sheets** or **left out**, a **bookmark per sheet** (grouped like the
   panel) and **page numbers that are the sheet numbers** (C-1, C-2…).
-- **⋯ › Print set…** prints the same thing. Sheets come from their saved files, so save first if a
+- **⋯ › Print set…** prints the same thing, with signatures, form fields and other apps' markups drawn in
+  (form fields print with markups left out too). Sheets come from their saved files, so save first if a
   sheet has unsaved changes (the window says which).
 
 ## Photos on markups

@@ -10533,6 +10533,78 @@ test('print sheets: cropped pages, other apps\' markups, hidden layers, blank pa
     ok(out.at(345 / 400, 0.5)[1] > 240, 'one marked not to print doesn\'t');
   }
 
+  // A form value that comes without a look (the viewer is to draw it) prints, with nothing typed here.
+  {
+    const d = await PDFDocument.create();
+    const pg = d.addPage([400, 200]);
+    const f = d.getForm().createTextField('Station');
+    f.setText('STA 12+50');
+    f.addToPage(pg, { x: 50, y: 80, width: 200, height: 30 });
+    f.acroField.getWidgets()[0].dict.delete(PDFName.of('AP'));
+    const skipped = [];
+    const out = await printPdf(await d.save({ updateFieldAppearances: false }), [], { bakeAnnots: true, skipped });
+    ok(joined(await pdfText(out)).includes('STA 12+50'), 'a value without a look of its own is drawn');
+    const left = (await PDFDocument.load(out)).getPage(0).node.lookupMaybe(PDFName.of('Annots'), pdfLibAll.PDFArray)?.size() || 0;
+    ok(!skipped.length && !left, `nothing left out, no field left (${skipped}, ${left})`);
+  }
+
+  // What has nothing to show isn't asked about: an invisible signature or time stamp, a field that's hidden
+  // or doesn't print, one on a page that's not printed. (Alone, and beside a value that needs a look.)
+  {
+    const make = async (needsLook) => {
+      const d = await PDFDocument.create();
+      const pgs = [d.addPage([400, 200]), d.addPage([400, 200])];
+      const ctx = d.context;
+      const form = d.getForm();
+      const text = (name, page, F) => {
+        const f = form.createTextField(name);
+        f.setText(`${name} VALUE`);
+        f.addToPage(pgs[page], { x: 50, y: 80, width: 200, height: 30 });
+        const w = f.acroField.getWidgets()[0].dict;
+        w.delete(PDFName.of('AP'));
+        w.set(PDFName.of('F'), ctx.obj(F));
+      };
+      if (needsLook) text('Shown', 0, 4);
+      text('Hidden', 0, 6);
+      text('Screen', 0, 0);
+      for (const [i, type] of ['Sig', 'DocTimeStamp'].entries()) {
+        const sig = ctx.register(ctx.obj({ Type: 'Annot', Subtype: 'Widget', FT: 'Sig', T: PDFString.of(type), F: 132, Rect: [0, 0, 0, 0], V: ctx.register(ctx.obj({ Type: type, Contents: PDFString.of('x') })) }));
+        const list = pgs[i].node.lookupMaybe(PDFName.of('Annots'), pdfLibAll.PDFArray);
+        if (list) list.push(sig); else pgs[i].node.set(PDFName.of('Annots'), ctx.obj([sig]));
+        form.acroForm.addField(sig);
+      }
+      // (on page 2: one that can't be drawn, as its place on the page is damaged)
+      const look = ctx.register(ctx.stream('', { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, 20, 20] }));
+      const bad = ctx.register(ctx.obj({ Type: 'Annot', Subtype: 'Widget', FT: 'Tx', T: PDFString.of('Bad'), F: 4, Rect: [10, 10], V: PDFString.of('BAD VALUE'), AP: { N: look } }));
+      pgs[1].node.lookup(PDFName.of('Annots'), pdfLibAll.PDFArray).push(bad);
+      form.acroForm.addField(bad);
+      return d.save({ updateFieldAppearances: false });
+    };
+    for (const needsLook of [false, true]) for (const annotView of [false, true]) {
+      const skipped = [];
+      const t = joined(await pdfText(await printPdf(await make(needsLook), [], { bakeAnnots: true, annotView, skipped, pages: [0] })));
+      eq(skipped.join(), '', `nothing asked about (${needsLook ? 'beside a value without a look' : 'alone'}${annotView ? ', as on screen' : ''})`);
+      eq(t.includes('Shown VALUE'), needsLook, 'the value that shows is drawn');
+      ok(!t.includes('Hidden VALUE') && (annotView || !t.includes('Screen VALUE')), 'the ones that don\'t aren\'t');
+    }
+    const skipped = [];
+    await printPdf(await make(true), [], { bakeAnnots: true, skipped });
+    ok(skipped.includes('Widget'), 'a value that really can\'t be drawn, on a page that prints, is still said');
+  }
+
+  // A field made in PlanMark is part of the drawing: it prints with the markups left out as well.
+  {
+    const d = await PDFDocument.create();
+    d.addPage([400, 200]);
+    const own = { id: 'own', type: 'field', ftype: 'text', name: 'Who', page: 0, rect: [50, 80, 250, 110], value: 'OWN VALUE', fontSize: 12 };
+    const back = await importPdf(await exportPdf(await d.save(), [own], {}), color);
+    for (const markups of [true, false]) {
+      const t = joined(await pdfText(await printPdf(back.bytes, back.items, { markups, bakeAnnots: true })));
+      ok(t.includes('OWN VALUE'), `a field made here prints, markups ${markups ? 'drawn in' : 'left out'}`);
+    }
+    ok(!joined(await pdfText(await printPdf(back.bytes, back.items, { drawing: false, bakeAnnots: true }))).includes('OWN VALUE'), 'not with only the markups printed');
+  }
+
   // A layer turned off stays off on the sheets.
   {
     const d = await PDFDocument.create();
