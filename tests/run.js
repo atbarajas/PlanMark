@@ -4,7 +4,7 @@
 // They exercise the file code directly (no clicking): opening and saving, every markup type,
 // measurements, password-protected PDFs, redaction, headers & footers and page changes.
 import * as pdfjsLib from '../vendor/pdf.min.mjs';
-import { applyOutsideEdits, collapseSymbols, backgroundFromAppearance, importPdf, exportPdf, editForeign, listForeign, takeForeign, measureScaleOf, combinePdfs, contentLayerNames, readState, statusState, isoDate as pdfDateIso, upgradeItem, flattenItems, unflattenPages, countFlattened, flattenForm, printPdf, contentUses, parentTreeWork, payDataIn } from '../src/pdfio.js';
+import { applyOutsideEdits, collapseSymbols, backgroundFromAppearance, importPdf, exportPdf, editForeign, listForeign, takeForeign, measureScaleOf, combinePdfs, contentLayerNames, readState, readLayerProps, withLayerStates, statusState, isoDate as pdfDateIso, upgradeItem, flattenItems, unflattenPages, countFlattened, flattenForm, printPdf, contentUses, parentTreeWork, payDataIn } from '../src/pdfio.js';
 import { md5, rc4, aesCbc, decryptPdf, encryptPdf, protectPdf, checkOwnerPassword, newSecurity, permissionBits, permissionChoices } from '../src/crypt.js';
 import { calOfItems, pasteGeometry, realPasteAt, pasteMap } from '../src/pastecal.js';
 import { withRotations } from '../src/measure.js';
@@ -5483,6 +5483,53 @@ test('layers made for designing keep on or off when pages are copied, in viewers
   // (PlanMark's own prints list each hidden layer so).
   const apart = await layeredPdf({ a: { name: 'A', intent: 'Design', off: true }, b: { name: 'B', intent: 'Design', off: true }, c: { name: 'C', off: true } }, [[['a', 'green'], ['b', 'red'], ['c', 'red']]], { baseOff: true, config: (ref) => ({ OFF: [ref.b] }) });
   eq(await squaresShown(await combinePdfs([{ bytes: apart, page: 0 }])), 'green none none', 'settings meant for viewing');
+});
+
+test('layers with the same name, not switched here, each stay on or off as the file has them', async () => {
+  const usage = { Print: { PrintState: 'OFF' } };
+  const page = [[['a', 'green'], ['b', 'red'], ['c', 'green']]];
+  const has = { a: { name: 'Utilities' }, b: { name: 'Utilities', off: true }, c: { name: 'Notes' } };
+  const mixed = { visible: true };
+  for (const baseOff of [false, true]) {
+    const src = await layeredPdf(has, page, { ...noConfig, baseOff });
+    const how = baseOff ? 'layers start off' : 'layers start on';
+    const U = { name: 'Utilities', visible: true };
+    const saved = await exportPdf(src, [], { layers: [{ ...U, mixed }, { name: 'Notes', visible: false }] });
+    eq(await squaresShown(saved), 'green none none', `saved, ${how}`);
+    eq(await squaresShown(await exportPdf(src, [], { layers: [U, { name: 'Notes', visible: true }] })), 'green red green', `switched on here, ${how}`);
+    eq(await squaresShown(await exportPdf(src, [], { layers: [{ ...U, visible: false }, { name: 'Notes', visible: true }] })), 'none none green', `switched off here, ${how}`);
+    eq(await squaresShown(await printPdf(src, [], { pages: [0], layers: [{ ...U, mixed }], bakeAnnots: true, leaveOut: 'Print' })), 'green none green', `printed, ${how}`);
+    // Flattening: the hidden one goes, the other becomes plain drawing.
+    const flat = await flattenLayers(src, new Set(), new Set(['Utilities']), { asInFile: new Set(['Utilities']) });
+    eq([await squaresShown(flat.bytes), flat.flattened], ['green none green', ['Utilities']], `flattened, ${how}`);
+  }
+  // A markup on that layer is put on the one that shows, also where the page has only the hidden one.
+  const two = await layeredPdf(has, [[['a', 'green']], [['b', 'red']]], noConfig);
+  const out = await PDFDocument.load(await exportPdf(two, [{ ...RECT, page: 1, layer: 'Utilities' }], { layers: [{ name: 'Utilities', visible: true, mixed }] }));
+  const oc = out.getPages()[1].node.lookup(PDFName.of('Annots')).lookup(0).get(PDFName.of('OC'));
+  const off = out.catalog.lookup(PDFName.of('OCProperties')).lookup(PDFName.of('D')).lookup(PDFName.of('OFF')).asArray().map(String);
+  ok(oc && !off.includes(String(oc)), 'the markup shows');
+  // Left out of printing: one of them only. Its setting is kept, and only paper goes without it.
+  const part = await layeredPdf({ a: { name: 'Utilities' }, b: { name: 'Utilities', usage } }, [[['a', 'green'], ['b', 'red']]], { config: (ref) => ({ AS: [{ Event: 'Print', Category: ['Print'], OCGs: [ref.b] }] }) });
+  const props = (await readLayerProps(part)).props.get('Utilities');
+  eq([props.print, props.mixed], [true, { print: true, export: false }]);
+  const given = [{ name: 'Utilities', visible: true, print: true, export: true, mixed: { print: true } }];
+  eq(await squaresShown(await printPdf(part, [], { pages: [0], layers: given, leaveOut: 'Print' })), 'green none', 'on paper');
+  const kept = await exportPdf(part, [], { layers: given });
+  eq([await squaresShown(kept), (await readLayerProps(kept)).props.get('Utilities').mixed.print], ['green red', true], 'saved');
+});
+
+test('a hidden layer made for designing is made for viewing too in copies to draw or print, not in the file', async () => {
+  // (PDFium, which draws and prints for the Windows app, shows a layer only made for designing even when it's off)
+  const src = await layeredPdf({ a: { name: 'A', intent: 'Design' }, b: { name: 'B', intent: 'Design', off: true } }, [[['a', 'green'], ['b', 'red']]], { config: () => ({ Intent: 'Design' }) });
+  const intents = async (bytes) => {
+    const doc = await PDFDocument.load(bytes);
+    return doc.catalog.lookup(PDFName.of('OCProperties')).lookup(PDFName.of('OCGs')).asArray().map((r) => String(doc.context.lookup(r).lookup(PDFName.of('Intent'))).replace(/[[\]/]/g, '').trim());
+  };
+  const layers = [{ name: 'A', visible: true }, { name: 'B', visible: false }];
+  eq(await intents(await printPdf(src, [], { pages: [0], layers })), ['Design', 'View Design'], 'printed');
+  eq(await intents(await withLayerStates(src, layers)), ['Design', 'View Design'], 'drawn');
+  eq(await intents(await exportPdf(src, [], { layers })), ['Design', 'Design'], 'saved');
 });
 
 test('one list shared by the printing and exporting rules is split before a layer goes into one of them', async () => {

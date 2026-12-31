@@ -3506,7 +3506,7 @@ function markupOverField(doc, list, all, pages = null, layers = null) {
   // A box on a layer that's off in the print doesn't cover anything: the layers given (by name), and
   // for one not given, the file's own default (off when listed in /D /OFF). A box on a membership
   // dictionary (OCMD) counts as shown: its rule isn't worked out here.
-  const named = new Map((layers || []).map((l) => [l.name, l.visible]));
+  const named = new Map((layers || []).filter((l) => !l.mixed?.visible).map((l) => [l.name, l.visible]));
   // (the file's default: everything on but /OFF, or with /BaseState /OFF, everything off but /ON)
   const fileOff = (() => {
     try {
@@ -3680,7 +3680,7 @@ export async function fieldsIntoPages(bytes, oc = null) {
 // (not hidden, not set not to be seen) rather than as they print.
 // pageOf: as in flattenItems. fieldsView: form fields drawn in as they show on screen (fields set not
 // to print kept, ones set not to be seen left out), always, before the markups go over them.
-export async function printPdf(baseBytes, items, { pages, markups = true, drawing = true, getAsset, layers, formValues, getFont, bakeAnnots = false, keepLinks = false, skipped = null, all = items, annotView = false, pageOf = null, fieldsView = false, looks } = {}) {
+export async function printPdf(baseBytes, items, { pages, markups = true, drawing = true, getAsset, layers, formValues, getFont, bakeAnnots = false, keepLinks = false, skipped = null, all = items, annotView = false, pageOf = null, fieldsView = false, looks, leaveOut = null } = {}) {
   let bytes = baseBytes;
   if (!drawing) { // markups only: the same pages (size, turn), blank
     const blank = await PDFDocument.load(bytes, { updateMetadata: false });
@@ -3720,7 +3720,7 @@ export async function printPdf(baseBytes, items, { pages, markups = true, drawin
     }
   }
   if (markups) {
-    if (list.length) bytes = await flattenItems(bytes, list, all, { keepData: false, getAsset, layers, updateFieldAppearances: formOk, pageOf, skipped, reportPages: pages, looks });
+    if (list.length) bytes = await flattenItems(bytes, list, all, { keepData: false, getAsset, layers, updateFieldAppearances: formOk, pageOf, skipped, reportPages: pages, looks, leaveOut });
   }
   const doc = await PDFDocument.load(bytes, { updateMetadata: false });
   // A value that comes without a look (made by an app that leaves drawing it to the viewer) is given one first.
@@ -3733,7 +3733,7 @@ export async function printPdf(baseBytes, items, { pages, markups = true, drawin
     }
   }
   if (bakeAnnots) await printAnnots(doc, { markups, skipped, pages, view: annotView, keepLinks }); // for the print window's sheets (see imposePdf)
-  applyLayers(doc, { layers });
+  applyLayers(doc, { layers, leaveOut, forDrawing: true });
   if (pages) {
     const keep = new Set(pages);
     const dropping = doc.getPageCount() > keep.size;
@@ -6592,6 +6592,46 @@ function layerIntents(o) {
   return ['/View'];
 }
 
+// Makes a layer (or a document's settings) for viewing too, if it's only for something else, so that on
+// and off count for it.
+function forViewingToo(ctx, o) {
+  const x = layerIntents(o);
+  if (!x.includes('/View') && !x.includes('/All')) o.set(N('Intent'), ctx.obj(['View', ...x.map((k) => k.slice(1))].map(N)));
+}
+// Whether a layer says it's left out of printing ('Print') or exporting ('Export').
+const leftOutOf = (o, what) => String(kindAt(dictAt(dictAt(o, 'Usage'), what), `${what}State`, PDFName)) === '/OFF';
+// Whether each layer shows as the document has it: a function of the layer's reference. Read now: later
+// changes to the lists don't count.
+export function shownByFile(doc) {
+  const ctx = doc.context;
+  const props = dictAt(doc.catalog, 'OCProperties');
+  const d = dictAt(props, 'D');
+  const refs = (o, k) => new Set((listAt(o, k)?.asArray() || []).map(String));
+  const base = String(kindAt(d, 'BaseState', PDFName)) !== '/OFF';
+  const on = refs(d, 'ON');
+  const off = refs(d, 'OFF');
+  // The document's starting state is only for layers in its list, and meant for the same use (their Intent:
+  // viewing, unless it says designing). Others show, unless they're listed as off all the same.
+  const uses = layerIntents(d);
+  const ruled = (o) => uses.includes('/All') || layerIntents(o).some((x) => uses.includes(x));
+  const shows = (key, o) => !off.has(key) && (base || on.has(key) || !ruled(o)); // (in both lists: off)
+  // Some sets draw with copies of layers their list leaves out: such a copy goes by the listed layers with
+  // its name, if all of those are off.
+  const nameOf = (o) => decode(o.lookup(N('Name'))) || '';
+  const listed = refs(props, 'OCGs');
+  const named = new Map(); // name → whether any listed layer called that shows
+  for (const r of listAt(props, 'OCGs')?.asArray() || []) {
+    const o = ctx.lookup(r);
+    if (o instanceof PDFDict) named.set(nameOf(o), named.get(nameOf(o)) || shows(String(r), o));
+  }
+  return (ref) => {
+    const o = ctx.lookup(ref);
+    const key = String(ref);
+    if (!(o instanceof PDFDict)) return true;
+    return listed.has(key) ? shows(key, o) : !off.has(key) && named.get(nameOf(o)) !== false;
+  };
+}
+
 // Pages copied from one PDF into another bring copies of the layers they draw with, but not whether
 // those were on or off, which is kept with the whole document. So before copying, markLayers puts a
 // number on each of the source's layers (the copies carry it), and once the pages are in, settleLayers
@@ -6605,36 +6645,15 @@ export function markLayers(doc, { forPrint = false } = {}) {
   const marks = new Map(); // number → { shown, rules }
   try {
     const list = (o, k) => listAt(o, k)?.asArray() || [];
-    const refs = (o, k) => new Set(list(o, k).map(String));
-    const props = dictAt(doc.catalog, 'OCProperties');
-    const d = dictAt(props, 'D');
-    const base = String(kindAt(d, 'BaseState', PDFName)) !== '/OFF';
-    const on = refs(d, 'ON');
-    const off = refs(d, 'OFF');
-    const rules = list(d, 'AS').map((r) => ctx.lookup(r)).filter((r) => kindAt(r, 'Event', PDFName))
-      .map((r) => ({ event: kindAt(r, 'Event', PDFName), category: list(r, 'Category').map((x) => ctx.lookup(x)).filter((x) => x instanceof PDFName), ocgs: refs(r, 'OCGs') }));
-    // The document's starting state is only for layers in its list, and meant for the same use (their Intent:
-    // viewing, unless it says designing). Others show, unless they're listed as off all the same.
-    const uses = layerIntents(d);
-    const ruled = (o) => uses.includes('/All') || layerIntents(o).some((x) => uses.includes(x));
-    const shows = (key, o) => !off.has(key) && (base || on.has(key) || !ruled(o)); // (in both lists: off)
-    // Some sets draw with copies of layers their list leaves out: such a copy goes by the listed layers with
-    // its name, if all of those are off.
-    const nameOf = (o) => decode(o.lookup(N('Name'))) || '';
-    const listed = refs(props, 'OCGs');
-    const named = new Map(); // name → whether any listed layer called that shows
-    for (const r of list(props, 'OCGs')) {
-      const o = ctx.lookup(r);
-      if (o instanceof PDFDict) named.set(nameOf(o), named.get(nameOf(o)) || shows(String(r), o));
-    }
+    const rules = list(dictAt(dictAt(doc.catalog, 'OCProperties'), 'D'), 'AS').map((r) => ctx.lookup(r)).filter((r) => kindAt(r, 'Event', PDFName))
+      .map((r) => ({ event: kindAt(r, 'Event', PDFName), category: list(r, 'Category').map((x) => ctx.lookup(x)).filter((x) => x instanceof PDFName), ocgs: new Set(list(r, 'OCGs').map(String)) }));
+    const shows = shownByFile(doc);
     for (const [ref, o] of ctx.enumerateIndirectObjects()) {
       if (!(o instanceof PDFDict) || String(o.get(N('Type'))) !== '/OCG') continue;
       const key = String(ref);
-      const shown = listed.has(key) ? shows(key, o) : !off.has(key) && named.get(nameOf(o)) !== false;
-      const paperOff = forPrint && String(kindAt(dictAt(dictAt(o, 'Usage'), 'Print'), 'PrintState', PDFName)) === '/OFF';
       const n = ++layerMarks;
       o.set(LAYER_MARK, PDFNumber.of(n));
-      marks.set(n, { shown: shown && !paperOff, rules: rules.filter((r) => r.ocgs.has(key)) });
+      marks.set(n, { shown: shows(ref) && !(forPrint && leftOutOf(o, 'Print')), rules: rules.filter((r) => r.ocgs.has(key)) });
     }
   } catch (err) { console.warn('Layers of the copied pages not read:', err); }
   return marks;
@@ -6663,9 +6682,8 @@ export function settleLayers(doc, sources) {
   for (const { ref } of came) if (!listed.has(String(ref))) { ocgs.push(ref); listIn(d, 'Order').push(ref); }
   // On or off counts only for layers meant for viewing, and only if the document's settings are too: some CAD
   // exports say designing alone, and those would show however they're set. So both are for viewing as well.
-  const forViewing = (o) => { const x = layerIntents(o); if (!x.includes('/View') && !x.includes('/All')) o.set(N('Intent'), ctx.obj(['View', ...x.map((k) => k.slice(1))].map(N))); };
-  for (const { ref } of came) forViewing(ctx.lookup(ref));
-  forViewing(d);
+  for (const { ref } of came) forViewingToo(ctx, ctx.lookup(ref));
+  forViewingToo(ctx, d);
   // On or off, said for each where the document's own starting state isn't that already.
   const startsOn = String(d.lookup(N('BaseState')) || '/ON') === '/ON';
   for (const { ref, shown } of came) if (!shown) listIn(d, 'OFF').push(ref); else if (!startsOn) listIn(d, 'ON').push(ref);
@@ -6763,8 +6781,12 @@ export function repairLayerList(doc) {
 function layerOf(refs, it) {
   if (!it?.layer || !refs) return null;
   const all = refs.every?.get(it.layer);
-  const mine = all?.length > 1 && refs.onPage?.[it.page];
-  return (mine && all.find((r) => mine.has(String(r)))) || refs.get(it.layer) || null;
+  if (!(all?.length > 1)) return refs.get(it.layer) || null;
+  // (some of them on and some off: one that's on, as the markup shows)
+  const on = all.filter((r) => !refs.off?.has(String(r)));
+  const from = on.length ? on : all;
+  const mine = refs.onPage?.[it.page];
+  return (mine && from.find((r) => mine.has(String(r)))) || from[0];
 }
 
 // The layers each page draws with (its resources, forms in them, and its annotations): [Set(ref text)].
@@ -6810,8 +6832,14 @@ function layersByPage(doc) {
   });
 }
 
-function applyLayers(doc, { layers = [], items = [], remove = [], rename = [], states = null } = {}) {
+// A layer given with `mixed` ({ visible, print, export }) is several in the file with one name, some on and
+// some off, which nobody has switched here: for what's true in it, each stays as the file has it. leaveOut:
+// 'Print' or 'Export' (a copy for that): those of them left out of it are off.
+// forDrawing: a copy that's only drawn or printed. PDFium shows a layer made only for designing even when
+// it's off, so in such a copy a hidden one is made for viewing too.
+function applyLayers(doc, { layers = [], items = [], remove = [], rename = [], states = null, leaveOut = null, forDrawing = false } = {}) {
   const ctx = doc.context;
+  const asInFile = shownByFile(doc);
   const refs = new Map();
   const wanted = [...layers];
   // (a layer only named by markups, not in the layers given: made if the file lacks it, shown; if the
@@ -6883,22 +6911,29 @@ function applyLayers(doc, { layers = [], items = [], remove = [], rename = [], s
   for (const L of wanted) for (const r of allOf(L.name)) if (!inOrder.has(String(r))) { order.push(r); inOrder.add(String(r)); }
   // Visibility: hidden layers go in /OFF (and out of /ON); layers PlanMark doesn't list keep theirs.
   const listed = new Set(wanted.filter((l) => !(l.byItems && inFile.has(l.name))).map((l) => l.name));
-  const hidden = new Set(wanted.filter((l) => !l.visible && listed.has(l.name)).map((l) => l.name));
+  const shown = []; // the layers listed here that are on, and off
+  const hidden = [];
+  for (const L of wanted) if (listed.has(L.name)) for (const ref of allOf(L.name)) {
+    const on = L.mixed?.visible ? asInFile(ref) : !!L.visible;
+    const out = leaveOut && L.mixed?.[leaveOut.toLowerCase()] && leftOutOf(ctx.lookup(ref), leaveOut);
+    (on && !out ? shown : hidden).push(ref);
+  }
+  const isHidden = new Set(hidden.map(String));
   const keepOff = [];
   const offArr = d.lookupMaybe(N('OFF'), PDFArray);
   if (offArr) for (let i = 0; i < offArr.size(); i++) { const v = offArr.get(i); if (!listed.has(nameOf(v))) keepOff.push(v); }
-  const off = [...keepOff, ...[...hidden].flatMap(allOf)];
+  const off = [...keepOff, ...hidden];
   if (off.length) d.set(N('OFF'), ctx.obj(off)); else d.delete(N('OFF'));
   const onArr = d.lookupMaybe(N('ON'), PDFArray);
-  if (onArr) for (let i = onArr.size() - 1; i >= 0; i--) if (hidden.has(nameOf(onArr.get(i)))) onArr.remove(i);
+  if (onArr) for (let i = onArr.size() - 1; i >= 0; i--) if (isHidden.has(String(onArr.get(i)))) onArr.remove(i);
   if (!d.has(N('BaseState'))) d.set(N('BaseState'), N('ON'));
   if (String(d.lookup(N('BaseState'))) !== '/ON') {
     // (layers start off, or unchanged, unless listed in /ON: the shown ones are listed there)
     const onList = d.lookupMaybe(N('ON'), PDFArray) || ctx.obj([]);
-    const shown = wanted.filter((l) => l.visible !== false && listed.has(l.name)).flatMap((l) => allOf(l.name));
     for (const r of shown) if (!onList.asArray().some((v) => sameRef(v, r))) onList.push(r);
     d.set(N('ON'), onList);
   }
+  if (forDrawing) for (const ref of hidden) { const o = ctx.lookup(ref); if (o instanceof PDFDict) forViewingToo(ctx, o); }
   // A default view meant only for design would ignore layers meant for viewing: it's for both.
   const intent = d.lookup(N('Intent'));
   const intents = intent instanceof PDFName ? [intent.asString()] : intent instanceof PDFArray ? intent.asArray().map((x) => ctx.lookup(x)).filter((x) => x instanceof PDFName).map((x) => x.asString()) : null;
@@ -6913,24 +6948,25 @@ function applyLayers(doc, { layers = [], items = [], remove = [], rename = [], s
   if (keepLock.length || locked.length) d.set(N('Locked'), ctx.obj([...keepLock, ...locked])); else d.delete(N('Locked'));
   // Only "leave out" is written (PrintState / ExportState OFF): a layer that prints follows whether it
   // shows, so a layer hidden here isn't printed or exported by other viewers either.
-  const printOff = [], exportOff = [], mine = [];
+  const printOff = [], exportOff = [], mine = { Print: [], Export: [] };
   for (const L of listedRefs) {
     for (const ref of allOf(L.name)) {
-      mine.push(ref);
+      if (!L.mixed?.print) mine.Print.push(ref);
+      if (!L.mixed?.export) mine.Export.push(ref);
       const ocg = ctx.lookup(ref, PDFDict);
       if (!ocg) continue;
       let usage = ocg.lookupMaybe(N('Usage'), PDFDict);
       if (L.print === false || L.export === false) { if (!usage) { usage = ctx.obj({}); ocg.set(N('Usage'), usage); } }
       if (!usage) continue;
-      if (L.print === false) { usage.set(N('Print'), ctx.obj({ PrintState: N('OFF') })); printOff.push(ref); } else usage.delete(N('Print'));
-      if (L.export === false) { usage.set(N('Export'), ctx.obj({ ExportState: N('OFF') })); exportOff.push(ref); } else usage.delete(N('Export'));
+      if (L.print === false) { usage.set(N('Print'), ctx.obj({ PrintState: N('OFF') })); printOff.push(ref); } else if (!L.mixed?.print) usage.delete(N('Print'));
+      if (L.export === false) { usage.set(N('Export'), ctx.obj({ ExportState: N('OFF') })); exportOff.push(ref); } else if (!L.mixed?.export) usage.delete(N('Export'));
       if (!usage.keys().length) ocg.delete(N('Usage'));
     }
   }
   // The /AS rules: other rules (View, Zoom…) and other layers' print/export kept; these layers' redone.
   const oldAs = d.lookupMaybe(N('AS'), PDFArray);
   const as = [];
-  const isMine = (v) => mine.some((m) => sameRef(m, v));
+  const isMine = (ev, v) => mine[ev.slice(1)].some((m) => sameRef(m, v));
   if (oldAs) for (let i = 0; i < oldAs.size(); i++) {
     const rule = ctx.lookup(oldAs.get(i), PDFDict);
     if (!rule) continue;
@@ -6938,7 +6974,7 @@ function applyLayers(doc, { layers = [], items = [], remove = [], rename = [], s
     if (ev !== '/Print' && ev !== '/Export') { as.push(oldAs.get(i)); continue; }
     const arr = rule.lookupMaybe(N('OCGs'), PDFArray);
     const rest = [];
-    if (arr) for (let k = 0; k < arr.size(); k++) if (!isMine(arr.get(k))) rest.push(arr.get(k));
+    if (arr) for (let k = 0; k < arr.size(); k++) if (!isMine(ev, arr.get(k))) rest.push(arr.get(k));
     if (rest.length) { rule.set(N('OCGs'), ctx.obj(rest)); as.push(oldAs.get(i)); }
   }
   if (printOff.length) as.push(ctx.obj({ Event: N('Print'), Category: ctx.obj([N('Print')]), OCGs: ctx.obj(printOff) }));
@@ -6953,6 +6989,7 @@ function applyLayers(doc, { layers = [], items = [], remove = [], rename = [], s
     if (cfgs.length) props.set(N('Configs'), ctx.obj(cfgs)); else props.delete(N('Configs'));
   }
   refs.every = every;
+  refs.off = isHidden;
   refs.onPage = layersByPage(doc);
   return refs;
 }
@@ -7010,7 +7047,11 @@ export async function readLayerProps(bytes) {
       const name = nameOf(ocgs.get(i));
       const usage = ocg?.lookupMaybe(N('Usage'), PDFDict);
       const state = (k, s) => String(usage?.lookupMaybe(N(k), PDFDict)?.get(N(s)) || '') !== '/OFF';
-      out.props.set(name, { locked: locked.has(name), print: state('Print', 'PrintState'), export: state('Export', 'ExportState') });
+      const now = { print: state('Print', 'PrintState'), export: state('Export', 'ExportState') };
+      // Several with one name: it prints if any of them does; mixed: not all the same.
+      const had = out.props.get(name);
+      const mixed = { print: !!had && (had.mixed.print || had.print !== now.print), export: !!had && (had.mixed.export || had.export !== now.export) };
+      out.props.set(name, { locked: locked.has(name), print: now.print || !!had?.print, export: now.export || !!had?.export, mixed });
     }
     const cfgs = props.lookupMaybe(N('Configs'), PDFArray);
     for (let i = 0; i < (cfgs?.size() || 0); i++) {
@@ -7031,7 +7072,7 @@ export async function readLayerProps(bytes) {
 // Mac or Windows drawing engine, which can't hide layers itself but does follow the PDF's own settings.
 export async function withLayerStates(bytes, layers) {
   const doc = await PDFDocument.load(bytes, { updateMetadata: false, ignoreEncryption: true });
-  applyLayers(doc, { layers });
+  applyLayers(doc, { layers, forDrawing: true });
   return doc.save({ objectsPerTick: 2000 });
 }
 
@@ -7156,14 +7197,14 @@ function freeXObjectName(node, base) {
 // skipped: an array that gets 'StampArtwork' for each stamp whose artwork couldn't be put in (it's
 // left out of the page otherwise without a word: a Snapshot then falls back to its picture).
 // reportPages: only stamps on these pages (of the PDF) are told of, as when printing some pages.
-export async function flattenItems(baseBytes, items, all, { keepData = true, getAsset, layers, renameLayers, updateFieldAppearances = true, pageOf = null, skipped = null, reportPages = null, looks } = {}) {
+export async function flattenItems(baseBytes, items, all, { keepData = true, getAsset, layers, renameLayers, updateFieldAppearances = true, pageOf = null, skipped = null, reportPages = null, looks, leaveOut = null } = {}) {
   const doc = await PDFDocument.load(baseBytes, { updateMetadata: false });
   const ctx = doc.context;
   setExportShown(ctx, layers, doc); // (no layers given, as in a batch: the file's own)
   const res = await makeRes(doc, items, getAsset, looks);
   const told = reportPages && new Set(reportPages);
   for (const it of items) if (it.type === 'stamp' && it.kind !== 'text' && it.asset && !it.hidden && !res.xobjs.has(it.asset) && (!told || told.has(pageOf ? pageOf(it.page) : it.page))) skipped?.push('StampArtwork');
-  const layerRefs = applyLayers(doc, { layers, items, rename: renameLayers });
+  const layerRefs = applyLayers(doc, { layers, items, rename: renameLayers, leaveOut });
   const pages = doc.getPages();
   const byPage = new Map();
   for (const it of items) {
