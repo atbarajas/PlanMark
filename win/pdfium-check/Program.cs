@@ -94,7 +94,7 @@ static int PlaceCheck()
             : mode == "fit" || !fits ? inside && full : inside && Near(s, real));
     }
     Console.WriteLine($"{n} checks, {bad} failed");
-    return bad;
+    return bad == 0 ? 0 : 1; // (not how many: a Mac keeps only the last 8 bits, so 256 would count as passed)
 }
 
 // Helpers in other processes, several at once: same pixels as drawing here, and how much faster.
