@@ -38953,6 +38953,7 @@ async function checkDiskBeforeSave(path) {
 
 // The newest answer counts: an older check's, coming late, could take away a notice that's still true. A check
 // that couldn't find out anything (the folder can't be reached for a moment) isn't an answer: it changes nothing.
+// (The apps say null for that as well as for a file that's gone, so null isn't one either.)
 let diskAsk = 0;
 let diskAnswered = 0;
 let diskNotice = null; // what the notice is about: { tab, path, opened, stamp }
@@ -38968,9 +38969,9 @@ async function checkDiskNow() {
   // Meanwhile it was saved, saved as another file, or another document came to the front (coming back from
   // the Save window starts this check too): the answer is about a file that's no longer the one here.
   if (active !== tab || state.fileHandle?.path !== path || state.fileStamp !== opened || state.live) return ask === diskAsk ? checkDiskNow() : undefined;
-  if (now === undefined) { $('#diskBar').hidden = !noticeHere(); return; }
+  if (!now) { $('#diskBar').hidden = !noticeHere(); return; }
   diskAnswered = ask;
-  if (!now || sameStamp(state.fileStamp, now) || (state.diskSeen && sameStamp(state.diskSeen, now))) return hideDiskBar();
+  if (sameStamp(state.fileStamp, now) || (state.diskSeen && sameStamp(state.diskSeen, now))) return hideDiskBar();
   $('#dkText').textContent = `“${state.fileName}” was changed outside PlanMark (${fmtWhen(now.mtime)})${state.dirty ? ': reloading drops your unsaved changes' : ''}.`;
   $('#diskBar').hidden = false;
   diskNotice = { tab, path, opened, stamp: now };
@@ -38982,12 +38983,20 @@ $('#dkKeep').onclick = () => {
   hideDiskBar();
   checkDiskNow();
 };
+// What's begun but isn't a markup yet: a drawing going on, or the PDF's own text being edited ('' if nothing).
+// Compared by what's in it: each click adds to the same drawing. The point under the pointer isn't placed yet.
+function underWay() {
+  const d = state.draft;
+  const drawn = d && { ...d, closing: 0, pts: d.clicking && d.pts ? d.pts.slice(0, -1) : d.pts };
+  return drawn || state.textEdit ? JSON.stringify([drawn, state.textEdit && [state.textEdit.page, state.textEdit.quad, $('#teInput').value]]) : '';
+}
 $('#dkReload').onclick = async () => {
   if (!noticeHere()) { hideDiskBar(); checkDiskNow(); return; }
   const { tab, path, opened } = diskNotice;
   finishEdit(); // (words being typed count as a change)
-  if (state.dirty && !confirm(`Reload “${state.fileName}” from disk? Your unsaved changes will be lost.\n\nTo keep them, choose Cancel, then use Save As to save a copy first.`)) return;
-  const [seq, draft] = [state.editSeq, state.draft];
+  const [seq, begun] = [state.editSeq, underWay()];
+  const keep = () => `To keep them, choose Cancel${underWay() ? ', finish what you’ve begun' : ''}, then use Save As to save a copy first.`;
+  if ((state.dirty || begun) && !confirm(`Reload “${state.fileName}” from disk? Your unsaved changes will be lost.\n\n${keep()}`)) return;
   hideDiskBar();
   let file;
   try { file = await readPath(path); } catch (err) {
@@ -39002,8 +39011,8 @@ $('#dkReload').onclick = async () => {
   if (state.fileHandle?.path !== path || state.fileStamp !== opened || state.live) { checkDiskNow(); return; } // (saved meanwhile: what was read is old)
   if (drag && (LIFT_DRAGS.has(drag.kind) || MANY_DRAGS.has(drag.kind))) finishDragNow();
   finishEdit();
-  const edited = (state.dirty && state.editSeq !== seq) || (state.draft && state.draft !== draft) || hasStrayEditor(tab);
-  if (edited && !confirm(`You changed “${state.fileName}” while it was being read from disk. Reload it anyway? Those changes will be lost.\n\nTo keep them, choose Cancel, then use Save As to save a copy first.`)) { checkDiskNow(); return; }
+  const edited = (state.dirty && state.editSeq !== seq) || (underWay() && underWay() !== begun) || hasStrayEditor(tab);
+  if (edited && !confirm(`You changed “${state.fileName}” while it was being read from disk. Reload it anyway? Those changes will be lost.\n\n${keep()}`)) { checkDiskNow(); return; }
   const page = state.currentPage;
   discardRecovery(active);
   markDirty(false, true);
