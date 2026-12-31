@@ -84,6 +84,8 @@ where the Mac uses ⌘. If Windows restarts or PlanMark is ended with unsaved ch
 around the same web code; `win/shim.js` connects the page to it). Pages are drawn and printed with PDFium, by up to four
 helper copies of PlanMark at once (`win/RenderPool.cs`; one fewer than the PC's cores, at least two); a view bigger than
 about 200,000 pixels is cut into strips that they draw together. `win/pdfium-check` runs the same drawing code on the Mac to check it.
+A helper that quits, or takes over two minutes for one piece, is dropped: the others go on without it, and what can't be
+drawn that way PlanMark draws itself, slower. `dotnet run --project tests/render-pool` checks that, on any computer.
 Signatures and other form fields take a drawing step of their own; `tests/render-worker.js` checks that in a built Mac app.
 PlanMark answers every request to its page address itself (`win/Resources.cs`), page files included: WebView2's
 folder mapping would also claim the special `/__file` and `/__render` addresses and fail them. Tested in Windows 11
