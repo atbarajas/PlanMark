@@ -6565,23 +6565,31 @@ const N = (k) => PDFName.of(k);
 // panel's order grouped under each sheet's name (as CAD exports do). Returns how many were added.
 // Some files use one list for several jobs (the layers, which are on, and their order in the
 // panel all the same array). Changing one would change the others, so each gets its own copy first.
+// (dictAt, listAt: null for a part that isn't there or isn't what it should be, as in a damaged list)
+const kindAt = (o, k, kind) => { const v = o instanceof PDFDict ? o.lookup(PDFName.of(k)) : null; return v instanceof kind ? v : null; };
+const dictAt = (o, k) => kindAt(o, k, PDFDict);
+const listAt = (o, k) => kindAt(o, k, PDFArray);
 function unshareLayerLists(ctx, props) {
-  const ocgs = props?.lookupMaybe(N('OCGs'), PDFArray);
-  const d = props?.lookupMaybe(N('D'), PDFDict);
+  const ocgs = listAt(props, 'OCGs');
+  const d = dictAt(props, 'D');
   if (!d) return;
   const seen = ocgs ? [ocgs] : [];
-  for (const k of ['Order', 'ON', 'OFF']) {
-    const a = d.lookupMaybe(N(k), PDFArray);
-    if (!a) continue;
-    if (seen.includes(a)) d.set(N(k), ctx.obj([...a.asArray()])); // shared with another list: its own copy
+  const own = (o, k) => {
+    const a = listAt(o, k);
+    if (!a) return;
+    if (seen.includes(a)) o.set(N(k), ctx.obj([...a.asArray()])); // shared with another list: its own copy
     else seen.push(a);
-  }
-  const as = d.lookupMaybe(N('AS'), PDFArray); // (and its rules for printing and exporting)
-  for (let i = 0; i < (as?.size() || 0); i++) {
-    const rule = ctx.lookup(as.get(i));
-    const a = rule instanceof PDFDict ? rule.lookupMaybe(N('OCGs'), PDFArray) : null;
-    if (a && seen.includes(a)) rule.set(N('OCGs'), ctx.obj([...a.asArray()]));
-  }
+  };
+  for (const k of ['Order', 'ON', 'OFF']) own(d, k);
+  for (const rule of listAt(d, 'AS')?.asArray() || []) own(ctx.lookup(rule), 'OCGs'); // (its rules for printing and exporting)
+}
+
+// What a layer, or a document's layer settings, are for: ['/View'] unless said.
+function layerIntents(o) {
+  const v = o?.lookup(N('Intent'));
+  if (v instanceof PDFName) return [String(v)];
+  if (v instanceof PDFArray) return v.asArray().map((x) => o.context.lookup(x)).filter((x) => x instanceof PDFName).map(String);
+  return ['/View'];
 }
 
 // Pages copied from one PDF into another bring copies of the layers they draw with, but not whether
@@ -6596,31 +6604,34 @@ export function markLayers(doc, { forPrint = false } = {}) {
   const ctx = doc.context;
   const marks = new Map(); // number → { shown, rules }
   try {
-    // (a part that isn't what it should be counts as not there: the rest is still followed)
-    const at = (o, k, kind) => { const v = o instanceof PDFDict ? o.lookup(N(k)) : null; return v instanceof kind ? v : null; };
-    const list = (o, k) => at(o, k, PDFArray)?.asArray() || [];
+    const list = (o, k) => listAt(o, k)?.asArray() || [];
     const refs = (o, k) => new Set(list(o, k).map(String));
-    const d = at(at(doc.catalog, 'OCProperties', PDFDict), 'D', PDFDict);
-    const base = String(at(d, 'BaseState', PDFName)) !== '/OFF';
+    const props = dictAt(doc.catalog, 'OCProperties');
+    const d = dictAt(props, 'D');
+    const base = String(kindAt(d, 'BaseState', PDFName)) !== '/OFF';
     const on = refs(d, 'ON');
     const off = refs(d, 'OFF');
-    const rules = list(d, 'AS').map((r) => ctx.lookup(r)).filter((r) => at(r, 'Event', PDFName))
-      .map((r) => ({ event: at(r, 'Event', PDFName), category: list(r, 'Category').map((x) => ctx.lookup(x)), ocgs: refs(r, 'OCGs') }));
-    const shows = (key) => !off.has(key) && (base || on.has(key)); // (in both lists: off)
+    const rules = list(d, 'AS').map((r) => ctx.lookup(r)).filter((r) => kindAt(r, 'Event', PDFName))
+      .map((r) => ({ event: kindAt(r, 'Event', PDFName), category: list(r, 'Category').map((x) => ctx.lookup(x)).filter((x) => x instanceof PDFName), ocgs: refs(r, 'OCGs') }));
+    // The document's starting state is only for layers in its list, and meant for the same use (their Intent:
+    // viewing, unless it says designing). Others show, unless they're listed as off all the same.
+    const uses = layerIntents(d);
+    const ruled = (o) => uses.includes('/All') || layerIntents(o).some((x) => uses.includes(x));
+    const shows = (key, o) => !off.has(key) && (base || on.has(key) || !ruled(o)); // (in both lists: off)
     // Some sets draw with copies of layers their list leaves out: such a copy goes by the listed layers with
     // its name, if all of those are off.
     const nameOf = (o) => decode(o.lookup(N('Name'))) || '';
-    const listed = refs(at(doc.catalog, 'OCProperties', PDFDict), 'OCGs');
+    const listed = refs(props, 'OCGs');
     const named = new Map(); // name → whether any listed layer called that shows
-    for (const r of list(at(doc.catalog, 'OCProperties', PDFDict), 'OCGs')) {
+    for (const r of list(props, 'OCGs')) {
       const o = ctx.lookup(r);
-      if (o instanceof PDFDict) named.set(nameOf(o), named.get(nameOf(o)) || shows(String(r)));
+      if (o instanceof PDFDict) named.set(nameOf(o), named.get(nameOf(o)) || shows(String(r), o));
     }
     for (const [ref, o] of ctx.enumerateIndirectObjects()) {
       if (!(o instanceof PDFDict) || String(o.get(N('Type'))) !== '/OCG') continue;
       const key = String(ref);
-      const shown = listed.has(key) ? shows(key) : named.get(nameOf(o)) !== false && shows(key);
-      const paperOff = forPrint && String(at(at(at(o, 'Usage', PDFDict), 'Print', PDFDict), 'PrintState', PDFName)) === '/OFF';
+      const shown = listed.has(key) ? shows(key, o) : !off.has(key) && named.get(nameOf(o)) !== false;
+      const paperOff = forPrint && String(kindAt(dictAt(dictAt(o, 'Usage'), 'Print'), 'PrintState', PDFName)) === '/OFF';
       const n = ++layerMarks;
       o.set(LAYER_MARK, PDFNumber.of(n));
       marks.set(n, { shown: shown && !paperOff, rules: rules.filter((r) => r.ocgs.has(key)) });
@@ -6640,16 +6651,21 @@ export function settleLayers(doc, sources) {
     if (m) came.push({ ref, ...m });
   }
   if (!came.length) return;
-  let props = doc.catalog.lookupMaybe(OCPROPS, PDFDict);
+  let props = dictAt(doc.catalog, 'OCProperties');
   if (!props) { props = ctx.obj({}); doc.catalog.set(OCPROPS, props); }
-  let d = props.lookupMaybe(N('D'), PDFDict);
+  let d = dictAt(props, 'D');
   if (!d) { d = ctx.obj({ BaseState: 'ON' }); props.set(N('D'), d); }
   unshareLayerLists(ctx, props);
-  const listIn = (o, k) => { let a = o.lookupMaybe(N(k), PDFArray); if (!a) { a = ctx.obj([]); o.set(N(k), a); } return a; };
+  const listIn = (o, k) => { let a = listAt(o, k); if (!a) { a = ctx.obj([]); o.set(N(k), a); } return a; };
   // Layers repairLayerList doesn't come across (used only inside a pattern or a markup's own drawing).
   const ocgs = listIn(props, 'OCGs');
   const listed = new Set(ocgs.asArray().map(String));
   for (const { ref } of came) if (!listed.has(String(ref))) { ocgs.push(ref); listIn(d, 'Order').push(ref); }
+  // On or off counts only for layers meant for viewing, and only if the document's settings are too: some CAD
+  // exports say designing alone, and those would show however they're set. So both are for viewing as well.
+  const forViewing = (o) => { const x = layerIntents(o); if (!x.includes('/View') && !x.includes('/All')) o.set(N('Intent'), ctx.obj(['View', ...x.map((k) => k.slice(1))].map(N))); };
+  for (const { ref } of came) forViewing(ctx.lookup(ref));
+  forViewing(d);
   // On or off, said for each where the document's own starting state isn't that already.
   const startsOn = String(d.lookup(N('BaseState')) || '/ON') === '/ON';
   for (const { ref, shown } of came) if (!shown) listIn(d, 'OFF').push(ref); else if (!startsOn) listIn(d, 'ON').push(ref);
@@ -6660,7 +6676,7 @@ export function settleLayers(doc, sources) {
     let into = null;
     for (let i = 0; i < as.size() && !into; i++) {
       const r = ctx.lookup(as.get(i));
-      if (r instanceof PDFDict && kind(r.lookup(N('Event')), (r.lookupMaybe(N('Category'), PDFArray)?.asArray() || []).map((x) => ctx.lookup(x))) === kind(event, category)) into = r;
+      if (r instanceof PDFDict && kind(r.lookup(N('Event')), (listAt(r, 'Category')?.asArray() || []).map((x) => ctx.lookup(x))) === kind(event, category)) into = r;
     }
     if (!into) { into = ctx.obj({ Event: event, Category: ctx.obj(category), OCGs: ctx.obj([]) }); as.push(into); }
     listIn(into, 'OCGs').push(ref);
@@ -6706,9 +6722,9 @@ export function repairLayerList(doc) {
     if (annots) for (const r of annots.asArray()) { const a = ctx.lookup(r); if (a instanceof PDFDict) note(list, a.get(N('OC'))); }
     perPage.push({ page, list });
   });
-  let props = doc.catalog.lookupMaybe(OCPROPS, PDFDict);
+  let props = dictAt(doc.catalog, 'OCProperties');
   const listed = new Set();
-  const ocgs0 = props?.lookupMaybe(N('OCGs'), PDFArray);
+  const ocgs0 = listAt(props, 'OCGs');
   if (ocgs0) for (const r of ocgs0.asArray()) listed.add(S(r));
   const missing = [...used.values()].filter((r) => !listed.has(S(r)));
   if (!missing.length) return 0;
@@ -6716,10 +6732,10 @@ export function repairLayerList(doc) {
   unshareLayerLists(ctx, props);
   let ocgs = ocgs0;
   if (!ocgs) { ocgs = ctx.obj([]); props.set(N('OCGs'), ocgs); }
-  let d = props.lookupMaybe(N('D'), PDFDict);
+  let d = dictAt(props, 'D');
   if (!d) { d = ctx.obj({}); props.set(N('D'), d); }
   if (!d.has(N('BaseState'))) d.set(N('BaseState'), N('ON'));
-  let order = d.lookupMaybe(N('Order'), PDFArray);
+  let order = listAt(d, 'Order');
   if (!order) { order = ctx.obj([]); d.set(N('Order'), order); }
   // Each sheet's name for its group: its bookmark if it has one, else "Page n".
   const titles = new Map();

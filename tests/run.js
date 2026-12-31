@@ -5341,7 +5341,7 @@ async function layeredPdf(layers, pages, { baseOff = false, config = {}, share =
   const ctx = doc.context;
   const enc = (s) => new TextEncoder().encode(s);
   const ref = {};
-  for (const [k, L] of Object.entries(layers)) ref[k] = ctx.register(ctx.obj({ Type: 'OCG', Name: PDFString.of(L.name), ...(L.usage ? { Usage: L.usage } : {}) }));
+  for (const [k, L] of Object.entries(layers)) ref[k] = ctx.register(ctx.obj({ Type: 'OCG', Name: PDFString.of(L.name), ...(L.usage ? { Usage: L.usage } : {}), ...(L.intent ? { Intent: L.intent } : {}) }));
   const keys = Object.keys(layers);
   const all = ctx.obj(keys.map((k) => ref[k]));
   const allRef = share ? ctx.register(all) : all;
@@ -5422,10 +5422,13 @@ test('pages put into another PDF keep each layer on or off as its own file had i
 
 test('a copy of a hidden layer that the layer list leaves out stays hidden in a set', async () => {
   // As in some sets put together by other programs: the page draws with a copy of the listed layer.
-  const doc = await PDFDocument.load(await layeredPdf({ a: { name: 'Water' }, b: { name: 'Sewer', off: true } }, [[['a', 'green'], ['b', 'red']]], noConfig));
-  const props = doc.getPages()[0].node.Resources().lookup(PDFName.of('Properties'));
-  for (const [k, name] of [['L0', 'Water'], ['L1', 'Sewer']]) props.set(PDFName.of(k), doc.context.register(doc.context.obj({ Type: 'OCG', Name: PDFString.of(name) })));
-  eq(await squaresShown(await combinePdfs([{ bytes: await doc.save(), page: 0 }])), 'green none');
+  for (const baseOff of [false, true]) {
+    const doc = await PDFDocument.load(await layeredPdf({ a: { name: 'Water' }, b: { name: 'Sewer', off: true }, c: { name: 'x' } }, [[['a', 'green'], ['b', 'red'], ['c', 'green']]], { ...noConfig, baseOff }));
+    const props = doc.getPages()[0].node.Resources().lookup(PDFName.of('Properties'));
+    // (the last one has no listed layer with its name: it shows, whatever the list starts with)
+    for (const [k, name] of [['L0', 'Water'], ['L1', 'Sewer'], ['L2', 'Stamp']]) props.set(PDFName.of(k), doc.context.register(doc.context.obj({ Type: 'OCG', Name: PDFString.of(name) })));
+    eq(await squaresShown(await combinePdfs([{ bytes: await doc.save(), page: 0 }])), 'green none green', baseOff ? 'layers start off' : 'layers start on');
+  }
 });
 
 test('layers left out of printing stay left out in a set and in a PDF printed into', async () => {
@@ -5448,6 +5451,48 @@ test('layers left out of printing stay left out in a set and in a PDF printed in
 test('a layer list with a damaged part still keeps hidden layers hidden', async () => {
   const src = await layeredPdf({ a: { name: 'A' }, b: { name: 'B', off: true } }, [[['a', 'green'], ['b', 'red']]], { config: () => ({ AS: 5, ON: 'x' }) });
   eq(await squaresShown((await pageOps.addPagesTo(await layeredPdf({}, [[]], noConfig), src)).bytes), 'none | green none');
+  // The damaged one is the PDF added to.
+  const fine = await layeredPdf({ a: { name: 'A' }, b: { name: 'B', off: true, usage: { Print: { PrintState: 'OFF' } } } }, [[['a', 'green'], ['b', 'red']]], { config: (ref) => ({ AS: [{ Event: 'Print', Category: ['Print', 7], OCGs: [ref.b] }] }) });
+  for (const bad of [{ AS: 5, ON: 'x' }, { AS: [5, { Event: 'Print', Category: 3, OCGs: 4 }], OFF: 6, Order: 7 }]) {
+    const target = await layeredPdf({ a: { name: 'A' } }, [[['a', 'green']]], { config: () => bad });
+    eq(await squaresShown((await pageOps.addPagesTo(target, fine)).bytes), 'green | green none', `added to ${JSON.stringify(bad)}`);
+    eq(await squaresShown((await pageOps.insertFrom(target, 1, fine)).bytes), 'green | green none', `inserted into ${JSON.stringify(bad)}`);
+  }
+  const noD = await PDFDocument.load(await layeredPdf({}, [[]], noConfig));
+  noD.catalog.set(PDFName.of('OCProperties'), noD.context.obj({ OCGs: 1, D: 2 }));
+  eq(await squaresShown((await pageOps.addPagesTo(await noD.save(), fine)).bytes), 'none | green none', 'nothing usable in the list');
+});
+
+test('layers made for designing keep on or off when pages are copied, in viewers that go by what layers are for', async () => {
+  // (PDF.js doesn't look at a layer's Intent, Bluebeam and the Windows drawing engine do: so the Intents are checked)
+  const intents = async (bytes) => {
+    const doc = await PDFDocument.load(bytes);
+    const props = doc.catalog.lookup(PDFName.of('OCProperties'));
+    const of = (o) => { const v = o.lookup(PDFName.of('Intent')); return v ? String(v).replace(/[[\]/]/g, '').trim() : '-'; };
+    return [of(props.lookup(PDFName.of('D'))), ...props.lookup(PDFName.of('OCGs')).asArray().map((r) => of(doc.context.lookup(r)))].join(', ');
+  };
+  const layers = (intent) => ({ a: { name: 'A', intent }, b: { name: 'B', off: true, intent } });
+  const page = [[['a', 'green'], ['b', 'red']]];
+  const design = await layeredPdf(layers('Design'), page, { config: () => ({ Intent: 'Design' }) });
+  const usual = await layeredPdf(layers(), page, noConfig);
+  const set = await combinePdfs([{ bytes: design, page: 0 }]);
+  eq([await squaresShown(set), await intents(set)], ['green none', '-, View Design, View Design'], 'a set');
+  const into = (await pageOps.addPagesTo(design, usual)).bytes;
+  eq([await squaresShown(into), await intents(into)], ['green none | green none', 'View Design, Design, Design, -, -'], 'added to a PDF meant for designing');
+  // Layers the document's settings don't cover show, although the rest start off; one listed as off stays off
+  // (PlanMark's own prints list each hidden layer so).
+  const apart = await layeredPdf({ a: { name: 'A', intent: 'Design', off: true }, b: { name: 'B', intent: 'Design', off: true }, c: { name: 'C', off: true } }, [[['a', 'green'], ['b', 'red'], ['c', 'red']]], { baseOff: true, config: (ref) => ({ OFF: [ref.b] }) });
+  eq(await squaresShown(await combinePdfs([{ bytes: apart, page: 0 }])), 'green none none', 'settings meant for viewing');
+});
+
+test('one list shared by the printing and exporting rules is split before a layer goes into one of them', async () => {
+  const src = await layeredPdf({ b: { name: 'B', usage: { Print: { PrintState: 'OFF' } } } }, [[['b', 'red']]], { config: (ref) => ({ AS: [{ Event: 'Print', Category: ['Print'], OCGs: [ref.b] }] }) });
+  const doc = await PDFDocument.load(await layeredPdf({ a: { name: 'A' } }, [[['a', 'green']]], noConfig));
+  const d = doc.catalog.lookup(PDFName.of('OCProperties')).lookup(PDFName.of('D'));
+  const list = doc.context.register(doc.context.obj([...d.lookup(PDFName.of('Order')).asArray()]));
+  d.set(PDFName.of('AS'), doc.context.obj(['Print', 'Export'].map((k) => ({ Event: k, Category: [k], OCGs: list }))));
+  const out = await PDFDocument.load((await pageOps.addPagesTo(await doc.save(), src)).bytes);
+  eq(out.catalog.lookup(PDFName.of('OCProperties')).lookup(PDFName.of('D')).lookup(PDFName.of('AS')).asArray().map((r) => r.lookup(PDFName.of('OCGs')).size()), [2, 1]);
 });
 
 
