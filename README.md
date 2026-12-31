@@ -640,9 +640,16 @@ Settings › **Toolbar › Mac** (the Standard and Compact layouts became this o
 - **Page scales** (at the top of the panel) lists the scales by page range (e.g. *Pages 1-8: 1" = 20'*); click one to change
   it, × to remove it.
 - A PDF can have pages whose units aren't points (some very big sheets, `/UserUnit`): a scale means
-  the same there, and one scale can go on such pages and ordinary ones together. A scale picked on
-  one before PlanMark counted those units measures wrong, and changes only when you pick it again:
-  **Check Takeoff** lists it as *Set this scale again*.
+  the same there, and one scale can go on such pages and ordinary ones together.
+  - A scale picked or typed on one before PlanMark counted those units measures wrong. It never changes
+    by itself: it's marked ⚠ by the page number and in the Scales panel, and **Check Takeoff** lists it
+    as *Set this scale again*. Click it: the window says what OK changes (Undo puts it back).
+  - One you *calibrated* there most likely measures right, and only its name is off: *Check this
+    scale*. Verify Scale checks it on a length you know, and can put the name right.
+  - The mark stays when the page is resized or stitched, and when the PDF is saved. Pay estimates,
+    estimates, the assembly takeoff, the Excel link and the CSV and summary exports say when measurements at
+    such a scale are in them, and exports ask first.
+  - A calibrated scale kept in your saved scales from before isn't used on such a page: calibrate it again.
 - Older files: a viewport covering the whole page (what *Whole-page scale* used to make, and how
   other PDF apps save a sheet's scale) opens as that page's scale. Smaller viewports stay viewports.
 - Saved in the PDF the standard way, as a full-page viewport, so other PDF apps read the page's
@@ -1757,9 +1764,11 @@ screen) makes a new PDF without opening a file.
   - choose how many pages and where they go (after or before this page, or at the end);
   - the size can be the same as this page, a standard size, or custom up to 200 × 200 in.
 - **Page size** (Insert › Page size, or File › Page Size…): resize this page, all pages or a range.
+  The size is the one on paper, also for a PDF whose units aren't points.
   - **Scale the drawing to fit:** the drawing, its markups and any links/annotations grow or
     shrink to fill the new sheet, centred.
-    - Viewport scales follow, so measurements stay correct.
+    - Viewport scales follow, so measurements stay correct, and so do a profile's stations and
+      elevations and a viewport's coordinates.
     - The viewport labels show the new printed scale, e.g. 1/4" = 1' becomes 1" = 6'-6 9/16"
       on a sheet scaled down to Tabloid.
   - **Keep the drawing's size:** the sheet grows (adding margin) or shrinks (cropping) around
@@ -1798,6 +1807,8 @@ screen) makes a new PDF without opening a file.
     (sharp, searchable text), cut at the match lines. Markups on the kept parts come along (With
     markups), and the first sheet's page scale. Past 200 in on a side it's shrunk to fit, the scale
     adjusted to match. Undo removes the page.
+    - If the sheets' scales don't agree where they join (more than 3% apart), it says which and asks:
+      stitched anyway, the new page has no scale until you set one.
   - Undo takes back each step. Adapted from redcolumn (Apache License 2.0; see src/stitchplan.js and
     src/matchline.js).
 - **Bates numbers** (Page › Bates Numbering…, or Insert › Bates numbers): one running number on
@@ -2650,6 +2661,7 @@ wording you can change).
 - `src/cms.js`: builds PAdES signatures (CMS with the signing certificate attribute); the apps only sign its attributes with the digital ID's key
 - `src/tsa.js`: trusted time stamps (RFC 3161): the request, adding a server's time stamp to a signature, and reading and checking time stamps (the apps send the request and say whether the time stamp authority is trusted)
 - `tests/`: regression tests (`tests/index.html`) and their sample files (`node tests/suite.js` runs them from the command line); `tests/icons.html` shows every icon
+- `src/pagescale.js`: scales that measure other than they're called, and scales following a page that's resized or stitched
 - `src/measure.js`, `src/units.js`, `src/geometry.js`, `src/fonts.js`: measurement math and helpers
 - `vendor/fonts/`: Arimo, Tinos and Cousine (SIL Open Font License 1.1, `LICENSE-*.txt` beside them), the fonts review stamps are drawn in as outlines (src/stampfonts.js)
 - `vendor/`: PDF.js 4.10 (Apache-2.0) and pdf-lib 1.17 (MIT); `LICENSE-tabler.txt` covers the Tabler Icons 3.24 drawings copied into `src/icons.js` (MIT)

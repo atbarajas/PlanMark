@@ -10,8 +10,9 @@
 
 import { shapeArea, intersectShapes } from './boolean.js';
 import { dist, bbox, rectContains, rectArea } from './geometry.js';
-import { SCALE_PRESETS, formatLength, isMetric, UNIT_IN, inchesPerPtToRatio, scaleLabel } from './units.js';
+import { SCALE_PRESETS, formatLength, isMetric, UNIT_IN, inchesPerPtToRatio } from './units.js';
 import { viewportAt, polyArea, netArea, outlineOf, measureInfo, TYPE_NAMES, paperUnit } from './measure.js';
+import { scaleDoubt, doubtWords } from './pagescale.js';
 import { matchItems } from './textsearch.js';
 
 const num = (s) => {
@@ -331,16 +332,20 @@ export function checkTakeoff(items, textOf = () => null) {
   // Viewport scales against the scale written on the drawing.
   const vps = items.filter((it) => it.type === 'viewport' && it.scale);
   for (const v of vps) {
-    // A sheet with units of its own (/UserUnit), given a standard scale before PlanMark counted them: it
-    // measures at another scale than it's named.
     const unit = paperUnit(v.page);
     const ratioOf = (ipp) => inchesPerPtToRatio(ipp, unit);
-    const s = v.scale;
-    const named = (label, ipp) => { const p = SCALE_PRESETS.find((x) => x.label === label); return !p || Math.abs(ratioOf(ipp) / p.ratio - 1) < 0.005; };
-    if (unit !== 1 && !(named(s.xLabel || s.label, s.inchesPerPt) && (!s.yInchesPerPt || named(s.yLabel, s.yInchesPerPt)))) {
-      const real = [s.inchesPerPt, ...(s.yInchesPerPt ? [s.yInchesPerPt] : [])].map((ipp) => scaleLabel(ipp, s.display, unit)).join(' across and ');
-      add('scalenote', 'Set this scale again', v.page, [v.id], `${v.pageScale ? 'The page scale' : v.name ? `“${v.name}”` : 'This viewport'} is set to ${s.label}, but it measures at ${real}${s.yInchesPerPt ? ' up' : ''} on this sheet. Pick the scale again to put it right.`);
-      continue;
+    // One that isn't what it's called (see pagescale.js).
+    const d = scaleDoubt(v);
+    if (d) {
+      const { is, meant } = doubtWords(v.scale, d, unit);
+      const what = v.pageScale ? 'The page scale' : v.name ? `“${v.name}”` : 'This viewport';
+      const was = v.scale.doubt ? 'was' : 'is'; // (named anew since)
+      if (d.unknown) add('scalenote', 'Check this scale', v.page, [v.id], `${what} ${was} called “${d.label}”, which PlanMark can't check on this sheet. It measures at ${is}. Check a length you know with Verify Scale, which can also put its name right.`);
+      else if (d.cal) add('scalenote', 'Check this scale', v.page, [v.id], `${what} was calibrated, so its measurements are probably right, but its name isn't: it ${was} called ${d.label} and measures at ${is}. Check a length you know with Verify Scale, which can also put its name right.`);
+      else {
+        add('scalenote', 'Set this scale again', v.page, [v.id], `${what} ${was} set to ${d.label}, but it measures at ${is} on this sheet${v.scale.doubt ? `, where that scale would now be ${meant}` : ''}. Its quantities are wrong if ${d.label} is right. Set the scale again, or check a length you know with Verify Scale.`);
+        continue;
+      }
     }
     const text = textOf(v.page);
     if (!text?.length) continue;

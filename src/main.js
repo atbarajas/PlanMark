@@ -70,6 +70,7 @@ import { writeLinked, readLinked, excelEdits, norm as xlNorm, FIXED_COLUMNS } fr
 import { handleMessage, claudeConfig, claudeHas, clientName, OTHER_AI_APPS, otherAiSetup } from './mcp.js';
 import * as pageOps from './pages.js';
 import { batesSettings, formatBates, batesPlan, batesRange, withBatesSlot, withoutBates, usesBates, batesFileOrder } from './bates.js';
+import { scaleDoubt, doubtMatters, doubtLeft, doubtWords, isCalibrated, scaleTimes, scaleForPage, scaleItem, swapScale, stitchedScale, stitchMisfits } from './pagescale.js';
 import { stitchPages, stitchRegions } from './stitch.js';
 import * as cad from './cad.js';
 import { sameRev, validLine, sessionDir, journalName, journalClient, validSessionId, MAX_LINE, later, compareOps, newClientId, itemMap, diffItems, Clock, tooFar, revOf, parseJournal, applyOps, rebaseSnapshot, sessionRecord } from './session.js';
@@ -89,7 +90,7 @@ import {
 } from './stamps.js';
 import { INK_COLORS, SIG_FONTS, initialsOf, knockOutPaper, trimCanvas, canvasPng, markupsDigest } from './mysigs.js';
 import { MS_LEVELS, msAvailable, msStatus, msSignIn, msSignOut, shareIdFromUrl, slowedDown, slowedLast, waitWords } from './msgraph.js';
-import { emptyStitch, cleanStitch, regionsOf, regionOfLine, defaultKeep, nextName, pairLines, autoPair, pairByName, lineProblem, stitchGroups, groupOf, groupBounds, insidePoly as stInPoly, rectPoly, MAX_SIDE } from './stitchplan.js';
+import { emptyStitch, cleanStitch, regionsOf, regionOfLine, defaultKeep, nextName, pairLines, autoPair, pairByName, lineProblem, stitchGroups, groupOf, groupBounds, insidePoly as stInPoly, rectPoly, MAX_SIDE, SAME_LENGTH } from './stitchplan.js';
 import { isRemote, driveIO, uploadFile, downloadFile, newSessionFolder, shareLink, openShared, setRootLevel, levelOf, findSessions, findFolders, invitePeople, sessionTrouble, slowText } from './livedrive.js';
 import { Project, createProject, isProject, isProjectName, projectTitle, setProjectLevel, mapPage, pagesKnown, PROJECT_SUFFIX, HERE_EVERY } from './projects.js';
 import {
@@ -9246,6 +9247,7 @@ function applyToPages(list) {
       if (pg === x.page) continue;
       const c = moveItem(x, (p) => p, pg);
       for (const k of ['status', 'statusLog', 'replies', 'created', 'modified']) delete c[k];
+      if (c.type === 'viewport' && c.scale) c.scale = scaleForPage(c.scale, x.page, pg);
       state.items.push(c);
       made++;
     }
@@ -10088,6 +10090,7 @@ let atRows = []; // { asm, measured, own, where }
 async function collectAsm(scope) {
   const out = [];
   let noScale = 0;
+  let doubtful = 0;
   const take = (items, assemblies, where) => {
     for (const m of items) {
       if (!m.assembly || !ASM_TYPES.has(m.type) || m.superseded) continue;
@@ -10095,6 +10098,7 @@ async function collectAsm(scope) {
       if (!asm) continue;
       const mv = measuredVars(m, items);
       if (!mv) { noScale++; continue; }
+      doubtful += doubtfulCount([{ m, items }]); // (measured with its file's own units here)
       out.push({ asm, measured: mv.vars, own: m.asmInputs, where });
     }
   };
@@ -10110,10 +10114,11 @@ async function collectAsm(scope) {
     }
     busy(null);
   } else take(state.items, state.assemblies, '');
-  return { rows: out, noScale, unreadable };
+  return { rows: out, noScale, unreadable, doubtful };
 }
 let atNoScale = 0;
 let atUnreadable = [];
+let atDoubtful = 0;
 function renderTakeoff() {
   const totals = assemblyTotals(atRows);
   let grand = 0;
@@ -10123,10 +10128,10 @@ function renderTakeoff() {
       + t.parts.map((p) => `<tr class="${esc(p.errors ? 'err' : '')}"><td>${esc(p.part.name || 'Part')}${p.errors ? ` (${p.errors} couldn't be worked out)` : ''}</td><td class="n">${esc(fmtQty(p.qty))}</td><td class="n">${esc(fmtQty(p.waste))}</td><td class="n"><b>${esc(fmtQty(p.order))}</b></td><td>${esc(p.part.unit || '')}</td><td class="n">${p.part.price !== '' && p.part.price != null ? esc(fmtMoney(Number(p.part.price) || 0)) : ''}</td><td class="n">${p.cost ? esc(fmtMoney(p.cost)) : ''}</td></tr>`).join('');
   }).join('') + `<tr class="tot"><td colspan="6">Total</td><td class="n">${esc(fmtMoney(grand))}</td></tr>`
     : '<tr><td colspan="7" class="muted">No measurements have an assembly yet. Select a length, area, volume or count and pick one in Details › Assembly.</td></tr>';
-  $('#atNote').textContent = `${atNoScale ? `${plural(atNoScale, 'measurement')} with an assembly ${atNoScale === 1 ? 'is' : 'are'} on a page with no scale and ${atNoScale === 1 ? 'isn’t' : 'aren’t'} counted. ` : ''}Quantity is from the formulas; With waste adds each part's waste; Order rounds that up to the part's step. Cost is Order × Unit cost.${atUnreadable.length ? ` ⚠ Not included (couldn't be read): ${atUnreadable.join(', ')}.` : ''}`;
+  $('#atNote').textContent = `${atNoScale ? `${plural(atNoScale, 'measurement')} with an assembly ${atNoScale === 1 ? 'is' : 'are'} on a page with no scale and ${atNoScale === 1 ? 'isn’t' : 'aren’t'} counted. ` : ''}Quantity is from the formulas; With waste adds each part's waste; Order rounds that up to the part's step. Cost is Order × Unit cost.${atUnreadable.length ? ` ⚠ Not included (couldn't be read): ${atUnreadable.join(', ')}.` : ''}${atDoubtful ? ` ⚠ ${doubtfulText(atDoubtful)}` : ''}`;
   return { totals, grand };
 }
-async function loadTakeoff() { const r = await collectAsm($('#atScope').value); atRows = r.rows; atNoScale = r.noScale; atUnreadable = r.unreadable || []; renderTakeoff(); }
+async function loadTakeoff() { const r = await collectAsm($('#atScope').value); atRows = r.rows; atNoScale = r.noScale; atUnreadable = r.unreadable || []; atDoubtful = r.doubtful; renderTakeoff(); }
 async function openAssemblyTakeoff() {
   if (!state.pdf && !dset) { alert('Open a PDF or a drawing set first.'); return; }
   $('#atScope').innerHTML = `${state.pdf ? '<option value="doc">This PDF</option>' : ''}${dset ? `<option value="set">The whole set (${esc(dset.name)})</option>` : ''}`;
@@ -10144,12 +10149,14 @@ function takeoffCells() {
   return { cols, sections, grand };
 }
 $('#atCsv').onclick = async () => {
+  if (!quantitiesOk(atDoubtful)) return;
   const { cols, sections, grand } = takeoffCells();
   const rows = sections.flatMap((s) => s.rows);
   const csv = `﻿${[cols.map((c) => c[1]), ...rows.map((r) => cols.map((c) => r[c[0]] ?? '')), cols.map((c) => (c[0] === 'asm' ? 'Total' : c[0] === 'cost' ? grand.toFixed(2) : ''))].map((r) => r.map(csvCell).join(',')).join('\r\n')}`;
   await saveExport(new TextEncoder().encode(csv), `${atName()}.csv`, 'csv', 'text/csv');
 };
 $('#atXlsx').onclick = async () => {
+  if (!quantitiesOk(atDoubtful)) return;
   const { cols, sections, grand } = takeoffCells();
   const H = (v) => ({ v, s: 'h' });
   const rows = [[{ v: 'Assembly takeoff', s: 't' }], [$('#atScope').selectedOptions[0]?.textContent || ''], [], cols.filter(([k]) => k !== 'asm').map(([, n]) => H(n))];
@@ -10161,6 +10168,7 @@ $('#atXlsx').onclick = async () => {
   await saveExport(makeXlsx([{ name: 'Assembly takeoff', widths: [40, 12, 12, 12, 8, 12, 14], rows, freeze: 4 }]), `${atName()}.xlsx`, 'xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
 };
 $('#atPdf').onclick = async () => {
+  if (!quantitiesOk(atDoubtful)) return;
   const { cols, sections, grand } = takeoffCells();
   const money = (v) => (v === '' || v == null ? '' : fmtMoney(+v));
   try {
@@ -10550,7 +10558,7 @@ function renderEstimate() {
   }).join('') + `<tr class="tot"><td colspan="9">Total${totContract ? ` (contract ${esc(fmtMoney(totContract))})` : ''}</td><td class="n">${esc(fmtMoney(totNow))}</td><td class="n">${esc(fmtMoney(totDate))}</td><td></td></tr>`
     : '<tr><td colspan="12" class="muted">No pay items yet: Review › Pay items.</td></tr>';
   const tagged = estRows.length;
-  $('#peNote').textContent = `${tagged} markup${tagged === 1 ? '' : 's'} with a pay item. "Takeoff" is everything drawn for the item; "this month" is what was installed in ${fmtMonth(period)} and "to date" everything installed up to the end of it (a markup with no Installed month is takeoff only). A row in red is over the contract quantity.${estRows.unreadable?.length ? ` ⚠ Not included (couldn't be read): ${estRows.unreadable.join(', ')}.` : ''}`;
+  $('#peNote').textContent = `${tagged} markup${tagged === 1 ? '' : 's'} with a pay item. "Takeoff" is everything drawn for the item; "this month" is what was installed in ${fmtMonth(period)} and "to date" everything installed up to the end of it (a markup with no Installed month is takeoff only). A row in red is over the contract quantity.${estRows.unreadable?.length ? ` ⚠ Not included (couldn't be read): ${estRows.unreadable.join(', ')}.` : ''}${doubtfulCount(estRows) ? ` ⚠ ${doubtfulText(doubtfulCount(estRows))}` : ''}`;
   return { t, period, list };
 }
 async function loadEstimate() { estRows = await collectPay($('#peScope').value); renderEstimate(); }
@@ -10577,11 +10585,13 @@ function estimateCells() {
 }
 const estName = () => `${$('#peScope').value === 'set' && dset ? dset.name : (state.fileName || 'pay').replace(/\.pdf$/i, '')} - pay estimate ${$('#peMonth').value || thisMonth()}`;
 $('#peCsv').onclick = async () => {
+  if (!quantitiesOk(doubtfulCount(estRows))) return;
   const { cols, rows, total } = estimateCells();
   const csv = `\ufeff${[cols.map((c) => c[1]), ...[...rows, total].map((r) => cols.map((c) => r[c[0]] ?? ''))].map((r) => r.map(csvCell).join(',')).join('\r\n')}`;
   await saveExport(new TextEncoder().encode(csv), `${estName()}.csv`, 'csv', 'text/csv');
 };
 $('#peXlsx').onclick = async () => {
+  if (!quantitiesOk(doubtfulCount(estRows))) return;
   const { cols, rows, total } = estimateCells();
   const MONEY = new Set(['price', 'amtNow', 'amtDate']);
   const cell = (k, v) => (v === '' || v == null ? null : MONEY.has(k) ? { v: +v, s: 'money' } : ['qty', 'takeoff', 'now', 'toDate'].includes(k) && Number.isFinite(+v) ? { v: +v, s: 'qty' } : v);
@@ -10590,6 +10600,7 @@ $('#peXlsx').onclick = async () => {
   await saveExport(makeXlsx([{ name: 'Pay estimate', widths: [8, 36, 7, 12, 12, 12, 12, 12, 9, 14, 14], rows: out, freeze: 4 }]), `${estName()}.xlsx`, 'xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
 };
 $('#pePdf').onclick = async () => {
+  if (!quantitiesOk(doubtfulCount(estRows))) return;
   const { cols, rows, total, period } = estimateCells();
   const money = (v) => (v === '' || v == null ? '' : fmtMoney(+v));
   try {
@@ -10617,7 +10628,7 @@ const EST_UNITS = { len: ['LF', 'YD', 'MI', 'M'], area: ['SF', 'SY', 'AC', 'M2',
 const EST_KIND_NAME = { len: 'length', area: 'area', vol: 'volume', count: 'count' };
 const estOnSet = () => payOnSet();
 let estDraft = null; // the estimate being edited
-let estSrc = { grp: new Map(), asm: new Map(), noScale: 0, unreadable: [] }; // what the takeoff has, for the rows tied to it
+let estSrc = { grp: new Map(), asm: new Map(), noScale: 0, unreadable: [], doubtful: 0 }; // what the takeoff has, for the rows tied to it
 let estDirty = false;
 const companyInfo = () => store.get('company', {}) || {};
 
@@ -10627,11 +10638,13 @@ async function collectEstimate(scope) {
   const grp = new Map();
   const asm = new Map();
   let noScale = 0;
+  let doubtful = 0;
   const take = (items, assemblies, whereOf) => {
     for (const m of items) {
       const kind = EST_KIND[m.type];
       if (!kind || m.superseded || m.hidden || m.unsure) continue;
       const where = whereOf(m);
+      doubtful += doubtfulCount([{ m, items }]); // (measured with its file's own units here)
       if (m.assembly) {
         const a = asmLib().find((x) => x.id === m.assembly) || (assemblies || []).find((x) => x.id === m.assembly);
         if (a) {
@@ -10671,7 +10684,7 @@ async function collectEstimate(scope) {
     }
     busy(null);
   } else take(state.items, state.assemblies, (m) => (state.pages.length > 1 || hasLabels() ? `${hasLabels() ? '' : 'p.'}${pageLabel(m.page)}` : ''));
-  return { grp, asm, noScale, unreadable };
+  return { grp, asm, noScale, unreadable, doubtful };
 }
 const estDefaultUnit = (kind, metric) => (metric ? { len: 'M', area: 'M2', vol: 'M3', count: 'EA' } : { len: 'LF', area: 'SF', vol: 'CY', count: 'EA' })[kind];
 // An assembly's measurement in a unit: its main amount (length, area, volume or count).
@@ -10772,7 +10785,7 @@ function renderEstTotals() {
         <td class="n">${esc(money(t?.amount || 0))}</td><td class="acts"><button type="button" class="ib" data-adel title="Remove">${icon('x', 'xs')}</button></td></tr>`;
     }).join('')
     + `<tr class="grand"><td colspan="5">Total</td><td class="n">${esc(money(T.total))}</td><td></td></tr>`;
-  $('#esNote').textContent = `${estSrc.noScale ? `${plural(estSrc.noScale, 'measurement')} on pages with no scale ${estSrc.noScale === 1 ? 'isn’t' : 'aren’t'} counted. ` : ''}Quantities from the takeoff stay up to date as you measure. Each % line is a percent of everything above it.${estSrc.unreadable?.length ? ` ⚠ Not included (couldn't be read): ${estSrc.unreadable.join(', ')}.` : ''}`;
+  $('#esNote').textContent = `${estSrc.noScale ? `${plural(estSrc.noScale, 'measurement')} on pages with no scale ${estSrc.noScale === 1 ? 'isn’t' : 'aren’t'} counted. ` : ''}Quantities from the takeoff stay up to date as you measure. Each % line is a percent of everything above it.${estSrc.unreadable?.length ? ` ⚠ Not included (couldn't be read): ${estSrc.unreadable.join(', ')}.` : ''}${estSrc.doubtful ? ` ⚠ ${doubtfulText(estSrc.doubtful)}` : ''}`;
   return T;
 }
 $('#esBody').addEventListener('input', (e) => {
@@ -10866,12 +10879,14 @@ function estDetailRows() {
   return estDraft.rows.flatMap((row) => estResolve(row).detail.map((d) => ({ item: row.name || '', where: d.where || '', qty: d.qty ?? NaN, unit: row.unit || '' })));
 }
 $('#esXlsx').onclick = async () => {
+  if (!quantitiesOk(estSrc.doubtful)) return;
   const T = renderEstTotals();
   const co = companyInfo();
   const bytes = makeXlsx(estimateSheets(estDraft, T, { company: co.name || '', detailRows: estDetailRows() }));
   await saveExport(bytes, `${estFileName()}.xlsx`, 'xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
 };
 $('#esPdf').onclick = async () => {
+  if (!quantitiesOk(estSrc.doubtful)) return;
   const T = renderEstTotals();
   const co = companyInfo();
   try {
@@ -11952,7 +11967,7 @@ const mcpTools = {
       totals.push({ subject: s.asm.name, kind: 'assembly', markups: s.entries.length, quantity: r2(asmQty(s, unit).reduce((a, d) => a + (d.qty ?? 0), 0)), unit, cost: t ? r2(t.cost) : undefined });
     }
     const unsure = state.items.filter((m) => m.unsure && (!args.page || m.page === args.page - 1)).length;
-    return { totals, ...(src.noScale ? { note: `${src.noScale} measurement(s) are on pages with no scale and aren't counted.` } : {}), ...(unsure ? { unsure_left_out: `${unsure} AI markup(s) are waiting for the user's review and left out until they approve them.` } : {}) };
+    return { totals, ...(src.noScale ? { note: `${src.noScale} measurement(s) are on pages with no scale and aren't counted.` } : {}), ...(src.doubtful ? { warning: doubtfulText(src.doubtful) } : {}), ...(unsure ? { unsure_left_out: `${unsure} AI markup(s) are waiting for the user's review and left out until they approve them.` } : {}) };
   },
   create_markups: async (args) => {
     mcpDoc(args);
@@ -12142,7 +12157,7 @@ const mcpTools = {
       return { no: p.no, desc: p.desc || '', unit: p.unit || '', price, contract_qty: p.qty ?? null, takeoff_qty: r2(e.takeoff), this_period_qty: r2(e.now), to_date_qty: r2(e.toDate), pct_of_contract: p.qty ? Math.round((e.toDate / p.qty) * 1000) / 10 : null, takeoff_amount: amt(e.takeoff), this_period_amount: amt(e.now), to_date_amount: amt(e.toDate), markups: e.drawn, installed_markups: e.n, ...(flags.length ? { flags } : {}) };
     });
     tot = Object.fromEntries(Object.entries(tot).map(([k, v]) => [k, r2(v)]));
-    return { period, scope, items, totals: tot, linked_markups: rows.length, ...(Object.keys(unknown).length ? { unknown_items: unknown } : {}), ...(rows.unreadable?.length ? { unreadable_sheets: rows.unreadable, note: 'Some sheets\' files couldn\'t be read (moved, or password-protected), so their markups aren\'t in these totals.' } : {}) };
+    return { period, scope, items, totals: tot, linked_markups: rows.length, ...(doubtfulCount(rows) ? { warning: doubtfulText(doubtfulCount(rows)) } : {}), ...(Object.keys(unknown).length ? { unknown_items: unknown } : {}), ...(rows.unreadable?.length ? { unreadable_sheets: rows.unreadable, note: 'Some sheets\' files couldn\'t be read (moved, or password-protected), so their markups aren\'t in these totals.' } : {}) };
   },
   delete_markups: async (args) => {
     mcpDoc(args);
@@ -13238,7 +13253,7 @@ function renderXlDlg() {
         : !path ? 'This PDF isn\'t linked to a workbook.'
           : `Linked to <b>${esc(baseName(path))}</b> <span class="muted">(${esc(path)})</span>.<br>${run.problem ? `<span class="bad">${esc(run.problem)}</span>`
             : run.status === 'waiting' ? 'It\'s open in Excel: changes you save there come in now; PlanMark\'s go in once you close it.'
-              : run.status === 'open' ? 'It\'s open in Excel and up to date.' : 'Up to date.'}${run.last ? ` <span class="muted">Last: ${esc(run.last)}.</span>` : ''}${run.left?.length ? `<br><span class="muted">Not in the workbook: ${esc(run.left.join(', '))} (your own cells are where ${run.left.length === 1 ? 'it' : 'they'} would go).</span>` : ''}`;
+              : run.status === 'open' ? 'It\'s open in Excel and up to date.' : 'Up to date.'}${run.last ? ` <span class="muted">Last: ${esc(run.last)}.</span>` : ''}${run.left?.length ? `<br><span class="muted">Not in the workbook: ${esc(run.left.join(', '))} (your own cells are where ${run.left.length === 1 ? 'it' : 'they'} would go).</span>` : ''}${state.pdf && xlDoubtful() ? `<br><span class="bad">${esc(doubtfulText(xlDoubtful()))}</span>` : ''}`;
   const can = !!(HOST && state.pdf && xlPdfPath());
   $('#xlNew').disabled = !can;
   $('#xlExisting').disabled = !can;
@@ -13258,7 +13273,9 @@ function xlSetLink(path) {
   store.set('excelLinks', links);
 }
 
+const xlDoubtful = () => doubtfulCount(state.items.filter((m) => XL_TYPES.has(m.type)).map((m) => ({ m, items: state.items })));
 $('#xlNew').onclick = async () => {
+  if (!quantitiesOk(xlDoubtful())) return;
   const cols = xlColumns();
   const w = await writeLinked(null, { pdf: state.fileName || '', columns: cols, rows: xlRows(cols) });
   if (w.problem) { alert(w.problem); return; }
@@ -13329,6 +13346,7 @@ function markupsCsv() {
 
 $('#btnCsv').onclick = exportCsv;
 async function exportCsv() {
+  if (!quantitiesOk(doubtfulCount(filteredMarkups().map((m) => ({ m, items: state.items }))))) return;
   const name = `${(state.fileName || 'markups').replace(/\.pdf$/i, '')} - markups.csv`;
   if (HOST) {
     await host({ cmd: 'saveFile', data: await toBase64(new TextEncoder().encode(markupsCsv())), name, ext: 'csv' });
@@ -13833,11 +13851,8 @@ function rotatePage(i, delta) {
 // Separate H and V scales (profiles) go by the page's on-screen across and up: turning the page a
 // quarter turn swaps them, so each still measures along the same drawn direction.
 function turnedScale(vp, delta) {
-  const s = vp.scale;
-  if (!s?.yInchesPerPt || !(((delta % 180) + 180) % 180)) return vp;
-  const cal = /\(calibrated\)\s*$/.test(s.label || '');
-  const xL = s.yLabel; const yL = s.xLabel;
-  return { ...vp, scale: { ...s, inchesPerPt: s.yInchesPerPt, yInchesPerPt: s.inchesPerPt, xLabel: xL, yLabel: yL, ...(xL && yL ? { label: `${combinedLabel(xL, yL)}${cal ? ' (calibrated)' : ''}` } : {}) } };
+  if (!vp.scale?.yInchesPerPt || !(((delta % 180) + 180) % 180)) return vp;
+  return { ...vp, scale: swapScale(vp.scale) };
 }
 function rotatePages(list, delta) {
   if (list.length === 1) return rotatePage(list[0], delta);
@@ -15611,24 +15626,34 @@ $('#alPick').onclick = () => $('#alignDlg').close('pick');
 
 // Saved scales are kept for a page in plain points; a page with units of its own (`unit` points each,
 // /UserUnit) has as much more, or less, real length in each unit at the same scale on paper.
-const scaleTimes = (sc, k) => (k === 1 ? { ...sc } : { ...sc, inchesPerPt: sc.inchesPerPt * k, ...(sc.yInchesPerPt ? { yInchesPerPt: sc.yInchesPerPt * k } : {}) });
 function rememberScale(sc, unit) {
-  const scale = scaleTimes(sc, 1 / unit);
+  const scale = { ...scaleTimes(sc, 1 / unit), perPoint: true };
   savedScales = [scale, ...savedScales.filter((s) => s.label !== scale.label)].slice(0, 12);
   store.set('savedScales', savedScales);
 }
 
+// One calibrated before those units were counted could be for either kind of sheet (they were kept as they
+// came): on a sheet with units of its own it can't be trusted, so it isn't used there. Says so; true if so.
+function savedInDoubt(val, unit) {
+  const s = val?.startsWith('s') ? savedScales[+val.slice(1)] : null;
+  if (!s || s.perPoint || unit === 1 || !isCalibrated(s.label)) return false;
+  alert(`“${s.label}” was saved before PlanMark counted the units of sheets like this one, so it may measure wrong here. Nothing was changed.\n\nCalibrate this sheet again, or check a length you know with Verify Scale.`);
+  return true;
+}
+
 // Fills a scale picker: saved scales, presets and Custom…, selecting the scale labelled `curLabel`.
-function fillScaleSelect(sel, curLabel) {
+// keep: { text, on }: always offer the scale as it is, worded so (on: and select it).
+// ipp: what the current scale is, on a sheet with this `unit` (a saved one of the same name can be another).
+function fillScaleSelect(sel, curLabel, { keep = null, ipp = null, unit = 1 } = {}) {
   const groups = [...new Set(SCALE_PRESETS.map((p) => p.group))];
   let selVal = String(SCALE_PRESETS.findIndex((p) => p.label === `1/4" = 1'-0"`));
   if (curLabel) {
     const pi = SCALE_PRESETS.findIndex((p) => p.label === curLabel);
-    const si = savedScales.findIndex((s) => s.label === curLabel);
-    selVal = pi >= 0 ? String(pi) : si >= 0 ? `s${si}` : 'keep';
+    const si = savedScales.findIndex((s) => s.label === curLabel && (ipp === null || Math.abs((s.inchesPerPt * unit) / ipp - 1) < 1e-6));
+    selVal = keep?.on ? 'keep' : pi >= 0 ? String(pi) : si >= 0 ? `s${si}` : 'keep';
   }
   const opt = (val, label) => `<option value="${esc(val)}" ${val === selVal ? 'selected' : ''}>${esc(label)}</option>`;
-  sel.innerHTML = (selVal === 'keep' ? opt('keep', `Keep current (${curLabel})`) : '')
+  sel.innerHTML = (keep || selVal === 'keep' ? opt('keep', keep?.text || `Keep current (${curLabel})`) : '')
     + (savedScales.length ? `<optgroup label="Saved">${savedScales.map((s, i) => opt(`s${i}`, s.label)).join('')}</optgroup>` : '')
     + groups.map((g) => `<optgroup label="${esc(g)}">${SCALE_PRESETS.map((p, i) => (p.group === g ? opt(String(i), p.label) : '')).join('')}</optgroup>`).join('')
     + '<option value="custom">Custom…</option>';
@@ -15636,7 +15661,7 @@ function fillScaleSelect(sel, curLabel) {
 
 // Reads one scale picker, for a page with this `unit`. `prefix` names its custom fields (c… or cy…). Returns { ipp, label, custom } or null.
 function readScaleChoice(val, prefix, keep, display, unit) {
-  if (val === 'keep') return keep;
+  if (val === 'keep') return keep && { ...keep, kept: true };
   if (val.startsWith('s')) { const s = savedScales[+val.slice(1)]; return { ipp: s.inchesPerPt * unit, label: s.label }; }
   if (val === 'custom') {
     const paper = parseFloat($(`#${prefix}Paper`).value) * UNIT_IN[$(`#${prefix}PaperU`).value];
@@ -15672,8 +15697,27 @@ async function editViewportScale(v, isNew, pages = null) {
     $('#vpPages').onchange = () => { syncPages(); if ($('#vpPages').value === 'range') $('#vpRange').focus(); };
     syncPages();
   }
-  fillScaleSelect($('#vpPreset'), cur ? (cur.xLabel || cur.label) : null);
-  fillScaleSelect($('#vpPresetY'), cur?.yInchesPerPt ? cur.yLabel : null);
+  const unit = paperUnit(v.page);
+  // A scale that isn't what it's called: say so, and put the one it's called in the boxes, so OK sets that
+  // (one that was calibrated, or can't be read, stays as it is).
+  const doubt = scaleDoubt(v);
+  $('#vpDoubt').hidden = !doubt;
+  $('#vpDoubt').textContent = doubt ? doubtNote(v, doubt) : '';
+  const pick = (sel, prefix, label, ipp, k) => {
+    const off = doubtMatters(doubt) && k !== 1;
+    const asIs = doubt && ipp ? { text: `Keep as it is (measures at ${scaleLabel(ipp, cur.display, unit)})`, on: !off } : null;
+    fillScaleSelect($(sel), label, { keep: asIs, ipp, unit });
+    if (!off || SCALE_PRESETS.some((p) => p.label === label && Math.abs(p.ratio / inchesPerPtToRatio(ipp * k, unit) - 1) < 1e-6)) return;
+    const ratio = inchesPerPtToRatio(ipp * k, unit); // (typed in: real units for one on paper)
+    const real = isMetric(cur.display) ? 'mm' : cur.display === 'in' ? 'in' : 'ft';
+    $(sel).value = 'custom';
+    $(`#${prefix}Paper`).value = 1;
+    $(`#${prefix}PaperU`).value = real === 'mm' ? 'mm' : 'in';
+    $(`#${prefix}Real`).value = +(real === 'ft' ? ratio / 12 : ratio).toFixed(6);
+    $(`#${prefix}RealU`).value = real;
+  };
+  pick('#vpPreset', 'c', cur ? (cur.xLabel || cur.label) : null, cur?.inchesPerPt ?? null, doubt?.x);
+  pick('#vpPresetY', 'cy', cur?.yInchesPerPt ? cur.yLabel : null, cur?.yInchesPerPt ?? null, doubt?.y);
   $('#vpName').value = v.name;
   $('#vpSepY').checked = !!cur?.yInchesPerPt;
   const syncSep = () => {
@@ -15716,18 +15760,48 @@ async function editViewportScale(v, isNew, pages = null) {
     renderOverlays();
     return;
   }
-  const unit = paperUnit(v.page);
-  const x = readScaleChoice($('#vpPreset').value, 'c', cur && { ipp: cur.inchesPerPt, label: cur.xLabel || cur.label }, display, unit);
+  if (savedInDoubt($('#vpPreset').value, unit) || (sepY && savedInDoubt($('#vpPresetY').value, unit))) return;
+  // (a pair calibrated together says so once, at its end: one side kept on its own says it itself)
+  const keptName = (label) => (cur.yInchesPerPt && isCalibrated(cur.label) && !isCalibrated(cur.yLabel) && label ? `${label} (calibrated)` : label);
+  const x = readScaleChoice($('#vpPreset').value, 'c', cur && { ipp: cur.inchesPerPt, label: keptName(cur.xLabel || cur.label) }, display, unit);
   if (!x) { alert('Enter positive numbers for the custom scale.'); return; }
   if (x.custom) rememberScale({ inchesPerPt: x.ipp, display, label: x.label }, unit);
   let scale = { inchesPerPt: x.ipp, display, label: x.label };
   if (sepY) {
-    const y = readScaleChoice($('#vpPresetY').value, 'cy', cur?.yInchesPerPt && { ipp: cur.yInchesPerPt, label: cur.yLabel }, display, unit);
+    const y = readScaleChoice($('#vpPresetY').value, 'cy', cur?.yInchesPerPt && { ipp: cur.yInchesPerPt, label: keptName(cur.yLabel) }, display, unit);
     if (!y) { alert('Enter positive numbers for the custom vertical scale.'); return; }
     scale = { ...scale, xLabel: x.label, yInchesPerPt: y.ipp, yLabel: y.label, label: combinedLabel(x.label, y.label) };
+    if (x.kept && y.kept && cur.label) Object.assign(scale, { xLabel: cur.xLabel || x.label, yLabel: cur.yLabel, label: cur.label }); // (still called what it was: calibrated, say)
   }
+  const left = cur?.doubt && doubtLeft(doubt, { x: x.kept, y: sepY && $('#vpPresetY').value === 'keep' });
+  if (left) scale.doubt = left;
   applyViewport(v, isNew, name, scale, pages);
 }
+
+// What the scale window says about a scale that isn't what it's called: what OK does, and to how much.
+function doubtNote(v, d) {
+  const { is, meant } = doubtWords(v.scale, d, paperUnit(v.page));
+  const check = 'Check a length you know with Verify Scale, which can also put its name right.';
+  const called = v.scale.doubt ? 'was called' : 'is called';
+  if (d.unknown) return `This scale ${called} “${d.label}”, which PlanMark can't check on this sheet. It measures at ${is}. ${check}`;
+  if (d.cal) return `This scale was calibrated, so its measurements are probably right, but it ${called} ${d.label} and measures at ${is}. ${check}`;
+  const mine = state.items.filter((m) => EST_KIND[m.type] && m.type !== 'count' && m.pts?.length && viewportFor(state.items, m)?.id === v.id);
+  const paid = mine.filter((m) => m.payItem).length;
+  const t = (k) => `${+k.toFixed(k < 0.1 ? 4 : 2)} times`;
+  const y = v.scale.yInchesPerPt ? d.y : d.x;
+  const change = d.x === y ? `lengths become ${t(d.x)} what they read now, and areas and volumes ${t(d.x * y)}`
+    : `lengths across become ${t(d.x)} what they read now, lengths up ${t(y)}, and areas and volumes ${t(d.x * y)}`;
+  return `This scale ${v.scale.doubt ? 'was' : 'is'} set to ${d.label}, but it measures at ${is} on this sheet. OK sets it to ${meant}: ${change}. ${mine.length ? `${plural(mine.length, 'measurement')} here ${mine.length === 1 ? 'uses' : 'use'} it${paid ? `, ${paid} on a pay item` : ''}. ` : ''}Estimates and files you've already sent or exported don't change. Not sure? Calibrate from a length you know, or Cancel.`;
+}
+// Before quantities go out: measurements at a scale that isn't what it's called. list: [{ m, items, rot, units }]
+// (see collectPay). doubtfulCount: how many. quantitiesOk: asks when there are any; false: don't.
+const doubtfulCount = (list) => list.filter((r) => {
+  if (!r.m.pts?.length || r.m.type === 'count' || !EST_KIND[r.m.type]) return false;
+  const look = () => doubtMatters(scaleDoubt(viewportFor(r.items, r.m)));
+  return r.rot ? withRotations(rotOf(r), look, unitsOf(r)) : look();
+}).length;
+const doubtfulText = (n) => `${plural(n, 'measurement')} ${n === 1 ? 'is' : 'are'} at a scale that measures differently from what it's called, so ${n === 1 ? 'its quantity' : 'their quantities'} may be wrong. Check Takeoff in that PDF lists the scale to put right.`;
+const quantitiesOk = (n) => !n || confirm(`${doubtfulText(n)}\n\nExport anyway?`);
 
 // ---- coordinates: northing and easting ----
 
@@ -16377,7 +16451,7 @@ function setPageScale(pages, scale, from) {
     const keep = mine[0] || newPageScale(p);
     if (!mine.length) state.items.push(keep);
     else if (mine.length > 1) { const extra = new Set(mine.slice(1)); state.items = state.items.filter((it) => !extra.has(it)); }
-    keep.scale = scaleTimes(scale, paperUnit(p) / paperUnit(from));
+    keep.scale = scaleForPage(scale, from, p);
   }
   commit();
   renderAll();
@@ -16397,9 +16471,10 @@ function updatePageScaleBtn() {
   const sc = state.pdf && pageScaleItem(state.currentPage)?.scale;
   b.hidden = !state.pdf;
   $('.pgscale-sep').hidden = !state.pdf;
-  b.textContent = sc ? shortScale(sc) : 'No scale';
+  const doubt = sc && scaleDoubt(pageScaleItem(state.currentPage));
+  b.textContent = sc ? `${doubt ? '⚠ ' : ''}${shortScale(sc)}` : 'No scale';
   b.classList.toggle('none', !sc);
-  b.title = sc ? `This page's scale: ${sc.label}. Viewports on the page keep their own. Click to change it.` : 'This page has no scale yet: measurements outside viewports read in paper inches. Click to set one.';
+  b.title = doubt ? `This page's scale is called ${sc.label}, but that needs a check. Click to see why.` : sc ? `This page's scale: ${sc.label}. Viewports on the page keep their own. Click to change it.` : 'This page has no scale yet: measurements outside viewports read in paper inches. Click to set one.';
 }
 $('#pgScale').onclick = () => { openPanel('scales'); editPageScale(); };
 
@@ -16430,11 +16505,12 @@ function renderMsBox() {
   $('#msWhich').innerHTML = `<option value="page">Page ${esc(pg)} (outside viewports)</option>` + vps.map((v) => `<option value="${esc(v.id)}">${esc(v.name)}</option>`).join('');
   $('#msWhich').value = msTargetId;
   const sc = t?.scale;
-  fillScaleSelect($('#msScale'), sc ? sc.label : null);
+  const doubt = sc && scaleDoubt(t);
+  fillScaleSelect($('#msScale'), sc ? sc.label : null, { keep: doubt ? { text: '', on: true } : null, ipp: sc && !sc.yInchesPerPt ? sc.inchesPerPt : null, unit: paperUnit(state.currentPage) });
   $('#msScale').insertAdjacentHTML('afterbegin', '<option value="none">No scale</option>');
   if (!sc) $('#msScale').value = 'none';
   const keep = $('#msScale').querySelector('option[value="keep"]');
-  if (keep) { keep.textContent = shortScale(sc); keep.title = sc.label; } // a calibrated or two-way scale: shown as it is
+  if (keep) { keep.textContent = `${doubt ? '⚠ ' : ''}${shortScale(sc)}`; keep.title = sc.label; } // a calibrated or two-way scale: shown as it is
   $('#msDisplay').innerHTML = displayOptions(sc?.display || 'ft-in');
   $('#msDisplay').disabled = !sc;
   const isPage = msTargetId === 'page';
@@ -16461,6 +16537,7 @@ $('#msScale').onchange = (e) => {
   if (val === 'none') { msApply(null); return; }
   if (val === 'custom') { renderMsBox(); msEdit(); return; }
   if (val === 'keep') return;
+  if (savedInDoubt(val, paperUnit(state.currentPage))) { renderMsBox(); return; }
   const cur = msTarget()?.scale;
   const x = readScaleChoice(val, 'c', null, cur?.display || 'ft-in', paperUnit(state.currentPage));
   const preset = /^\d+$/.test(val) ? SCALE_PRESETS[+val] : val.startsWith('s') ? savedScales[+val.slice(1)] : null;
@@ -16471,9 +16548,10 @@ $('#msPages').onchange = () => {
   $('#msRangeRow').hidden = $('#msPages').value !== 'range';
   if ($('#msPages').value === 'range') { $('#msRange').value ||= pageRangeText([state.currentPage]); $('#msRange').focus(); return; }
   const sc = pageScaleItem(state.currentPage)?.scale;
+  if (sc && scaleDoubt(pageScaleItem(state.currentPage))) { msEdit(); return; } // (not onto more pages as it is)
   if (sc && $('#msPages').value === 'all' && confirm(`Use ${sc.label} on every page? Viewports keep their own scales.`)) msApply(sc);
 };
-$('#msRange').onchange = () => { const sc = pageScaleItem(state.currentPage)?.scale; if (sc && msPagesList()?.length) msApply(sc); };
+$('#msRange').onchange = () => { const sc = pageScaleItem(state.currentPage)?.scale; if (sc && msPagesList()?.length) { if (scaleDoubt(pageScaleItem(state.currentPage))) msEdit(); else msApply(sc); } };
 function msCalibrate(bar) {
   if (!state.pdf) return;
   const isPage = msTargetId === 'page';
@@ -16547,6 +16625,8 @@ async function verifyScale(pv, a, b) {
   $('#verLen').value = best ? best.text : '';
   let pick = null; // { ipp, label, display, std }
   const unit = paperUnit(pv.index);
+  const doubt = scaleDoubt(vp);
+  const curIpp = cur && (along === 'y' ? cur.yInchesPerPt : cur.inchesPerPt);
 
   function update() {
     const val = $('#verLen').value.trim();
@@ -16557,6 +16637,7 @@ async function verifyScale(pv, a, b) {
     const useExact = $('#verExact');
     useStd.hidden = true;
     useExact.hidden = true;
+    delete useExact.dataset.rename;
     pick = null;
     if (!(inches > 0)) { out.innerHTML = val ? '<p class="error">Couldn\'t read that length. Try 25\'-0", 150.00\', or 3.5 m.</p>' : ''; return; }
     const r = verifyResult(lenPt, inches, cur, along, unit);
@@ -16569,6 +16650,13 @@ async function verifyScale(pv, a, b) {
       const pct = Math.abs(r.off * 100);
       if (pct <= 1.5) {
         h += `<p class="verok">${icon('check', 'sm')} The scale checks out (${pct < 0.05 ? 'exact' : `within ${pct.toFixed(1)}%`}).</p>`;
+        if (doubt && (doubt.unknown || (along === 'y' ? doubt.y : doubt.x) !== 1)) { // right, but called something else
+          const real = scaleLabel(curIpp, cur.display, unit);
+          h += `<p>${cur.doubt ? 'It was called' : 'It\'s called'} ${esc(cur.doubt ? doubt.label : curLabel)}, which isn't what it measures at. ${cur.doubt ? 'Keeping' : 'Naming'} it ${esc(real)} changes no measurement.</p>`;
+          useExact.hidden = false;
+          useExact.textContent = cur.doubt ? `Keep it at ${real}` : `Name it ${real}`;
+          Object.assign(useExact.dataset, { ipp: curIpp, label: `${real}${doubt.cal ? ' (calibrated)' : ''}`, display: cur.display, rename: '1' });
+        }
         out.innerHTML = h;
         return;
       }
@@ -16602,17 +16690,23 @@ async function verifyScale(pv, a, b) {
   const btn = res === 'std' ? $('#verStd') : $('#verExact');
   const ipp = +btn.dataset.ipp;
   const { label, display: disp } = btn.dataset;
-  if (res === 'exact' && !along) rememberScale({ inchesPerPt: ipp, display: disp, label }, unit);
+  const rename = res === 'exact' && !!btn.dataset.rename;
+  if (res === 'exact' && !along && !rename) rememberScale({ inchesPerPt: ipp, display: disp, label }, unit);
   if (vp) {
     let scale;
     if (along) {
       const s = vp.scale;
       const next = along === 'x' ? { inchesPerPt: ipp, xLabel: label } : { yInchesPerPt: ipp, yLabel: label };
       const n = { ...s, ...next };
+      // (the pair called calibrated: the one not checked now stays so)
+      const other = along === 'x' ? 'yLabel' : 'xLabel';
+      if (isCalibrated(s.label) && !isCalibrated(s.yLabel) && n[other] && !isCalibrated(n[other])) n[other] = `${n[other]} (calibrated)`;
       scale = { ...n, label: combinedLabel(n.xLabel || s.label, n.yLabel) };
+      const left = s.doubt && doubtLeft(doubt.unknown ? null : doubt, { x: along === 'y', y: along === 'x' });
+      if (left) scale.doubt = left; else delete scale.doubt;
     } else scale = { inchesPerPt: ipp, display: vp.scale.display, label };
     applyViewport(vp, false, vp.name, scale);
-    $('#hint').textContent = `“${vp.name}” is now ${scale.label}. Measurements in it have been updated.`;
+    $('#hint').textContent = rename ? `“${vp.name}” is now called ${scale.label}. Its measurements are as they were.` : `“${vp.name}” is now ${scale.label}. Measurements in it have been updated.`;
   } else {
     const v = newViewport(pv.index, [...pv.pdfPage.view], `Page ${pv.index + 1}`);
     applyViewport(v, true, v.name, { inchesPerPt: ipp, display: disp, label });
@@ -16937,7 +17031,11 @@ function copyViewportToPages(v) {
   const targets = pages.filter((p) => p !== v.page);
   if (!targets.length) return;
   begin();
-  for (const p of targets) state.items.push({ ...clone(v), id: uid(), page: p });
+  for (const p of targets) { // (the same place and scale on paper, where the page's units differ)
+    const k = paperUnit(v.page) / paperUnit(p);
+    const c = k === 1 ? clone(v) : scaleItem({ ...clone(v), scale: null }, k);
+    state.items.push({ ...c, id: uid(), page: p, scale: v.scale ? scaleForPage(clone(v.scale), v.page, p) : null });
+  }
   commit();
   renderAll();
 }
@@ -20208,32 +20306,6 @@ async function insertPagesDialog() {
   }), at);
 }
 
-// Scales a markup's geometry about the PDF origin (to follow content scaled with resizePages).
-// `unit`: the points in one unit of the page it ends up on.
-function scaleItem(it, s, unit = 1) {
-  const m = (p) => [p[0] * s, p[1] * s];
-  const o = { ...it };
-  if (o.pts) o.pts = o.pts.map(m);
-  if (o.rect) o.rect = [...m(o.rect.slice(0, 2)), ...m(o.rect.slice(2))];
-  if (o.quads) o.quads = o.quads.map((q) => q.map(m));
-  if (o.cutouts) o.cutouts = o.cutouts.map((h) => h.map(m));
-  if (o.leaders) o.leaders = o.leaders.map((L) => ({ ...L, tip: m(L.tip) }));
-  if (o.width) o.width *= s;
-  if (o.fontSize) o.fontSize = +(o.fontSize * s).toFixed(2);
-  if (o.size && o.type === 'count') o.size *= s;
-  if (o.type === 'viewport' && o.scale) { // the drawing shrank (or grew), so each point is worth more (or less)
-    const sc = o.scale;
-    const x = sc.inchesPerPt / s;
-    const y = sc.yInchesPerPt ? sc.yInchesPerPt / s : null;
-    // The printed scale changed too, so the label says the new one (e.g. 1/4" = 1' → 1" = 6.55').
-    const xl = scaleLabel(x, sc.display, unit);
-    o.scale = y
-      ? { ...sc, inchesPerPt: x, yInchesPerPt: y, xLabel: xl, yLabel: scaleLabel(y, sc.display, unit), label: `H ${xl} · V ${scaleLabel(y, sc.display, unit)}` }
-      : { ...sc, inchesPerPt: x, label: xl };
-  }
-  return o;
-}
-
 async function resizePagesDialog() {
   if (!state.pdf) return;
   const pv = state.pages[state.currentPage];
@@ -20259,7 +20331,7 @@ async function resizePagesDialog() {
   const anchor = (document.querySelector('input[name=rzAnchor]:checked')?.value || '0.5,0.5').split(',').map(Number);
   pageOp(`Resizing ${plural(pages.length, 'page')}…`, async (bytes) => {
     const r = await pageOps.resizePages(bytes, pages, { width: size[0], height: size[1], mode, anchor });
-    return { bytes: r.bytes, remap: (items) => items.map((it) => (r.scales[it.page] && r.scales[it.page] !== 1 ? scaleItem(it, r.scales[it.page], paperUnit(it.page)) : it)) };
+    return { bytes: r.bytes, remap: (items) => items.map((it) => (r.scales[it.page] && r.scales[it.page] !== 1 ? scaleItem(it, r.scales[it.page]) : it)) };
   });
 }
 
@@ -20569,6 +20641,10 @@ function stitchedCopy(it, map, page) {
   if (c.clouds) c.clouds = c.clouds.map((cl) => cl.map(map));
   if (c.knees) c.knees = c.knees.map((k) => k && map(k));
   if (c.leaders) c.leaders = c.leaders.map((L) => (L.knee ? { ...L, knee: map(L.knee) } : L));
+  if (c.type === 'viewport') {
+    const v = stitchedScale(it, map);
+    for (const k of ['scale', 'profile', 'coords']) if (v[k]) c[k] = v[k]; else delete c[k];
+  }
   if (c.type === 'viewport') c.name = `${it.name || 'Viewport'} (${hasLabels() ? pageLabel(it.page) : `page ${it.page + 1}`})`;
   return c;
 }
@@ -20857,6 +20933,21 @@ function stitchNudge(kind, d) {
   if (stView) renderStitchedView();
 }
 
+// The sheets of a chain whose lengths would change under the first one's page scale: a line for each.
+// (A region inside a viewport of its own goes by that, which comes along with the markups.)
+function stitchScaleTrouble(g, withMarkups) {
+  const pageOf = (p) => pageScaleItem(p)?.scale;
+  const rootPage = g.pieces[0].region.page;
+  if (!pageOf(rootPage)) return [];
+  const pieces = g.pieces.map((pc) => {
+    const over = [...new Set(pc.poly.map((q) => viewportAt(state.items, pc.region.page, q)))];
+    const own = over.length === 1 && over[0] && !over[0].pageScale ? over[0] : null;
+    return { page: pc.region.page, toRoot: pc.toRoot, scale: own ? (withMarkups ? null : own.scale) : pageOf(pc.region.page) };
+  });
+  return stitchMisfits({ page: rootPage, scale: pageOf(rootPage) }, pieces, SAME_LENGTH)
+    .map(({ i, times }) => `• ${stPageName(pieces[i].page)} (${pieces[i].scale.label}): lengths would read ${+times.toFixed(2)} times what they do now at ${stPageName(rootPage)}'s ${pageOf(rootPage).label}`);
+}
+
 // Stitch to new page: this sheet's chain as one page (a copy of each region's drawing, joined up),
 // with its markups, after the last page.
 async function makeStitchPage(groupArg = null) {
@@ -20866,6 +20957,11 @@ async function makeStitchPage(groupArg = null) {
   const at = state.pages.length;
   const withMarkups = store.get('stitchMarkups', true);
   const rootRot = state.pages[g.pieces[0].region.page]?.rotate || 0;
+  // The new page gets the first sheet's scale. Sheets that aren't at it where they join (one of them has the
+  // wrong scale, say) would change what they measure: say so first, and then leave the new page without one.
+  const off = stitchScaleTrouble(g, withMarkups);
+  if (off.length && !confirm(`These sheets' scales don't agree where they join, so one scale can't be right for the whole new page:\n\n${off.join('\n')}\n\nCheck the scales first (Verify Scale), and that each match line is drawn over the same length on both sheets.\n\nStitch anyway, with no scale on the new page? Its measurements read in inches on paper until you set one.`)) return undefined;
+  const oneScale = !off.length;
   const names = [...new Set(g.pieces.map((p) => p.region.page))].map((i) => (hasLabels() ? pageLabel(i) : null));
   return pageOp('Stitching the sheets…', async (bytes) => {
     const r = await stitchRegions(bytes, g.pieces.map((pc) => ({ page: pc.region.page, poly: pc.poly, toRoot: pc.toRoot })), { at, rootRot, margin: 36 });
@@ -20876,12 +20972,11 @@ async function makeStitchPage(groupArg = null) {
         const out = [...items];
         // The page's scale: the first region's sheet scale, for the size it ended up (shrunk to fit a page, maybe).
         const root = g.pieces[0].region.page;
-        const ps = items.find((it) => it.type === 'viewport' && it.pageScale && it.page === root && it.scale);
+        const ps = oneScale && items.find((it) => it.type === 'viewport' && it.pageScale && it.page === root && it.scale);
         if (ps) {
           const c = stitchedCopy(ps, r.maps[0], at);
           c.rect = [0, 0, r.width, r.height];
-          // (a new page is in plain points: the scale's name changes if the sheet's weren't)
-          out.push(r.shrink !== 1 || paperUnit(root) !== 1 ? scaleItem({ ...c, rect: [0, 0, r.width / r.shrink, r.height / r.shrink] }, r.shrink) : c);
+          out.push(c);
         }
         if (!withMarkups) return out;
         g.pieces.forEach((pc, k) => {
@@ -20890,9 +20985,7 @@ async function makeStitchPage(groupArg = null) {
             // Markups with any point on the part kept (the rest were cut off with it).
             const pts = it.pts?.length ? it.pts : it.rect ? rectPoly(sortRect(it.rect)) : null;
             if (!pts || !pts.some((p) => stInPoly(pc.poly, p))) continue;
-            const c = stitchedCopy(it, r.maps[k], at);
-            const f = pc.scale * r.shrink; // (a sheet resized to fit, and the whole page shrunk: each point is worth more)
-            out.push(c.type === 'viewport' && c.scale && (Math.abs(f - 1) > 1e-6 || paperUnit(it.page) !== 1) ? { ...c, scale: scaleItem({ type: 'viewport', scale: c.scale }, f).scale } : c);
+            out.push(stitchedCopy(it, r.maps[k], at));
           }
         });
         return out;
@@ -30283,6 +30376,7 @@ async function openSummary() {
     if (!t[cols[0].key]) t[cols[0].key] = `Total (${items.length})`;
     return t;
   };
+  if (!quantitiesOk(doubtfulCount(list.map((m) => ({ m, items: state.items }))))) return;
   const wantTotals = $('#smTotals').checked;
   const fileBase = (state.fileName || 'markups').replace(/\.pdf$/i, '');
   const title = $('#smTitle').value.trim() || 'Markup summary';

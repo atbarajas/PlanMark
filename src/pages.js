@@ -4,7 +4,7 @@ import { appendObjects, isEncrypted, xrefLooksRight } from './sign.js';
 import '../vendor/fontkit.umd.min.js'; // self-contained build; defines self.fontkit
 import { axes } from './geometry.js';
 import { readDoc } from './pdfcache.js';
-import { markLayers, settleLayers } from './pdfio.js'; // pages copied from another PDF keep its layers on or off
+import { markLayers, settleLayers, pageUnit } from './pdfio.js'; // pages copied from another PDF keep its layers on or off
 import { isSigned, mentionsSignature } from './reduce.js';
 
 const load = (bytes) => PDFDocument.load(bytes, { updateMetadata: false });
@@ -110,16 +110,20 @@ function setBoxes(page, x, y, w, h) {
   for (const k of ['TrimBox', 'BleedBox', 'ArtBox']) page.node.delete(PDFName.of(k));
 }
 
-// Gives pages a new size, given as it's shown (width × height on screen, in points).
+// Gives pages a new size, given as it's shown (width × height on screen, in points: 1/72 inch on paper,
+// whatever units the page counts in itself).
 //  mode 'scale': the drawing (and its annotations) is scaled to fit, keeping its proportions, centred.
 //  mode 'canvas': the drawing keeps its size; the sheet grows or shrinks around it, pinned at
 //                 `anchor` = [ax, ay] (0 = left/bottom, 0.5 = centre, 1 = right/top, as displayed).
 // Returns the new bytes and, per page index, the scale applied (for moving markups to match).
-export async function resizePages(bytes, indices, { width, height, mode = 'scale', anchor = [0.5, 0.5] }) {
+export async function resizePages(bytes, indices, { width: wPt, height: hPt, mode = 'scale', anchor = [0.5, 0.5] }) {
   const doc = await load(bytes);
   const scales = {};
   for (const i of indices) {
     const page = doc.getPage(i);
+    const unit = pageUnit(page); // (its boxes and drawing are in its own units, /UserUnit, which stay)
+    const width = wPt / unit;
+    const height = hPt / unit;
     const rot = norm(page.getRotation().angle);
     const box = page.getCropBox(); // the visible area
     const W = rot % 180 ? height : width; // page-space size

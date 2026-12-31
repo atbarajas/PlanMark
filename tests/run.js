@@ -51,7 +51,8 @@ import { buildSnapIndex, bezierArc, SnapIndex, SNAP_CURVE } from '../src/snap.js
 import * as cad from '../src/cad.js';
 import * as sess from '../src/session.js';
 import { COPY, pickForCopy } from '../src/recovery.js';
-import { toPayUnit, payUnitKnown, payUnitKind, parseLength, ratioToInchesPerPt, scaleLabel } from '../src/units.js';
+import { toPayUnit, payUnitKnown, payUnitKind, parseLength, ratioToInchesPerPt, scaleLabel, parseScaleLabel, SCALE_PRESETS } from '../src/units.js';
+import { scaleDoubt, doubtMatters, doubtLeft, scaleForPage, scaleItem, swapScale, stitchedScale, stitchMisfits } from '../src/pagescale.js';
 import { PDFDocument, StandardFonts, PDFName, PDFString, PDFHexString, PDFRef, PDFArray, PDFDict, PDFRawStream, decodePDFRawStream, PDFParser, PDFStreamWriter } from '../vendor/pdf-lib.esm.min.js';
 import * as pdfLibAll from '../vendor/pdf-lib.esm.min.js';
 import { layoutSheets, imposePdf } from '../src/printlayout.js';
@@ -9699,6 +9700,149 @@ test('Check takeoff: a scale named one thing and measuring another, on a page wi
   eq(checkTakeoff([vp(1, 2)], said), []);
   const wrong = { ...vp(1, 2), scale: { inchesPerPt: ratioToInchesPerPt(480, 2), display: 'ft', label: '1" = 40\'' } };
   eq(checkTakeoff([wrong], said).map((x) => x.title), ['Scale disagrees']);
+}));
+
+test('a scale\'s name read back: every way PlanMark writes one, the presets, and nothing guessed', () => {
+  for (const p of SCALE_PRESETS) near(parseScaleLabel(p.label).ratio, p.ratio, 1e-9, p.label);
+  for (const [display, ratios] of [['ft', [300, 47.3, 1 / 3]], ['ft-in', [300, 18.5, 78.5625, 100.01]], ['yd', [360, 100]], ['in', [18, 7.123456]], ['m', [75, 1250.5]], ['cm', [33.333333]], ['mm', [2.5]]]) {
+    for (const ratio of ratios) {
+      const label = scaleLabel(ratio / 72, display);
+      const got = parseScaleLabel(label);
+      ok(got && Math.abs(got.ratio / ratio - 1) <= got.within + 1e-9 && got.within < 0.01, `${label}: ${JSON.stringify(got)}, not ${ratio}`);
+    }
+  }
+  eq(parseScaleLabel('1 in = 20 ft').ratio, 240);
+  eq(parseScaleLabel('1″ = 20’').ratio, 240);
+  for (const s of ['', null, 'NTS', 'Scale A', '1" = 0\'', '0:5', '1:', '1" = 20', '1/0" = 1\'-0"', 'H 1" = 20\' · V 1" = 2\'', '1" = 20\' or so']) eq(parseScaleLabel(s), null, String(s));
+});
+
+const sheetScale = (page, scale, more = {}) => ({ id: `v${page}`, type: 'viewport', pageScale: true, page, rect: [0, 0, 400, 300], scale: { display: 'ft', ...scale }, ...more });
+// 1" = n' as it was kept before units were counted: as if they were points.
+const oldScale = (n, more = {}) => ({ inchesPerPt: (12 * n) / 72, label: `1" = ${n}'`, ...more });
+
+test('Check takeoff: every kind of scale set before its sheet\'s units were counted, and what it changes', () => onUnits(() => {
+  const titles = (v) => checkTakeoff([v]).map((x) => x.title);
+  for (const page of [1, 2]) {
+    const v = sheetScale(page, oldScale(25));
+    const was = JSON.stringify(v);
+    eq(titles(v), ['Set this scale again'], `typed, page ${page + 1}`);
+    eq(JSON.stringify(v), was, 'looking changes nothing');
+    for (const [display, ratio] of [['m', 75], ['yd', 360], ['in', 18], ['ft-in', 18.5], ['ft-in', 100.01]]) eq(titles(sheetScale(page, { display, inchesPerPt: ratio / 72, label: scaleLabel(ratio / 72, display) })), ['Set this scale again'], `${display} ${ratio}`);
+    eq(titles(sheetScale(page, { inchesPerPt: ratioToInchesPerPt(300, PAGE_UNITS[page]), label: '1" = 25\'' })), [], 'right');
+    near(scaleDoubt(v).x, PAGE_UNITS[page], 1e-9, 'how many times as long');
+  }
+  eq(titles(sheetScale(0, oldScale(25))), [], 'an ordinary sheet');
+  eq(titles(sheetScale(0, oldScale(25, { label: 'Scale A' }))), [], 'an ordinary sheet, whatever it\'s called');
+  // Across and up on their own.
+  const both = (x, y) => sheetScale(1, { inchesPerPt: (300 * x) / 72, yInchesPerPt: (36 * y) / 72, xLabel: '1" = 25\'', yLabel: '1" = 3\'', label: 'H 1" = 25\' · V 1" = 3\'' });
+  eq([[1, 1], [2, 1], [1, 2], [2, 2]].map(([x, y]) => { const d = scaleDoubt(both(x, y)); return d && [d.x, d.y]; }), [[2, 2], [1, 2], [2, 1], null]);
+  // Calibrated: right as it is, so never "set it again".
+  const cal = sheetScale(1, { inchesPerPt: 600 / 72, label: '1" = 50\' (calibrated)' });
+  eq(titles(cal), ['Check this scale']);
+  ok(!doubtMatters(scaleDoubt(cal)));
+  const calBoth = sheetScale(1, { inchesPerPt: 480 / 72, yInchesPerPt: 48 / 72, xLabel: '1" = 40\'', yLabel: '1" = 4\'', label: 'H 1" = 40\' · V 1" = 4\' (calibrated)' });
+  eq(titles(calBoth), ['Check this scale'], 'a pair calibrated together');
+  // A name that can't be read: said so, not guessed at.
+  eq(titles(sheetScale(1, oldScale(25, { label: 'Scale A' }))), ['Check this scale']);
+}));
+
+test('a scale in doubt stays so when its page is resized, turned or saved, until it\'s set again', async () => {
+  await onUnits(async () => {
+    const line = { id: 'l', type: 'measure', page: 1, pts: [[72, 150], [216, 150]] }; // (4 in on paper: 100 ft at 1" = 25')
+    const v = sheetScale(1, oldScale(25));
+    const small = [v, line].map((it) => scaleItem(it, 0.5));
+    near(measureInfo(small, small[1]).value, 50, 1e-9, 'measures as it did');
+    eq(small[0].scale.label, '1" = 25\'', 'named as it measures: 1" = 12.5\', drawn at half the size');
+    const said = checkTakeoff(small);
+    eq(said.map((x) => x.title), ['Set this scale again']);
+    ok(/was set to 1" = 25'/.test(said[0].text) && /would now be 1" = 50'/.test(said[0].text), said[0].text);
+    eq(scaleItem(small[0], 2).scale.doubt, small[0].scale.doubt, 'and resized again');
+    const right = scaleItem(sheetScale(1, { inchesPerPt: 600 / 72, label: '1" = 25\'' }), 0.5);
+    eq([right.scale.label, right.scale.doubt, checkTakeoff([right])], ['1" = 50\'', undefined, []], 'a right one isn\'t');
+    eq(scaleItem(sheetScale(0, { inchesPerPt: 300 / 72, label: '1" = 25\' (calibrated)' }), 0.5).scale.label, '1" = 50\' (calibrated)', 'still calibrated');
+    const pair = { ...sheetScale(1, { inchesPerPt: 300 / 72, yInchesPerPt: 72 / 72, xLabel: '1" = 25\'', yLabel: '1" = 3\'', label: 'H 1" = 25\' · V 1" = 3\'' }) };
+    const turned = swapScale(scaleItem(pair, 0.5).scale);
+    eq([turned.doubt.x, turned.doubt.y, turned.xLabel, turned.yLabel], [1, 2, '1" = 6\'', '1" = 25\''], 'turned: across and up change places');
+    // A scale used on another page: the same on paper, and as doubtful as it was.
+    const onto = scaleForPage(v.scale, 1, 0);
+    near(onto.inchesPerPt, 150 / 72, 1e-9);
+    eq(checkTakeoff([sheetScale(0, onto)]).map((x) => x.title), ['Set this scale again'], 'on an ordinary page too');
+    eq(scaleForPage({ inchesPerPt: 600 / 72, display: 'ft', label: '1" = 25\'' }, 1, 0).doubt, undefined);
+    // One side set again: the other still to do.
+    const d = scaleDoubt(sheetScale(1, { ...oldScale(25), yInchesPerPt: 36 / 72, xLabel: '1" = 25\'', yLabel: '1" = 3\'', label: 'H 1" = 25\' · V 1" = 3\'' }));
+    eq([doubtLeft(d, { x: false, y: true }), doubtLeft(d, { x: false, y: false })], [{ ...d, x: 1 }, null]);
+    // Saved and opened again, with the page's own units and without.
+    const doc = await PDFDocument.create();
+    for (const u of [1, 2]) { const pg = doc.addPage([792 / u, 612 / u]); if (u !== 1) pg.node.set(PDFName.of('UserUnit'), doc.context.obj(u)); }
+    const back = (await importPdf(await exportPdf(await doc.save(), [small[0], sheetScale(0, onto)], {}), () => '#000000')).items;
+    eq(checkTakeoff(back).map((x) => [x.page, x.title]), [[0, 'Set this scale again'], [1, 'Set this scale again']], 'saved and opened again');
+    eq(scaleDoubt(sheetScale(0, { ...oldScale(25), doubt: { label: 'x', x: 'a', y: null } })), null, 'nonsense in a file is left alone');
+  });
+});
+
+test('a profile\'s datum and coordinates go with the drawing when its page is resized', () => onUnits(() => {
+  const v = sheetScale(1, { inchesPerPt: 600 / 72, yInchesPerPt: 72 / 72, xLabel: '1" = 25\'', yLabel: '1" = 3\'', label: 'H 1" = 25\' · V 1" = 3\'' }, {
+    profile: { pt: [36, 36], sta: 1000, elev: 100 }, coords: { a: { pt: [10, 10], n: 0, e: 0 }, b: { pt: [110, 10], n: 0, e: 200 } },
+  });
+  const at = [180, 108]; // 4 in right of the datum and 2 in up
+  eq(profileAt(v, 1, at), { sta: 1100, elev: 106 });
+  for (const s of [0.5, 1.75]) {
+    const o = scaleItem(v, s);
+    const q = profileAt(o, 1, at.map((c) => c * s));
+    near(q.sta, 1100, 1e-9, 'station'); near(q.elev, 106, 1e-9, 'elevation');
+    near(coordTransform(o).at([60 * s, 10 * s]).e, 100, 1e-9, 'easting');
+  }
+  eq(v.profile.pt, [36, 36], 'the one it came from isn\'t changed');
+}));
+
+test('resizing a page with units of its own: the size asked for, on paper', async () => {
+  for (const unit of [1, 2, 0.5]) {
+    for (const [rot, crop] of [[0, false], [90, false], [270, true]]) {
+      const doc = await PDFDocument.create();
+      const pg = doc.addPage([792 / unit, 612 / unit]);
+      pg.drawRectangle({ x: 100 / unit, y: 100 / unit, width: 50 / unit, height: 50 / unit });
+      if (unit !== 1) pg.node.set(PDFName.of('UserUnit'), doc.context.obj(unit));
+      pg.setRotation(pdfLibAll.degrees(rot));
+      if (crop) pg.setCropBox(36 / unit, 36 / unit, 396 / unit, 306 / unit);
+      const bytes = await doc.save();
+      const [w, h] = crop ? [396, 306] : [792, 612]; // (as it lies on the page, on paper)
+      const turned = rot % 180 ? [h, w] : [w, h];
+      const paper = (o) => { const q = o.getPage(0); const b = q.getCropBox(); const u = q.node.lookup(PDFName.of('UserUnit'))?.asNumber() || 1; const s = [b.width * u, b.height * u]; return rot % 180 ? s.reverse() : s; };
+      const half = await pageOps.resizePages(bytes, [0], { width: turned[0] / 2, height: turned[1] / 2 });
+      eq(paper(await PDFDocument.load(half.bytes)).map(Math.round), turned.map((x) => x / 2), `half size, unit ${unit}, turned ${rot}`);
+      near(half.scales[0], 0.5, 1e-9, 'and the drawing at half');
+      const more = await pageOps.resizePages(bytes, [0], { width: turned[0] + 144, height: turned[1] + 72, mode: 'canvas', anchor: [0, 0] });
+      const out = await PDFDocument.load(more.bytes);
+      eq(paper(out).map(Math.round), [turned[0] + 144, turned[1] + 72], `a bigger sheet around it, unit ${unit}, turned ${rot}`);
+      eq(more.scales[0], 1);
+      if (!rot) near(out.getPage(0).getCropBox().y, 0, 1e-6, 'pinned at the bottom left');
+    }
+  }
+});
+
+test('stitching: one scale only when it does for every sheet, by direction too; scales and datums carried', () => onUnits(() => {
+  const right = (page, n = 300) => ({ inchesPerPt: ratioToInchesPerPt(n, PAGE_UNITS[page]), display: 'ft', label: '1" = 25\'' });
+  // Page 2's units are twice page 1's, so its points are drawn twice as big on page 1's sheet.
+  const onto0 = [2, 0, 0, 2, 0, 0];
+  const root = { page: 0, scale: right(0) };
+  const bad = (pieces, r = root) => stitchMisfits(r, pieces, 0.03).map((x) => [x.i, +x.times.toFixed(3)]);
+  eq(bad([{ page: 0, toRoot: [1, 0, 0, 1, 0, 0], scale: right(0) }, { page: 1, toRoot: onto0, scale: right(1) }, { page: 2, toRoot: [0.5, 0, 0, 0.5, 0, 0], scale: right(2) }]), []);
+  eq(bad([{ page: 1, toRoot: onto0, scale: oldScale(25) }]), [[0, 2]], 'a wrong one joined to a right one');
+  eq(bad([{ page: 0, toRoot: [0.5, 0, 0, 0.5, 0, 0], scale: right(0) }], { page: 1, scale: oldScale(25) }), [[0, 0.5]], 'and the other way round');
+  eq(bad([{ page: 1, toRoot: onto0, scale: null }]), [], 'no scale of its own: nothing to disagree');
+  eq(bad([{ page: 0, toRoot: [2, 0, 0, 2, 0, 0], scale: right(0, 600) }]), [], '1" = 50\' drawn at twice the size, beside 1" = 25\'');
+  const tall = { ...right(0), yInchesPerPt: 36 / 72 };
+  eq(bad([{ page: 0, toRoot: [1, 0, 0, 1, 0, 0], scale: tall }], { page: 0, scale: tall }), [], 'separate scales, the same way up');
+  eq(bad([{ page: 0, toRoot: [0, 1, -1, 0, 0, 0], scale: tall }], { page: 0, scale: tall }).length, 1, 'and one turned');
+  // What comes along: the same real sizes, what was doubtful, and the datum with the drawing.
+  const map = ([x, y]) => [2 * x + 10, 2 * y + 20];
+  const v = { ...sheetScale(1, oldScale(25)), profile: { pt: [36, 36], sta: 1000, elev: 100 } };
+  const c = { ...stitchedScale(v, map), page: 0 };
+  near(c.scale.inchesPerPt, 150 / 72, 1e-9);
+  eq(checkTakeoff([c]).map((x) => x.title), ['Set this scale again'], 'still in doubt, on a page in plain points');
+  eq(profileAt(c, 0, map([36, 36])), { sta: 1000, elev: 100 });
+  const side = stitchedScale({ ...sheetScale(0, { ...tall, xLabel: '1" = 25\'', yLabel: '1" = 3\'', label: 'H 1" = 25\' · V 1" = 3\'' }), profile: { pt: [0, 0], sta: 0, elev: 0 } }, ([x, y]) => [-y, x]);
+  eq([side.scale.inchesPerPt * 72, side.scale.yInchesPerPt * 72, side.profile], [36, 300, undefined], 'turned a quarter: across is up now, and no stations read the wrong way');
 }));
 
 test('a page with units of its own: its scale is saved in those units, named as on paper, and other apps\' read so', async () => {
