@@ -128,11 +128,17 @@ export function polyArea(pts) {
 // page's on-screen horizontal and vertical directions.
 let rotationOf = () => 0;
 export const setRotationLookup = (fn) => { rotationOf = fn; };
-// Measures with another document's page turns (a sheet of a set that isn't the one open).
-export function withRotations(fn, run) {
-  const was = rotationOf;
-  rotationOf = fn;
-  try { return run(); } finally { rotationOf = was; }
+// Page unit lookup (set by the app): the points in one unit of a page's space, 1 unless its /UserUnit says
+// otherwise. A scale counts real inches per unit of the page, so only inches on paper need it.
+let unitOf = () => 1;
+export const setUnitLookup = (fn) => { unitOf = fn; };
+export const paperUnit = (page) => unitOf(page) || 1;
+const paperInches = (page) => paperUnit(page) / 72; // in one unit of the page
+// Measures with another document's page turns and units (a sheet of a set that isn't the one open).
+export function withRotations(fn, run, units = () => 1) {
+  const was = [rotationOf, unitOf];
+  [rotationOf, unitOf] = [fn, units];
+  try { return run(); } finally { [rotationOf, unitOf] = was; }
 }
 
 // Real-world inches between two points. With a separate vertical (Y) scale, the horizontal and
@@ -236,7 +242,7 @@ export function segmentLabels(items, it) {
     const seg = bentPoints([it.pts[i], it.pts[i + 1]], Array.isArray(it.bend) ? [it.bend[i]] : null, false, FINE_ARC);
     let label;
     if (s) label = formatLength(pathLength(seg, s, it.page) * k, lu, false, s.denom);
-    else { let pt = 0; for (let j = 1; j < seg.length; j++) pt += dist(seg[j - 1], seg[j]); label = `${((pt / 72) * k).toFixed(2)}"`; }
+    else { let pt = 0; for (let j = 1; j < seg.length; j++) pt += dist(seg[j - 1], seg[j]); label = `${(pt * paperInches(it.page) * k).toFixed(2)}"`; }
     out.push({ pts: seg, label });
   }
   return out;
@@ -275,27 +281,27 @@ function measureInfoPlan(items, it) {
   switch (it.type) {
     case 'measure':
     case 'dim': { // a dimension measures its first two points (the third places its line)
-      const pt = dist(it.pts[0], it.pts[1]);
-      if (!s) return { label: `${(pt / 72).toFixed(2)}" on paper (no scale)`, value: pt / 72, unit: 'paper in', viewport: null };
+      const paper = dist(it.pts[0], it.pts[1]) * paperInches(it.page);
+      if (!s) return { label: `${paper.toFixed(2)}" on paper (no scale)`, value: paper, unit: 'paper in', viewport: null };
       const inches = realLength(it.pts[0], it.pts[1], s, it.page);
       return { label: formatLength(inches, lu, false, s?.denom), ...lengthValue(inches, lu), viewport: vp, inches };
     }
     case 'polylength': {
       const line = outlineOf(it);
-      const pt = polyLength(line);
-      if (!s) return { label: `${(pt / 72).toFixed(2)}" on paper (no scale)`, value: pt / 72, unit: 'paper in', viewport: null };
+      const paper = polyLength(line) * paperInches(it.page);
+      if (!s) return { label: `${paper.toFixed(2)}" on paper (no scale)`, value: paper, unit: 'paper in', viewport: null };
       const inches = pathLength(line, s, it.page);
       return { label: formatLength(inches, lu, false, s?.denom), ...lengthValue(inches, lu), viewport: vp, inches };
     }
     case 'radius': {
-      const r = dist(it.pts[0], it.pts[1]) * (it.asDiameter ? 2 : 1);
+      const r = dist(it.pts[0], it.pts[1]) * (it.asDiameter ? 2 : 1) * paperInches(it.page);
       const sym = it.asDiameter ? 'Ø' : 'R';
       if (s && it.asDiameter && it.around) { // (its circumference, as Bluebeam words it)
         const round = realLength(it.pts[0], it.pts[1], s, it.page) * 2 * Math.PI;
         return { label: `C = ${formatLength(round, lu, false, s?.denom)}`, ...lengthValue(round, lu), viewport: vp };
       }
-      if (!s && it.asDiameter && it.around) { const round = (r / 72) * Math.PI; return { label: `C = ${round.toFixed(2)}" on paper (no scale)`, value: round, unit: 'paper in', viewport: null }; }
-      if (!s) return { label: `${sym} ${(r / 72).toFixed(2)}" on paper (no scale)`, value: r / 72, unit: 'paper in', viewport: null };
+      if (!s && it.asDiameter && it.around) { const round = r * Math.PI; return { label: `C = ${round.toFixed(2)}" on paper (no scale)`, value: round, unit: 'paper in', viewport: null }; }
+      if (!s) return { label: `${sym} ${r.toFixed(2)}" on paper (no scale)`, value: r, unit: 'paper in', viewport: null };
       const inches = realLength(it.pts[0], it.pts[1], s, it.page) * (it.asDiameter ? 2 : 1);
       return { label: `${sym} ${formatLength(inches, lu, false, s?.denom)}`, ...lengthValue(inches, lu), viewport: vp };
     }
@@ -304,7 +310,8 @@ function measureInfoPlan(items, it) {
       const a = netArea(it);
       const outline = outlineOf(it);
       const p = polyLength(outline, true);
-      if (!s) return { label: `${(a / 5184).toFixed(precision().area)} sq in on paper (no scale)`, value: a / 5184, unit: 'paper sq in', perimeter: '', viewport: null, ...depthSaid(it, lu || 'ft-in') };
+      const onPaper = a * paperInches(it.page) ** 2;
+      if (!s) return { label: `${onPaper.toFixed(precision().area)} sq in on paper (no scale)`, value: onPaper, unit: 'paper sq in', perimeter: '', viewport: null, ...depthSaid(it, lu || 'ft-in') };
       const sqIn = a * s.inchesPerPt * (s.yInchesPerPt || s.inchesPerPt);
       const area = formatArea(sqIn, s.display, (it.type === 'area' ? it.areaUnit : null) || unitPrefs.area);
       const perimIn = pathLength(outline, s, it.page, true);
