@@ -4,7 +4,8 @@ import { appendObjects, isEncrypted, xrefLooksRight } from './sign.js';
 import '../vendor/fontkit.umd.min.js'; // self-contained build; defines self.fontkit
 import { axes } from './geometry.js';
 import { readDoc } from './pdfcache.js';
-import { repairLayerList } from './pdfio.js'; // pages copied in from another PDF bring layers the list must name
+import { markLayers, settleLayers } from './pdfio.js'; // pages copied from another PDF keep its layers on or off
+import { isSigned, mentionsSignature } from './reduce.js';
 
 const load = (bytes) => PDFDocument.load(bytes, { updateMetadata: false });
 
@@ -67,9 +68,10 @@ export async function rotatePages(bytes, indices, delta) {
 export async function extractPages(bytes, indices) {
   const src = await load(bytes);
   const doc = await PDFDocument.create();
+  const layers = markLayers(src);
   const copied = await doc.copyPages(src, indices);
   copied.forEach((p) => doc.addPage(p));
-  repairLayerList(doc);
+  settleLayers(doc, [layers]);
   return doc.save();
 }
 
@@ -243,22 +245,28 @@ export async function pageCount(bytes) {
 export async function insertFrom(bytes, at, otherBytes, indices = null) {
   const doc = await load(bytes);
   const src = await load(otherBytes);
+  const layers = markLayers(src);
   const copied = await doc.copyPages(src, indices || src.getPageIndices());
   copied.forEach((p, i) => doc.insertPage(at + i, p));
-  repairLayerList(doc);
+  settleLayers(doc, [layers]);
   return { bytes: await doc.save(), count: copied.length };
 }
 
 // Print to an existing PDF: the printed pages go before ('start') or after ('end') the file's own.
 // Its bookmarks, links and markups stay as they are. If it names its pages (sheet numbers), the
-// names stay on its own pages and the added pages are numbered by position.
+// names stay on its own pages and the added pages are numbered by position. A signed file is refused:
+// it's written out again whole, which breaks every signature in it.
+const SIGNED_TARGET = 'It\'s digitally signed, and adding pages would break its signature, so nothing was changed. Print to a new PDF file instead.';
 export async function addPagesTo(targetBytes, newBytes, where = 'end') {
   let doc;
   try { doc = await load(targetBytes); } catch (err) {
+    if (mentionsSignature(targetBytes)) throw new Error(SIGNED_TARGET);
     if (/encrypt/i.test(err?.message || '')) throw new Error('That PDF has a password or security settings. Open it in PlanMark and remove them first, or pick another file.');
     throw err;
   }
+  if (isSigned(doc)) throw new Error(SIGNED_TARGET);
   const src = await load(newBytes);
+  const layers = markLayers(src);
   const before = doc.getPageCount();
   const at = where === 'start' ? 0 : before;
   const copied = await doc.copyPages(src, src.getPageIndices());
@@ -276,7 +284,7 @@ export async function addPagesTo(targetBytes, newBytes, where = 'end') {
       : [...pairs, [before, plain(before + 1)]];
     labels.set(PDFName.of('Nums'), ctx.obj(out.flat()));
   }
-  repairLayerList(doc);
+  settleLayers(doc, [layers]);
   return { bytes: await doc.save({ useObjectStreams: true }), count: n, total: before + n };
 }
 

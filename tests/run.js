@@ -30,7 +30,7 @@ import { peekText, replaceText, fontInfo, glyphNameText, originalCode, tokenize,
 import { bendMid } from '../src/geometry.js';
 import { textLineAt, textParagraphAt } from '../src/textblocks.js';
 import { editFormField, readFieldStyle, unlockAllFields } from '../src/formedit.js';
-import { reducePdf, inkThreshold, unpredict } from '../src/reduce.js';
+import { reducePdf, hasSignature, inkThreshold, unpredict } from '../src/reduce.js';
 import { snapshotContent, eraseContent, polygonBoxes, eraseContentPoly, snapshotContentPoly, transformContent, recolorContent, recolorStream, flattenLayers, cropPage, pictureCopy, blankCopy, pdfPicture } from '../src/content.js';
 import { toPdfA, srgbProfile, cmykProfile, standInFor } from '../src/pdfa.js';
 import { parseBax, injectBax, exportBax, exportBtx, packRevuText } from '../src/bax.js';
@@ -5333,6 +5333,124 @@ test('an image can be inserted as a page', async () => {
   eq(await pageCount(r.bytes), 2);
 });
 
+// Pages of colored squares, each on a layer of its own: pages = [[[layer key, 'green' | 'red'], …], …],
+// layers = { key: { name, off, usage } }. A key can be 'a+b' (a membership: shown if either is) or 'pat:a'
+// (the layer is used only inside a pattern the square is filled with).
+async function layeredPdf(layers, pages, { baseOff = false, config = {}, share = false } = {}) {
+  const doc = await PDFDocument.create();
+  const ctx = doc.context;
+  const enc = (s) => new TextEncoder().encode(s);
+  const ref = {};
+  for (const [k, L] of Object.entries(layers)) ref[k] = ctx.register(ctx.obj({ Type: 'OCG', Name: PDFString.of(L.name), ...(L.usage ? { Usage: L.usage } : {}) }));
+  const keys = Object.keys(layers);
+  const all = ctx.obj(keys.map((k) => ref[k]));
+  const allRef = share ? ctx.register(all) : all;
+  doc.catalog.set(PDFName.of('OCProperties'), ctx.obj({ OCGs: allRef, D: {
+    BaseState: baseOff ? 'OFF' : 'ON', Order: share ? allRef : keys.map((k) => ref[k]),
+    ...(baseOff ? { ON: keys.filter((k) => !layers[k].off).map((k) => ref[k]) } : { OFF: keys.filter((k) => layers[k].off).map((k) => ref[k]) }),
+    ...config(ref, allRef),
+  } }));
+  for (const squares of pages) {
+    const pg = doc.addPage([squares.length * 20 || 20, 20]);
+    const Properties = {}; const Pattern = {};
+    let ops = '';
+    squares.forEach(([k, color], i) => {
+      const rgb = color === 'green' ? '0 0.8 0' : '1 0 0';
+      if (k.startsWith('pat:')) {
+        const st = ctx.stream(enc(`/OC /in BDC ${rgb} rg 0 0 20 20 re f EMC`), { Type: 'Pattern', PatternType: 1, PaintType: 1, TilingType: 1, BBox: [0, 0, 20, 20], XStep: 20, YStep: 20, Resources: { Properties: { in: ref[k.slice(4)] } } });
+        Pattern[`P${i}`] = ctx.register(st);
+        ops += `/Pattern cs /P${i} scn ${i * 20} 0 20 20 re f\n`;
+      } else {
+        Properties[`L${i}`] = k.includes('+') ? ctx.register(ctx.obj({ Type: 'OCMD', P: 'AnyOn', OCGs: k.split('+').map((x) => ref[x]) })) : ref[k];
+        ops += `/OC /L${i} BDC ${rgb} rg ${i * 20} 0 20 20 re f EMC\n`;
+      }
+    });
+    pg.node.set(PDFName.of('Resources'), ctx.obj({ Properties, Pattern }));
+    pg.node.set(PDFName.of('Contents'), ctx.register(ctx.stream(enc(ops))));
+  }
+  return doc.save();
+}
+// What shows of them, page by page: 'green none red | …'.
+async function squaresShown(bytes) {
+  const pd = await pdfjsLib.getDocument({ data: bytes.slice(), isEvalSupported: false }).promise;
+  const out = [];
+  for (let n = 1; n <= pd.numPages; n++) {
+    const p = await pd.getPage(n);
+    const vp = p.getViewport({ scale: 1 });
+    const c = document.createElement('canvas'); c.width = vp.width; c.height = vp.height;
+    const g = c.getContext('2d', { willReadFrequently: true });
+    await p.render({ canvasContext: g, viewport: vp }).promise;
+    const row = [];
+    for (let x = 10; x < vp.width; x += 20) { const [r, gr] = g.getImageData(x, 10, 1, 1).data; row.push(r > 200 && gr > 200 ? 'none' : r > 200 ? 'red' : 'green'); }
+    out.push(row.join(' '));
+  }
+  await pd.destroy();
+  return out.join(' | ');
+}
+const noConfig = { config: () => ({}) };
+
+test('pages put into another PDF keep each layer on or off as its own file had it, also with the same name', async () => {
+  const two = { a: { name: 'Utilities' }, b: { name: 'Utilities', off: true } };
+  const page = [['a', 'green'], ['b', 'red'], ['a+b', 'green'], ['pat:b', 'red']];
+  const want = 'green none green none';
+  const src = await layeredPdf(two, [page], noConfig);
+  eq(await squaresShown(src), want, 'the file itself');
+  const srcOff = await layeredPdf(two, [page], { ...noConfig, baseOff: true }); // (every layer off but the ones listed)
+  eq(await squaresShown(srcOff), want, 'the file that starts with its layers off');
+  const other = await layeredPdf({ a: { name: 'Utilities', off: true }, b: { name: 'Utilities' } }, [[['a', 'red'], ['b', 'green']]], noConfig);
+  eq(await squaresShown(await combinePdfs([{ bytes: src, page: 0 }, { bytes: other, page: 0 }, { bytes: src, page: 0 }, { bytes: srcOff, page: 0 }])), `${want} | none green | ${want} | ${want}`, 'a set, one sheet in it twice');
+  const targets = {
+    'a plain PDF': await layeredPdf({}, [[]], noConfig),
+    'a PDF with layers': await layeredPdf(two, [[['a', 'green'], ['b', 'red']]], noConfig),
+    'a PDF that starts with its layers off': await layeredPdf(two, [[['a', 'green'], ['b', 'red']]], { ...noConfig, baseOff: true }),
+    'a PDF with one list for several jobs': await layeredPdf({ a: { name: 'Utilities' }, c: { name: 'Notes' } }, [[['a', 'green'], ['c', 'green']]], { share: true, config: (ref, all) => ({ ON: all }) }),
+  };
+  for (const [what, target] of Object.entries(targets)) {
+    const own = await squaresShown(target);
+    for (const s of [src, srcOff]) {
+      eq(await squaresShown((await pageOps.addPagesTo(target, s, 'end')).bytes), `${own} | ${want}`, `at the end of ${what}`);
+      eq(await squaresShown((await pageOps.addPagesTo(target, s, 'start')).bytes), `${want} | ${own}`, `at the start of ${what}`);
+      eq(await squaresShown((await pageOps.insertFrom(target, 1, s)).bytes), `${own} | ${want}`, `inserted into ${what}`);
+    }
+  }
+  const copy = await pageOps.extractPages(src, [0]);
+  eq(await squaresShown(copy), want, 'Copy Page');
+  const back = await PDFDocument.load(copy);
+  ok(!back.context.enumerateIndirectObjects().some(([, o]) => /PMLayerCopy/.test(String(o))), 'the numbers used while copying are gone');
+  eq(await squaresShown(src), want, 'the file copied from is as it was');
+});
+
+test('a copy of a hidden layer that the layer list leaves out stays hidden in a set', async () => {
+  // As in some sets put together by other programs: the page draws with a copy of the listed layer.
+  const doc = await PDFDocument.load(await layeredPdf({ a: { name: 'Water' }, b: { name: 'Sewer', off: true } }, [[['a', 'green'], ['b', 'red']]], noConfig));
+  const props = doc.getPages()[0].node.Resources().lookup(PDFName.of('Properties'));
+  for (const [k, name] of [['L0', 'Water'], ['L1', 'Sewer']]) props.set(PDFName.of(k), doc.context.register(doc.context.obj({ Type: 'OCG', Name: PDFString.of(name) })));
+  eq(await squaresShown(await combinePdfs([{ bytes: await doc.save(), page: 0 }])), 'green none');
+});
+
+test('layers left out of printing stay left out in a set and in a PDF printed into', async () => {
+  const usage = { Print: { PrintState: 'OFF' } };
+  const rule = { config: (ref) => ({ AS: [{ Event: 'Print', Category: ['Print'], OCGs: [ref.b] }] }) };
+  const src = await layeredPdf({ a: { name: 'Utilities' }, b: { name: 'Utilities', usage } }, [[['a', 'green'], ['b', 'red']]], rule);
+  const target = await layeredPdf({ a: { name: 'Notes' }, b: { name: 'Draft', usage } }, [[['a', 'green'], ['b', 'red']]], rule);
+  const ruled = async (bytes) => { // the rules' layers: [[event, how many, all with PrintState OFF], …]
+    const doc = await PDFDocument.load(bytes);
+    const as = doc.catalog.lookup(PDFName.of('OCProperties')).lookup(PDFName.of('D')).lookup(PDFName.of('AS'));
+    return as.asArray().map((r) => { const l = r.lookup(PDFName.of('OCGs')); return [String(r.get(PDFName.of('Event'))), l.size(), l.asArray().every((_, i) => /PrintState \/OFF/.test(String(l.lookup(i))))]; });
+  };
+  const set = [{ bytes: src, page: 0 }, { bytes: src, page: 0 }];
+  eq(await ruled(await combinePdfs(set)), [['/Print', 2, true]], 'a set PDF');
+  eq(await squaresShown(await combinePdfs(set)), 'green red | green red', 'on screen they show');
+  eq(await squaresShown(await combinePdfs(set, { forPrint: true })), 'green none | green none', 'a set for paper');
+  eq(await ruled((await pageOps.addPagesTo(target, src)).bytes), [['/Print', 2, true]], 'added to a PDF with the same rule');
+});
+
+test('a layer list with a damaged part still keeps hidden layers hidden', async () => {
+  const src = await layeredPdf({ a: { name: 'A' }, b: { name: 'B', off: true } }, [[['a', 'green'], ['b', 'red']]], { config: () => ({ AS: 5, ON: 'x' }) });
+  eq(await squaresShown((await pageOps.addPagesTo(await layeredPdf({}, [[]], noConfig), src)).bytes), 'none | green none');
+});
+
+
 test('printing into an existing PDF adds pages at the end or start and keeps its sheet names', async () => {
   // Target: 2 pages 100 wide named C-1, C-2. Printed: 1 page 200 wide.
   const t = await PDFDocument.create();
@@ -5390,6 +5508,33 @@ const annotTypes = async (bytes) => {
   return a;
 };
 const RECT = { id: 'r1', type: 'rect', page: 0, rect: [50, 50, 200, 150], color: '#e03131', width: 2 };
+
+test('pages are never added to a signed PDF', async () => {
+  const printed = await fetchBytes('fixtures/paragraphs.pdf');
+  const base = (await importPdf(await fetchBytes('../samples/sample-plan.pdf'), color)).bytes;
+  const refused = async (target, what) => {
+    const before = target.slice();
+    for (const where of ['end', 'start']) {
+      let msg = 'added';
+      try { await pageOps.addPagesTo(target, printed, where); } catch (err) { msg = err.message; }
+      ok(/digitally signed/.test(msg), `${what}, ${where}: ${msg}`);
+    }
+    eq(await hasSignature(target), true, what);
+    ok(before.every((b, i) => b === target[i]), `${what}: the same bytes`);
+  };
+  const signed = await signFile(base);
+  await refused(signed, 'signed');
+  await refused(await signFile(base, { invisible: true, rect: undefined }), 'with an invisible signature');
+  // A signature that doesn't say what it is, and one in a file that can't be read here.
+  const odd = await PDFDocument.create();
+  odd.addPage([100, 100]);
+  odd.context.register(odd.context.obj({ Filter: 'Adobe.PPKLite', ByteRange: [0, 1, 2, 3], Contents: PDFString.of('x') }));
+  await refused(await odd.save(), 'with an unnamed signature');
+  const locked = new TextEncoder().encode('%PDF-1.7\n1 0 obj<</Type/Sig/ByteRange [0 1 2 3]>>endobj\ntrailer<</Encrypt 9 0 R>>');
+  eq(await hasSignature(locked), true, 'a file that can\'t be read');
+  eq(await hasSignature(base), false, 'not signed');
+  eq((await pageOps.addPagesTo(base, printed)).total > 1, true, 'an unsigned one takes the pages');
+});
 
 test('a signed PDF checks out, opens, and keeps its markups', async () => {
   const base = await importPdf(await fetchBytes('../samples/sample-plan.pdf'), color);

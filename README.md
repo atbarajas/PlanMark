@@ -1998,8 +1998,10 @@ Shortcuts: ⌘Z / ⇧⌘Z undo and redo, ⌘S saves, ⌘O opens, ⌘+ / ⌘− z
   - **Send to:** the printer, a **new PDF file**, or an **existing PDF**: add the printed pages
     to its **end**, to its **start**, or **replace** its pages. Sheets keep their full size. The
     existing PDF keeps its bookmarks and markups; if it names its sheets, those names stay and
-    the added pages are numbered by position. A backup is kept first (Previous Versions). A PDF
-    that's open in a tab must be closed first. Needs the app (Mac or Windows).
+    the added pages are numbered by position. Layers that are off stay off, also when the PDF has
+    a layer with the same name. A backup is kept first (Previous Versions). A PDF
+    that's open in a tab must be closed first. Pages aren't added to a **digitally signed** PDF,
+    as that would break its signature; replacing its pages asks first, since the signature goes. Needs the app (Mac or Windows).
 - With the printer, the Mac's own print window picks the printer, paper size, copies and orientation, with a
   preview. Sheets are rotated and centred to suit the paper.
 - What prints matches the screen:

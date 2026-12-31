@@ -6504,11 +6504,15 @@ function writeOutline(doc, tree) {
 // One PDF made of pages from several: parts [{ bytes, page }] in the order wanted (the same bytes
 // object for pages of the same file, so its shared fonts and images are copied once), with an
 // outline and page labels as exportPdf writes them.
-export async function combinePdfs(parts, { outline, pageLabels } = {}) {
+// forPrint: the set is only for paper, so a layer its file leaves out of printing is off in it.
+export async function combinePdfs(parts, { outline, pageLabels, forPrint = false } = {}) {
   const out = await PDFDocument.create();
   const srcs = new Map(); // bytes -> { doc, pages: [page indexes] }
   for (const p of parts) {
-    if (!srcs.has(p.bytes)) srcs.set(p.bytes, { doc: await PDFDocument.load(p.bytes, { updateMetadata: false }), pages: [] });
+    if (!srcs.has(p.bytes)) {
+      const doc = await PDFDocument.load(p.bytes, { updateMetadata: false });
+      srcs.set(p.bytes, { doc, pages: [], layers: markLayers(doc, { forPrint }) });
+    }
     const s = srcs.get(p.bytes);
     if (!s.pages.includes(p.page)) s.pages.push(p.page);
   }
@@ -6526,40 +6530,7 @@ export async function combinePdfs(parts, { outline, pageLabels } = {}) {
   }
   writeOutline(out, outline);
   writePageLabels(out, pageLabels);
-  repairLayerList(out); // the sheets' layers, listed in the new file (copying pages doesn't do it)
-  // Layers hidden in a sheet's own file stay hidden in the set: for each page, the layers it draws with
-  // that its own file had off (by name: copying makes new layers; a "Notes" off in one file and on in
-  // another stays that way on each one's pages).
-  const hiddenIn = (doc) => {
-    const out = new Set();
-    try {
-      const props = doc.catalog.lookupMaybe(OCPROPS, PDFDict);
-      const d = props?.lookupMaybe(N('D'), PDFDict);
-      if (!d) return out;
-      const nameOf = (r) => decode(doc.context.lookupMaybe(r, PDFDict)?.get(N('Name'))) || '';
-      const list = (k) => (d.lookupMaybe(N(k), PDFArray)?.asArray() || []).map(nameOf).filter(Boolean);
-      if (String(d.lookup(N('BaseState')) || '/ON') === '/OFF') {
-        const on = new Set(list('ON'));
-        for (const r of props.lookupMaybe(N('OCGs'), PDFArray)?.asArray() || []) { const nm = nameOf(r); if (nm && !on.has(nm)) out.add(nm); }
-      } else list('OFF').forEach((nm) => out.add(nm));
-    } catch { /* no layers */ }
-    return out;
-  };
-  const hiddenBy = new Map([...srcs.values()].map((s) => [s, hiddenIn(s.doc)]));
-  const drawsWith = layersByPage(out);
-  const off = new Map();
-  parts.forEach((p, i) => {
-    const hide = hiddenBy.get(srcs.get(p.bytes));
-    if (!hide?.size) return;
-    for (const t of drawsWith[i] || []) {
-      const [num, gen] = t.split(' ');
-      const ref = PDFRef.of(+num, +gen);
-      const ocg = ref && out.context.lookupMaybe(ref, PDFDict);
-      if (ocg && String(ocg.get(N('Type'))) === '/OCG' && hide.has(decode(ocg.get(N('Name'))))) off.set(t, ref);
-    }
-  });
-  const d = out.catalog.lookupMaybe(OCPROPS, PDFDict)?.lookupMaybe(N('D'), PDFDict);
-  if (off.size && d) d.set(N('OFF'), out.context.obj([...off.values()]));
+  settleLayers(out, [...srcs.values()].map((x) => x.layers)); // each sheet's layers, on or off as in its own file
   return out.save({ useObjectStreams: true });
 }
 
@@ -6604,6 +6575,95 @@ function unshareLayerLists(ctx, props) {
     if (!a) continue;
     if (seen.includes(a)) d.set(N(k), ctx.obj([...a.asArray()])); // shared with another list: its own copy
     else seen.push(a);
+  }
+  const as = d.lookupMaybe(N('AS'), PDFArray); // (and its rules for printing and exporting)
+  for (let i = 0; i < (as?.size() || 0); i++) {
+    const rule = ctx.lookup(as.get(i));
+    const a = rule instanceof PDFDict ? rule.lookupMaybe(N('OCGs'), PDFArray) : null;
+    if (a && seen.includes(a)) rule.set(N('OCGs'), ctx.obj([...a.asArray()]));
+  }
+}
+
+// Pages copied from one PDF into another bring copies of the layers they draw with, but not whether
+// those were on or off, which is kept with the whole document. So before copying, markLayers puts a
+// number on each of the source's layers (the copies carry it), and once the pages are in, settleLayers
+// lists the copies, sets each on or off as its own layer was, and takes the numbers off again. Never by
+// name: a file can have two layers called the same, one on and one off, and so can two files.
+// doc: one read just for this copy (it's changed). forPrint: a layer left out of printing counts as off.
+const LAYER_MARK = PDFName.of('PMLayerCopy');
+let layerMarks = 0;
+export function markLayers(doc, { forPrint = false } = {}) {
+  const ctx = doc.context;
+  const marks = new Map(); // number → { shown, rules }
+  try {
+    // (a part that isn't what it should be counts as not there: the rest is still followed)
+    const at = (o, k, kind) => { const v = o instanceof PDFDict ? o.lookup(N(k)) : null; return v instanceof kind ? v : null; };
+    const list = (o, k) => at(o, k, PDFArray)?.asArray() || [];
+    const refs = (o, k) => new Set(list(o, k).map(String));
+    const d = at(at(doc.catalog, 'OCProperties', PDFDict), 'D', PDFDict);
+    const base = String(at(d, 'BaseState', PDFName)) !== '/OFF';
+    const on = refs(d, 'ON');
+    const off = refs(d, 'OFF');
+    const rules = list(d, 'AS').map((r) => ctx.lookup(r)).filter((r) => at(r, 'Event', PDFName))
+      .map((r) => ({ event: at(r, 'Event', PDFName), category: list(r, 'Category').map((x) => ctx.lookup(x)), ocgs: refs(r, 'OCGs') }));
+    const shows = (key) => !off.has(key) && (base || on.has(key)); // (in both lists: off)
+    // Some sets draw with copies of layers their list leaves out: such a copy goes by the listed layers with
+    // its name, if all of those are off.
+    const nameOf = (o) => decode(o.lookup(N('Name'))) || '';
+    const listed = refs(at(doc.catalog, 'OCProperties', PDFDict), 'OCGs');
+    const named = new Map(); // name → whether any listed layer called that shows
+    for (const r of list(at(doc.catalog, 'OCProperties', PDFDict), 'OCGs')) {
+      const o = ctx.lookup(r);
+      if (o instanceof PDFDict) named.set(nameOf(o), named.get(nameOf(o)) || shows(String(r)));
+    }
+    for (const [ref, o] of ctx.enumerateIndirectObjects()) {
+      if (!(o instanceof PDFDict) || String(o.get(N('Type'))) !== '/OCG') continue;
+      const key = String(ref);
+      const shown = listed.has(key) ? shows(key) : named.get(nameOf(o)) !== false && shows(key);
+      const paperOff = forPrint && String(at(at(at(o, 'Usage', PDFDict), 'Print', PDFDict), 'PrintState', PDFName)) === '/OFF';
+      const n = ++layerMarks;
+      o.set(LAYER_MARK, PDFNumber.of(n));
+      marks.set(n, { shown: shown && !paperOff, rules: rules.filter((r) => r.ocgs.has(key)) });
+    }
+  } catch (err) { console.warn('Layers of the copied pages not read:', err); }
+  return marks;
+}
+export function settleLayers(doc, sources) {
+  const ctx = doc.context;
+  repairLayerList(doc);
+  const came = [];
+  for (const [ref, o] of ctx.enumerateIndirectObjects()) {
+    if (!(o instanceof PDFDict) || !o.has(LAYER_MARK)) continue;
+    const n = o.lookup(LAYER_MARK)?.asNumber?.();
+    o.delete(LAYER_MARK);
+    const m = sources.map((s) => s.get(n)).find(Boolean);
+    if (m) came.push({ ref, ...m });
+  }
+  if (!came.length) return;
+  let props = doc.catalog.lookupMaybe(OCPROPS, PDFDict);
+  if (!props) { props = ctx.obj({}); doc.catalog.set(OCPROPS, props); }
+  let d = props.lookupMaybe(N('D'), PDFDict);
+  if (!d) { d = ctx.obj({ BaseState: 'ON' }); props.set(N('D'), d); }
+  unshareLayerLists(ctx, props);
+  const listIn = (o, k) => { let a = o.lookupMaybe(N(k), PDFArray); if (!a) { a = ctx.obj([]); o.set(N(k), a); } return a; };
+  // Layers repairLayerList doesn't come across (used only inside a pattern or a markup's own drawing).
+  const ocgs = listIn(props, 'OCGs');
+  const listed = new Set(ocgs.asArray().map(String));
+  for (const { ref } of came) if (!listed.has(String(ref))) { ocgs.push(ref); listIn(d, 'Order').push(ref); }
+  // On or off, said for each where the document's own starting state isn't that already.
+  const startsOn = String(d.lookup(N('BaseState')) || '/ON') === '/ON';
+  for (const { ref, shown } of came) if (!shown) listIn(d, 'OFF').push(ref); else if (!startsOn) listIn(d, 'ON').push(ref);
+  // The rules that leave a layer out when printing or exporting: into the document's own of the same kind.
+  const kind = (event, category) => `${event} ${category.map(String).sort().join(' ')}`;
+  for (const { ref, rules } of came) for (const { event, category } of rules) {
+    const as = listIn(d, 'AS');
+    let into = null;
+    for (let i = 0; i < as.size() && !into; i++) {
+      const r = ctx.lookup(as.get(i));
+      if (r instanceof PDFDict && kind(r.lookup(N('Event')), (r.lookupMaybe(N('Category'), PDFArray)?.asArray() || []).map((x) => ctx.lookup(x))) === kind(event, category)) into = r;
+    }
+    if (!into) { into = ctx.obj({ Event: event, Category: ctx.obj(category), OCGs: ctx.obj([]) }); as.push(into); }
+    listIn(into, 'OCGs').push(ref);
   }
 }
 
