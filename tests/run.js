@@ -11971,6 +11971,28 @@ test('read-only text fields drawn into the pages for macOS\'s engine (some versi
   ok((await stampReadOnlyText(new Uint8Array(await (await D.create()).save()).slice())).length > 0, 'nothing to do: as it was');
 });
 
+test('form fields on a layer that\'s off are marked hidden for the system\'s engine, which doesn\'t look at layers', async () => {
+  const { hideOffLayerFields } = await import('../src/pdfio.js');
+  const { PDFDocument: D, PDFName: Nm } = await import('../vendor/pdf-lib.esm.min.js');
+  const bytes = new Uint8Array(await (await fetch('fixtures/form-layers.pdf')).arrayBuffer());
+  const pdf = await pdfjsLib.getDocument({ data: bytes.slice() }).promise;
+  const marked = async (b) => {
+    const d = await D.load(b);
+    const at = (x) => d.context.lookup(x);
+    return d.getPages()[0].node.Annots().asArray().map(at).filter((a) => a.has(Nm.of('T')) && (at(a.get(Nm.of('F'))).asNumber() & 2)).map((a) => at(a.get(Nm.of('T'))).decodeText());
+  };
+  eq(await marked(bytes), ['Hidden'], 'as saved, only the hidden one');
+  // As the PDF has them: a layer that's off, one that's on, and fields that depend on both.
+  const oc = await pdf.getOptionalContentConfig();
+  eq(await marked(await hideOffLayerFields(bytes, oc)), ['Hidden', 'Layer off', 'Layer off button', 'Policy off', 'Expression off'], 'those on the layer that\'s off too');
+  // Switched in PlanMark: the one layer on, the other off.
+  for (const [id, g] of Object.entries(oc.getGroups())) oc.setVisibility(id, g.name === 'Off');
+  eq(await marked(await hideOffLayerFields(bytes, oc)), ['Hidden', 'Layer on', 'Policy off'], 'after switching the layers');
+  for (const id of Object.keys(oc.getGroups())) oc.setVisibility(id, true);
+  eq(await marked(await hideOffLayerFields(bytes, oc)), ['Hidden', 'Expression off'], 'all layers on: only the one shown when a layer is off');
+  await pdf.destroy();
+});
+
 section('Dimensions');
 test('a new dimension\'s line sits off the measured object, above it unless pulled to the other side', () => {
   const A = [100, 100], B = [300, 100], up = [0, 1]; // PDF y runs up the page

@@ -39,7 +39,7 @@ foreach (var path in args.Skip(1))
 return failed;
 
 // tests/fixtures/form-boxes.pdf: signatures, push buttons and read-only fields are drawn (red), fields to
-// fill in and hidden ones aren't (blue). The same as tests/render-worker.js checks in the Mac app.
+// fill in, hidden ones and ones for paper only (No View) aren't (blue). The same as tests/render-worker.js checks in the Mac app.
 static int FormsCheck(string pdf)
 {
     var bad = 0;
@@ -52,16 +52,16 @@ static int FormsCheck(string pdf)
         for (var p = 0; p < doc.Pages; p++)
         {
             var turned = p == 2; // (page 3 lies on its side)
-            int w = turned ? 100 : 310, h = turned ? 310 : 100, red = 0, blue = 0;
+            int w = turned ? 100 : 360, h = turned ? 360 : 100, red = 0, blue = 0;
             var px = Pdfium.Draw(doc, p, w, h, 0, 0, w, h);
             for (var i = 0; i < px.Length; i += 4) { if (Is(px, i, 0, 2)) red++; if (Is(px, i, 2, 0)) blue++; }
             var spots = p == 0 ? new[] { 30, 80, 180, 230 } : new[] { 30 + 30 * p };
             var there = spots.All(x => Is(px, turned ? (x * w + 30) * 4 : (70 * w + x) * 4, 0, 2));
             Check($"round {round}, page {p + 1} (red {red}, blue {blue})", there && Math.Abs(red - spots.Length * 1600) < 200 && blue == 0);
         }
-    var full = Pdfium.Draw(doc, 0, 620, 200, 0, 0, 620, 200);
-    var piece = Pdfium.Draw(doc, 0, 620, 200, 50, 110, 90, 60);
-    Check("a piece matches the whole page", Enumerable.Range(0, 60).All(y => piece.AsSpan(y * 360, 360).SequenceEqual(full.AsSpan((y + 110) * 2480 + 200, 360))));
+    var full = Pdfium.Draw(doc, 0, 720, 200, 0, 0, 720, 200);
+    var piece = Pdfium.Draw(doc, 0, 720, 200, 50, 110, 90, 60);
+    Check("a piece matches the whole page", Enumerable.Range(0, 60).All(y => piece.AsSpan(y * 360, 360).SequenceEqual(full.AsSpan((y + 110) * 2880 + 200, 360))));
     Pdfium.Close(doc);
     return bad;
 }

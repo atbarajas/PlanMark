@@ -6874,6 +6874,43 @@ export async function withLayerStates(bytes, layers) {
   return doc.save({ objectsPerTick: 2000 });
 }
 
+// For the system's PDF engine: PDFium draws form fields (signatures too) without looking at their layer, so
+// those on a layer that's off are marked hidden in the copy it gets. `oc`: PDF.js's record of what's on,
+// which also works out a field that depends on several layers. Only for drawing: never saved.
+export async function hideOffLayerFields(bytes, oc) {
+  const doc = await PDFDocument.load(bytes, { updateMetadata: false, ignoreEncryption: true });
+  const ctx = doc.context;
+  const id = (ref) => (ref instanceof PDFRef ? `${ref.objectNumber}R${ref.generationNumber || ''}` : null); // (as PDF.js names them)
+  const expr = (arr, depth = 0) => { // a /VE: [/And | /Or | /Not, layer or another one, …]
+    if (depth > 10) return [];
+    return arr.asArray().map((v, i) => { const o = ctx.lookup(v); return i === 0 && o instanceof PDFName ? o.decodeText() : o instanceof PDFArray ? expr(o, depth + 1) : id(v); }).filter(Boolean);
+  };
+  const off = (ref) => {
+    const d = ctx.lookup(ref);
+    if (!(d instanceof PDFDict)) return false;
+    if (d.lookup(N('Type')) !== N('OCMD')) return !!id(ref) && !oc.isVisible({ type: 'OCG', id: id(ref) });
+    const ve = d.lookup(N('VE'));
+    const list = d.lookup(N('OCGs'));
+    const ids = (list instanceof PDFArray ? list.asArray() : [d.get(N('OCGs'))]).map(id).filter(Boolean);
+    const p = d.lookup(N('P'));
+    return !oc.isVisible({ type: 'OCMD', ids, policy: p instanceof PDFName ? p.decodeText() : null, expression: ve instanceof PDFArray ? expr(ve) : null });
+  };
+  let n = 0;
+  for (const page of doc.getPages()) {
+    const annots = page.node.lookup(N('Annots'));
+    if (!(annots instanceof PDFArray)) continue;
+    for (const v of annots.asArray()) {
+      const a = ctx.lookup(v);
+      if (!(a instanceof PDFDict) || a.lookup(N('Subtype')) !== N('Widget') || !a.has(N('OC'))) continue;
+      try { if (!off(a.get(N('OC')))) continue; } catch { continue; /* (one odd field doesn't stop the rest) */ }
+      const f = a.lookup(N('F'));
+      a.set(N('F'), PDFNumber.of((f instanceof PDFNumber ? f.asNumber() : 0) | 2));
+      n++;
+    }
+  }
+  return n ? doc.save({ objectsPerTick: 2000 }) : bytes;
+}
+
 // Names of layers that the pages' own drawing uses (CAD layers), as opposed to markup-only layers.
 export async function contentLayerNames(bytes) {
   const out = new Set();

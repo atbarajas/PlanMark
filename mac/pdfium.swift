@@ -46,6 +46,7 @@ private struct PdfiumLib {
     let closeAnnot: @convention(c) (Annot?) -> Void
     let removeAnnot: @convention(c) (Page?, Int32) -> Int32
     let annotSubtype: @convention(c) (Annot?) -> Int32
+    let annotFlags: @convention(c) (Annot?) -> Int32
     let fieldType: @convention(c) (Form?, Annot?) -> Int32
     let fieldFlags: @convention(c) (Form?, Annot?) -> Int32
 
@@ -78,13 +79,14 @@ private struct PdfiumLib {
               let w: @convention(c) (Annot?) -> Void = f("FPDFPage_CloseAnnot"),
               let x: @convention(c) (Page?, Int32) -> Int32 = f("FPDFPage_RemoveAnnot"),
               let y: @convention(c) (Annot?) -> Int32 = f("FPDFAnnot_GetSubtype"),
+              let af: @convention(c) (Annot?) -> Int32 = f("FPDFAnnot_GetFlags"),
               let z: @convention(c) (Form?, Annot?) -> Int32 = f("FPDFAnnot_GetFormFieldType"),
               let ff: @convention(c) (Form?, Annot?) -> Int32 = f("FPDFAnnot_GetFormFieldFlags")
         else { return nil }
         initLibrary = a; loadDocument = b; closeDocument = c; pageCount = d; loadPage = e; closePage = g
         bitmapCreate = i; bitmapFill = j; bitmapBuffer = k; bitmapStride = l; bitmapDestroy = m; renderPageBitmap = n
         initForm = o; exitForm = q; formPageLoaded = r; formPageClosing = s; drawForm = t; annotCount = u; getAnnot = v
-        closeAnnot = w; removeAnnot = x; annotSubtype = y; fieldType = z; fieldFlags = ff
+        closeAnnot = w; removeAnnot = x; annotSubtype = y; annotFlags = af; fieldType = z; fieldFlags = ff
     }
 }
 
@@ -118,8 +120,10 @@ enum RenderWorker {
         }
         // As the web engine shows them, and PlanMark for Windows: no form fields (PlanMark lays its own over
         // the page) except signatures, push buttons and read-only ones. Returns the form if any are left.
+        // (Fields on a layer that's off come marked hidden: see hideOffLayerFields in src/pdfio.js.)
         func prepare(_ id: String, _ doc: OpaquePointer, _ page: OpaquePointer) -> OpaquePointer? {
             let WIDGET: Int32 = 20, PUSHBUTTON: Int32 = 1, SIGNATURE: Int32 = 7
+            let INVISIBLE: Int32 = 1, HIDDEN: Int32 = 2, NOVIEW: Int32 = 32
             var form: OpaquePointer?
             var keep = false
             var i = lib.annotCount(page) - 1
@@ -130,7 +134,9 @@ enum RenderWorker {
                         if form == nil { form = forms[id] ?? lib.initForm(doc, formInfo); forms[id] = form }
                         if let form {
                             let type = lib.fieldType(form, a)
-                            remove = !(type == SIGNATURE || type == PUSHBUTTON || (lib.fieldFlags(form, a) & 1) != 0)
+                            // (hidden, or for paper only: PDFium's form step draws a No View field all the same)
+                            let unseen = lib.annotFlags(a) & (INVISIBLE | HIDDEN | NOVIEW) != 0
+                            remove = unseen || !(type == SIGNATURE || type == PUSHBUTTON || (lib.fieldFlags(form, a) & 1) != 0)
                             if !remove { keep = true }
                         }
                     }
