@@ -851,6 +851,8 @@ and one of its sheets showing, the estimate is kept with the set; otherwise it's
   What you save in Excel still comes in. Put the scale right and the workbook is updated by itself. Or click
   the chip › **Update the workbook anyway**: that's for those quantities as they are now, so PlanMark
   stops again when one of them changes, or when the PDF is opened again.
+- **Changed on the way**: an update being made when you edit, undo, unlink or bring another PDF to the front is
+  dropped before it's saved, and made again from what's there then (once it's being saved, that one finishes).
 - **Excel → PlanMark**: save the workbook in Excel and, within a few seconds, changes to its yellow
   columns (Subject, Label, Depth for volumes, Layer, Status, Assigned to, Comment, your markup
   columns) go onto the markups as one undo step. Quantities always come from the drawing. A hidden
@@ -872,6 +874,7 @@ and one of its sheets showing, the estimate is kept with the set; otherwise it's
   (sq ft → SY, cu ft → CY, m → LF…). A length on an SY item, or items in LS/TON, don't add up.
 - **Review › Pay estimate**: per item, quantity and amount **this month** and **to date**, % of the
   contract quantity (over 100% in red), and totals, for this PDF or the whole set. Export CSV, Excel or PDF.
+  The exports wait until every sheet's file has been read.
 - Markups List columns **Pay item**, **Pay qty** and **Installed**.
 - Bluebeam's **Pay Item** column offers the same item numbers. Save a set's PDF without its set open and
   its list stays as it is, plus any item you used. Take every pay item out and the list keeps only the
