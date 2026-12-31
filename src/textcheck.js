@@ -2,7 +2,7 @@
 // that one can check the other:
 //   - Redact's safety check (redactChecked), both ways round. What should stay: every letter away
 //     from the boxes must still be there, within a point of where it was. What should go: no letter,
-//     line or picture may be left under a box, nor a redacted word out of sight. If not, nothing is
+//     line, picture or shading may be left under a box, nor a redacted word out of sight. If not, nothing is
 //     handed back: the PDF stays as it was and the message says which page it was.
 //   - the letters at a box's edge (cutWords): a box takes every letter it touches, whole, so a label
 //     that crosses its edge loses its end. The Apply window names them first.
@@ -122,8 +122,26 @@ function lineShape(p, q, { ctm, lw, cap }, first, last) {
 const LINES = new Set([OPS.stroke, OPS.closeStroke, OPS.fillStroke, OPS.eoFillStroke, OPS.closeFillStroke, OPS.closeEOFillStroke]);
 const CLOSED = new Set([OPS.closeStroke, OPS.closeFillStroke, OPS.closeEOFillStroke]);
 
+// Whether shading has something under one of the boxes. ir: as PDF.js has it, m: from its space to the page.
+// (Colors made by a formula run on for ever: view, what the clips let show of them.)
+function shadingUnder(ir, m, boxes, view) {
+  if (ir?.[0] === 'Mesh') {
+    const [, , at, , figures] = ir;
+    const p = (i) => apply(m, [at[i], at[i + 1]]);
+    const hit = (a, b, c) => { const t = [p(a), p(b), p(c)]; return Math.abs((t[1][0] - t[0][0]) * (t[2][1] - t[0][1]) - (t[2][0] - t[0][0]) * (t[1][1] - t[0][1])) > 1e-6 && boxes.some((r) => polyMeetsBox(t, r)); };
+    return figures.some(({ type, coords: c, verticesPerRow: w }) => {
+      if (type !== 'lattice') { for (let i = 0; i + 2 < c.length; i += 3) if (hit(c[i], c[i + 1], c[i + 2])) return true; return false; }
+      for (let i = 0; i + w < c.length; i++) if (i % w < w - 1 && (hit(c[i], c[i + 1], c[i + w]) || hit(c[i + 1], c[i + w + 1], c[i + w]))) return true;
+      return false;
+    });
+  }
+  if (ir?.[0] !== 'RadialAxial' || !view) return false;
+  const v = ir[2] ? narrowView(view, [corners(norm(ir[2])).map((p) => apply(m, p))]) : view;
+  return boxes.some((r) => !outOfView(v, corners(r), 0));
+}
+
 // A page read by PDF.js: { letters (see pageLetters), left }. left: what `boxes` have under them that isn't
-// text: 'lines' or 'a picture', or null. The boxes' own fill doesn't count, nor a picture of one color.
+// text: 'lines', 'a picture' or 'shading', or null. The boxes' own fill doesn't count, nor a picture of one color.
 async function readPage(pdf, index, boxes = [], sheet = null) {
   const page = await pdf.getPage(index + 1);
   const { fnArray, argsArray } = await page.getOperatorList({ annotationMode: pdfjsLib.AnnotationMode.DISABLE });
@@ -138,6 +156,7 @@ async function readPage(pdf, index, boxes = [], sheet = null) {
   let evenOdd = false;
   // (a little inside each box: what ends right at its edge isn't under it)
   const inner = boxes.filter((r) => Math.min(r[2] - r[0], r[3] - r[1]) > 2).map((r) => [r[0] + 0.5, r[1] + 0.5, r[2] - 0.5, r[3] - 0.5]);
+  const shading = (id) => new Promise((ok) => { (id.startsWith('g_') ? page.commonObjs : page.objs).get(id, ok); });
   const path = (ops, c) => {
     // Its outlines, in points along the way (a curve by its ends and the points that shape it).
     const subs = [];
@@ -166,7 +185,7 @@ async function readPage(pdf, index, boxes = [], sheet = null) {
     }
   };
   let drawing = null; // the path being drawn, until it's painted or made a clip
-  let gs = { ...START, lw: 1, cap: 0, ctm: [1, 0, 0, 1, 0, 0], view: { box: sheet || page.view, paths: [] } };
+  let gs = { ...START, lw: 1, cap: 0, ctm: [1, 0, 0, 1, 0, 0], base: [1, 0, 0, 1, 0, 0], view: { box: sheet || page.view, paths: [] } };
   const stack = [];
   let tm = [1, 0, 0, 1, 0, 0];
   let tlm = tm;
@@ -222,8 +241,9 @@ async function readPage(pdf, index, boxes = [], sheet = null) {
       case OPS.save: save(); break;
       case OPS.restore: restore(); break;
       case OPS.transform: gs.ctm = mul(gs.ctm, a); break;
-      case OPS.paintFormXObjectBegin: save(); if (a[0]) gs.ctm = mul(gs.ctm, a[0]); if (a[1]) gs.view = narrowView(gs.view, [corners(a[1]).map((p) => apply(gs.ctm, p))]); break;
-      case OPS.beginGroup: save(); if (a[0]?.matrix) gs.ctm = mul(gs.ctm, a[0].matrix); break;
+      case OPS.paintFormXObjectBegin: save(); if (a[0]) gs.ctm = mul(gs.ctm, a[0]); gs.base = gs.ctm; if (a[1]) gs.view = narrowView(gs.view, [corners(a[1]).map((p) => apply(gs.ctm, p))]); break;
+      // (its matrix comes again with the form inside it, its edge only here)
+      case OPS.beginGroup: save(); if (a[0]?.bbox) { const m = a[0].matrix ? mul(gs.ctm, a[0].matrix) : gs.ctm; gs.view = narrowView(gs.view, [corners(a[0].bbox).map((p) => apply(m, p))]); } break;
       case OPS.clip: case OPS.eoClip: clip = true; evenOdd = fnArray[i] === OPS.eoClip; break;
       case OPS.setLineWidth: [gs.lw] = a; break;
       case OPS.setLineCap: [gs.cap] = a; break;
@@ -233,6 +253,13 @@ async function readPage(pdf, index, boxes = [], sheet = null) {
         if (drawing && fnArray[i] !== OPS.endPath) underBox(drawing, LINES.has(fnArray[i]), CLOSED.has(fnArray[i]));
         if (clip && drawing) gs.view = narrowView(gs.view, drawing, evenOdd);
         clip = false; drawing = null; break;
+      case OPS.shadingFill:
+        if (!left && inner.length && a[0] && shadingUnder(await shading(a[0]), gs.ctm, inner, gs.view)) left = 'shading';
+        break;
+      // (shading as a color: where it's painted is checked with the shapes; its own numbers, here)
+      case OPS.setFillColorN: case OPS.setStrokeColorN:
+        if (!left && inner.length && a[0] === 'Shading' && shadingUnder(await shading(a[1]), a[2] ? mul(gs.base, a[2]) : gs.base, inner, null)) left = 'shading';
+        break;
       case OPS.paintImageXObject: case OPS.paintInlineImageXObject:
         if (!left && await pictureUnder(page, a[0], gs.ctm, inner)) left = 'a picture';
         break;

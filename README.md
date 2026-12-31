@@ -979,12 +979,15 @@ What applying does on each page:
 - **Linework:** lines and shapes crossing a box are cut at its edges (filled shapes get a hole),
   so no coordinates under the box remain. A line counts as wide as it's drawn. Hatching outside the box
   stays as it was.
+- **Shading** (colors that run into each other): shading made of points loses the ones under the box, and
+  a plain gradient is cut at the box's edge. If a shaded picture can't be cut, PlanMark says so and redacts nothing.
 - **Images** (e.g. scanned sheets): the pixels under the box are painted over and the image is
   saved anew.
 - **Copies you can't see:** a drawing or picture can be in the PDF more than once, with part of it hidden (as in
   pasted snapshots), or be listed in the file without showing anywhere. The hidden parts of anything a
   box took something from go too, on the other pages as well, and so do the drawings a redacted PDF
-  lists but never shows. If the same drawing also shows in full somewhere else, it stays there, and the message
+  lists but never shows. That includes the drawings of letters in fonts a PDF draws itself, unless the letter
+  still shows somewhere. If the same drawing also shows in full somewhere else, it stays there, and the message
   names the page so you can mark it too. (A picture saved a second time as another kind of image, such as
   a JPEG next to a PNG, isn't known to be the same.)
 - **Everything else over a box:** markups, comments and form fields are deleted (PlanMark markups
