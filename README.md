@@ -754,12 +754,13 @@ Tab `180` Enter, then double-click to close. It reads 1,000 sq ft.
   as one PDF…**): the current revision of every sheet, in the panel's order, in one PDF.
 - Choose markups **drawn into the sheets** or **left out**, a **bookmark per sheet** (grouped like the
   panel) and **page numbers that are the sheet numbers** (C-1, C-2…).
-- **⋯ › Print set…** prints the same thing, with signatures, form fields and other apps' markups drawn in
-  (form fields print with markups left out too). **Size** is **Fit to paper**, **Shrink oversized only**
-  (sheets smaller than the paper stay to scale; one as big as the paper is made a little smaller, to fit
-  inside its margins) or **Actual size**, which prints every sheet to scale and cuts off what doesn't
-  fit. You pick the paper in the print window that opens next. PlanMark remembers the size. Sheets come from their saved
-  files, so save first if a sheet has unsaved changes (the window says which).
+- **⋯ › Print set…** prints the same thing, with signatures, form fields and other apps' markups drawn
+  in (form fields print with markups left out too). **Size** is **Fit to paper**, **Shrink oversized
+  only** (sheets that fit inside the paper's margins stay to scale; bigger ones, also those the same
+  size as the paper, are made smaller to fit) or **Actual size**, which prints every sheet to scale and
+  cuts off what doesn't fit. You pick the paper in the print window that opens next. PlanMark remembers
+  the size. Sheets come from their saved files, so save first if a sheet has unsaved changes (the window
+  says which).
 
 ## Photos on markups
 

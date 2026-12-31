@@ -32200,7 +32200,7 @@ const SET_REVS = { latest: 'Latest revision of each sheet', previous: 'Previous 
 // Print set: how each sheet is sized for the paper, as in the Print window (the apps' own print windows do it).
 const SET_SIZES = {
   fit: 'Each sheet is made smaller or bigger to fill the paper, so a scale ruler won\'t match.',
-  shrink: 'Sheets smaller than the paper print to scale. Ones as big as the paper, or bigger, are made smaller to fit inside its margins.',
+  shrink: 'Sheets that fit inside the paper\'s margins print to scale. Bigger ones, also those the same size as the paper, are made smaller to fit.',
   actual: 'Every sheet prints to scale. What doesn\'t fit on the paper, or falls in the printer\'s margins, is cut off.',
 };
 const sheetRevs = (sh, revs) => (revs === 'latest' ? [currentVersion(sh)] : revs === 'previous' ? sh.versions.filter((v) => v !== currentVersion(sh)) : [...sh.versions]);
@@ -32215,7 +32215,8 @@ async function exportSetPdf(only = null, { print = false, revs = 'latest' } = {}
   $('#spBookmarks').checked = store.get('setPdfBookmarks', true);
   $('#spLabels').checked = store.get('setPdfLabels', true);
   $('#spBmRow').hidden = print;
-  $('#spSizeRow').hidden = $('#spSizeNote').hidden = !print;
+  // (in a browser the sheets open in a new tab, and its own print window sizes them)
+  $('#spSizeRow').hidden = $('#spSizeNote').hidden = !print || (!HOST && !window.__printSink);
   const kept = store.get('setPrintSize', 'fit');
   $('#spSize').value = Object.hasOwn(SET_SIZES, kept) ? kept : 'fit';
   const sizeNote = () => { $('#spSizeNote').textContent = `${SET_SIZES[$('#spSize').value]} You pick the paper next.`; };

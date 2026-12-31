@@ -109,6 +109,14 @@ function stampPdf() {
     check(!await page.isVisible('#spSize') && !await page.isVisible('#spSizeNote'), 'making a PDF of the set doesn\'t ask for a size', 'it does');
     await page.click('#setPdfDlg button[value="cancel"]');
 
+    await page.evaluate(() => { delete window.__printSink; });
+    await page.click('#dsMore');
+    await page.getByText('Print set', { exact: true }).hover();
+    await page.getByText('Print latest revisions…', { exact: true }).click();
+    await page.waitForSelector('#setPdfDlg[open]');
+    check(!await page.isVisible('#spSize') && !await page.isVisible('#spSizeNote'), 'nor does a browser, whose own print window sizes the sheets', 'it does');
+    await page.click('#setPdfDlg button[value="cancel"]');
+
     yes = false;
     out = await print('Asked', [['form.pdf', 0], ['stamp.pdf', 0]]);
     check(!out && said.length === 1 && /1 is left out \(stamp\)/.test(said[0]) && /Print anyway\?/.test(said[0]), 'something that can\'t be drawn: asked first, Cancel prints nothing', said);
