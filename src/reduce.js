@@ -449,8 +449,19 @@ export function isSigned(doc) {
     const type = nameOf(d.lookup(N('Type')));
     if (type === 'Sig' || type === 'DocTimeStamp') return true;
     if (nameOf(d.lookup(N('FT'))) === 'Sig' && d.get(N('V'))) return true;
+    if (d.has(N('ByteRange')) && d.has(N('Contents'))) return true; // (a signature that doesn't say its type)
   }
   return false;
+}
+// The same for a file that can't be read here (it has a password, or is damaged): a signature says which
+// bytes it covers, and that's written in the file as it is, never encrypted or packed away.
+export function mentionsSignature(bytes) {
+  const word = [...'/ByteRange'].map((c) => c.charCodeAt(0));
+  for (let i = bytes.indexOf(word[1]); i >= 0; i = bytes.indexOf(word[1], i + 1)) if (word.every((c, k) => bytes[i - 1 + k] === c)) return true;
+  return false;
+}
+export async function hasSignature(bytes) {
+  try { return isSigned(await PDFDocument.load(bytes, { updateMetadata: false })); } catch { return mentionsSignature(bytes); }
 }
 export const SIGNED_MSG = 'it is digitally signed, and making it smaller would break the signature';
 

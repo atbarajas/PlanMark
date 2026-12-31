@@ -46,7 +46,7 @@ import { padesSign } from './cms.js';
 import { TSA_SERVERS, addSignatureTimestamp, getTimestamp, signatureTimestamp, documentTimestamp } from './tsa.js';
 import { writeBsiTags, readBsiTags } from './bsitags.js';
 import { editFormField, readFieldStyle, unlockAllFields, STANDARD_FIELD_FONTS } from './formedit.js';
-import { reducePdf, isSigned, SIGNED_MSG } from './reduce.js';
+import { reducePdf, isSigned, hasSignature, SIGNED_MSG } from './reduce.js';
 import { toPdfA } from './pdfa.js';
 import { icon, hasIcon, hydrateIcons } from './icons.js';
 import { WHATS_NEW, whatsNewHtml, latestNotes, homeNewsHtml, allNotesHtml } from './whatsnew.js';
@@ -25567,29 +25567,35 @@ async function printIntoPdf(bytes, how, added) {
     alert(`“${name}” is open in PlanMark. Close its tab first, then print into it.${path === state.fileHandle?.path ? '\n\n(To copy pages within this PDF, use Pages › Insert or Copy Page instead.)' : ''}`);
     return;
   }
-  busy(`Adding pages to “${name}”…`);
+  busy(how === 'replace' ? `Reading “${name}”…` : `Adding pages to “${name}”…`);
   try {
+    // The file looked at (is it signed?) must be the one written over: if it changes in between, or can't
+    // be checked, nothing is written.
+    const expect = await diskStamp(path);
+    if (!expect) throw new Error('PlanMark couldn\'t check the file on disk, so nothing was changed. Try again in a moment.');
+    const target = (await readPath(path)).bytes;
     let out = bytes;
     let msg;
     const pg = (n) => `${n} page${n === 1 ? '' : 's'}`;
     if (how === 'replace') {
+      const signed = await hasSignature(target);
       busy(null);
-      if (!confirm(`Replace everything in “${name}” with the ${pg(added)} being printed?\n\nIts current pages, markups and bookmarks are replaced. A backup copy is kept (File › Previous Versions).`)) return;
+      if (!confirm(`${signed ? `“${name}” is digitally signed. Replacing its pages removes the signature: the file won't be signed any more. To keep the signed file, press Cancel and print to a new PDF file.\n\n` : ''}Replace everything in “${name}” with the ${pg(added)} being printed?\n\nIts current pages, markups and bookmarks are replaced. A backup copy is kept (File › Previous Versions).`)) return;
       msg = `“${name}” now holds the ${pg(added)} printed.`;
     } else {
-      const r = await pageOps.addPagesTo((await readPath(path)).bytes, bytes, how);
+      const r = await pageOps.addPagesTo(target, bytes, how);
       out = r.bytes;
       msg = `Added ${pg(r.count)} to the ${how === 'start' ? 'start' : 'end'} of “${name}”. It now has ${pg(r.total)}.`;
     }
     busy('Saving…');
-    const res = await writePath(path, out, { payLoss: how === 'replace' }); // (replacing everything: asked above)
+    const res = await writePath(path, out, { payLoss: how === 'replace', expect }); // (replacing everything: asked above)
     busy(null);
     if (res === null || res === false) { alert(`Couldn't save “${name}”.`); return; }
     alert(msg);
   } catch (err) {
     console.error(err);
     busy(null);
-    alert(`Couldn't add the pages to “${name}”.\n\n${err.message || err}`);
+    alert(`Couldn't ${how === 'replace' ? 'replace the pages of' : 'add the pages to'} “${name}”.\n\n${err.message || err}`);
   } finally { busy(null); }
 }
 
@@ -32237,6 +32243,7 @@ async function exportSetPdf(only = null, { print = false, revs = 'latest' } = {}
     const bytes = await combinePdfs(parts, {
       outline: !print && $('#spBookmarks').checked ? bm : undefined,
       pageLabels: $('#spLabels').checked && labels.some(Boolean) ? labels.map((l, i) => l || String(i + 1)) : undefined,
+      forPrint: print,
     });
     busy(null);
     if (print) {
