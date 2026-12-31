@@ -3212,7 +3212,7 @@ export async function flattenForm(bytes, fields, values, { getFont } = {}) {
 // value) counts as one that can't be drawn: stale.
 // view: as the fields show on screen (a Snapshot): boxes hidden or set not to be seen (NoView) left
 // out, whether they print or not.
-async function flattenFields(doc, { print = false, view = false, skipped = null } = {}) {
+async function flattenFields(doc, { print = false, view = false, skipped = null, pages = null } = {}) {
   const form = doc.getForm();
   const stale = new Set(); // its boxes (dictionaries)
   {
@@ -3255,7 +3255,7 @@ async function flattenFields(doc, { print = false, view = false, skipped = null 
       }
     }
   }
-  burnWidgets(doc, { print, view, skipped, stale });
+  burnWidgets(doc, { print, view, skipped, stale, pages });
 }
 // Each field box drawn into its page as a viewer draws it (drawAnnotIntoPage: its look's box fitted
 // to the field's rectangle, the state it's in, on its layer if it has one), in the page's own order
@@ -3266,15 +3266,17 @@ async function flattenFields(doc, { print = false, view = false, skipped = null 
 // and says so (skipped gets 'Widget'). The form itself goes, so nothing draws the boxes again; what
 // pointed at the boxes from the document's tags goes too, and objects nothing uses any more after.
 // stale: boxes whose look is out of date (see flattenFields), handled as ones that can't be drawn.
-function burnWidgets(doc, { print = false, view = false, skipped = null, stale = null } = {}) {
+// pages: the only ones wanted (the rest are dropped after): boxes on the others are just taken off.
+function burnWidgets(doc, { print = false, view = false, skipped = null, stale = null, pages = null } = {}) {
   const ctx = doc.context;
+  const only = pages ? new Set(pages) : null;
   const boxes = new Set(); // the boxes taken off (references)
   const parents = new Set(); // their /StructParent keys in the tags' ParentTree
   const failed = new Set(); // field names
   let detached = false;
   try {
     const plan = [];
-    for (const page of doc.getPages()) {
+    for (const [pi, page] of doc.getPages().entries()) {
       const annots = page.node.lookupMaybe(ANNOTS, PDFArray);
       const off = [];
       for (let i = 0; i < (annots?.size() || 0); i++) {
@@ -3285,8 +3287,10 @@ function burnWidgets(doc, { print = false, view = false, skipped = null, stale =
         if (r instanceof PDFRef) boxes.add(String(r));
         const sp = d.get(N('StructParent'));
         if (sp instanceof PDFNumber) parents.add(sp.asNumber());
+        if (only && !only.has(pi)) continue;
         const flags = d.lookup(N('F'))?.asNumber?.() || 0;
         if (flags & 2 || (print && !(flags & 4)) || (view && (flags & 32))) continue; // (view: nor NoView ones)
+        if ((print || view) && unseenSignature(ctx, d)) continue;
         if (stale?.has(d)) { failed.add(fieldNameOf(ctx, d)); continue; }
         let drawn = false;
         try { drawn = drawAnnotIntoPage(doc, page, d, { oc: ocOf(ctx, d.get(N('OC'))) }); } catch (err) { console.warn('Form field box not drawn:', err); }
@@ -3311,6 +3315,9 @@ function burnWidgets(doc, { print = false, view = false, skipped = null, stale =
     }
   }
 }
+// A signature or time stamp made to be invisible: signed, with nothing to show for it. Nothing is missing
+// from a print or a picture of the page without it.
+const unseenSignature = (ctx, d) => String(inheritedOf(ctx, d, 'FT') || '') === '/Sig' && !d.lookupMaybe(N('AP'), PDFDict)?.get(N('N'));
 // A layer for drawing on (/OC in a page's Properties): an optional content group, which is always
 // its own object, or a membership dictionary (OCMD), its own object or not. Anything else: none
 // (a viewer ignores a layer it can't read, so the box is drawn as always shown).
@@ -3702,7 +3709,7 @@ export async function printPdf(baseBytes, items, { pages, markups = true, drawin
     try { over = !typed && markupOverField(fdoc, list, items, pages, layers); } catch (err) { console.warn('Form fields not checked for markups over them:', err); }
     if (typed || over || fieldsView) {
       await applyForm(fdoc, fields, formValues, getFont);
-      try { await flattenFields(fdoc, { print: !fieldsView, view: fieldsView, skipped }); } catch (err) {
+      try { await flattenFields(fdoc, { print: !fieldsView, view: fieldsView, skipped, pages }); } catch (err) {
         // Left as a form for the printer to draw: saved without making the looks again (which is what
         // failed), and the user told the values may not print, nor markups over them on top.
         console.warn('Form not drawn into the print:', err);
@@ -3717,8 +3724,9 @@ export async function printPdf(baseBytes, items, { pages, markups = true, drawin
   }
   const doc = await PDFDocument.load(bytes, { updateMetadata: false });
   // A value that comes without a look (made by an app that leaves drawing it to the viewer) is given one first.
-  if (bakeAnnots && drawing && valueWithoutLook(doc, pages)) {
-    try { await flattenFields(doc, { print: !annotView, view: annotView, skipped }); } catch (err) {
+  // (Not when drawing the form in has failed already, and been said.)
+  if (bakeAnnots && drawing && formOk && valueWithoutLook(doc, pages, annotView)) {
+    try { await flattenFields(doc, { print: !annotView, view: annotView, skipped, pages }); } catch (err) {
       console.warn('Form not drawn into the print:', err);
       formOk = false;
       skipped?.push('FormNotFlat');
@@ -3737,12 +3745,16 @@ export async function printPdf(baseBytes, items, { pages, markups = true, drawin
   return doc.save({ updateFieldAppearances: formOk });
 }
 
-// Whether a form field on these pages has a value but nothing drawn for it.
-function valueWithoutLook(doc, pages) {
+// Whether a form field on these pages has a value but nothing drawn for it (one that prints, or with view
+// one that shows: as printAnnots goes by). Signatures aren't given a look: one without is invisible.
+function valueWithoutLook(doc, pages, view = false) {
   const only = pages ? new Set(pages) : null;
   return doc.getPages().some((page, i) => (!only || only.has(i)) && (page.node.lookupMaybe(ANNOTS, PDFArray)?.asArray() || []).some((r) => {
     const d = doc.context.lookup(r);
-    return d instanceof PDFDict && subtypeOf(d) === 'Widget' && !d.lookupMaybe(N('AP'), PDFDict)?.get(N('N')) && widgetHasValue(doc.context, d);
+    if (!(d instanceof PDFDict) || subtypeOf(d) !== 'Widget' || unseenSignature(doc.context, d)) return false;
+    const flags = d.lookup(N('F'))?.asNumber?.() || 0;
+    if (view ? (flags & 2) || (flags & 32) : !(flags & 4) || (flags & 2)) return false;
+    return !d.lookupMaybe(N('AP'), PDFDict)?.get(N('N')) && widgetHasValue(doc.context, d);
   }));
 }
 

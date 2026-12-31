@@ -32200,7 +32200,7 @@ async function exportSetPdf(only = null, { print = false, revs = 'latest' } = {}
         const unsure = [];
         // Printing: signatures, form fields and other apps' markups are drawn into the pages, as in the Print
         // window. Putting the sheets together leaves the form behind, and Windows draws no fields without it.
-        const out = await printPdf(res.bytes, items, { pages, markups, getAsset, skipped: unsure, looks: res.looks, bakeAnnots: print });
+        const out = await printPdf(res.bytes, items, { pages, markups, getAsset, skipped: unsure, looks: res.looks, bakeAnnots: print, getFont: HOST ? fontFile : null });
         leftOut.push(...unsure);
         if (unsure.includes('Unpruned')) unprunedFiles.push(baseName(path));
         printed.set(path, { bytes: out, pages });
