@@ -9,7 +9,7 @@ import * as pdfjsLib from '../vendor/pdf.min.mjs';
 import { tokenize, decodeStream } from './textedit.js';
 import { applyRedactions, FAR } from './redact.js';
 import { splitOwned } from './pages.js';
-import { pruneResources } from './pdfio.js';
+import { pruneResources, shownByFile } from './pdfio.js';
 
 const norm = (r) => [Math.min(r[0], r[2]), Math.min(r[1], r[3]), Math.max(r[0], r[2]), Math.max(r[1], r[3])];
 
@@ -590,7 +590,7 @@ export async function recolorContent(bytes, pages, rgb) {
 // PlanMark doesn't change); onMarkups, layers whose drawing was flattened but that stay in the list
 // because markups are on them (with their state); removed, the hidden ones whose drawing was deleted
 // (of both kinds).
-export async function flattenLayers(bytes, hidden, only = null, { markupLayers = null, _left = null } = {}) {
+export async function flattenLayers(bytes, hidden, only = null, { markupLayers = null, asInFile = null, _left = null } = {}) {
   const doc = await PDFDocument.load(bytes, { updateMetadata: false, parseSpeed: ParseSpeeds.Fastest });
   const ctx = doc.context;
   const N = (k) => PDFName.of(k);
@@ -641,7 +641,8 @@ export async function flattenLayers(bytes, hidden, only = null, { markupLayers =
     }
   }
   const flat = (v) => { const nm = ocgName(v); return nm !== null && (!only || only.has(nm)); };
-  const on = (v) => !hidden.has(ocgName(v)); // a flattened layer's state from now on
+  const fileShows = asInFile?.size ? shownByFile(doc) : null; // (names with some layers on and some off: each as the file has it)
+  const on = (v) => (asInFile?.has(ocgName(v)) ? fileShows(v) : !hidden.has(ocgName(v))); // a flattened layer's state from now on
   const used = new Set(); // names of flattened layers the drawing used
   // An /OC value with the flattened layers fixed at their state: true (always showing), false
   // (never), or null (still up to layers that stay). /P and /VE as the PDF spec has them.
@@ -960,7 +961,7 @@ export async function flattenLayers(bytes, hidden, only = null, { markupLayers =
     const all = only ? [...only] : [...new Set(nameByRef.values())];
     const fewer = new Set(all.filter((n) => !stuck.includes(n)));
     const left = [...(_left || []), ...stuck];
-    return fewer.size ? flattenLayers(bytes, hidden, fewer, { markupLayers, _left: left }) : { bytes, flattened: [], removed: [], left, onMarkups: [] };
+    return fewer.size ? flattenLayers(bytes, hidden, fewer, { markupLayers, asInFile, _left: left }) : { bytes, flattened: [], removed: [], left, onMarkups: [] };
   }
   const flattened = [...want].filter((n) => !byAnnots.has(n) && !blocked.has(n));
   const onMarkups = [...want].filter((n) => byAnnots.has(n));
