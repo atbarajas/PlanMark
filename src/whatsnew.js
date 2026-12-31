@@ -3,6 +3,28 @@
 // Plain words, written for the people using PlanMark, not for programmers.
 
 export const WHATS_NEW = {
+  '2026.12.25': {
+    title: 'PlanMark 2026.12.25',
+    intro: 'Printed sets keep their signatures and form fields, signed PDFs are protected when you print into them, and hidden layers stay hidden.',
+    groups: [
+      { head: 'Printing', short: 'signatures and form fields print with a drawing set.', items: [
+        'Fixed: Print set could leave out signatures, form fields and other apps\' markups. They\'re now drawn into the sheets, on Mac and Windows.',
+        'Printing into an existing PDF no longer adds pages to a signed one, which broke its signature. Replacing a signed PDF\'s pages tells you first that the signature goes.',
+        'The print preview shows pictures you\'ve placed.',
+      ] },
+      { head: 'Layers', short: 'what\'s hidden in the PDF stays hidden.', items: [
+        'Fixed: when pages were combined or printed into another PDF, a layer could be switched on or off by another layer with the same name.',
+        'Layers in one PDF that share a name each stay on or off as the PDF has them, until you switch that name in the Layers panel.',
+        'Fixed: on Windows, some hidden layers meant only for design work still showed and printed.',
+      ] },
+      { head: 'Placed pictures', short: 'in the markup summary and for AI apps too.', items: [
+        'Fixed: PNG and JPG pictures placed on a sheet were missing from the markup summary\'s snapshots and from the page picture that connected AI apps see.',
+      ] },
+      { head: 'Menus', short: 'rows that open another menu can be read.', items: [
+        'Fixed: in the light look, a menu row with a second menu turned white on pale gray when you pointed at it.',
+      ] },
+    ],
+  },
   '2026.12.24': {
     title: 'PlanMark 2026.12.24',
     intro: 'Redact now also removes copies of redacted content that don\'t show on the page. If you\'ve redacted PDFs with an older version, redact them again from the originals.',
