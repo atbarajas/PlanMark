@@ -3553,8 +3553,10 @@ function markupOverField(doc, list, all, pages = null, layers = null) {
 //   its answers missing), but every version draws page content.
 // - signatures, push buttons and read-only fields that have to do with layers, on one themselves or with
 //   parts of their look on one: PDFium draws fields without looking at layers, but page content with them.
+// One on a layer that has no look saved (PDFium makes one up) can't be drawn in: it's marked hidden while
+// its layer is off, by `oc`, PDF.js's record of what's on.
 // Answers the bytes unchanged when there's nothing to do. Only for drawing: never saved.
-export async function fieldsIntoPages(bytes) {
+export async function fieldsIntoPages(bytes, oc = null) {
   const doc = await PDFDocument.load(bytes, { updateMetadata: false, parseSpeed: ParseSpeeds.Fastest });
   const inherit = (d, key) => { for (let x = d, k = 0; x instanceof PDFDict && k < 20; x = x.lookup(PDFName.of('Parent')), k++) { const v = x.lookup(PDFName.of(key)); if (v !== undefined) return v; } return undefined; };
   const num = (v) => (v instanceof PDFNumber ? v.asNumber() : 0);
@@ -3571,7 +3573,22 @@ export async function fieldsIntoPages(bytes) {
       return all instanceof PDFDict && all.keys().some((n) => { const o = all.lookup(n); return layered(o instanceof PDFStream ? o.dict : o, seen); });
     });
   };
+  // Whether a field's layer (or a set of layers it depends on) is off.
+  const id = (v) => (v instanceof PDFRef ? `${v.objectNumber}R${v.generationNumber || ''}` : null); // (as PDF.js names them)
+  const expr = (arr, depth = 0) => arr.asArray().map((v, i) => { // a /VE: [/And | /Or | /Not, layer or another one, …]
+    const o = doc.context.lookup(v);
+    return i === 0 && o instanceof PDFName ? o.decodeText() : o instanceof PDFArray ? (depth < 10 ? expr(o, depth + 1) : null) : id(v);
+  }).filter(Boolean);
+  const isOff = (ref) => {
+    const d = doc.context.lookup(ref);
+    if (!oc || !(d instanceof PDFDict)) return false;
+    if (d.lookup(PDFName.of('Type')) !== PDFName.of('OCMD')) return !!id(ref) && !oc.isVisible({ type: 'OCG', id: id(ref) });
+    const [ve, list, p] = ['VE', 'OCGs', 'P'].map((k) => d.lookup(PDFName.of(k)));
+    const ids = (list instanceof PDFArray ? list.asArray() : [d.get(PDFName.of('OCGs'))]).map(id).filter(Boolean);
+    return !oc.isVisible({ type: 'OCMD', ids, policy: p instanceof PDFName ? p.decodeText() : null, expression: ve instanceof PDFArray ? expr(ve) : null });
+  };
   let made = 0;
+  let hid = 0;
   for (const page of doc.getPages()) {
     const annots = page.node.Annots();
     if (!annots) continue;
@@ -3585,7 +3602,8 @@ export async function fieldsIntoPages(bytes) {
         const ft = inherit(a, 'FT')?.toString();
         const ff = num(inherit(a, 'Ff'));
         if (!(ff & 1) && ft !== '/Sig' && !(ft === '/Btn' && ff & 0x10000)) return null; // (one to fill in)
-        if (num(a.lookup(PDFName.of('F'))) & (2 | 32)) return null; // (hidden: not drawn anyway)
+        const flags = num(a.lookup(PDFName.of('F')));
+        if (flags & (2 | 32)) return null; // (hidden: not drawn anyway)
         const ap = a.lookup(PDFName.of('AP'));
         let nRef = ap instanceof PDFDict ? ap.get(PDFName.of('N')) : null;
         let n = nRef instanceof PDFRef ? doc.context.lookup(nRef) : nRef;
@@ -3594,9 +3612,12 @@ export async function fieldsIntoPages(bytes) {
           nRef = as instanceof PDFName ? n.get(as) : null;
           n = nRef instanceof PDFRef ? doc.context.lookup(nRef) : nRef;
         }
-        if (!(n instanceof PDFStream)) return null; // (no look of its own)
-        const oc = a.get(PDFName.of('OC'));
-        if (!(ft === '/Tx' && ff & 1) && !oc && !layered(n.dict)) return null; // (drawn well enough as a field)
+        const layer = a.get(PDFName.of('OC'));
+        if (!(n instanceof PDFStream)) { // (no look of its own)
+          if (layer && isOff(layer)) { a.set(PDFName.of('F'), PDFNumber.of(flags | 2)); hid++; }
+          return null;
+        }
+        if (!(ft === '/Tx' && ff & 1) && !layer && !layered(n.dict)) return null; // (drawn well enough as a field)
         const rect = a.lookup(PDFName.of('Rect'));
         const bb = n.dict.lookup(PDFName.of('BBox'));
         if (!(rect instanceof PDFArray) || !(bb instanceof PDFArray)) return null;
@@ -3613,19 +3634,23 @@ export async function fieldsIntoPages(bytes) {
         n.dict.set(PDFName.of('Type'), PDFName.of('XObject'));
         n.dict.set(PDFName.of('Subtype'), PDFName.of('Form'));
         const sx = (rx1 - rx0) / (tx1 - tx0), sy = (ry1 - ry0) / (ty1 - ty0);
-        return { ref: nRef instanceof PDFRef ? nRef : doc.context.register(n), oc, cm: [sx, 0, 0, sy, rx0 - tx0 * sx, ry0 - ty0 * sy] };
+        // One that stays upright on a turned page (NoRotate) turns about its top left corner (PDF 12.5.3).
+        const turn = flags & 16 ? (((page.getRotation().angle % 360) + 360) % 360) : 0;
+        const [cos, sin] = [[1, 0], [0, 1], [-1, 0], [0, -1]][Math.round(turn / 90) % 4];
+        const upright = turn ? [cos, sin, -sin, cos, rx0 - rx0 * cos + ry1 * sin, ry1 - rx0 * sin - ry1 * cos] : null;
+        return { ref: nRef instanceof PDFRef ? nRef : doc.context.register(n), layer, upright, cm: [sx, 0, 0, sy, rx0 - tx0 * sx, ry0 - ty0 * sy] };
       })();
       if (!take) { keep.push(raw); continue; }
-      const name = `PMro${made++}`;
       const { XObject, Resources } = page.node.normalizedEntries();
+      let props = Resources.lookup(PDFName.of('Properties'));
+      if (take.layer && !(props instanceof PDFDict)) { props = doc.context.obj({}); Resources.set(PDFName.of('Properties'), props); }
+      let name; // (one the page doesn't use yet)
+      do name = `PMro${made++}`; while (XObject.has(PDFName.of(name)) || (props instanceof PDFDict && props.has(PDFName.of(name))));
       XObject.set(PDFName.of(name), take.ref);
-      const draw = `q ${take.cm.map((v) => +v.toFixed(6)).join(' ')} cm /${name} Do Q\n`;
-      if (take.oc) { // on the field's own layer
-        let props = Resources.lookup(PDFName.of('Properties'));
-        if (!(props instanceof PDFDict)) { props = doc.context.obj({}); Resources.set(PDFName.of('Properties'), props); }
-        props.set(PDFName.of(name), take.oc);
-      }
-      ops += take.oc ? `/OC /${name} BDC\n${draw}EMC\n` : draw;
+      const cm = (m) => `${m.map((v) => +v.toFixed(6)).join(' ')} cm`;
+      const draw = `q ${take.upright ? `${cm(take.upright)} ` : ''}${cm(take.cm)} /${name} Do Q\n`;
+      if (take.layer) props.set(PDFName.of(name), take.layer); // the field's own layer
+      ops += take.layer ? `/OC /${name} BDC\n${draw}EMC\n` : draw;
     }
     if (!ops) continue;
     page.node.set(PDFName.of('Annots'), doc.context.obj(keep));
@@ -3636,7 +3661,7 @@ export async function fieldsIntoPages(bytes) {
     const post = doc.context.register(doc.context.stream(`Q\n${ops}`));
     page.node.set(PDFName.of('Contents'), doc.context.obj([pre, ...parts, post]));
   }
-  return made ? doc.save({ useObjectStreams: false }) : bytes;
+  return made || hid ? doc.save({ useObjectStreams: false }) : bytes;
 }
 
 // ---------- printing ----------

@@ -1635,14 +1635,16 @@ function nativeLoad(bytes, layerKey = '', pdf = state.pdf) {
   if (!nativeWanted() || !bytes) return null;
   const id = `n${++nativeSeq}x${Date.now().toString(36)}`;
   const n = { id, lanes: 1, layerKey };
+  const shown = layerKey ? state.ocConfig : null; // (layers switched here; else as the PDF has them)
   const withFields = async (b) => {
     if (!b) return b;
     try {
       const fields = await pdf?.getFieldObjects();
       if (!fields) return b;
       const text = Object.values(fields).some((list) => list.some((f) => f.type === 'text' && f.editable === false && !f.hidden));
-      const layers = Object.keys((await pdf.getOptionalContentConfig())?.getGroups() || {}).length > 0;
-      return text || layers ? await fieldsIntoPages(b) : b;
+      const oc = shown || await pdf.getOptionalContentConfig();
+      const layers = Object.keys(oc?.getGroups() || {}).length > 0;
+      return text || layers ? await fieldsIntoPages(b, oc) : b;
     } catch (err) { console.warn('Form fields for the system engine: left as they are', err); return b; }
   };
   // How many helpers draw the part on screen side by side ("lanes"): the page cuts it into that many strips.

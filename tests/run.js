@@ -11997,6 +11997,56 @@ test('signatures and fields that have to do with layers are drawn into the pages
   eq(await show(false, false), { off: '-', button: '-', on: '-', both: '-', not: 'blue', inside: 'red', deeper: 'red', picture: 'red', text: '-', box: '-' }, 'every layer off');
 });
 
+test('a signature drawn into the page: upright on a turned page, no name taken twice, and one without a look', async () => {
+  const { fieldsIntoPages } = await import('../src/pdfio.js');
+  const { PDFDocument: D, PDFName: Nm, PDFString: Str, degrees } = await import('../vendor/pdf-lib.esm.min.js');
+  // A page with one signature (red, a blue corner at its bottom left) on a layer.
+  const make = async ({ turned = 0, flags = 4, on = true, more = () => {} }) => {
+    const d = await D.create();
+    const c = d.context;
+    const pg = d.addPage([300, 200]);
+    pg.setRotation(degrees(turned));
+    const layer = c.register(c.obj({ Type: 'OCG', Name: Str.of('L') }));
+    d.catalog.set(Nm.of('OCProperties'), c.obj({ OCGs: [layer], D: { OFF: on ? [] : [layer] } }));
+    const look = c.register(c.stream('1 0 0 rg 0 0 80 30 re f 0 0 1 rg 0 0 10 10 re f', { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, 80, 30], Resources: {} }));
+    const w = c.register(c.obj({ Type: 'Annot', Subtype: 'Widget', FT: 'Sig', T: Str.of('S'), Rect: [120, 80, 200, 110], F: flags, AP: { N: look }, OC: layer }));
+    more(pg, c, c.lookup(w));
+    pg.node.set(Nm.of('Annots'), c.obj([w]));
+    d.catalog.set(Nm.of('AcroForm'), c.obj({ Fields: [w] }));
+    const bytes = await d.save();
+    const pdf = await pdfjsLib.getDocument({ data: bytes.slice() }).promise;
+    const out = await fieldsIntoPages(bytes, await pdf.getOptionalContentConfig());
+    await pdf.destroy();
+    return out;
+  };
+  // Where a color is on the page, as shown: [left, top, right, bottom].
+  const where = async (bytes) => {
+    const pdf = await pdfjsLib.getDocument({ data: bytes.slice() }).promise;
+    const pg = await pdf.getPage(1);
+    const vp = pg.getViewport({ scale: 1 });
+    const c = document.createElement('canvas'); c.width = vp.width; c.height = vp.height;
+    const g = c.getContext('2d', { willReadFrequently: true });
+    await pg.render({ canvasContext: g, viewport: vp, annotationMode: pdfjsLib.AnnotationMode.DISABLE }).promise;
+    await pdf.destroy();
+    const px = g.getImageData(0, 0, c.width, c.height).data;
+    const box = (k) => { let b = null; for (let y = 0; y < c.height; y++) for (let x = 0; x < c.width; x++) { const q = (y * c.width + x) * 4; if ([0, 1, 2].every((n) => (n === k ? px[q + n] > 200 : px[q + n] < 60))) b = b ? [Math.min(b[0], x), Math.min(b[1], y), Math.max(b[2], x + 1), Math.max(b[3], y + 1)] : [x, y, x + 1, y + 1]; } return b; };
+    return { red: box(0), green: box(1), blue: box(2) };
+  };
+  // (the places PDFium itself draws them in when they're left as fields)
+  for (const [turned, red, blue] of [[0, [120, 90, 200, 120], [120, 110, 130, 120]], [90, [110, 120, 190, 150], [110, 140, 120, 150]], [180, [180, 110, 260, 140], [180, 130, 190, 140]], [270, [90, 180, 170, 210], [90, 200, 100, 210]]]) {
+    const got = await where(await make({ turned, flags: 4 | 16 }));
+    eq([got.red, got.blue], [red, blue], `NoRotate on a page turned ${turned}`);
+  }
+  eq((await where(await make({ turned: 90 }))).red, [80, 120, 110, 200], 'without NoRotate it turns with the page');
+  const kept = await where(await make({ more: (pg, c) => {
+    pg.node.set(Nm.of('Resources'), c.obj({ XObject: { PMro0: c.register(c.stream('0 1 0 rg 0 0 50 50 re f', { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, 50, 50], Resources: {} })) } }));
+    pg.node.set(Nm.of('Contents'), c.register(c.stream('/PMro0 Do')));
+  } }));
+  eq([kept.green, kept.red], [[0, 150, 50, 200], [120, 90, 200, 120]], 'the page\'s own drawing of the same name is kept');
+  const flag = async (on) => { const d = await D.load(await make({ on, more: (pg, c, w) => w.delete(Nm.of('AP')) })); return d.context.lookup(d.getPages()[0].node.Annots().get(0)).lookup(Nm.of('F')).asNumber(); };
+  eq([await flag(false), await flag(true)], [6, 4], 'no look saved: hidden while its layer is off');
+});
+
 section('Dimensions');
 test('a new dimension\'s line sits off the measured object, above it unless pulled to the other side', () => {
   const A = [100, 100], B = [300, 100], up = [0, 1]; // PDF y runs up the page
