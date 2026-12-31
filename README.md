@@ -1998,7 +1998,8 @@ Shortcuts: ⌘Z / ⇧⌘Z undo and redo, ⌘S saves, ⌘O opens, ⌘+ / ⌘− z
     - **Fit to paper** scales each sheet to the paper;
     - **Actual size (100%)** prints to scale, e.g. on a large-format plotter;
     - **Shrink oversized sheets only** leaves smaller sheets alone.
-  - It shows the sheet's size, so you know whether it fits the paper.
+  - It shows the sheet's size, so you know whether it fits the paper. PDFs that measure in units of their
+    own (some very big sheets do) print at their real size too.
   - **Send to:** the printer, a **new PDF file**, or an **existing PDF**: add the printed pages
     to its **end**, to its **start**, or **replace** its pages. Sheets keep their full size. The
     existing PDF keeps its bookmarks and markups; if it names its sheets, those names stay and

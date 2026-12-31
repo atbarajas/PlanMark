@@ -9,6 +9,8 @@ namespace PlanMark;
 // Windows' print window picks the printer, paper, copies and pages; PDFium draws each sheet straight
 // onto the printer (sharp vector lines, as Chrome and Edge print PDFs). Each sheet is turned to
 // suit its shape (wide sheets print landscape).
+// The PDF comes with every page in plain points (pageInPoints in src/pdfio.js): PDFium leaves out a page's own
+// unit (/UserUnit), so RawSize wouldn't be its real size otherwise.
 static class Printing
 {
     // [{ name, default }] for PlanMark's own Print window.
@@ -60,27 +62,6 @@ static class Printing
         Show(owner, pdf, title, "actual", new DirectJob(printer, paper, Math.Max(1, copies), collate));
 
     public record DirectJob(string Printer, string Paper, int Copies, bool Collate);
-
-    // Where a sheet of pw x ph points goes on the paper, and how big, in 1/100 inch from the paper's top-left
-    // corner. "area" is the part the printer can reach: its margins needn't be the same on both sides.
-    static (double x, double y, double w, double h) Place(string scaling, double pw, double ph, double paperW, double paperH,
-                                                          double areaX, double areaY, double areaW, double areaH)
-    {
-        double actual = 100.0 / 72;                            // 1/100 inch per point at real size
-        double fit = Math.Min(areaW / pw, areaH / ph);
-        double s = scaling == "actual" ? actual : scaling == "shrink" ? Math.Min(actual, fit) : fit;
-        double w = pw * s, h = ph * s;
-        // Fitted sheets are centered in the printable area, the others on the paper.
-        if (scaling == "fit") return (areaX + (areaW - w) / 2, areaY + (areaH - h) / 2, w, h);
-        double x = (paperW - w) / 2, y = (paperH - h) / 2;
-        // A shrunk sheet, or a small one, always fits the printable area: moved into it if it sticks out.
-        if (scaling == "shrink")
-        {
-            x = Math.Max(areaX, Math.Min(x, areaX + areaW - w));
-            y = Math.Max(areaY, Math.Min(y, areaY + areaH - h));
-        }
-        return (x, y, w, h);
-    }
 
     public static bool Show(DocForm owner, byte[] pdf, string title, string scaling, DirectJob direct = null)
     {
@@ -152,7 +133,7 @@ static class Printing
                         try
                         {
                             var (pw, ph) = Pdfium.RawSize(page);              // points (1/72 inch)
-                            var (x, y, w, h) = Place(scaling, pw, ph, paperW, paperH, areaX, areaY, areaW, areaH);
+                            var (x, y, w, h) = Placement.Place(scaling, pw, ph, paperW, paperH, areaX, areaY, areaW, areaH);
                             double left = x - hx, top = y - hy;                 // from the drawing origin
                             var hdc = g.GetHdc();
                             try

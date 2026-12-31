@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <!-- Runs win/Pdfium.cs on a Mac (same PDFium build, macOS edition) to check page drawing.
-       Usage: dotnet run with arguments: an output folder, then PDF files. -->
+       Usage: dotnet run with arguments: an output folder, then PDF files. Program.cs has the other checks. -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net8.0</TargetFramework>
@@ -10,6 +10,7 @@
   <ItemGroup>
     <Compile Include="../Pdfium.cs" />
     <Compile Include="../RenderPool.cs" />
+    <Compile Include="../Placement.cs" />
     <PackageReference Include="bblanchon.PDFium.macOS" Version="158.0.8125" />
   </ItemGroup>
 </Project>

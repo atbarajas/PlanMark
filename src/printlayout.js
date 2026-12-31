@@ -4,10 +4,11 @@
 // get the same sheets: each output page is exactly the paper size, and the printer prints it at
 // 100% with no scaling of its own.
 //
-// A page's "display" box is the page as you see it (rotation applied, origin bottom-left, y up).
+// A page's "display" box is the page as you see it (rotation applied, origin bottom-left, y up), at its
+// real size: a PDF can say its units are bigger than a point (/UserUnit), which counts here.
 
 import { PDFDocument, PDFName, StandardFonts, rgb, pushGraphicsState, popGraphicsState, concatTransformationMatrix, drawObject, rectangle, clip, endPath, setGraphicsState, setFillingGrayscaleColor, fill } from '../vendor/pdf-lib.esm.min.js';
-import { dropUnreachable, pruneResources } from './pdfio.js';
+import { dropUnreachable, pruneResources, pageUnit, shownBox } from './pdfio.js';
 
 export const PAPERS = [ // when the printer can't say which papers it takes (and for Save as PDF)
   { id: 'letter', name: 'Letter (8.5 × 11 in)', w: 612, h: 792 },
@@ -131,8 +132,11 @@ export function layoutSheets(pages, o) {
 }
 
 // A page's form as drawn in display space: its user-space point (u, v) -> display (x, y), for the
-// page's crop box [bx, by, w0, h0] and /Rotate r (clockwise).
-export function displayMatrix(r, [bx, by, w0, h0]) {
+// page's crop box [bx, by, w0, h0], /Rotate r (clockwise) and unit (points per unit, see pageUnit).
+export function displayMatrix(r, box, unit = 1) {
+  return turnMatrix(r, box).map((v) => v * unit);
+}
+function turnMatrix(r, [bx, by, w0, h0]) {
   switch (((r % 360) + 360) % 360) {
     case 90: return [0, -1, 1, 0, -by, w0 + bx];
     case 180: return [-1, 0, 0, -1, w0 + bx, h0 + by];
@@ -158,12 +162,12 @@ export async function imposePdf(bytes, sheets, { grayscale = false, labels = nul
     if (!forms.has(i)) {
       const pg = srcPages[i];
       if (!pg.node.Contents()) { forms.set(i, null); return null; } // a blank page: nothing to draw
-      const cb = pg.getCropBox();
+      const cb = shownBox(pg);
       // An identity matrix: the form keeps the page's own coordinates and displayMatrix moves it
       // (pdf-lib would otherwise shift it by the crop box's corner too, so it'd move twice).
       const f = await out.embedPage(pg, { left: cb.x, bottom: cb.y, right: cb.x + cb.width, top: cb.y + cb.height }, [1, 0, 0, 1, 0, 0]);
       await f.embed(); // now, while the page is still in the document (its inherited resources)
-      forms.set(i, { f, M: displayMatrix(pg.getRotation().angle || 0, [cb.x, cb.y, cb.width, cb.height]) });
+      forms.set(i, { f, M: displayMatrix(pg.getRotation().angle || 0, [cb.x, cb.y, cb.width, cb.height], pageUnit(pg)) });
     }
     return forms.get(i);
   };
