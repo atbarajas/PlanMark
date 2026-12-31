@@ -241,7 +241,7 @@ sealed class ProcessDrawer : IDrawer, IDisposable
         if (!Alive) return null;
         long n;
         lock (gate) { n = ++asked; waiting = true; }
-        using var clock = new Timer(_ => TooLong(n), null, limit, Timeout.InfiniteTimeSpan);
+        using var clock = new System.Threading.Timer(_ => TooLong(n), null, limit, Timeout.InfiniteTimeSpan);
         try
         {
             w.Write(kind);
