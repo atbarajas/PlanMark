@@ -35,7 +35,10 @@ export const SCALE_PRESETS = [
   { group: 'Other', label: '1:1 (full size)', ratio: 1, display: 'in' },
 ];
 
-export const ratioToInchesPerPt = (ratio) => ratio / 72;
+// Real inches per unit of the page's own space, for a scale (ratio) on the printed sheet. That unit is a
+// point, 1/72 inch, unless the page says it's `unit` points (/UserUnit).
+export const ratioToInchesPerPt = (ratio, unit = 1) => (ratio * unit) / 72;
+export const inchesPerPtToRatio = (ipp, unit = 1) => (ipp * 72) / unit;
 
 // How many decimals (or, feet & inches, the finest fraction of an inch) measurements show:
 // Preferences › Units › Precision. Only what's shown: values, totals and exports keep every digit.
@@ -117,8 +120,9 @@ export function parseLength(str, defaultUnit = 'ft') {
 }
 
 // Human label for a scale that didn't come from a preset (custom / calibrated).
-export function scaleLabel(inchesPerPt, display) {
-  const realPerPaperInch = inchesPerPt * 72;
+// `unit`: the points in one unit of its page.
+export function scaleLabel(inchesPerPt, display, unit = 1) {
+  const realPerPaperInch = inchesPerPtToRatio(inchesPerPt, unit);
   // (the scale's own name: as precise as the calibration, to four places, whatever measurements
   // show; a round scale reads as one: 1" = 20', not 1" = 20.0000')
   const d = (v, n = 4) => String(+v.toFixed(n));

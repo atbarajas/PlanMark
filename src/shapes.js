@@ -11,11 +11,11 @@
 import { textWidth, faceWidth, ownWidth, inkOf, hasFamily, installedFamily, pickFace, faceReady, fallbackReady, coverageRuns, runWidth } from './fonts.js';
 import { formStampPrims, formSummary } from './formstamp.js';
 import { frame, frameMatrix, axes, leaderPath, rectCorners, applyM, bendArc, bentPoints, hasBends, FINE_ARC } from './geometry.js';
-import { measureInfo, polyArea, TYPE_NAMES, viewportAt, segmentLabels, countIndex } from './measure.js';
+import { measureInfo, polyArea, TYPE_NAMES, viewportAt, segmentLabels, countIndex, paperUnit } from './measure.js';
 import { tsGeometry, tsName } from './truescale.js';
 import { symbolPrims, symbolById } from './symbols.js';
 import './quickmarks.js'; // the quick marks (√, ≈, numbers in circles…) are symbols too, wherever markups are drawn
-import { UNIT_IN, displayBaseUnit, isMetric } from './units.js';
+import { UNIT_IN, displayBaseUnit, isMetric, inchesPerPtToRatio } from './units.js';
 import { HATCH_GAP, hatchPieces, cleanSpec } from './hatch.js';
 import { seqTextOf } from './sequence.js'; // (a numbered shape's text: its number, for the Markups list)
 
@@ -1882,10 +1882,10 @@ function tsymPrims(it, rot, items) {
 function scaleBarPrims(it, sc, at, rot, color, width) {
   const p = it.p || {};
   const disp = sc.display || 'ft';
-  const base = isMetric(disp) ? (disp === 'mm' && sc.inchesPerPt * 72 < 40 ? 'mm' : 'm') : displayBaseUnit(disp) === 'in' ? 'in' : displayBaseUnit(disp) === 'yd' ? 'yd' : 'ft';
+  const base = isMetric(disp) ? (disp === 'mm' && inchesPerPtToRatio(sc.inchesPerPt, paperUnit(it.page)) < 40 ? 'mm' : 'm') : displayBaseUnit(disp) === 'in' ? 'in' : displayBaseUnit(disp) === 'yd' ? 'yd' : 'ft';
   const unitIn = UNIT_IN[base];
-  const ptPerUnit = unitIn / sc.inchesPerPt; // paper points for one real unit
-  const want = Math.max(0.5, +p.len || 3) * 72; // paper points, about
+  const ptPerUnit = unitIn / sc.inchesPerPt; // for one real unit, in units of the page
+  const want = (Math.max(0.5, +p.len || 3) * 72) / paperUnit(it.page); // that many inches on paper, about
   // A round step for a quarter of the bar: 1, 2, 2.5 or 5 × 10ⁿ units; the bar is 0 · s · 2s · 4s.
   const raw = want / 4 / ptPerUnit;
   const mag = 10 ** Math.floor(Math.log10(raw));
