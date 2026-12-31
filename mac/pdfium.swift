@@ -120,10 +120,10 @@ enum RenderWorker {
         }
         // As the web engine shows them, and PlanMark for Windows: no form fields (PlanMark lays its own over
         // the page) except signatures, push buttons and read-only ones. Returns the form if any are left.
-        // (Fields on a layer that's off come marked hidden: see hideOffLayerFields in src/pdfio.js.)
+        // (Fields that have to do with layers come drawn into the page: see fieldsIntoPages in src/pdfio.js.)
         func prepare(_ id: String, _ doc: OpaquePointer, _ page: OpaquePointer) -> OpaquePointer? {
             let WIDGET: Int32 = 20, PUSHBUTTON: Int32 = 1, SIGNATURE: Int32 = 7
-            let INVISIBLE: Int32 = 1, HIDDEN: Int32 = 2, NOVIEW: Int32 = 32
+            let HIDDEN: Int32 = 2, NOVIEW: Int32 = 32
             var form: OpaquePointer?
             var keep = false
             var i = lib.annotCount(page) - 1
@@ -134,8 +134,9 @@ enum RenderWorker {
                         if form == nil { form = forms[id] ?? lib.initForm(doc, formInfo); forms[id] = form }
                         if let form {
                             let type = lib.fieldType(form, a)
-                            // (hidden, or for paper only: PDFium's form step draws a No View field all the same)
-                            let unseen = lib.annotFlags(a) & (INVISIBLE | HIDDEN | NOVIEW) != 0
+                            // (hidden, or for paper only: PDFium's form step draws a No View field all the same;
+                            // "Invisible" is only about kinds of annotation a reader doesn't know, so not about these)
+                            let unseen = lib.annotFlags(a) & (HIDDEN | NOVIEW) != 0
                             remove = unseen || !(type == SIGNATURE || type == PUSHBUTTON || (lib.fieldFlags(form, a) & 1) != 0)
                             if !remove { keep = true }
                         }

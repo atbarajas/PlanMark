@@ -11933,7 +11933,7 @@ test('projects: a check-out ends once (two check-ins at once, one unconfirmed), 
 });
 
 test('read-only text fields drawn into the pages for macOS\'s engine (some versions leave their text out)', async () => {
-  const { stampReadOnlyText } = await import('../src/pdfio.js');
+  const { fieldsIntoPages } = await import('../src/pdfio.js');
   const { PDFDocument: D } = await import('../vendor/pdf-lib.esm.min.js');
   const doc = await D.create();
   const page = doc.addPage([300, 200]);
@@ -11946,7 +11946,7 @@ test('read-only text fields drawn into the pages for macOS\'s engine (some versi
   ed.setText('typed');
   ed.addToPage(page, { x: 20, y: 40, width: 200, height: 24 });
   const bytes = await doc.save();
-  const out = await stampReadOnlyText(bytes);
+  const out = await fieldsIntoPages(bytes);
   const ink = async (b, rect) => {
     const d = await pdfjsLib.getDocument({ data: b.slice() }).promise;
     const pg = await d.getPage(1);
@@ -11968,29 +11968,33 @@ test('read-only text fields drawn into the pages for macOS\'s engine (some versi
   ok(after.dark > 50, `the read-only answer is in the page now (${after.dark} dark pixels)`);
   eq(after.widgets, ['open'], 'the read-only field is taken off; the editable one stays');
   eq(editable.dark, 0, 'the editable field isn\'t drawn into the page (PlanMark\'s own box shows it)');
-  ok((await stampReadOnlyText(new Uint8Array(await (await D.create()).save()).slice())).length > 0, 'nothing to do: as it was');
+  ok((await fieldsIntoPages(new Uint8Array(await (await D.create()).save()).slice())).length > 0, 'nothing to do: as it was');
 });
 
-test('form fields on a layer that\'s off are marked hidden for the system\'s engine, which doesn\'t look at layers', async () => {
-  const { hideOffLayerFields } = await import('../src/pdfio.js');
-  const { PDFDocument: D, PDFName: Nm } = await import('../vendor/pdf-lib.esm.min.js');
+test('signatures and fields that have to do with layers are drawn into the pages, following the layers', async () => {
+  const { fieldsIntoPages, withLayerStates } = await import('../src/pdfio.js');
   const bytes = new Uint8Array(await (await fetch('fixtures/form-layers.pdf')).arrayBuffer());
-  const pdf = await pdfjsLib.getDocument({ data: bytes.slice() }).promise;
-  const marked = async (b) => {
-    const d = await D.load(b);
-    const at = (x) => d.context.lookup(x);
-    return d.getPages()[0].node.Annots().asArray().map(at).filter((a) => a.has(Nm.of('T')) && (at(a.get(Nm.of('F'))).asNumber() & 2)).map((a) => at(a.get(Nm.of('T'))).decodeText());
+  // What the page content alone shows in each box (the fields themselves aren't drawn here).
+  const seen = async (b) => {
+    const d = await pdfjsLib.getDocument({ data: b.slice() }).promise;
+    const pg = await d.getPage(1);
+    const vp = pg.getViewport({ scale: 1 });
+    const c = document.createElement('canvas'); c.width = vp.width; c.height = vp.height;
+    const g = c.getContext('2d', { willReadFrequently: true });
+    await pg.render({ canvasContext: g, viewport: vp, annotationMode: pdfjsLib.AnnotationMode.DISABLE }).promise;
+    const at = (x) => { const [r, , bl] = g.getImageData(x + 20, 70, 1, 1).data; return r > 200 && bl > 200 ? '-' : r > 200 ? 'red' : 'blue'; };
+    const left = (await pg.getAnnotations()).filter((a) => a.subtype === 'Widget').map((a) => a.fieldName);
+    await d.destroy();
+    return { left, off: at(360), button: at(410), on: at(460), both: at(510), not: at(560), inside: at(610), deeper: at(660), picture: at(710), text: at(760), box: at(810) };
   };
-  eq(await marked(bytes), ['Hidden'], 'as saved, only the hidden one');
-  // As the PDF has them: a layer that's off, one that's on, and fields that depend on both.
-  const oc = await pdf.getOptionalContentConfig();
-  eq(await marked(await hideOffLayerFields(bytes, oc)), ['Hidden', 'Layer off', 'Layer off button', 'Policy off', 'Expression off'], 'those on the layer that\'s off too');
-  // Switched in PlanMark: the one layer on, the other off.
-  for (const [id, g] of Object.entries(oc.getGroups())) oc.setVisibility(id, g.name === 'Off');
-  eq(await marked(await hideOffLayerFields(bytes, oc)), ['Hidden', 'Layer on', 'Policy off'], 'after switching the layers');
-  for (const id of Object.keys(oc.getGroups())) oc.setVisibility(id, true);
-  eq(await marked(await hideOffLayerFields(bytes, oc)), ['Hidden', 'Expression off'], 'all layers on: only the one shown when a layer is off');
-  await pdf.destroy();
+  const show = async (off, on) => { const { left, ...r } = await seen(await fieldsIntoPages(await withLayerStates(bytes, [{ name: 'Off', visible: off }, { name: 'On', visible: on }]))); return r; };
+  const first = await seen(await fieldsIntoPages(bytes));
+  // (a hidden or No View field, one to fill in, and those with nothing on a layer stay fields; the read-only text went in as before)
+  eq(first.left, ['Signed', 'Push button', 'To fill in', 'Hidden', 'No view'], 'the others stay fields');
+  const { left, ...asSaved } = first;
+  eq(asSaved, { off: '-', button: '-', on: 'red', both: '-', not: '-', inside: 'red', deeper: 'red', picture: 'red', text: '-', box: 'red' }, 'as the PDF has its layers');
+  eq(await show(true, true), { off: 'blue', button: 'blue', on: 'red', both: 'blue', not: '-', inside: 'blue', deeper: 'blue', picture: 'blue', text: 'blue', box: 'red' }, 'every layer on');
+  eq(await show(false, false), { off: '-', button: '-', on: '-', both: '-', not: 'blue', inside: 'red', deeper: 'red', picture: 'red', text: '-', box: '-' }, 'every layer off');
 });
 
 section('Dimensions');

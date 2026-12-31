@@ -3546,16 +3546,31 @@ function markupOverField(doc, list, all, pages = null, layers = null) {
   });
 }
 
-// For macOS's PDF engine (the Mac app's fast drawing): a copy of the PDF where each read-only text
-// field's own look (its appearance stream, exactly as saved) is drawn into the page, and the field
-// itself taken off. PlanMark lays its own boxes over the editable fields, and leaves read-only text to
-// the page; some macOS versions don't draw a read-only field's text (Exhibit 15-B on a MacBook: its
-// answers missing), but every version draws page content. Answers the bytes unchanged when there's
-// nothing to do. Only for drawing: never saved.
-export async function stampReadOnlyText(bytes) {
+// For the Mac and Windows apps' fast drawing: a copy of the PDF where some of the form fields the page
+// shows (PlanMark lays its own boxes over the ones people fill in) are drawn into the page, each with its
+// own look (its appearance stream, exactly as saved), and taken off as fields:
+// - read-only text: some macOS versions don't draw a read-only field's text (Exhibit 15-B on a MacBook:
+//   its answers missing), but every version draws page content.
+// - signatures, push buttons and read-only fields that have to do with layers, on one themselves or with
+//   parts of their look on one: PDFium draws fields without looking at layers, but page content with them.
+// Answers the bytes unchanged when there's nothing to do. Only for drawing: never saved.
+export async function fieldsIntoPages(bytes) {
   const doc = await PDFDocument.load(bytes, { updateMetadata: false, parseSpeed: ParseSpeeds.Fastest });
   const inherit = (d, key) => { for (let x = d, k = 0; x instanceof PDFDict && k < 20; x = x.lookup(PDFName.of('Parent')), k++) { const v = x.lookup(PDFName.of(key)); if (v !== undefined) return v; } return undefined; };
   const num = (v) => (v instanceof PDFNumber ? v.asNumber() : 0);
+  // Whether anything a look draws with is on a layer, however deeply it's nested.
+  const layered = (dict, seen = new Set()) => {
+    if (!(dict instanceof PDFDict) || seen.has(dict) || seen.size > 500) return false;
+    seen.add(dict);
+    if (dict.has(PDFName.of('OC'))) return true;
+    const res = dict.lookup(PDFName.of('Resources'));
+    if (!(res instanceof PDFDict)) return false;
+    if (res.lookup(PDFName.of('Properties')) instanceof PDFDict) return true;
+    return ['XObject', 'Pattern'].some((k) => {
+      const all = res.lookup(PDFName.of(k));
+      return all instanceof PDFDict && all.keys().some((n) => { const o = all.lookup(n); return layered(o instanceof PDFStream ? o.dict : o, seen); });
+    });
+  };
   let made = 0;
   for (const page of doc.getPages()) {
     const annots = page.node.Annots();
@@ -3567,12 +3582,21 @@ export async function stampReadOnlyText(bytes) {
       const a = annots.lookup(i);
       const take = (() => {
         if (!(a instanceof PDFDict) || a.lookup(PDFName.of('Subtype'))?.toString() !== '/Widget') return null;
-        if (inherit(a, 'FT')?.toString() !== '/Tx' || !(num(inherit(a, 'Ff')) & 1)) return null; // (read-only text only)
+        const ft = inherit(a, 'FT')?.toString();
+        const ff = num(inherit(a, 'Ff'));
+        if (!(ff & 1) && ft !== '/Sig' && !(ft === '/Btn' && ff & 0x10000)) return null; // (one to fill in)
         if (num(a.lookup(PDFName.of('F'))) & (2 | 32)) return null; // (hidden: not drawn anyway)
         const ap = a.lookup(PDFName.of('AP'));
-        const nRef = ap instanceof PDFDict ? ap.get(PDFName.of('N')) : null;
-        const n = nRef instanceof PDFRef ? doc.context.lookup(nRef) : nRef;
-        if (!(n instanceof PDFStream)) return null; // (no look of its own, or one per state)
+        let nRef = ap instanceof PDFDict ? ap.get(PDFName.of('N')) : null;
+        let n = nRef instanceof PDFRef ? doc.context.lookup(nRef) : nRef;
+        if (n instanceof PDFDict) { // (a look per state: the one it's in)
+          const as = a.lookup(PDFName.of('AS'));
+          nRef = as instanceof PDFName ? n.get(as) : null;
+          n = nRef instanceof PDFRef ? doc.context.lookup(nRef) : nRef;
+        }
+        if (!(n instanceof PDFStream)) return null; // (no look of its own)
+        const oc = a.get(PDFName.of('OC'));
+        if (!(ft === '/Tx' && ff & 1) && !oc && !layered(n.dict)) return null; // (drawn well enough as a field)
         const rect = a.lookup(PDFName.of('Rect'));
         const bb = n.dict.lookup(PDFName.of('BBox'));
         if (!(rect instanceof PDFArray) || !(bb instanceof PDFArray)) return null;
@@ -3589,13 +3613,19 @@ export async function stampReadOnlyText(bytes) {
         n.dict.set(PDFName.of('Type'), PDFName.of('XObject'));
         n.dict.set(PDFName.of('Subtype'), PDFName.of('Form'));
         const sx = (rx1 - rx0) / (tx1 - tx0), sy = (ry1 - ry0) / (ty1 - ty0);
-        return { ref: nRef instanceof PDFRef ? nRef : doc.context.register(n), cm: [sx, 0, 0, sy, rx0 - tx0 * sx, ry0 - ty0 * sy] };
+        return { ref: nRef instanceof PDFRef ? nRef : doc.context.register(n), oc, cm: [sx, 0, 0, sy, rx0 - tx0 * sx, ry0 - ty0 * sy] };
       })();
       if (!take) { keep.push(raw); continue; }
       const name = `PMro${made++}`;
-      const { XObject } = page.node.normalizedEntries();
+      const { XObject, Resources } = page.node.normalizedEntries();
       XObject.set(PDFName.of(name), take.ref);
-      ops += `q ${take.cm.map((v) => +v.toFixed(6)).join(' ')} cm /${name} Do Q\n`;
+      const draw = `q ${take.cm.map((v) => +v.toFixed(6)).join(' ')} cm /${name} Do Q\n`;
+      if (take.oc) { // on the field's own layer
+        let props = Resources.lookup(PDFName.of('Properties'));
+        if (!(props instanceof PDFDict)) { props = doc.context.obj({}); Resources.set(PDFName.of('Properties'), props); }
+        props.set(PDFName.of(name), take.oc);
+      }
+      ops += take.oc ? `/OC /${name} BDC\n${draw}EMC\n` : draw;
     }
     if (!ops) continue;
     page.node.set(PDFName.of('Annots'), doc.context.obj(keep));
@@ -6872,43 +6902,6 @@ export async function withLayerStates(bytes, layers) {
   const doc = await PDFDocument.load(bytes, { updateMetadata: false, ignoreEncryption: true });
   applyLayers(doc, { layers });
   return doc.save({ objectsPerTick: 2000 });
-}
-
-// For the system's PDF engine: PDFium draws form fields (signatures too) without looking at their layer, so
-// those on a layer that's off are marked hidden in the copy it gets. `oc`: PDF.js's record of what's on,
-// which also works out a field that depends on several layers. Only for drawing: never saved.
-export async function hideOffLayerFields(bytes, oc) {
-  const doc = await PDFDocument.load(bytes, { updateMetadata: false, ignoreEncryption: true });
-  const ctx = doc.context;
-  const id = (ref) => (ref instanceof PDFRef ? `${ref.objectNumber}R${ref.generationNumber || ''}` : null); // (as PDF.js names them)
-  const expr = (arr, depth = 0) => { // a /VE: [/And | /Or | /Not, layer or another one, …]
-    if (depth > 10) return [];
-    return arr.asArray().map((v, i) => { const o = ctx.lookup(v); return i === 0 && o instanceof PDFName ? o.decodeText() : o instanceof PDFArray ? expr(o, depth + 1) : id(v); }).filter(Boolean);
-  };
-  const off = (ref) => {
-    const d = ctx.lookup(ref);
-    if (!(d instanceof PDFDict)) return false;
-    if (d.lookup(N('Type')) !== N('OCMD')) return !!id(ref) && !oc.isVisible({ type: 'OCG', id: id(ref) });
-    const ve = d.lookup(N('VE'));
-    const list = d.lookup(N('OCGs'));
-    const ids = (list instanceof PDFArray ? list.asArray() : [d.get(N('OCGs'))]).map(id).filter(Boolean);
-    const p = d.lookup(N('P'));
-    return !oc.isVisible({ type: 'OCMD', ids, policy: p instanceof PDFName ? p.decodeText() : null, expression: ve instanceof PDFArray ? expr(ve) : null });
-  };
-  let n = 0;
-  for (const page of doc.getPages()) {
-    const annots = page.node.lookup(N('Annots'));
-    if (!(annots instanceof PDFArray)) continue;
-    for (const v of annots.asArray()) {
-      const a = ctx.lookup(v);
-      if (!(a instanceof PDFDict) || a.lookup(N('Subtype')) !== N('Widget') || !a.has(N('OC'))) continue;
-      try { if (!off(a.get(N('OC')))) continue; } catch { continue; /* (one odd field doesn't stop the rest) */ }
-      const f = a.lookup(N('F'));
-      a.set(N('F'), PDFNumber.of((f instanceof PDFNumber ? f.asNumber() : 0) | 2));
-      n++;
-    }
-  }
-  return n ? doc.save({ objectsPerTick: 2000 }) : bytes;
 }
 
 // Names of layers that the pages' own drawing uses (CAD layers), as opposed to markup-only layers.

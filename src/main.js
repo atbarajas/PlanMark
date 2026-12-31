@@ -2,7 +2,7 @@ import * as pdfjsLib from '../vendor/pdf.min.mjs';
 import {
   importPdf, exportPdf, rewritePdf, flattenItems, unflattenPages, countFlattened, addOcrText, contentLayerNames, flattenForm, printPdf, combinePdfs,
   listForeign, takeForeign, idsInUse, releaseLooks, editForeign, isoDate as pdfDateIso, readState,
-  withLayerStates, hideOffLayerFields, readLayerProps, pageContentSizes, stampReadOnlyText, isPayColumn, payDataIn,
+  withLayerStates, readLayerProps, pageContentSizes, fieldsIntoPages, isPayColumn, payDataIn,
 } from './pdfio.js';
 import { pageTextItems, searchItems, searchText, subQuad, widthFrac, findReplaceText, findReplaceRuns } from './textsearch.js';
 import {
@@ -1629,31 +1629,24 @@ const FORM_MODE = pdfjsLib.AnnotationMode.ENABLE_FORMS;
 const nativeWanted = () => !!HOST && store.get('nativeDraw', true); // Windows: PDFium (win/Renderer.cs)
 let nativeSeq = 0;
 // bytes: the PDF, or a promise of it (a copy with the layers set, see nativeForLayers).
-// pdf: the PDF.js document of these pages: one with read-only text fields gets them drawn into its
-// pages first (stampReadOnlyText: not every macOS draws their text).
+// pdf: the PDF.js document of these pages: one with read-only text fields, or with fields and layers, gets
+// a copy with those fields drawn into its pages first (see fieldsIntoPages).
 function nativeLoad(bytes, layerKey = '', pdf = state.pdf) {
   if (!nativeWanted() || !bytes) return null;
   const id = `n${++nativeSeq}x${Date.now().toString(36)}`;
   const n = { id, lanes: 1, layerKey };
-  const shown = layerKey ? state.ocConfig : null; // (layers switched here; else as the PDF has them)
-  const offFields = async (b) => {
-    if (!b) return b;
-    try {
-      if (!(await pdf?.getFieldObjects())) return b;
-      const oc = shown || await pdf.getOptionalContentConfig();
-      return Object.keys(oc?.getGroups() || {}).length ? await hideOffLayerFields(b, oc) : b; // (also with every layer on: a field can be shown only when one is off)
-    } catch (err) { console.warn('Form fields on layers that are off: left as they are', err); return b; }
-  };
-  const roText = async (b) => {
+  const withFields = async (b) => {
     if (!b) return b;
     try {
       const fields = await pdf?.getFieldObjects();
-      const any = fields && Object.values(fields).some((list) => list.some((f) => f.type === 'text' && f.editable === false && !f.hidden));
-      return any ? await stampReadOnlyText(b) : b;
-    } catch (err) { console.warn('Read-only fields for macOS: left as they are', err); return b; }
+      if (!fields) return b;
+      const text = Object.values(fields).some((list) => list.some((f) => f.type === 'text' && f.editable === false && !f.hidden));
+      const layers = Object.keys((await pdf.getOptionalContentConfig())?.getGroups() || {}).length > 0;
+      return text || layers ? await fieldsIntoPages(b) : b;
+    } catch (err) { console.warn('Form fields for the system engine: left as they are', err); return b; }
   };
   // How many helpers draw the part on screen side by side ("lanes"): the page cuts it into that many strips.
-  n.ready = Promise.resolve(bytes).then(offFields).then(roText).then((b) => fetch(`/__render/open?id=${id}`, { method: 'POST', body: b }))
+  n.ready = Promise.resolve(bytes).then(withFields).then((b) => fetch(`/__render/open?id=${id}`, { method: 'POST', body: b }))
     .then((r) => (r.ok ? r.json().catch(() => ({})).then((j) => { n.lanes = Math.max(1, Math.min(8, j.lanes | 0 || 1)); return id; }) : null), () => null);
   return n;
 }

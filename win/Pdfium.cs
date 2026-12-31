@@ -106,12 +106,12 @@ static class Pdfium
     }
 
     // As the web engine shows them: no form fields (PlanMark lays its own over the page) except
-    // signatures, push buttons and read-only ones; no links or pop-up notes. (Fields on a layer that's off
-    // come marked hidden: see hideOffLayerFields in src/pdfio.js.)
+    // signatures, push buttons and read-only ones; no links or pop-up notes. (Fields that have to do with
+    // layers come drawn into the page: see fieldsIntoPages in src/pdfio.js.)
     static void Prepare(Doc doc, IntPtr page)
     {
         const int LINK = 2, POPUP = 16, WIDGET = 20, PUSHBUTTON = 1, SIGNATURE = 7;
-        const int INVISIBLE = 1, HIDDEN = 2, NOVIEW = 32;
+        const int HIDDEN = 2, NOVIEW = 32;
         var fields = false;
         for (var i = P.FPDFPage_GetAnnotCount(page) - 1; i >= 0; i--)
         {
@@ -123,8 +123,9 @@ static class Pdfium
             {
                 var ft = doc.Form != IntPtr.Zero ? P.FPDFAnnot_GetFormFieldType(doc.Form, a) : -1;
                 var readOnly = doc.Form != IntPtr.Zero && (P.FPDFAnnot_GetFormFieldFlags(doc.Form, a) & 1) != 0;
-                // (hidden, or for paper only: PDFium's form step draws a No View field all the same)
-                var unseen = (P.FPDFAnnot_GetFlags(a) & (INVISIBLE | HIDDEN | NOVIEW)) != 0;
+                // (hidden, or for paper only: PDFium's form step draws a No View field all the same;
+                // "Invisible" is only about kinds of annotation a reader doesn't know, so not about these)
+                var unseen = (P.FPDFAnnot_GetFlags(a) & (HIDDEN | NOVIEW)) != 0;
                 remove = unseen || !(ft == SIGNATURE || ft == PUSHBUTTON || readOnly);
                 fields |= !remove;
             }
