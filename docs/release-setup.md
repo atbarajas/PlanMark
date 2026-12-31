@@ -178,6 +178,7 @@ computer of your own as a runner: a stranger's code would run on it.
 it. Make one for the workflow file `.github/workflows/protected-files.yml` only, that allows only the event
 `pull_request_target`. Do this before requiring `Protected files`, and see it pass on a pull request first:
 without the policy it can't pass, and nothing could be merged.
+The path starts with a dot. Without it the policy matches no file, and the check keeps failing before it starts.
 
 What the checks do for a change from a fork (`tools/pr-guard.py`): it can't pass if it touches the version, what
 builds, signs or updates PlanMark, outside code, or what AI tools are told. The owner makes such a change on a branch
