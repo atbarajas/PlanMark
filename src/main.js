@@ -52,7 +52,7 @@ import { icon, hasIcon, hydrateIcons } from './icons.js';
 import { WHATS_NEW, whatsNewHtml, latestNotes, homeNewsHtml, allNotesHtml } from './whatsnew.js';
 import { TIPS, tipText, tipAt } from './tips.js';
 import { FEEDBACK, feedbackLinks } from './feedback.js';
-import { rectilinear, snapshotContent, snapshotImage, eraseContent, snapshotContentPoly, eraseContentPoly, transformContent, recolorContent, flattenLayers, whiteBehind, clipPageContent, fieldsIn, pdfPicture, cropPage, pictureCopy, blankCopy } from './content.js';
+import { rectilinear, snapshotContent, snapshotImage, eraseContent, snapshotContentPoly, eraseContentPoly, transformContent, recolorContent, flattenLayers, whiteBehind, clipPageContent, fieldsIn, pdfPicture, cropPage, pictureCopy, blankCopy, inlineImages } from './content.js';
 import { searchScale, pageInk, crop, trimToInk, turned, findMatches } from './symsearch.js';
 import { TS_KINDS, tsKind, tsDefaults } from './truescale.js';
 import { wordsIn, isMisspelled, allKnown, lookUp, suggestionsFor, addWord, removeWord, ignoreWord, setOwnWords, spellAvailable } from './spell.js';
@@ -85,7 +85,7 @@ import { calOfScale, calOfItems, sameCal, pasteGeometry, realPasteAt } from './p
 import { QUICK_MARKS, QUICK_SHAPES, quickMark, quickHeight } from './quickmarks.js'; // (registers the quick marks as symbols)
 import {
   DEFAULT_STAMPS, textStampTool, addAsset, getAsset, prepareAsset, kindOfFile, fillFields,
-  toBase64Bytes, fromBase64Bytes, setAssetListener, releaseSharp,
+  toBase64Bytes, fromBase64Bytes, setAssetListener, releaseSharp, assetsReady,
 } from './stamps.js';
 import { INK_COLORS, SIG_FONTS, initialsOf, knockOutPaper, trimCanvas, canvasPng, markupsDigest } from './mysigs.js';
 import { MS_LEVELS, msAvailable, msStatus, msSignIn, msSignOut, shareIdFromUrl, slowedDown, slowedLast, waitWords } from './msgraph.js';
@@ -11016,6 +11016,14 @@ function mcpSetPay(it, spec) {
 // [x0, y0, x1, y1] with x0 < x1 and y0 < y1.
 const boxOf = (r) => [Math.min(r[0], r[2]), Math.min(r[1], r[3]), Math.max(r[0], r[2]), Math.max(r[1], r[3])];
 
+// These markups as SVG for a picture of the page made once (not the screen, which is drawn again when
+// something's ready): their stamps' artwork is waited for and put inside the SVG.
+async function markupsPicture(items, opts, S, scale) {
+  const each = items.map((it) => { try { return primitives(it, opts); } catch { return []; } }); // (one odd markup doesn't stop the picture)
+  await assetsReady(each.flat().filter((p) => p.k === 'xobj').map((p) => p.asset));
+  return inlineImages(each.map((prims) => { try { return primsToSvg(prims, S, scale, { hit: false }); } catch { return ''; } }).join(''));
+}
+
 async function mcpView(args) {
   mcpDoc(args);
   const pv = mcpPage(args.page);
@@ -11043,12 +11051,8 @@ async function mcpView(args) {
   await pv.pdfPage.render({ canvasContext: g, viewport: vp, transform: [1, 0, 0, 1, -ox, -oy], intent: 'print', annotationMode: pdfjsLib.AnnotationMode.ENABLE }).promise;
   if (args.markups !== false) {
     const SP = (p) => { const q = vp.convertToViewportPoint(p[0], p[1]); return [q[0] - ox, q[1] - oy]; };
-    let svg = '';
-    for (const it of state.items) {
-      if (it.page !== pv.index || it.type === 'viewport' || it.hidden) continue;
-      // laid out for the page's real rotation; the turned viewport (SP) does the turning
-      try { svg += primsToSvg(primitives(it, { rot: pv.rotate, items: state.items, screen: true }), SP, k, { hit: false }); } catch { /* one odd markup doesn't stop the picture */ }
-    }
+    // laid out for the page's real rotation; the turned viewport (SP) does the turning
+    const svg = await markupsPicture(state.items.filter((it) => it.page === pv.index && it.type !== 'viewport' && !it.hidden), { rot: pv.rotate, items: state.items, screen: true }, SP, k);
     if (svg) {
       const url = URL.createObjectURL(new Blob([`<svg xmlns="http://www.w3.org/2000/svg" width="${esc(W)}" height="${esc(H)}" viewBox="0 0 ${W} ${H}" style="font-family:Helvetica,Arial,sans-serif">${svg}</svg>`], { type: 'image/svg+xml' }));
       try {
@@ -25301,11 +25305,7 @@ async function printPageImage(i, mode) {
   if (mode !== 'without') {
     const hidden = new Set(state.layers.filter((l) => !l.visible || l.print === false).map((l) => l.name));
     const SP = (p) => vp.convertToViewportPoint(p[0], p[1]);
-    let svg = '';
-    for (const it of state.items) {
-      if (it.page !== i || it.type === 'viewport' || it.hidden || it.type === 'field' || (it.layer && hidden.has(it.layer))) continue;
-      try { svg += primsToSvg(primitives(it, { rot: pv.rotate, items: state.items, screen: false }), SP, k, { hit: false }); } catch { /* one odd markup doesn't stop the picture */ }
-    }
+    const svg = await markupsPicture(state.items.filter((it) => it.page === i && it.type !== 'viewport' && !it.hidden && it.type !== 'field' && !(it.layer && hidden.has(it.layer))), { rot: pv.rotate, items: state.items, screen: false }, SP, k);
     if (svg) {
       const url = URL.createObjectURL(new Blob([`<svg xmlns="http://www.w3.org/2000/svg" width="${esc(c.width)}" height="${esc(c.height)}" viewBox="0 0 ${c.width} ${c.height}" style="font-family:Helvetica,Arial,sans-serif">${svg}</svg>`], { type: 'image/svg+xml' }));
       try {
@@ -30164,13 +30164,14 @@ async function snapshotPng(it) {
   const SP = (p) => vp.convertToViewportPoint(p[0], p[1]);
   // Highlights are blended into the page (so the drawing shows through), the rest drawn over it.
   const layers = { multiply: '', normal: '' };
-  for (const o of state.items) {
-    if (o.page !== it.page || o.type === 'viewport' || o.type === 'link' || onHiddenLayer(o)) continue;
-    for (const p of primitives(o, { rot: pv.rotate, items: state.items })) {
-      if (p.blend) layers.multiply += primsToSvg([{ ...p, blend: null }], SP, scale, { hit: false });
-      else layers.normal += primsToSvg([p], SP, scale, { hit: false });
-    }
+  const shown = state.items.filter((o) => o.page === it.page && o.type !== 'viewport' && o.type !== 'link' && !onHiddenLayer(o))
+    .flatMap((o) => primitives(o, { rot: pv.rotate, items: state.items }));
+  await assetsReady(shown.filter((p) => p.k === 'xobj').map((p) => p.asset));
+  for (const p of shown) {
+    if (p.blend) layers.multiply += primsToSvg([{ ...p, blend: null }], SP, scale, { hit: false });
+    else layers.normal += primsToSvg([p], SP, scale, { hit: false });
   }
+  layers.normal = await inlineImages(layers.normal);
   for (const mode of ['multiply', 'normal']) {
     if (!layers[mode]) continue;
     const img = new Image();

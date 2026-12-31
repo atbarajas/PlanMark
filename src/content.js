@@ -331,19 +331,25 @@ export async function blankCopy(bytes) {
   return out.save();
 }
 
+// SVG that's drawn as a picture can't reach the app's in-memory images (PNG and JPG stamps), and leaves
+// them out without a word. This puts them inside it. Anything that draws primsToSvg's markups into a
+// picture needs it.
+export async function inlineImages(svg) {
+  if (!svg.includes('href="blob:')) return svg;
+  const urls = [...new Set([...svg.matchAll(/href="(blob:[^"]+)"/g)].map((m) => m[1]))];
+  const inline = await Promise.all(urls.map((u) => fetch(u).then((r) => r.blob()).then((b) => new Promise((ok) => {
+    const fr = new FileReader();
+    fr.onload = () => ok(fr.result);
+    fr.onerror = () => ok(u);
+    fr.readAsDataURL(b);
+  })).catch(() => u)));
+  urls.forEach((u, i) => { svg = svg.split(`href="${u}"`).join(`href="${inline[i]}"`); });
+  return svg;
+}
+
 async function drawSvg(ctx, svg, w, h, mode) {
   if (!svg) return;
-  // A picture drawn from SVG can't reach the app's in-memory images (stamps), so put them inline.
-  if (svg.includes('href="blob:')) {
-    const urls = [...new Set(svg.match(/blob:[^"]+/g))];
-    const inline = await Promise.all(urls.map((u) => fetch(u).then((r) => r.blob()).then((b) => new Promise((ok) => {
-      const fr = new FileReader();
-      fr.onload = () => ok(fr.result);
-      fr.onerror = () => ok(u);
-      fr.readAsDataURL(b);
-    })).catch(() => u)));
-    urls.forEach((u, i) => { svg = svg.split(u).join(inline[i]); });
-  }
+  svg = await inlineImages(svg);
   const img = new Image();
   img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><style>text{font-family:Helvetica,Arial,sans-serif;white-space:pre}</style>${svg}</svg>`)}`;
   try {
