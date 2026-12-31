@@ -1884,8 +1884,8 @@ function scaleBarPrims(it, sc, at, rot, color, width) {
   const disp = sc.display || 'ft';
   const base = isMetric(disp) ? (disp === 'mm' && inchesPerPtToRatio(sc.inchesPerPt, paperUnit(it.page)) < 40 ? 'mm' : 'm') : displayBaseUnit(disp) === 'in' ? 'in' : displayBaseUnit(disp) === 'yd' ? 'yd' : 'ft';
   const unitIn = UNIT_IN[base];
-  const ptPerUnit = unitIn / sc.inchesPerPt; // paper points for one real unit
-  const want = Math.max(0.5, +p.len || 3) * 72; // paper points, about
+  const ptPerUnit = unitIn / sc.inchesPerPt; // for one real unit, in units of the page
+  const want = (Math.max(0.5, +p.len || 3) * 72) / paperUnit(it.page); // that many inches on paper, about
   // A round step for a quarter of the bar: 1, 2, 2.5 or 5 × 10ⁿ units; the bar is 0 · s · 2s · 4s.
   const raw = want / 4 / ptPerUnit;
   const mag = 10 ** Math.floor(Math.log10(raw));

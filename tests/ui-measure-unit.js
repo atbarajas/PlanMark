@@ -77,6 +77,21 @@ function sheets(list, note = '1" = 20\'') {
     let got = await readings();
     check(near(got, 4), 'no scale: 4 inches on paper on every sheet', got);
 
+    // Verify scale where there's none yet.
+    const run = (name) => p.evaluate((n) => window.planmarkHost.command(n), name);
+    await go(1);
+    await run('tool:verifyscale');
+    await along(1);
+    await p.waitForSelector('#verDlg[open]');
+    await p.click('#verStd');
+    await p.waitForTimeout(300);
+    got = await said(1);
+    check(near([got.find((t) => /^[\d.]+'$/.test(t)) || ''], 80), 'Verify scale on a sheet with no scale yet: 80 ft', got);
+    await p.keyboard.press('Control+z');
+    await p.waitForTimeout(300);
+    got = await readings();
+    check(near(got, 4), 'and undone: 4 inches on paper again', got);
+
     await go(1);
     await setScale(async () => { await p.selectOption('#vpPages', 'all'); await p.selectOption('#vpPreset', { label: '1" = 20\'' }); await p.selectOption('#vpDisplay', 'ft'); });
     got = await readings();
@@ -118,7 +133,6 @@ function sheets(list, note = '1" = 20\'') {
     check(near(got, 80) && await label() === '1" = 20\'', 'saved and opened again: 80 ft, 1" = 20\'', { got, label: await label() });
 
     // Read scales: 1" = 20' is written on every sheet, and the dimensions there agree.
-    const run = (name) => p.evaluate((n) => window.planmarkHost.command(n), name);
     await open(sheets(UNITS, '1" = 40\''));
     await run('tool:act:measure:readscales');
     await p.waitForSelector('#readScalesDlg[open]');

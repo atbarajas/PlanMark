@@ -9390,6 +9390,20 @@ test('measuring on pages with units of their own: the same on paper, the same re
   eq(paperUnit(1), 2);
 }));
 
+test('a scale bar on a page with units of its own: as long on paper as on any other', () => onUnits(() => {
+  const long = (page, len) => {
+    const unit = PAGE_UNITS[page];
+    const vp = { id: 'v', type: 'viewport', pageScale: true, page, rect: [0, 0, 792 / unit, 612 / unit], scale: { inchesPerPt: ratioToInchesPerPt(240, unit), display: 'ft', label: '1" = 20\'' } };
+    const bar = { id: 'b', type: 'tsym', kind: 'scalebar', page, pts: [[300 / unit, 300 / unit]], p: { len } };
+    const xs = primitives(bar, { rot: 0, items: [vp, bar] }).filter((q) => q.k === 'path').flatMap((q) => primPoints([q])).map((q) => q[0]);
+    return ((Math.max(...xs) - Math.min(...xs)) * unit) / 72;
+  };
+  for (const len of [3, 6]) {
+    ok(Math.abs(long(0, len) / len - 1) < 0.45, `about ${len} in (${long(0, len)})`);
+    for (const page of [1, 2]) ok(Math.abs(long(page, len) / long(0, len) - 1) < 0.02, `${len} in, page ${page + 1}: ${long(page, len)}, not ${long(0, len)}`);
+  }
+}));
+
 test('Check takeoff: a scale named one thing and measuring another, on a page with units of its own', () => onUnits(() => {
   const vp = (page, unit, more = {}) => ({ id: `v${page}`, type: 'viewport', pageScale: true, page, rect: [0, 0, 400, 300], scale: { inchesPerPt: ratioToInchesPerPt(240, unit), display: 'ft', label: '1" = 20\'', ...more } });
   eq(checkTakeoff([vp(0, 1), vp(1, 2), vp(2, 0.5)]), [], 'right on each');
