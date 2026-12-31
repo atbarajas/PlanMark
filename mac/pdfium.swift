@@ -21,6 +21,8 @@ private struct PdfiumLib {
     typealias Doc = OpaquePointer
     typealias Page = OpaquePointer
     typealias Bitmap = OpaquePointer
+    typealias Form = OpaquePointer
+    typealias Annot = OpaquePointer
     let initLibrary: @convention(c) () -> Void
     let loadDocument: @convention(c) (UnsafePointer<CChar>?, UnsafePointer<CChar>?) -> Doc?
     let closeDocument: @convention(c) (Doc?) -> Void
@@ -33,6 +35,20 @@ private struct PdfiumLib {
     let bitmapStride: @convention(c) (Bitmap?) -> Int32
     let bitmapDestroy: @convention(c) (Bitmap?) -> Void
     let renderPageBitmap: @convention(c) (Bitmap?, Page?, Int32, Int32, Int32, Int32, Int32, Int32) -> Void
+    // Form fields (signatures among them), which PDFium draws in a step of their own.
+    let initForm: @convention(c) (Doc?, UnsafeMutableRawPointer?) -> Form?
+    let exitForm: @convention(c) (Form?) -> Void
+    let formPageLoaded: @convention(c) (Page?, Form?) -> Void
+    let formPageClosing: @convention(c) (Page?, Form?) -> Void
+    let drawForm: @convention(c) (Form?, Bitmap?, Page?, Int32, Int32, Int32, Int32, Int32, Int32) -> Void
+    let annotCount: @convention(c) (Page?) -> Int32
+    let getAnnot: @convention(c) (Page?, Int32) -> Annot?
+    let closeAnnot: @convention(c) (Annot?) -> Void
+    let removeAnnot: @convention(c) (Page?, Int32) -> Int32
+    let annotSubtype: @convention(c) (Annot?) -> Int32
+    let annotFlags: @convention(c) (Annot?) -> Int32
+    let fieldType: @convention(c) (Form?, Annot?) -> Int32
+    let fieldFlags: @convention(c) (Form?, Annot?) -> Int32
 
     static var path: String? {
         Bundle.main.privateFrameworksURL.map { $0.appendingPathComponent("libpdfium.dylib").path }
@@ -52,10 +68,25 @@ private struct PdfiumLib {
               let k: @convention(c) (Bitmap?) -> UnsafeMutableRawPointer? = f("FPDFBitmap_GetBuffer"),
               let l: @convention(c) (Bitmap?) -> Int32 = f("FPDFBitmap_GetStride"),
               let m: @convention(c) (Bitmap?) -> Void = f("FPDFBitmap_Destroy"),
-              let n: @convention(c) (Bitmap?, Page?, Int32, Int32, Int32, Int32, Int32, Int32) -> Void = f("FPDF_RenderPageBitmap")
+              let n: @convention(c) (Bitmap?, Page?, Int32, Int32, Int32, Int32, Int32, Int32) -> Void = f("FPDF_RenderPageBitmap"),
+              let o: @convention(c) (Doc?, UnsafeMutableRawPointer?) -> Form? = f("FPDFDOC_InitFormFillEnvironment"),
+              let q: @convention(c) (Form?) -> Void = f("FPDFDOC_ExitFormFillEnvironment"),
+              let r: @convention(c) (Page?, Form?) -> Void = f("FORM_OnAfterLoadPage"),
+              let s: @convention(c) (Page?, Form?) -> Void = f("FORM_OnBeforeClosePage"),
+              let t: @convention(c) (Form?, Bitmap?, Page?, Int32, Int32, Int32, Int32, Int32, Int32) -> Void = f("FPDF_FFLDraw"),
+              let u: @convention(c) (Page?) -> Int32 = f("FPDFPage_GetAnnotCount"),
+              let v: @convention(c) (Page?, Int32) -> Annot? = f("FPDFPage_GetAnnot"),
+              let w: @convention(c) (Annot?) -> Void = f("FPDFPage_CloseAnnot"),
+              let x: @convention(c) (Page?, Int32) -> Int32 = f("FPDFPage_RemoveAnnot"),
+              let y: @convention(c) (Annot?) -> Int32 = f("FPDFAnnot_GetSubtype"),
+              let af: @convention(c) (Annot?) -> Int32 = f("FPDFAnnot_GetFlags"),
+              let z: @convention(c) (Form?, Annot?) -> Int32 = f("FPDFAnnot_GetFormFieldType"),
+              let ff: @convention(c) (Form?, Annot?) -> Int32 = f("FPDFAnnot_GetFormFieldFlags")
         else { return nil }
         initLibrary = a; loadDocument = b; closeDocument = c; pageCount = d; loadPage = e; closePage = g
         bitmapCreate = i; bitmapFill = j; bitmapBuffer = k; bitmapStride = l; bitmapDestroy = m; renderPageBitmap = n
+        initForm = o; exitForm = q; formPageLoaded = r; formPageClosing = s; drawForm = t; annotCount = u; getAnnot = v
+        closeAnnot = w; removeAnnot = x; annotSubtype = y; annotFlags = af; fieldType = z; fieldFlags = ff
     }
 }
 
@@ -73,14 +104,60 @@ enum RenderWorker {
         guard let lib = PdfiumLib() else { answer(["ok": false, "err": "PDFium didn't load"]); exit(1) }
         lib.initLibrary()
         var docs: [String: OpaquePointer] = [:]
-        var pages: [(key: String, page: OpaquePointer)] = [] // a few pages kept open, newest last
-        func page(_ id: String, _ index: Int32) -> OpaquePointer? {
+        // A form environment per document, made when a page has form fields: tells which ones to keep, and draws them.
+        var forms: [String: OpaquePointer] = [:]
+        // FPDF_FORMFILLINFO version 1 with no callbacks: zeroed memory, version first.
+        let formInfo = UnsafeMutableRawPointer.allocate(byteCount: 1024, alignment: 16)
+        formInfo.initializeMemory(as: UInt8.self, repeating: 0, count: 1024)
+        formInfo.storeBytes(of: 1, as: Int32.self)
+        // A few pages kept open, newest last. `form`: set when the page has form fields to draw.
+        var pages: [(key: String, page: OpaquePointer, form: OpaquePointer?)] = []
+        // PDFium's form part is told first: it keeps its own record of a page, by where the page is in
+        // memory, and the next page may land in the same spot.
+        func close(_ p: (key: String, page: OpaquePointer, form: OpaquePointer?)) {
+            if let form = p.form { lib.formPageClosing(p.page, form) }
+            lib.closePage(p.page)
+        }
+        // As the web engine shows them, and PlanMark for Windows: no form fields (PlanMark lays its own over
+        // the page) except signatures, push buttons and read-only ones. Returns the form if any are left.
+        // (Fields that have to do with layers come drawn into the page: see fieldsIntoPages in src/pdfio.js.)
+        func prepare(_ id: String, _ doc: OpaquePointer, _ page: OpaquePointer) -> OpaquePointer? {
+            let WIDGET: Int32 = 20, PUSHBUTTON: Int32 = 1, SIGNATURE: Int32 = 7
+            let HIDDEN: Int32 = 2, NOVIEW: Int32 = 32
+            var form: OpaquePointer?
+            var keep = false
+            var i = lib.annotCount(page) - 1
+            while i >= 0 {
+                if let a = lib.getAnnot(page, i) {
+                    var remove = false
+                    if lib.annotSubtype(a) == WIDGET {
+                        if form == nil { form = forms[id] ?? lib.initForm(doc, formInfo); forms[id] = form }
+                        if let form {
+                            let type = lib.fieldType(form, a)
+                            // (hidden, or for paper only: PDFium's form step draws a No View field all the same;
+                            // "Invisible" is only about kinds of annotation a reader doesn't know, so not about these)
+                            let unseen = lib.annotFlags(a) & (HIDDEN | NOVIEW) != 0
+                            remove = unseen || !(type == SIGNATURE || type == PUSHBUTTON || (lib.fieldFlags(form, a) & 1) != 0)
+                            if !remove { keep = true }
+                        }
+                    }
+                    lib.closeAnnot(a)
+                    if remove { _ = lib.removeAnnot(page, i) }
+                }
+                i -= 1
+            }
+            guard keep, let form else { return nil }
+            lib.formPageLoaded(page, form) // (once the others are off the page)
+            return form
+        }
+        func page(_ id: String, _ index: Int32) -> (page: OpaquePointer, form: OpaquePointer?)? {
             let key = "\(id)#\(index)"
-            if let i = pages.firstIndex(where: { $0.key == key }) { let p = pages.remove(at: i); pages.append(p); return p.page }
+            if let i = pages.firstIndex(where: { $0.key == key }) { let p = pages.remove(at: i); pages.append(p); return (p.page, p.form) }
             guard let doc = docs[id], let p = lib.loadPage(doc, index) else { return nil }
-            pages.append((key, p))
-            if pages.count > 6 { lib.closePage(pages.removeFirst().page) }
-            return p
+            let form = prepare(id, doc, p)
+            pages.append((key, p, form))
+            if pages.count > 6 { close(pages.removeFirst()) }
+            return (p, form)
         }
         while let line = readLine(strippingNewline: true) {
             guard let req = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any],
@@ -92,8 +169,9 @@ enum RenderWorker {
                 docs[id] = doc
                 answer(["ok": true, "pages": Int(lib.pageCount(doc))])
             case "close":
-                for p in pages where p.key.hasPrefix("\(id)#") { lib.closePage(p.page) }
+                for p in pages where p.key.hasPrefix("\(id)#") { close(p) }
                 pages.removeAll { $0.key.hasPrefix("\(id)#") }
+                if let form = forms.removeValue(forKey: id) { lib.exitForm(form) }
                 if let doc = docs.removeValue(forKey: id) { lib.closeDocument(doc) }
                 answer(["ok": true])
             case "page":
@@ -103,8 +181,12 @@ enum RenderWorker {
                 lib.bitmapFill(bmp, 0, 0, w, h, 0xFFFFFFFF)
                 // As PlanMark for Windows: annotations' own looks drawn (ANNOT), bytes in RGBA order.
                 let ANNOT: Int32 = 0x01, REVERSE_BYTE_ORDER: Int32 = 0x10
-                lib.renderPageBitmap(bmp, pg, Int32((-num("x")).rounded()), Int32((-num("y")).rounded()),
-                                     Int32(num("W").rounded()), Int32(num("H").rounded()), 0, ANNOT | REVERSE_BYTE_ORDER)
+                let left = Int32((-num("x")).rounded()), top = Int32((-num("y")).rounded())
+                let W = Int32(num("W").rounded()), H = Int32(num("H").rounded())
+                lib.renderPageBitmap(bmp, pg.page, left, top, W, H, 0, ANNOT | REVERSE_BYTE_ORDER)
+                // Form fields aren't in that picture, whatever the flags: PDFium draws them in a step of their own.
+                // Without it a signature doesn't show on the page. (No ANNOT here: it would add pop-up notes.)
+                if let form = pg.form { lib.drawForm(form, bmp, pg.page, left, top, W, H, 0, REVERSE_BYTE_ORDER) }
                 let stride = Int(lib.bitmapStride(bmp)), rowBytes = Int(w) * 4
                 var data = Data(count: rowBytes * Int(h))
                 if let src = lib.bitmapBuffer(bmp) {
