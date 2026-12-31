@@ -650,7 +650,9 @@ Settings › **Toolbar › Mac** (the Standard and Compact layouts became this o
     scale*. Verify Scale checks it on a length you know, and can put the name right.
   - The mark stays when the page is resized or stitched, and when the PDF is saved. Pay estimates,
     estimates, the assembly takeoff, the Excel link and the CSV and summary exports say when measurements at
-    such a scale are in them, and exports ask first.
+    such a scale are in them, and exports (and making pay items from an estimate) ask first. That's every
+    length, area, volume, dimension and radius or diameter they count. A linked Excel workbook isn't
+    written until the scale is put right (see Excel link).
   - A calibrated scale kept in your saved scales from before isn't used on such a page: calibrate it again.
 - Older files: a viewport covering the whole page (what *Whole-page scale* used to make, and how
   other PDF apps save a sheet's scale) opens as that page's scale. Smaller viewports stay viewports.
@@ -846,10 +848,20 @@ and one of its sheets showing, the estimate is kept with the set; otherwise it's
   again a moment later. Excel can't take outside changes into a workbook it has open, so while it's
   open there PlanMark waits (the chip at the bottom says **Excel: close to update**) and writes it
   once it's closed.
+- **A scale to check**: while measurements are at a scale that isn't what it's called (marked ⚠, see
+  Page scales), PlanMark leaves the workbook as it is, and the chip says **Excel: check the scale**.
+  What you save in Excel still comes in. Put the scale right and the workbook is updated by itself. Or click
+  the chip › **Update the workbook anyway**: that's for those quantities as they are now, so PlanMark
+  stops again when one of them changes, or when the PDF is opened again.
+- **Changed on the way**: an update being made when you edit, undo, unlink or bring another PDF to the front is
+  dropped before it's saved, and made again from what's there then (once it's being saved, that one finishes).
 - **Excel → PlanMark**: save the workbook in Excel and, within a few seconds, changes to its yellow
   columns (Subject, Label, Depth for volumes, Layer, Status, Assigned to, Comment, your markup
   columns) go onto the markups as one undo step. Quantities always come from the drawing. A hidden
   **PlanMark link** sheet keeps what PlanMark last wrote, so only what you changed is taken.
+  Save the PDF to keep them there. If you close it without saving, they stay in the workbook and come in
+  again when you open the PDF on that computer, unless you've changed the same thing in PlanMark since. A
+  signed or locked PDF can't take them: PlanMark says so, and leaves the workbook as it is.
 - Kept as you left them: your own sheets, columns to the right of PlanMark's, formatting, column
   widths and a sort (each markup keeps its row; new ones go at the end; one deleted here stays,
   marked **Deleted in PlanMark**). Deleting a row in Excel doesn't delete the markup.
@@ -867,6 +879,7 @@ and one of its sheets showing, the estimate is kept with the set; otherwise it's
   (sq ft → SY, cu ft → CY, m → LF…). A length on an SY item, or items in LS/TON, don't add up.
 - **Review › Pay estimate**: per item, quantity and amount **this month** and **to date**, % of the
   contract quantity (over 100% in red), and totals, for this PDF or the whole set. Export CSV, Excel or PDF.
+  The exports wait until every sheet's file has been read.
 - Markups List columns **Pay item**, **Pay qty** and **Installed**.
 - Bluebeam's **Pay Item** column offers the same item numbers. Save a set's PDF without its set open and
   its list stays as it is, plus any item you used. Take every pay item out and the list keeps only the
