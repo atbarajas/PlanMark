@@ -26,6 +26,7 @@ async function host(m) {
     case 'fileToken': return files.has(m.path) ? token(m.path) : null;
     case 'open': return token(pick);
     case 'fileInfo': return files.has(m.path) ? { ...info(m.path), ...(/xlsx$/.test(m.path) ? { excelOpen } : {}) } : null;
+    case 'save': if (!m.path) return null; put(m.path, Buffer.from(m.data, 'base64')); return { path: m.path, name: path.win32.basename(m.path), ...info(m.path) };
     case 'saveFile': {
       const to = m.path || (m.link ? pick : null);
       if (!/xlsx$/.test(to || '')) return null;
@@ -111,7 +112,7 @@ function zip(list) {
     // PlanMark started with these PDFs open (the last one in front) and these links.
     const start = async (pdfs, links) => {
       await p.goto('http://127.0.0.1:8765/index.html');
-      await p.evaluate((l) => { localStorage.setItem('planmark.excelLinks', JSON.stringify(l)); localStorage.removeItem('planmark.excelTaken'); }, links);
+      await p.evaluate((l) => { localStorage.setItem('planmark.excelLinks', JSON.stringify(l)); localStorage.removeItem('planmark.excelTaken'); localStorage.removeItem('planmark.excelUnsaved'); }, links);
       await p.reload();
       await p.waitForTimeout(700);
       if (await p.$('#recoverDlg[open]')) await p.click('#recoverDlg button[value="later"]');
@@ -346,6 +347,89 @@ function zip(list) {
       excelOpen = false; await look(1800);
       got = [files.get(XL).bytes.equals(was), await chip()];
       check(same(got, [false, 'Excel linked']), 'and goes in once it\'s closed', got);
+    });
+
+    // ---- what came in from Excel, and the PDF closed without saving ----
+    const reopen = async (ms = 1500) => {
+      await run('closeTab'); await p.waitForSelector('.page canvas', { state: 'detached' });
+      await show(PDF); await look(ms);
+    };
+    const both = async () => [(await book(XL, ['N']))[0], await comment()];
+    const save = async () => { await run('save'); await p.waitForFunction(() => !window.planmark.state.dirty); await p.waitForTimeout(300); };
+    await test('closed without saving a note from Excel', async () => {
+      await reset(right);
+      put(XL, await typed(XL, { D: 'Curb', N: 'From Excel', P: '=F4*99' })); await look(1500);
+      check(same(await both(), ['From Excel', 'From Excel']), 'it comes in', await both());
+      await reopen();
+      got = [await both(), await book(XL, ['D', 'F', 'P']), await p.evaluate(() => window.planmark.state.dirty)];
+      check(same(got, [['From Excel', 'From Excel'], ['Curb', '100', 'F4*99'], true]), 'still in the workbook, and on the markup again', got);
+      await reopen();
+      check(same(await both(), ['From Excel', 'From Excel']), 'and the time after that', await both());
+      await p.keyboard.press('Control+z'); await look(2500);
+      check(same(await both(), ['Field note', 'Field note']), 'Undo takes it back, in the workbook too', await both());
+    });
+    await test('closed without saving, while Excel still has the workbook open', async () => {
+      await reset(right); excelOpen = true;
+      put(XL, await typed(XL, { N: 'From Excel' })); await look(1500);
+      await reopen();
+      check(same(await both(), ['From Excel', 'From Excel']), 'on the markup again', await both());
+      excelOpen = false; await look(2000);
+      check(same(await both(), ['From Excel', 'From Excel']), 'and kept once Excel closes it', await both());
+    });
+    await test('PlanMark closed without saving a note from Excel', async () => {
+      await reset(right);
+      put(XL, await typed(XL, { N: 'From Excel' })); await look(1500);
+      await p.reload(); await p.waitForTimeout(700);
+      if (await p.$('#recoverDlg[open]')) await p.click('#recoverDlg button[value="later"]');
+      await show(PDF); await look(1500);
+      check(same(await both(), ['From Excel', 'From Excel']), 'still in both', await both());
+    });
+    await test('a note cleared in Excel, and closed without saving', async () => {
+      await reset(right);
+      put(XL, await typed(XL, { N: '' })); await look(1500);
+      await reopen();
+      check(same((await both()).map((x) => x || ''), ['', '']), 'stays cleared', await both());
+    });
+    await test('saved, then changed here', async () => {
+      await reset(right);
+      put(XL, await typed(XL, { N: 'From Excel' })); await look(1500);
+      await save(); await edit({ comment: 'Changed here' }); await look(2000);
+      await save(); await reopen();
+      check(same(await both(), ['Changed here', 'Changed here']), 'the older note from Excel doesn\'t come back', await both());
+    });
+    await test('saved, and changed since without saving', async () => {
+      await reset(right);
+      put(XL, await typed(XL, { N: 'From Excel' })); await look(1500);
+      await save(); await edit({ comment: 'Changed here' }); await look(2000);
+      await reopen(2500);
+      check(same(await both(), ['From Excel', 'From Excel']), 'back to what was saved, in both', await both());
+    });
+    await test('opened again and saved while the workbook is out of reach', async () => {
+      await reset(right);
+      put(XL, await typed(XL, { N: 'From Excel' })); await look(1500);
+      const away = files.get(XL); files.delete(XL);
+      await reopen(); await edit({ subject: 'Curb' }); await save();
+      files.set(XL, away); await look(2500);
+      check(same(await both(), ['From Excel', 'From Excel']), 'comes in once it\'s back', await both());
+    });
+    await test('typed in Excel while a change it brought isn\'t saved, then closed', async () => {
+      await reset(right);
+      put(XL, await typed(XL, { N: 'First' })); await look(1500);
+      await run('closeTab'); await p.waitForSelector('.page canvas', { state: 'detached' });
+      put(XL, await typed(XL, { N: 'Second' }));
+      await show(PDF); await look(1500);
+      check(same(await both(), ['Second', 'Second']), 'the latest one', await both());
+    });
+
+    await test('changed here since it came in, unsaved, and the PDF loaded afresh', async () => {
+      await reset(right); excelOpen = true;
+      put(XL, await typed(XL, { N: 'From Excel' })); await look(1500);
+      await edit({ comment: 'Changed here' });
+      const seen = await p.evaluateHandle(() => window.planmark.state.pdf);
+      await p.click('.thumb', { button: 'right' }); await p.click('[data-act="rotR"]');
+      await p.waitForFunction((d) => window.planmark.state.pdf !== d, seen); await look(2000);
+      excelOpen = false; await look(2000);
+      check(same(await both(), ['Changed here', 'Changed here']), 'the newer one stays', await both());
     });
 
     // ---- making a link: for the PDF it was asked for ----
