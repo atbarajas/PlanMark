@@ -5,6 +5,7 @@ using PlanMark;
 // match the same pixels of the whole page (tiles are how PlanMark asks for pages when zoomed in).
 if (args[0] == "--render-worker") { RenderWorker.Run(); return 0; }
 if (args[0] == "--pool") return PoolCheck(args[1]);
+if (args[0] == "--forms") return FormsCheck(args[1]);
 var outDir = args[0];
 Directory.CreateDirectory(outDir);
 Pdfium.EnsureInit();
@@ -36,6 +37,34 @@ foreach (var path in args.Skip(1))
     Pdfium.Close(doc);
 }
 return failed;
+
+// tests/fixtures/form-boxes.pdf: signatures, push buttons and read-only fields are drawn (red), fields to
+// fill in, hidden ones and ones for paper only (No View) aren't (blue). The same as tests/render-worker.js checks in the Mac app.
+static int FormsCheck(string pdf)
+{
+    var bad = 0;
+    void Check(string name, bool ok) { if (!ok) bad++; Console.WriteLine($"{(ok ? "ok  " : "FAIL")} {name}"); }
+    static bool Is(byte[] px, int i, int on, int off) => px[i + on] > 200 && px[i + 1] < 60 && px[i + off] < 60;
+    Pdfium.EnsureInit();
+    var doc = Pdfium.Open(File.ReadAllBytes(pdf), null);
+    // Two rounds: the second draws pages that were closed and opened again.
+    for (var round = 1; round <= 2; round++)
+        for (var p = 0; p < doc.Pages; p++)
+        {
+            var turned = p == 2; // (page 3 lies on its side)
+            int w = turned ? 100 : 360, h = turned ? 360 : 100, red = 0, blue = 0;
+            var px = Pdfium.Draw(doc, p, w, h, 0, 0, w, h);
+            for (var i = 0; i < px.Length; i += 4) { if (Is(px, i, 0, 2)) red++; if (Is(px, i, 2, 0)) blue++; }
+            var spots = p == 0 ? new[] { 30, 80, 180, 230 } : new[] { 30 + 30 * p };
+            var there = spots.All(x => Is(px, turned ? (x * w + 30) * 4 : (70 * w + x) * 4, 0, 2));
+            Check($"round {round}, page {p + 1} (red {red}, blue {blue})", there && Math.Abs(red - spots.Length * 1600) < 200 && blue == 0);
+        }
+    var full = Pdfium.Draw(doc, 0, 720, 200, 0, 0, 720, 200);
+    var piece = Pdfium.Draw(doc, 0, 720, 200, 50, 110, 90, 60);
+    Check("a piece matches the whole page", Enumerable.Range(0, 60).All(y => piece.AsSpan(y * 360, 360).SequenceEqual(full.AsSpan((y + 110) * 2880 + 200, 360))));
+    Pdfium.Close(doc);
+    return bad;
+}
 
 // Helpers in other processes, several at once: same pixels as drawing here, and how much faster.
 static int PoolCheck(string pdf)

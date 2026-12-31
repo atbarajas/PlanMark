@@ -11933,7 +11933,7 @@ test('projects: a check-out ends once (two check-ins at once, one unconfirmed), 
 });
 
 test('read-only text fields drawn into the pages for macOS\'s engine (some versions leave their text out)', async () => {
-  const { stampReadOnlyText } = await import('../src/pdfio.js');
+  const { fieldsIntoPages } = await import('../src/pdfio.js');
   const { PDFDocument: D } = await import('../vendor/pdf-lib.esm.min.js');
   const doc = await D.create();
   const page = doc.addPage([300, 200]);
@@ -11946,7 +11946,7 @@ test('read-only text fields drawn into the pages for macOS\'s engine (some versi
   ed.setText('typed');
   ed.addToPage(page, { x: 20, y: 40, width: 200, height: 24 });
   const bytes = await doc.save();
-  const out = await stampReadOnlyText(bytes);
+  const out = await fieldsIntoPages(bytes);
   const ink = async (b, rect) => {
     const d = await pdfjsLib.getDocument({ data: b.slice() }).promise;
     const pg = await d.getPage(1);
@@ -11968,7 +11968,83 @@ test('read-only text fields drawn into the pages for macOS\'s engine (some versi
   ok(after.dark > 50, `the read-only answer is in the page now (${after.dark} dark pixels)`);
   eq(after.widgets, ['open'], 'the read-only field is taken off; the editable one stays');
   eq(editable.dark, 0, 'the editable field isn\'t drawn into the page (PlanMark\'s own box shows it)');
-  ok((await stampReadOnlyText(new Uint8Array(await (await D.create()).save()).slice())).length > 0, 'nothing to do: as it was');
+  ok((await fieldsIntoPages(new Uint8Array(await (await D.create()).save()).slice())).length > 0, 'nothing to do: as it was');
+});
+
+test('signatures and fields that have to do with layers are drawn into the pages, following the layers', async () => {
+  const { fieldsIntoPages, withLayerStates } = await import('../src/pdfio.js');
+  const bytes = new Uint8Array(await (await fetch('fixtures/form-layers.pdf')).arrayBuffer());
+  // What the page content alone shows in each box (the fields themselves aren't drawn here).
+  const seen = async (b) => {
+    const d = await pdfjsLib.getDocument({ data: b.slice() }).promise;
+    const pg = await d.getPage(1);
+    const vp = pg.getViewport({ scale: 1 });
+    const c = document.createElement('canvas'); c.width = vp.width; c.height = vp.height;
+    const g = c.getContext('2d', { willReadFrequently: true });
+    await pg.render({ canvasContext: g, viewport: vp, annotationMode: pdfjsLib.AnnotationMode.DISABLE }).promise;
+    const at = (x) => { const [r, , bl] = g.getImageData(x + 20, 70, 1, 1).data; return r > 200 && bl > 200 ? '-' : r > 200 ? 'red' : 'blue'; };
+    const left = (await pg.getAnnotations()).filter((a) => a.subtype === 'Widget').map((a) => a.fieldName);
+    await d.destroy();
+    return { left, off: at(360), button: at(410), on: at(460), both: at(510), not: at(560), inside: at(610), deeper: at(660), picture: at(710), text: at(760), box: at(810) };
+  };
+  const show = async (off, on) => { const { left, ...r } = await seen(await fieldsIntoPages(await withLayerStates(bytes, [{ name: 'Off', visible: off }, { name: 'On', visible: on }]))); return r; };
+  const first = await seen(await fieldsIntoPages(bytes));
+  // (a hidden or No View field, one to fill in, and those with nothing on a layer stay fields; the read-only text went in as before)
+  eq(first.left, ['Signed', 'Push button', 'To fill in', 'Hidden', 'No view'], 'the others stay fields');
+  const { left, ...asSaved } = first;
+  eq(asSaved, { off: '-', button: '-', on: 'red', both: '-', not: '-', inside: 'red', deeper: 'red', picture: 'red', text: '-', box: 'red' }, 'as the PDF has its layers');
+  eq(await show(true, true), { off: 'blue', button: 'blue', on: 'red', both: 'blue', not: '-', inside: 'blue', deeper: 'blue', picture: 'blue', text: 'blue', box: 'red' }, 'every layer on');
+  eq(await show(false, false), { off: '-', button: '-', on: '-', both: '-', not: 'blue', inside: 'red', deeper: 'red', picture: 'red', text: '-', box: '-' }, 'every layer off');
+});
+
+test('a signature drawn into the page: upright on a turned page, no name taken twice, and one without a look', async () => {
+  const { fieldsIntoPages } = await import('../src/pdfio.js');
+  const { PDFDocument: D, PDFName: Nm, PDFString: Str, degrees } = await import('../vendor/pdf-lib.esm.min.js');
+  // A page with one signature (red, a blue corner at its bottom left) on a layer.
+  const make = async ({ turned = 0, flags = 4, on = true, more = () => {} }) => {
+    const d = await D.create();
+    const c = d.context;
+    const pg = d.addPage([300, 200]);
+    pg.setRotation(degrees(turned));
+    const layer = c.register(c.obj({ Type: 'OCG', Name: Str.of('L') }));
+    d.catalog.set(Nm.of('OCProperties'), c.obj({ OCGs: [layer], D: { OFF: on ? [] : [layer] } }));
+    const look = c.register(c.stream('1 0 0 rg 0 0 80 30 re f 0 0 1 rg 0 0 10 10 re f', { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, 80, 30], Resources: {} }));
+    const w = c.register(c.obj({ Type: 'Annot', Subtype: 'Widget', FT: 'Sig', T: Str.of('S'), Rect: [120, 80, 200, 110], F: flags, AP: { N: look }, OC: layer }));
+    more(pg, c, c.lookup(w));
+    pg.node.set(Nm.of('Annots'), c.obj([w]));
+    d.catalog.set(Nm.of('AcroForm'), c.obj({ Fields: [w] }));
+    const bytes = await d.save();
+    const pdf = await pdfjsLib.getDocument({ data: bytes.slice() }).promise;
+    const out = await fieldsIntoPages(bytes, await pdf.getOptionalContentConfig());
+    await pdf.destroy();
+    return out;
+  };
+  // Where a color is on the page, as shown: [left, top, right, bottom].
+  const where = async (bytes) => {
+    const pdf = await pdfjsLib.getDocument({ data: bytes.slice() }).promise;
+    const pg = await pdf.getPage(1);
+    const vp = pg.getViewport({ scale: 1 });
+    const c = document.createElement('canvas'); c.width = vp.width; c.height = vp.height;
+    const g = c.getContext('2d', { willReadFrequently: true });
+    await pg.render({ canvasContext: g, viewport: vp, annotationMode: pdfjsLib.AnnotationMode.DISABLE }).promise;
+    await pdf.destroy();
+    const px = g.getImageData(0, 0, c.width, c.height).data;
+    const box = (k) => { let b = null; for (let y = 0; y < c.height; y++) for (let x = 0; x < c.width; x++) { const q = (y * c.width + x) * 4; if ([0, 1, 2].every((n) => (n === k ? px[q + n] > 200 : px[q + n] < 60))) b = b ? [Math.min(b[0], x), Math.min(b[1], y), Math.max(b[2], x + 1), Math.max(b[3], y + 1)] : [x, y, x + 1, y + 1]; } return b; };
+    return { red: box(0), green: box(1), blue: box(2) };
+  };
+  // (the places PDFium itself draws them in when they're left as fields)
+  for (const [turned, red, blue] of [[0, [120, 90, 200, 120], [120, 110, 130, 120]], [90, [110, 120, 190, 150], [110, 140, 120, 150]], [180, [180, 110, 260, 140], [180, 130, 190, 140]], [270, [90, 180, 170, 210], [90, 200, 100, 210]]]) {
+    const got = await where(await make({ turned, flags: 4 | 16 }));
+    eq([got.red, got.blue], [red, blue], `NoRotate on a page turned ${turned}`);
+  }
+  eq((await where(await make({ turned: 90 }))).red, [80, 120, 110, 200], 'without NoRotate it turns with the page');
+  const kept = await where(await make({ more: (pg, c) => {
+    pg.node.set(Nm.of('Resources'), c.obj({ XObject: { PMro0: c.register(c.stream('0 1 0 rg 0 0 50 50 re f', { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, 50, 50], Resources: {} })) } }));
+    pg.node.set(Nm.of('Contents'), c.register(c.stream('/PMro0 Do')));
+  } }));
+  eq([kept.green, kept.red], [[0, 150, 50, 200], [120, 90, 200, 120]], 'the page\'s own drawing of the same name is kept');
+  const flag = async (on) => { const d = await D.load(await make({ on, more: (pg, c, w) => w.delete(Nm.of('AP')) })); return d.context.lookup(d.getPages()[0].node.Annots().get(0)).lookup(Nm.of('F')).asNumber(); };
+  eq([await flag(false), await flag(true)], [6, 4], 'no look saved: hidden while its layer is off');
 });
 
 section('Dimensions');

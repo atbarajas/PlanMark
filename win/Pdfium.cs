@@ -13,6 +13,7 @@ static class Pdfium
         public int Pages;
         public readonly Dictionary<int, IntPtr> Loaded = new(); // a few parsed pages, newest last
         public readonly List<int> Order = new();
+        public readonly HashSet<IntPtr> Fields = new(); // of those pages, the ones with form fields to draw
         public object Owner;
     }
 
@@ -49,7 +50,7 @@ static class Pdfium
         var h = P.FPDF_LoadMemDocument64(mem, (UIntPtr)(ulong)bytes.Length, null);
         if (h == IntPtr.Zero) { Marshal.FreeHGlobal(mem); return null; } // damaged, or needs a password to open
         var doc = new Doc { Mem = mem, Handle = h, Pages = P.FPDF_GetPageCount(h), Owner = owner };
-        // A form environment, only to tell which form fields to keep (it draws nothing itself).
+        // A form environment: tells which form fields to keep, and draws them (see Draw).
         doc.Form = P.FPDFDOC_InitFormFillEnvironment(h, FormInfo);
         return doc;
     }
@@ -66,11 +67,19 @@ static class Pdfium
 
     public static void Close(Doc doc)
     {
-        foreach (var page in doc.Loaded.Values) P.FPDF_ClosePage(page);
+        foreach (var page in doc.Loaded.Values) ClosePage(doc, page);
         doc.Loaded.Clear();
         if (doc.Form != IntPtr.Zero) P.FPDFDOC_ExitFormFillEnvironment(doc.Form);
         P.FPDF_CloseDocument(doc.Handle);
         Marshal.FreeHGlobal(doc.Mem);
+    }
+
+    // PDFium's form part is told first: it keeps its own record of a page, by where the page is in memory,
+    // and the next page may land in the same spot.
+    static void ClosePage(Doc doc, IntPtr page)
+    {
+        if (doc.Fields.Remove(page)) P.FORM_OnBeforeClosePage(page, doc.Form);
+        P.FPDF_ClosePage(page);
     }
 
     static IntPtr Page(Doc doc, int index)
@@ -90,17 +99,20 @@ static class Pdfium
         {
             var old = doc.Order[0];
             doc.Order.RemoveAt(0);
-            P.FPDF_ClosePage(doc.Loaded[old]);
+            ClosePage(doc, doc.Loaded[old]);
             doc.Loaded.Remove(old);
         }
         return page;
     }
 
     // As the web engine shows them: no form fields (PlanMark lays its own over the page) except
-    // signatures, push buttons and read-only ones; no links or pop-up notes.
+    // signatures, push buttons and read-only ones; no links or pop-up notes. (Fields that have to do with
+    // layers come drawn into the page: see fieldsIntoPages in src/pdfio.js.)
     static void Prepare(Doc doc, IntPtr page)
     {
         const int LINK = 2, POPUP = 16, WIDGET = 20, PUSHBUTTON = 1, SIGNATURE = 7;
+        const int HIDDEN = 2, NOVIEW = 32;
+        var fields = false;
         for (var i = P.FPDFPage_GetAnnotCount(page) - 1; i >= 0; i--)
         {
             var a = P.FPDFPage_GetAnnot(page, i);
@@ -111,11 +123,16 @@ static class Pdfium
             {
                 var ft = doc.Form != IntPtr.Zero ? P.FPDFAnnot_GetFormFieldType(doc.Form, a) : -1;
                 var readOnly = doc.Form != IntPtr.Zero && (P.FPDFAnnot_GetFormFieldFlags(doc.Form, a) & 1) != 0;
-                remove = !(ft == SIGNATURE || ft == PUSHBUTTON || readOnly);
+                // (hidden, or for paper only: PDFium's form step draws a No View field all the same;
+                // "Invisible" is only about kinds of annotation a reader doesn't know, so not about these)
+                var unseen = (P.FPDFAnnot_GetFlags(a) & (HIDDEN | NOVIEW)) != 0;
+                remove = unseen || !(ft == SIGNATURE || ft == PUSHBUTTON || readOnly);
+                fields |= !remove;
             }
             P.FPDFPage_CloseAnnot(a);
             if (remove) P.FPDFPage_RemoveAnnot(page, i);
         }
+        if (fields && doc.Form != IntPtr.Zero && doc.Fields.Add(page)) P.FORM_OnAfterLoadPage(page, doc.Form); // (once the others are off the page)
     }
 
     public static byte[] Draw(Doc doc, int index, double W, double H, double x, double y, int w, int h)
@@ -131,7 +148,11 @@ static class Pdfium
             // (x, y) is the top-left of the wanted part within the whole page drawn at W × H. The page's
             // own rotation and crop box are applied by PDFium. Bytes come out as RGBA.
             const int ANNOT = 0x01, REVERSE_BYTE_ORDER = 0x10;
-            P.FPDF_RenderPageBitmap(bmp, page, (int)Math.Round(-x), (int)Math.Round(-y), (int)Math.Round(W), (int)Math.Round(H), 0, ANNOT | REVERSE_BYTE_ORDER);
+            int left = (int)Math.Round(-x), top = (int)Math.Round(-y), pw = (int)Math.Round(W), ph = (int)Math.Round(H);
+            P.FPDF_RenderPageBitmap(bmp, page, left, top, pw, ph, 0, ANNOT | REVERSE_BYTE_ORDER);
+            // Form fields aren't in that picture, whatever the flags: PDFium draws them in a step of their own.
+            // Without it a signature doesn't show on the page. (No ANNOT here: it would add pop-up notes.)
+            if (doc.Fields.Contains(page)) P.FPDF_FFLDraw(doc.Form, bmp, page, left, top, pw, ph, 0, REVERSE_BYTE_ORDER);
             var stride = P.FPDFBitmap_GetStride(bmp);
             var buf = P.FPDFBitmap_GetBuffer(bmp);
             var outp = new byte[w * h * 4];
@@ -155,11 +176,15 @@ static class Pdfium
         [DllImport(L)] public static extern float FPDF_GetPageHeightF(IntPtr page);
         [DllImport(L)] public static extern IntPtr FPDFDOC_InitFormFillEnvironment(IntPtr doc, IntPtr info);
         [DllImport(L)] public static extern void FPDFDOC_ExitFormFillEnvironment(IntPtr form);
+        [DllImport(L)] public static extern void FORM_OnAfterLoadPage(IntPtr page, IntPtr form);
+        [DllImport(L)] public static extern void FORM_OnBeforeClosePage(IntPtr page, IntPtr form);
+        [DllImport(L)] public static extern void FPDF_FFLDraw(IntPtr form, IntPtr bmp, IntPtr page, int x, int y, int w, int h, int rotate, int flags);
         [DllImport(L)] public static extern int FPDFPage_GetAnnotCount(IntPtr page);
         [DllImport(L)] public static extern IntPtr FPDFPage_GetAnnot(IntPtr page, int index);
         [DllImport(L)] public static extern void FPDFPage_CloseAnnot(IntPtr annot);
         [DllImport(L)] public static extern bool FPDFPage_RemoveAnnot(IntPtr page, int index);
         [DllImport(L)] public static extern int FPDFAnnot_GetSubtype(IntPtr annot);
+        [DllImport(L)] public static extern int FPDFAnnot_GetFlags(IntPtr annot);
         [DllImport(L)] public static extern int FPDFAnnot_GetFormFieldType(IntPtr form, IntPtr annot);
         [DllImport(L)] public static extern int FPDFAnnot_GetFormFieldFlags(IntPtr form, IntPtr annot);
         [DllImport(L)] public static extern IntPtr FPDFBitmap_CreateEx(int w, int h, int format, IntPtr first, int stride);
