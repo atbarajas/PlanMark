@@ -35029,6 +35029,7 @@ function parkActive() {
 function activate(s, quiet = false) {
   if (stView && stView.owner !== s && !quiet) closeStitchedView(); // (Stitched View belongs to its document)
   if (!quiet && s !== active && state.live?.pause) livePauseEnd(state.live); // (its wait covers only its own document)
+  if (!quiet && s !== active) $('#diskBar').hidden = true; // ("was changed outside PlanMark" is about the one being left)
   active = s;
   for (const k of DOC_KEYS) state[k] = s[k];
   undoStack = s.undo;
@@ -35119,6 +35120,7 @@ function afterSwitch() {
   scheduleRender(0);
   renderTabs();
   markCurrentSheet();
+  checkDiskNow(); // (its own notice, if its file was changed by others)
 }
 
 // Shows a document: in split view on its own side (focusing that side), otherwise in the one pane.
@@ -38952,31 +38954,81 @@ async function checkDiskBeforeSave(path) {
   return v === 'overwrite' ? 'save' : v === 'copy' ? 'copy' : 'cancel';
 }
 
+// The newest answer counts: an older check's, coming late, could take away a notice that's still true. A check
+// that couldn't find out anything (the folder can't be reached for a moment) isn't an answer: it changes nothing.
+// (The apps say null for that as well as for a file that's gone, so null isn't one either.)
+let diskAsk = 0;
+let diskAnswered = 0;
+let diskNotice = null; // what the notice is about: { tab, path, opened, stamp }
+const noticeHere = () => !!diskNotice && diskNotice.tab === active && diskNotice.path === state.fileHandle?.path && diskNotice.opened === state.fileStamp;
 async function checkDiskNow() {
+  const ask = ++diskAsk;
   const path = state.fileHandle?.path;
-  if (state.live) return hideDiskBar(); // in a session the host saves it: that's expected
-  if (!state.pdf || !path || state.fileHandle.createWritable || !state.fileStamp) return hideDiskBar();
+  // (in a session the host saves it: that's expected)
+  if (state.live || !state.pdf || !path || state.fileHandle.createWritable || !state.fileStamp) { diskAnswered = ask; return hideDiskBar(); }
+  const [tab, opened] = [active, state.fileStamp];
   const now = await diskStamp(path);
-  if (!now || sameStamp(state.fileStamp, now) || state.diskSeen === now.mtime) return hideDiskBar();
+  if (ask < diskAnswered) return;
+  // Meanwhile it was saved, saved as another file, or another document came to the front (coming back from
+  // the Save window starts this check too): the answer is about a file that's no longer the one here.
+  if (active !== tab || state.fileHandle?.path !== path || state.fileStamp !== opened || state.live) return ask === diskAsk ? checkDiskNow() : undefined;
+  if (!now) { $('#diskBar').hidden = !noticeHere(); return; }
+  diskAnswered = ask;
+  if (sameStamp(state.fileStamp, now) || (state.diskSeen && sameStamp(state.diskSeen, now))) return hideDiskBar();
   $('#dkText').textContent = `“${state.fileName}” was changed outside PlanMark (${fmtWhen(now.mtime)})${state.dirty ? ': reloading drops your unsaved changes' : ''}.`;
   $('#diskBar').hidden = false;
+  diskNotice = { tab, path, opened, stamp: now };
 }
-function hideDiskBar() { $('#diskBar').hidden = true; }
-$('#dkKeep').onclick = async () => {
-  state.diskSeen = (await diskStamp(state.fileHandle?.path))?.mtime ?? null;
+function hideDiskBar() { $('#diskBar').hidden = true; diskNotice = null; }
+$('#dkKeep').onclick = () => {
+  // The version it told about, not whatever is there by now: a newer one is told too.
+  if (noticeHere()) state.diskSeen = diskNotice.stamp;
   hideDiskBar();
+  checkDiskNow();
 };
+// What's begun but isn't a markup yet: a drawing going on, or the PDF's own text being edited ('' if nothing).
+// Compared by what's in it: each click adds to the same drawing. The point under the pointer isn't placed yet.
+function underWay() {
+  const d = state.draft;
+  const drawn = d && { ...d, closing: 0, pts: d.clicking && d.pts ? d.pts.slice(0, -1) : d.pts };
+  return drawn || state.textEdit ? JSON.stringify([drawn, state.textEdit && [state.textEdit.page, state.textEdit.quad, $('#teInput').value, $('#teFont').value, $('#teColor').value, $('#teReflow').checked]]) : '';
+}
 $('#dkReload').onclick = async () => {
-  const path = state.fileHandle?.path;
-  if (!path) return;
-  if (state.dirty && !confirm(`Reload “${state.fileName}” from disk? Your unsaved changes will be lost.\n\nTo keep them, choose Cancel, then use Save As to save a copy first.`)) return;
+  if (!noticeHere()) { hideDiskBar(); checkDiskNow(); return; }
+  const { tab, path, opened } = diskNotice;
+  finishEdit(); // (words being typed count as a change)
+  const [seq, begun] = [state.editSeq, underWay()];
+  const keep = () => `To keep them, choose Cancel${underWay() ? ', finish what you’ve begun' : ''}, then use Save As to save a copy first.`;
+  if ((state.dirty || begun) && !confirm(`Reload “${state.fileName}” from disk? Your unsaved changes will be lost.\n\n${keep()}`)) return;
   hideDiskBar();
-  const { bytes, name } = await readPath(path);
+  let file;
+  try { file = await readPath(path); } catch (err) {
+    alert(`Couldn't read “${baseName(path)}” again, so nothing was reloaded. What you have open is as it was.\n\n${err.message || err}`);
+    checkDiskNow();
+    return;
+  }
+  // Reading a big drawing over a slow network takes a while, and work goes on meanwhile. (From here to
+  // closing it nothing waits, so nothing can come in between.) A page change under way or waiting its turn
+  // is done first: once this PDF is closed, it would go to whichever one is in front.
+  let queue;
+  do { queue = pageOpQueue; await queue.catch(() => {}); await whenDocIdle(); } while (queue !== pageOpQueue);
+  if (active !== tab) return; // (another document came to the front: that one isn't closed)
+  if (state.fileHandle?.path !== path || state.fileStamp !== opened || state.live) { checkDiskNow(); return; } // (saved meanwhile: what was read is old)
+  if (drag && (LIFT_DRAGS.has(drag.kind) || MANY_DRAGS.has(drag.kind))) finishDragNow();
+  // A form field takes what's typed once it's left: so it's left now. A box in Details isn't (that can start a
+  // page change, which would come after the PDF is closed): what's typed there is only asked about.
+  const at = document.activeElement;
+  if (at?.closest('.formlayer')) at.blur();
+  finishEdit();
+  const typed = at?.matches('#props :is(input, textarea)') && at.value !== at.defaultValue;
+  const edited = (state.dirty && state.editSeq !== seq) || (underWay() && underWay() !== begun) || typed || hasStrayEditor(tab);
+  if (edited && !confirm(`You changed “${state.fileName}” while it was being read from disk. Reload it anyway? Those changes will be lost.\n\n${keep()}`)) { checkDiskNow(); return; }
+  if (typed) at.value = at.defaultValue; // (dropped, as said: nothing starts from it while closing)
   const page = state.currentPage;
   discardRecovery(active);
   markDirty(false, true);
   closeTab(active);
-  await openBytes(bytes, name, { path });
+  await openBytes(file.bytes, file.name, { path });
   goToPage(page);
 };
 window.addEventListener('focus', () => checkDiskNow());
