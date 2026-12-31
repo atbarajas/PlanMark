@@ -3691,7 +3691,8 @@ export async function printPdf(baseBytes, items, { pages, markups = true, drawin
   // The form's values first, then the markups over them: a highlight (or any markup) drawn over a
   // field's value stays on top of it, as on screen, rather than the field's box covering it.
   // (a form no one has typed in is otherwise left as it is: the printer draws its boxes)
-  const fields = markups ? items.filter((it) => it.type === 'field') : [];
+  // (Fields made here too. On paper also when the markups are left out: they're part of the drawing.)
+  const fields = markups || (bakeAnnots && drawing) ? items.filter((it) => it.type === 'field') : [];
   const list = markups ? items.filter(show) : [];
   const typed = fields.length || (formValues && Object.keys(formValues).length);
   let formOk = true; // false: the form couldn't be drawn in, and no save of this copy makes its looks again
@@ -3715,6 +3716,14 @@ export async function printPdf(baseBytes, items, { pages, markups = true, drawin
     if (list.length) bytes = await flattenItems(bytes, list, all, { keepData: false, getAsset, layers, updateFieldAppearances: formOk, pageOf, skipped, reportPages: pages, looks });
   }
   const doc = await PDFDocument.load(bytes, { updateMetadata: false });
+  // A value that comes without a look (made by an app that leaves drawing it to the viewer) is given one first.
+  if (bakeAnnots && drawing && valueWithoutLook(doc, pages)) {
+    try { await flattenFields(doc, { print: !annotView, view: annotView, skipped }); } catch (err) {
+      console.warn('Form not drawn into the print:', err);
+      formOk = false;
+      skipped?.push('FormNotFlat');
+    }
+  }
   if (bakeAnnots) await printAnnots(doc, { markups, skipped, pages, view: annotView, keepLinks }); // for the print window's sheets (see imposePdf)
   applyLayers(doc, { layers });
   if (pages) {
@@ -3726,6 +3735,15 @@ export async function printPdf(baseBytes, items, { pages, markups = true, drawin
     dropUnreachable(doc); // a saved copy of some pages mustn't carry the others inside it
   }
   return doc.save({ updateFieldAppearances: formOk });
+}
+
+// Whether a form field on these pages has a value but nothing drawn for it.
+function valueWithoutLook(doc, pages) {
+  const only = pages ? new Set(pages) : null;
+  return doc.getPages().some((page, i) => (!only || only.has(i)) && (page.node.lookupMaybe(ANNOTS, PDFArray)?.asArray() || []).some((r) => {
+    const d = doc.context.lookup(r);
+    return d instanceof PDFDict && subtypeOf(d) === 'Widget' && !d.lookupMaybe(N('AP'), PDFDict)?.get(N('N')) && widgetHasValue(doc.context, d);
+  }));
 }
 
 // ---------- markups made by other apps (Bluebeam, Acrobat, Preview…) ----------

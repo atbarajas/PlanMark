@@ -9910,6 +9910,34 @@ test('print sheets: cropped pages, other apps\' markups, hidden layers, blank pa
     ok(out.at(345 / 400, 0.5)[1] > 240, 'one marked not to print doesn\'t');
   }
 
+  // A form value that comes without a look (the viewer is to draw it) prints, with nothing typed here.
+  {
+    const d = await PDFDocument.create();
+    const pg = d.addPage([400, 200]);
+    const f = d.getForm().createTextField('Station');
+    f.setText('STA 12+50');
+    f.addToPage(pg, { x: 50, y: 80, width: 200, height: 30 });
+    f.acroField.getWidgets()[0].dict.delete(PDFName.of('AP'));
+    const skipped = [];
+    const out = await printPdf(await d.save({ updateFieldAppearances: false }), [], { bakeAnnots: true, skipped });
+    ok(joined(await pdfText(out)).includes('STA 12+50'), 'a value without a look of its own is drawn');
+    const left = (await PDFDocument.load(out)).getPage(0).node.lookupMaybe(PDFName.of('Annots'), pdfLibAll.PDFArray)?.size() || 0;
+    ok(!skipped.length && !left, `nothing left out, no field left (${skipped}, ${left})`);
+  }
+
+  // A field made in PlanMark is part of the drawing: it prints with the markups left out as well.
+  {
+    const d = await PDFDocument.create();
+    d.addPage([400, 200]);
+    const own = { id: 'own', type: 'field', ftype: 'text', name: 'Who', page: 0, rect: [50, 80, 250, 110], value: 'OWN VALUE', fontSize: 12 };
+    const back = await importPdf(await exportPdf(await d.save(), [own], {}), color);
+    for (const markups of [true, false]) {
+      const t = joined(await pdfText(await printPdf(back.bytes, back.items, { markups, bakeAnnots: true })));
+      ok(t.includes('OWN VALUE'), `a field made here prints, markups ${markups ? 'drawn in' : 'left out'}`);
+    }
+    ok(!joined(await pdfText(await printPdf(back.bytes, back.items, { drawing: false, bakeAnnots: true }))).includes('OWN VALUE'), 'not with only the markups printed');
+  }
+
   // A layer turned off stays off on the sheets.
   {
     const d = await PDFDocument.create();
