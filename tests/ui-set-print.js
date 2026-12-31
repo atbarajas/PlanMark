@@ -32,8 +32,10 @@ function stampPdf() {
     await page.waitForTimeout(800);
     if (await page.$('#recoverDlg[open]')) await page.click('#recoverDlg button[value="later"]');
 
+    let offered = ''; // the size the window opened with
+    let note = ''; // and what it says about the one picked
     // Prints a set of these [file, page] sheets; resolves to the PDF handed over (null: none).
-    const print = async (name, sheets, markups = 'with') => {
+    const print = async (name, sheets, markups = 'with', size = null) => {
       const file = path.join(dir, `${name}.planmarkset`);
       fs.writeFileSync(file, JSON.stringify({ planmarkSet: 1, name, sheets: sheets.map(([f, n], i) => ({ id: `s${i}`, number: `C-${i + 1}`, title: '', versions: [{ id: `v${i}`, file: f, page: n, rev: '0' }] })) }));
       await page.evaluate((f) => { localStorage.setItem('planmark.recentSets', JSON.stringify([f])); }, file);
@@ -43,13 +45,17 @@ function stampPdf() {
       if (!await page.isVisible('#dsRecent')) await page.click('[data-ltab="sets"]');
       await page.click('#dsRecent li[data-path] .rcn');
       await page.waitForSelector('#dsList li.sheet');
-      await page.evaluate(() => { window.__out = undefined; window.__printSink = (b) => { window.__out = b; }; });
+      await page.evaluate(() => { window.__out = undefined; window.__printSink = (b, scaling) => { window.__out = b; window.__scaling = scaling; }; });
       said.length = 0;
       await page.click('#dsMore');
       await page.getByText('Print set', { exact: true }).hover();
       await page.getByText('Print latest revisions…', { exact: true }).click();
       await page.waitForSelector('#setPdfDlg[open]');
       await page.selectOption('#spMarkups', markups);
+      offered = await page.inputValue('#spSize');
+      if (size) await page.selectOption('#spSize', size);
+      note = await page.textContent('#spSizeNote');
+      if (process.argv[2]) await page.locator('#setPdfDlg').screenshot({ path: path.join(process.argv[2], `${name}.png`) });
       await page.click('#spGo');
       await page.waitForTimeout(200);
       await page.waitForFunction(() => window.__out || document.querySelector('#busy').hidden);
@@ -82,6 +88,34 @@ function stampPdf() {
     out = await print('No markups', [['form.pdf', 0]], 'without');
     got = await colors(out, 1, spots);
     check(got === 'red red blue red none none blue', 'markups left out: another app\'s box goes, the form stays', got);
+
+    // The size: Fit until another is picked, handed to the app's print window, and remembered.
+    const scaling = () => page.evaluate(() => window.__scaling);
+    check(offered === 'fit' && await scaling() === 'fit', 'the size is Fit to paper at first', `${offered}, ${await scaling()}`);
+    out = await print('Actual', [['form.pdf', 0]], 'with', 'actual');
+    check(await scaling() === 'actual' && /prints to scale/.test(note), 'Actual size is what the printer is told', `${await scaling()}: ${note}`);
+    const sizes = (b) => page.evaluate(async (x) => {
+      const pdf = await (await import('/vendor/pdf.min.mjs')).getDocument({ data: new Uint8Array(x) }).promise;
+      return (await pdf.getPage(1)).view.join(' ');
+    }, b);
+    const own = await sizes([...fs.readFileSync(path.join(dir, 'form.pdf'))]);
+    check(await sizes(out) === own, 'and the sheet is handed over at its own size', `${await sizes(out)}, not ${own}`);
+    out = await print('Shrink', [['form.pdf', 0]], 'with', 'shrink');
+    check(offered === 'actual' && await scaling() === 'shrink' && /made smaller to fit/.test(note), 'the last size is remembered; Shrink oversized only too', `${offered}, ${await scaling()}: ${note}`);
+    await page.click('#dsMore');
+    await page.getByRole('button', { name: 'Make PDF' }).hover();
+    await page.getByText('Latest revisions…', { exact: true }).click();
+    await page.waitForSelector('#setPdfDlg[open]');
+    check(!await page.isVisible('#spSize') && !await page.isVisible('#spSizeNote'), 'making a PDF of the set doesn\'t ask for a size', 'it does');
+    await page.click('#setPdfDlg button[value="cancel"]');
+
+    await page.evaluate(() => { delete window.__printSink; });
+    await page.click('#dsMore');
+    await page.getByText('Print set', { exact: true }).hover();
+    await page.getByText('Print latest revisions…', { exact: true }).click();
+    await page.waitForSelector('#setPdfDlg[open]');
+    check(!await page.isVisible('#spSize') && !await page.isVisible('#spSizeNote'), 'nor does a browser, whose own print window sizes the sheets', 'it does');
+    await page.click('#setPdfDlg button[value="cancel"]');
 
     yes = false;
     out = await print('Asked', [['form.pdf', 0], ['stamp.pdf', 0]]);
