@@ -11920,7 +11920,7 @@ const pinListPdf = (rows, name, all = rows, part = '') => summaryPdf({
   grand: null,
 });
 $('#pnlPdf').onclick = async () => {
-  const list = shownPins(); const title = pinsName(); const dir = pinScope() === 'set' ? dirOf(dset.path) : undefined;
+  const list = shownPins(); const title = pinsName(); const dir = pinScope() === 'set' ? dirOf(dset.path) : docDir(); // (as it is now: another PDF can come to the front while it's made)
   try {
     busy('Making the list…');
     const bytes = await pinListPdf(list, pinScope() === 'set' ? dset.name : state.fileName || '', pinsGot.rows, pinsPart(list));
@@ -32364,7 +32364,7 @@ const docDir = () => state.fileHandle?.path?.replace(/[\\/][^\\/]*$/, '') || sta
 // Saves an exported file: a save panel in the Mac app, a download in the browser.
 async function saveExport(bytes, name, ext, mime, dir = docDir()) {
   if (HOST) return host({ cmd: 'saveFile', data: await toBase64(bytes), name, ext, dir });
-  if (window.__exportSink) { window.__exportSink(bytes, name); return; } // used by tests
+  if (window.__exportSink) { window.__exportSink(bytes, name, dir); return; } // used by tests
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([bytes], { type: mime }));
   a.download = name;

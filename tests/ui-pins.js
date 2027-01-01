@@ -55,7 +55,7 @@ const sheet = (n, title, file, page = 0) => ({ id: n, number: n, title, versions
     const t = { page, dir, setPath, said: [], answer: true, file: (f) => path.join(dir, f), bytes: (f) => fs.readFileSync(path.join(dir, f)) };
     page.on('pageerror', (e) => { console.log(`page error (${name}):`, e.message); failed++; });
     page.on('dialog', (d) => { t.said.push(d.message()); return t.answer ? d.accept() : d.dismiss(); });
-    await page.addInitScript(() => { delete window.showSaveFilePicker; window.__exportSink = (bytes, n) => { window.__out = { n, bytes: [...bytes] }; }; });
+    await page.addInitScript(() => { delete window.showSaveFilePicker; window.__exportSink = (bytes, n, dir) => { window.__out = { n, dir, bytes: [...bytes] }; }; });
     await page.goto('http://127.0.0.1:8765/index.html');
     await page.waitForTimeout(700);
     if (await page.$('#recoverDlg[open]')) await page.click('#recoverDlg button[value="later"]');
@@ -393,6 +393,11 @@ const sheet = (n, title, file, page = 0) => ({ id: n, number: n, title, versions
       await d.load('Phase2/Drawings/C2.pdf'); await d.page.waitForTimeout(300);
       await d.page.click('#pneDocGo'); await d.page.waitForTimeout(900);
       same([await d.P(() => window.planmark.state.fileName), d.said], ['RFI1.pdf', []], 'and opened from there');
+      // The list saved as a PDF, with another PDF in front by the time it's made: still offered beside its own.
+      await d.load('Drawings/C1.pdf'); await d.list();
+      const was = await d.P((p) => { window.__out = null; document.querySelector('#pnlPdf').click(); return window.planmark.openBytes(new Uint8Array(), 'C2.pdf', { path: p }).then(() => !window.__out); }, d.file('Phase2/Drawings/C2.pdf'));
+      await d.page.waitForFunction(() => window.__out);
+      same([was, await d.P(() => [window.planmark.state.fileName, window.__out.n, window.__out.dir])], [true, ['C2.pdf', 'C1 - RFIs, submittals and change orders.pdf', d.file('Drawings')]], 'a list being saved is offered in its own PDF\'s folder');
     },
 
     revision: async () => {
