@@ -10,7 +10,7 @@
 // This module has the logic only (reading sheet numbers off pages, matching new drawings to sheets,
 // revision numbering, carrying markups forward); main.js has the panel and dialogs.
 
-import { uid, normRect } from './geometry.js';
+import { uid, normRect, hasBends, bentPoints, FINE_ARC } from './geometry.js';
 import { mul, inv, apply, renderMapped } from './compare.js';
 
 export const SET_EXT = 'planmarkset';
@@ -404,11 +404,26 @@ export function pageMatrix(fromPage, toPage) {
   return mul(inv(b.transform), mul([b.width / a.width, 0, 0, b.height / a.height, 0, 0], a.transform));
 }
 
+// The other ways a drawing may have gone onto a sheet of another size, as matrices like pageMatrix's:
+// fitted evenly, and at the size it was. Only those that put some of it clearly elsewhere (so none for a sheet of
+// the same size), by how far that is: on a big sheet a small share is a lot.
+function otherFits(fromPage, toPage) {
+  const a = fromPage.getViewport({ scale: 1, rotation: 0 });
+  const b = toPage.getViewport({ scale: 1, rotation: 0 });
+  const [kx, ky] = [b.width / a.width, b.height / a.height];
+  const at = (k) => mul(inv(b.transform), mul([k, 0, 0, k, 0, 0], a.transform));
+  const out = [];
+  for (const M of [at(Math.min(kx, ky)), at(1)]) if ([pageMatrix(fromPage, toPage), ...out].every((O) => farApart(fromPage, toPage, M, O))) out.push(M);
+  return out;
+}
+
 // Lines up a new revision with the old one when the drawing itself moved on the sheet (or was
 // plotted a little bigger or smaller). Returns { T, how, dx, dy, scale }: T maps old-page PDF points
 // to new-page ones; dx, dy (points, +x right and +y up as the sheet is drawn) and scale say how far
 // the drawing moved. how: 'text' (matched the words both revisions have), 'image' (matched the
 // linework, for scans), 'same' (it didn't move) or null (couldn't tell: same spot on the page).
+// unsure: the sheet is another size, and neither the words nor the linework say how the drawing was put on it,
+// so T is a guess. Ask before anything is placed by it.
 export async function alignSheets(oldPage, newPage) {
   const base = pageMatrix(oldPage, newPage);
   const out = (T, how) => {
@@ -420,18 +435,54 @@ export async function alignSheets(oldPage, newPage) {
     const [vx0, vy0] = b.convertToViewportPoint(...mid);
     const [vx1, vy1] = b.convertToViewportPoint(...apply(C, mid));
     const r = { T, how, dx: +(vx1 - vx0).toFixed(2), dy: +(vy0 - vy1).toFixed(2), scale: +s.toFixed(5) };
-    if (how && Math.hypot(r.dx, r.dy) < 1 && Math.abs(s - 1) < 0.001) return { ...r, T: base, how: 'same', dx: 0, dy: 0, scale: 1 };
+    if (how && Math.hypot(r.dx, r.dy) < 1 && Math.abs(s - 1) < 0.001 && Math.abs(Math.hypot(C[2], C[3]) - 1) < 0.001) return { ...r, T: base, how: 'same', dx: 0, dy: 0, scale: 1 };
     return r;
   };
+  // On another paper size, the drawing may have been stretched to it, fitted to it evenly (24x36 on
+  // 11x17), or have stayed the size it was.
+  const others = otherFits(oldPage, newPage);
+  let tied = null; // ways the words can't tell apart (they're all in one row, say)
   try {
-    const t = await alignByText(oldPage, newPage, base);
-    if (t) return out(t, 'text');
+    const found = [];
+    for (const M of [base, ...others]) { const t = await alignByText(oldPage, newPage, M); if (t) found.push(t); }
+    if (found.length) {
+      // Nearly the most words, then the closest to them: words near each other fit a wrong size too, but not exactly.
+      const most = Math.max(...found.map((t) => t.n));
+      const near = found.filter((t) => t.n >= most * 0.9).sort((x, y) => x.off - y.off);
+      const rivals = near.filter((t) => t.off <= near[0].off * 2 + 0.1 && farApart(oldPage, newPage, t.T, near[0].T));
+      if (!rivals.length) return out(near[0].T, 'text');
+      tied = [near[0], ...rivals].map((t) => t.T);
+    }
   } catch { /* no text layer */ }
   try {
-    const m = await alignByImage(oldPage, newPage, base);
-    if (m) return out(m, 'image');
+    if (!others.length) {
+      const m = await alignByImage(oldPage, newPage, base);
+      if (m?.moved) return out(m.T, 'image');
+    } else {
+      const found = [];
+      const ways = tied || [base, ...others];
+      for (const M of ways) { const m = await alignByImage(oldPage, newPage, M); if (m) found.push(m); }
+      found.sort((x, y) => y.s - x.s);
+      const [m] = found;
+      // (closer together than about two dots of the picture, it can't tell them apart: the better one is near enough)
+      const v = newPage.getViewport({ scale: 1, rotation: 0 });
+      const far = Math.max(3, 2.5 * Math.max(v.width, v.height) / 1440);
+      if (found.length === ways.length && m.s >= 0.6 && !found.some((q) => q.s > m.s * 0.85 && farApart(oldPage, newPage, q.T, m.T, far))) return out(m.T, 'image');
+    }
   } catch { /* couldn't render */ }
-  return { T: base, how: null, dx: 0, dy: 0, scale: 1 };
+  return { T: base, how: null, dx: 0, dy: 0, scale: 1, ...(others.length ? { unsure: true } : {}) };
+}
+
+// Whether two ways of placing a page on a new one put any part of it in clearly different spots: points on the
+// paper, whatever unit the new page counts in (its /UserUnit).
+function farApart(page, newPage, A, B, far = 3) {
+  const v = page.getViewport({ scale: 1, rotation: 0 });
+  const to = newPage.getViewport({ scale: 1, rotation: 0 });
+  return [[0, 0], [v.width, 0], [0, v.height], [v.width, v.height]].some(([x, y]) => {
+    const p = v.convertToPdfPoint(x, y);
+    const [a, b] = [apply(mul(to.transform, A), p), apply(mul(to.transform, B), p)];
+    return Math.hypot(a[0] - b[0], a[1] - b[1]) > far;
+  });
 }
 
 // Words and numbers that appear once on each revision (room names, notes, dimensions…) are pinned
@@ -451,7 +502,8 @@ async function alignByText(oldPage, newPage, base) {
   const pairs = [];
   for (const [s, ps] of o) if (ps.length === 1 && n.get(s)?.length === 1) pairs.push([ps[0], n.get(s)[0]]);
   if (pairs.length < 4) return null;
-  const TOL = 3; // points
+  const unit = newPage.userUnit || 1; // (points on the paper in one of the page's own)
+  const TOL = 3 / unit; // points on the paper
   const inliers = (sc, tx, ty) => pairs.filter(([a, b]) => Math.hypot(sc * a[0] + tx - b[0], sc * a[1] + ty - b[1]) < TOL);
   let best = { n: 0 };
   const consider = (sc, tx, ty) => {
@@ -466,7 +518,7 @@ async function alignByText(oldPage, newPage, base) {
   for (let t = 0; t < 300; t++) {
     const [a, b] = [pairs[rnd(pairs.length)], pairs[rnd(pairs.length)]];
     const d0 = Math.hypot(a[0][0] - b[0][0], a[0][1] - b[0][1]);
-    if (d0 < 72) continue;
+    if (d0 < 72 / unit) continue;
     const sc = Math.hypot(a[1][0] - b[1][0], a[1][1] - b[1][1]) / d0;
     if (sc < 0.8 || sc > 1.25) continue;
     consider(sc, a[1][0] - sc * a[0][0], a[1][1] - sc * a[0][1]);
@@ -482,10 +534,13 @@ async function alignByText(oldPage, newPage, base) {
     const den = ins.reduce((s, [a]) => s + (a[0] - ox) ** 2 + (a[1] - oy) ** 2, 0);
     sc = den ? num / den : 1;
   }
-  return mul([sc, 0, 0, sc, nx - sc * ox, ny - sc * oy], base);
+  // off: how far the words still are from where this puts them, on average (points on the paper).
+  const off = mean(ins, ([a, b]) => Math.hypot(sc * (a[0] - ox) + nx - b[0], sc * (a[1] - oy) + ny - b[1])) * unit;
+  return { T: mul([sc, 0, 0, sc, nx - sc * ox, ny - sc * oy], base), n: best.n, off };
 }
 
 // For scans (no text): slide the old linework over the new until they overlap best. Shift only.
+// Returns { T, s, moved }: s is how much of it overlaps there (0 to 1); null if there's too little to go by.
 async function alignByImage(oldPage, newPage, base) {
   const b = newPage.getViewport({ scale: 1, rotation: 0 });
   const render = async (k) => {
@@ -493,14 +548,16 @@ async function alignByImage(oldPage, newPage, base) {
     const h = Math.ceil(b.height * k);
     const dev = mul([k, 0, 0, k, 0, 0], b.transform);
     const [cn, co] = await Promise.all([renderMapped(newPage, w, h, dev), renderMapped(oldPage, w, h, mul(dev, base))]);
-    const ink = (c) => {
+    const ink = (c, dark) => {
       const d = c.getContext('2d').getImageData(0, 0, w, h).data;
       const m = new Uint8Array(w * h);
-      for (let i = 0, j = 0; j < m.length; i += 4, j++) m[j] = d[i] + d[i + 1] + d[i + 2] < 400 ? 1 : 0;
+      m.n = 0;
+      for (let i = 0, j = 0; j < m.length; i += 4, j++) if (d[i] + d[i + 1] + d[i + 2] < dark) { m[j] = 1; m.n++; }
       return m;
     };
-    const mn = ink(cn);
-    const mo = ink(co);
+    let mn = ink(cn, 400);
+    let mo = ink(co, 400);
+    if (Math.min(mn.n, mo.n) < 400) { mn = ink(cn, 690); mo = ink(co, 690); } // (thin or faint lines, pale at this size)
     const wide = new Uint8Array(w * h); // the new linework, a pixel thicker
     for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
       const i = y * w + x;
@@ -533,7 +590,6 @@ async function alignByImage(oldPage, newPage, base) {
     const s = score(C, dx, dy);
     if (s > best.s + 1e-9) best = { s, dx, dy };
   }
-  if (!best.dx && !best.dy) return null;
   // Closer: four times the detail, around the best spot.
   const F = await render(kc * 4);
   let fine = { s: score(F, 0, 0), dx: 0, dy: 0 };
@@ -543,16 +599,46 @@ async function alignByImage(oldPage, newPage, base) {
     if (s > fine.s + 1e-9) fine = { s, dx, dy };
   }
   // Only when it clearly fits better than leaving it where it is.
-  if (fine.s < 0.5 || fine.s < zeroFine * 1.25 || best.s < zero * 1.15) return null;
+  if (fine.s < 0.5 || fine.s < zeroFine * 1.25 || best.s < zero * 1.15) return { T: base, s: zeroFine, moved: false };
   const shift = [1, 0, 0, 1, fine.dx, fine.dy]; // device pixels
-  return mul(inv(F.dev), mul(shift, mul(F.dev, base)));
+  return { T: mul(inv(F.dev), mul(shift, mul(F.dev, base))), s: fine.s, moved: true };
+}
+
+// The map as a matrix, and whether it stretches the drawing more one way than the other. (Read far out: a map's
+// points are rounded.)
+function matrixOf(map) {
+  const far = 1e6;
+  const [o, x, y] = [[0, 0], [far, 0], [0, far]].map(map);
+  const T = [(x[0] - o[0]) / far, (x[1] - o[1]) / far, (y[0] - o[0]) / far, (y[1] - o[1]) / far, ...o];
+  const [la, lb] = [Math.hypot(T[0], T[1]), Math.hypot(T[2], T[3])];
+  return { T, uneven: Math.abs(la / lb - 1) >= 0.001 || Math.abs(T[0] * T[2] + T[1] * T[3]) >= 0.001 * la * lb };
+}
+
+// A curved side is part of a circle; stretched, it isn't one any more. It goes along as the short straight sides
+// it's measured by (FINE_ARC), so it follows the drawing and comes to the same quantity. corners: which of the
+// points were its own, as those say which scale it goes by (viewportFor).
+function straightened(c, T) {
+  const closed = ['polygon', 'area', 'volume', 'cloud'].includes(c.type);
+  const pts = []; const at = [];
+  c.pts.forEach((p, i) => {
+    at.push(pts.length);
+    if (i === c.pts.length - 1 && !closed) { pts.push(p); return; }
+    const side = bentPoints([p, c.pts[(i + 1) % c.pts.length]], [c.bend[i] || 0], false, FINE_ARC);
+    pts.push(...side.slice(0, -1));
+  });
+  c.corners = { of: pts.length, at };
+  delete c.bend; delete c.segLabels; // (no length on each little side)
+  if (c.type === 'line') c.type = 'polyline';
+  return pts.map((p) => apply(T, p).map((n) => +n.toFixed(6)));
 }
 
 export function moveItem(it, map, page, extra = {}) {
   const c = JSON.parse(JSON.stringify(it));
+  const curved = ['line', 'polyline', 'polylength', 'polygon', 'area', 'volume', 'cloud'].includes(c.type) && hasBends(c) && matrixOf(map);
   c.id = uid();
   c.page = page;
-  if (c.pts) c.pts = c.pts.map(map);
+  if (curved?.uneven) c.pts = straightened(c, curved.T);
+  else if (c.pts) c.pts = c.pts.map(map);
   if (c.rect) c.rect = normRect(map(c.rect.slice(0, 2)), map(c.rect.slice(2)));
   if (c.quads) c.quads = c.quads.map((q) => q.map(map));
   if (c.cutouts) c.cutouts = c.cutouts.map((h) => h.map(map));

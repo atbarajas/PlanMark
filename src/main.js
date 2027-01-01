@@ -26,7 +26,7 @@ import {
 import {
   uid, normRect, rectCorners, rectContains, dist, frame, frameRect, axes, bbox, expand, bendMid, bendThrough, bentPoints, FINE_ARC,
 } from './geometry.js';
-import { splitCounts, countTotals, countIndex, countPass, countPassEnd, setCountShown, viewportAt, viewportFor, measureInfo, SLOPE_KINDS, TYPE_NAMES, setRotationLookup, setUnitLookup, setPageCountLookup, paperUnit, withRotations, realLength, profileAt, formatStation, parseStation, profileUnit, stationOf, pointAtStation, formatStaOff, coordTransform, formatNE, netArea, setUnitPrefs, oldSheets, outlineOf as measuredLine } from './measure.js';
+import { splitCounts, countTotals, countIndex, countPass, countPassEnd, setCountShown, viewportAt, viewportFor, addPoint, removePoint, measureInfo, SLOPE_KINDS, TYPE_NAMES, setRotationLookup, setUnitLookup, setPageCountLookup, paperUnit, withRotations, realLength, profileAt, formatStation, parseStation, profileUnit, stationOf, pointAtStation, formatStaOff, coordTransform, formatNE, netArea, setUnitPrefs, oldSheets, outlineOf as measuredLine } from './measure.js';
 import {
   cloudNames, cloudNameOff, cloudNameAdded, measureEnds, setMeasureEnds,
   primitives, primPoints, textFont, setDefaultLooks, stampFrame, dimPlace, draftPoints, turnPoint, LINE_TYPES, LEGEND_GROUPS, setLegendGroupNamer, lineTypeById, textBoxGeometry, textBoxLeaders, turnedTextBox, BOX_SHAPES, textBoxHeightShare, padOf, textRuns, setTextRuns, legendLayout, legendAllRows, legendRows, legendSubjectsOf, newLegendScope, subjectOf, legendKey, legendCountable, setLegendColumnSource, legendExtraColumns, legendColumnKeys, LEGEND_BASE_COLS, setRedactPreview, setCountLabelsOff, isTextBox, RECT_TYPES, CLOSED_TYPES, PAD, LH, lineHeightOf, LINE_STYLES, NO_BORDER_TYPES, LINE_ENDS, replaceNotePrims, primsTouch, FILL_PATTERNS, symbolPieces, symbolFromPieces,
@@ -73,7 +73,7 @@ import { writeLinked, readLinked, excelEdits, norm as xlNorm, FIXED_COLUMNS } fr
 import { handleMessage, claudeConfig, claudeHas, clientName, OTHER_AI_APPS, otherAiSetup } from './mcp.js';
 import * as pageOps from './pages.js';
 import { batesSettings, formatBates, batesPlan, batesRange, withBatesSlot, withoutBates, usesBates, batesFileOrder } from './bates.js';
-import { scaleDoubt, doubtMatters, doubtLeft, doubtWords, onlyUnknown, unknownPart, isCalibrated, scaleTimes, scaleForPage, scaleItem, swapScale, stitchedScale, stitchMisfits, stitchedBox, scaleChanges } from './pagescale.js';
+import { carriedScale, scaleDoubt, doubtMatters, doubtLeft, doubtWords, onlyUnknown, unknownPart, isCalibrated, scaleTimes, scaleForPage, scaleItem, swapScale, stitchedScale, stitchMisfits, stitchedBox, scaleChanges } from './pagescale.js';
 import { stitchPages, stitchRegions, placeRegions } from './stitch.js';
 import * as cad from './cad.js';
 import { sameRev, validLine, sessionDir, journalName, journalClient, validSessionId, MAX_LINE, later, compareOps, newClientId, itemMap, diffItems, Clock, tooFar, revOf, parseJournal, applyOps, rebaseSnapshot, sessionRecord } from './session.js';
@@ -855,6 +855,17 @@ function commit() {
     lastSplit = split;
   }
 }
+// What a step kept, put back (all but the PDF itself: its bytes are loaded after it).
+function putBack(s) {
+  state.items = JSON.parse(s.items);
+  state.planChanges = s.plan;
+  if (s.nav) { let st; let pm; [state.bookmarks, state.pageLabels, state.outlineDirty, state.labelsDirty, state.columns = state.columns, state.formValues = state.formValues, st, pm] = JSON.parse(s.nav); state.stitch = cleanStitch(st); if (state.project?.working && Array.isArray(pm)) state.project.pageMap = pm; } // (a checked-out copy: where its pages went, as at that step)
+}
+// How many times a tab's pages were changed (or a change undone): what was picked by page number before
+// one may be another sheet after it, also when there are as many pages as before.
+const pageTurns = new WeakMap();
+const pageTurn = (tab) => pageTurns.get(tab) || 0;
+const pagesChanged = () => { pageTurns.set(active, pageTurn(active) + 1); };
 async function restore(from, to) {
   if (!from.length) return;
   // (a page change made before joining: undone now, this copy's sheets would no longer be the session's)
@@ -866,12 +877,34 @@ async function restore(from, to) {
   state.draft = null;
   to.push(snap());
   const s = from.pop();
-  state.items = JSON.parse(s.items);
-  state.planChanges = s.plan;
-  if (s.nav) { let st; let pm; [state.bookmarks, state.pageLabels, state.outlineDirty, state.labelsDirty, state.columns = state.columns, state.formValues = state.formValues, st, pm] = JSON.parse(s.nav); state.stitch = cleanStitch(st); if (state.project?.working && Array.isArray(pm)) state.project.pageMap = pm; } // (a checked-out copy: where its pages went, as at that step)
+  putBack(s);
   for (const p of state.pages) p.formKey = '';
   if (state.sel && !find(state.sel.id)) state.sel = null;
-  if (s.bytes !== state.baseBytes) await loadDoc(s.bytes, true);
+  if (s.bytes !== state.baseBytes) {
+    // A page change undone: until its PDF is loaded, the markups are already those of other pages. So it
+    // goes as a page change does: this PDF stays in front, isn't saved, and no page change
+    // starts (see pageOp: the pages on screen, which it would go by, are about to be others).
+    const release = holdDoc('Undoing…');
+    let over;
+    undoing = new Promise((ok) => { over = ok; });
+    pageOpsRunning++;
+    try {
+      pagesChanged();
+      if (!await loadDoc(s.bytes, true)) throw new Error('The PDF couldn\'t be shown.');
+    } catch (err) {
+      putBack(to.pop()); // (as it was before, and the step can be tried again)
+      from.push(s);
+      renderAll();
+      console.error(err);
+      alert(`Couldn't undo or redo that step.\n\n${err.message || err}`);
+      return;
+    } finally {
+      pageOpsRunning--;
+      undoing = null;
+      over(); // (an Undo waiting goes first, before a file waiting to open)
+      release();
+    }
+  }
   keepTaking();
   renderBookmarks();
   updatePageNav();
@@ -883,8 +916,13 @@ async function restore(from, to) {
 }
 // (a note being typed in, or a typing box left behind, is finished first: that can be an edit of its
 // own, which starts a new redo list, so the lists are taken only after it)
-const undo = () => { finishEdit(); return restore(undoStack, redoStack); };
-const redo = () => { finishEdit(); return restore(redoStack, undoStack); };
+// (Not in the middle of a page change: it's made from the PDF as it was when it started.)
+const midPageChange = () => { if (!pageOpsRunning) return false; $('#hint').textContent = 'One moment: the pages are being changed…'; return true; };
+// (Pressed again while one is still loading its pages: done after it.)
+let undoing = null;
+const afterUndoing = (again) => { const tab = active; return undoing.then(() => (active === tab ? again() : undefined)); };
+const undo = () => { if (undoing) return afterUndoing(undo); if (midPageChange()) return undefined; finishEdit(); return restore(undoStack, redoStack); };
+const redo = () => { if (undoing) return afterUndoing(redo); if (midPageChange()) return undefined; finishEdit(); return restore(redoStack, undoStack); };
 
 // `refresh` just redraws the title and tabs (switching documents); otherwise d=true is an edit.
 function markDirty(d = true, refresh = false) {
@@ -939,9 +977,11 @@ function docJobEnd() { docJobs = Math.max(0, docJobs - 1); if (!docJobs) { docJo
 async function whenDocIdle() { while (docJobs) await new Promise((r) => docIdleWaiters.push(r)); }
 // Holds the tabs until the function it returns is called (once: calling it again does nothing).
 function holdDoc(what) {
+  const was = docJob;
   docJobStart(what);
   let held = true;
-  return () => { if (held) { held = false; docJobEnd(); } };
+  // (held inside another job, e.g. a seal stamped while signing: that one's name again afterwards)
+  return () => { if (held) { held = false; docJobEnd(); if (docJobs && docJob === what) docJob = was; } };
 }
 // After a window of settings was open: the PDF it was opened for, in front again (one opened from
 // Finder or File Explorer meanwhile comes to the front). False, and said, if it can't be.
@@ -8477,7 +8517,7 @@ function fmtDay(ymd) {
   if (!y || !m || !d) return '';
   return new Date(y, m - 1, d).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 }
-const todayYmd = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+const todayYmd = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 const isOverdue = (it) => !!it.due && it.due < todayYmd() && !['completed', 'accepted', 'cancelled', 'rejected'].includes(it.status || '');
 
 function fmtDate(iso) {
@@ -8893,22 +8933,14 @@ function vertexHit(e, it) {
 }
 function addVertex(it, seg, at) {
   begin();
-  it.pts.splice(seg + 1, 0, [...at]);
-  if (it.bend) { it.bend.splice(seg, 1, 0, 0); if (!it.bend.some((x) => x)) delete it.bend; } // the side split in two goes straight
+  addPoint(it, seg, at);
   commit();
   renderAll();
 }
 function deleteVertex(it, vi) {
-  const closed = CLOSED_TYPES.has(it.type);
-  if (it.pts.length <= (closed ? 3 : 2)) return;
+  if (it.pts.length <= (CLOSED_TYPES.has(it.type) ? 3 : 2)) return;
   begin();
-  it.pts.splice(vi, 1);
-  if (it.bend) { // the two sides that met there become one straight side
-    const b = it.pts.map((_, k) => it.bend[k >= vi ? k + 1 : k] || 0);
-    if (closed || vi > 0) b[(vi - 1 + b.length) % b.length] = 0;
-    it.bend = b;
-    if (!it.bend.some((x) => x)) delete it.bend;
-  }
+  removePoint(it, vi);
   commit();
   renderAll();
 }
@@ -9210,7 +9242,7 @@ function stopFormatPainter() {
 
 // Create Similar: the tool that draws this kind of markup, set to draw more like this one: its look,
 // subject, label, comment, layer and pay item. Only until another tool is picked: the tool's own style stays.
-const LIKE_DROP = ['id', 'page', 'pts', 'rect', 'leaders', 'knees', 'firstLeader', 'arc', 'staText', 'cutouts', 'clouds', 'quads', 'bend', 'angle', 'text', 'rich', 'replacement', 'boxH', 'lblOff', 'moff',
+const LIKE_DROP = ['id', 'page', 'pts', 'rect', 'leaders', 'knees', 'firstLeader', 'arc', 'staText', 'cutouts', 'clouds', 'quads', 'bend', 'corners', 'angle', 'text', 'rich', 'replacement', 'boxH', 'lblOff', 'moff',
   'group', 'groupName', 'countSet', 'seq', 'locked', 'hidden', 'checked', 'photos', 'ai', 'unsure', 'payPeriod', 'subjectAs', 'cal', 'freehand', 'noLegend'];
 // (an arc is a line with a bend, or a run of points when it's part of an ellipse from Bluebeam)
 const likeTool = (it) => (it.freehand ? null : it.typewriter ? 'typewriter' : (it.type === 'line' && it.bend?.[0]) || it.arc ? 'arc' : it.type);
@@ -14643,27 +14675,38 @@ function movePage(from, to) {
 // Page edits run one after another: each reloads the document, and two at once would collide.
 let pageOpQueue = Promise.resolve();
 function pageOp(label, fn, focusPage = null, need = 'modify') {
-  pageOpQueue = pageOpQueue.then(() => runPageOp(label, fn, focusPage, need), () => runPageOp(label, fn, focusPage, need));
+  if (undoing) { midPageChange(); return Promise.resolve(); }
+  const tab = active; // (the PDF it's for, whichever is in front when its turn comes)
+  const go = () => runPageOp(tab, label, fn, focusPage, need);
+  pageOpQueue = pageOpQueue.then(go, go);
   return pageOpQueue;
 }
-async function runPageOp(label, fn, focusPage = null, need = 'modify') {
+async function runPageOp(tab, label, fn, focusPage, need) {
   if (benchBusy()) return;
   pageOpsRunning++;
-  try { return await runPageOpNow(label, fn, focusPage, need); } finally { pageOpsRunning--; }
+  try { return await runPageOpNow(tab, label, fn, focusPage, need); } finally { pageOpsRunning--; }
 }
-async function runPageOpNow(label, fn, focusPage, need) {
+async function runPageOpNow(tab, label, fn, focusPage, need) {
+  const NOT_DONE = 'Not done: another PDF came to the front first. Try again.';
+  if (active !== tab) { $('#hint').textContent = NOT_DONE; return; }
   if (state.project?.old) { alert('This is an earlier version of a project drawing, to look at. To change the drawing, check it out (Projects panel).'); return; }
   if (state.live && state.project) { alert('To change the drawing itself (its pages, its content), check it out in the Projects panel, then Edit pages: everyone keeps the same pages meanwhile. Markups are fine.'); return; }
   if (state.live) { alert('Page changes (rotating, adding or removing pages, editing the drawing itself) wait until the live session ends, so everyone keeps the same pages. Markups are fine.'); return; }
   if (!(await allowed(need))) return;
   if (!wordsAllIn()) { $('#hint').textContent = WORDS_WAITING; return; }
+  if (active !== tab) { $('#hint').textContent = NOT_DONE; return; } // (a password was asked for meanwhile)
   endFlows();
   state.draft = null;
+  // This PDF stays in front until it's done: the new pages and the markups on them go into the one in
+  // front (Ctrl+Tab works behind "busy" too, and a file can be opened from Finder or File Explorer).
+  const release = holdDoc(label);
+  let base = null;
+  let T = null;
   busy(label);
   try {
     // (Its pages move the bookmarks and labels along. Another tab in front by then: not that one's pages.)
-    if (!await navReady()) { $('#hint').textContent = 'Not done: another PDF came to the front first. Try again.'; return; }
-    const base = await settledBase();
+    if (!await navReady()) { $('#hint').textContent = NOT_DONE; return; }
+    base = await settledBase();
     liveOutFlush();
     begin();
     const r = await fn(base); // (sameDrawing: it leaves what the pages show as it is: see drawings)
@@ -14680,12 +14723,13 @@ async function runPageOpNow(label, fn, focusPage, need) {
     if (state.project?.working && state.project.pageMap) state.project.pageMap = projPageMap(state.project.pageMap, r.remap, state.pages.length);
     state.items = r.remap(state.items);
     const sameItems = JSON.stringify(state.items) === wasItems; // (none moved, flattened, brought back…)
-    const T = liveOut.get(active); // (nothing noted while it loads: a step can end meanwhile)
+    T = liveOut.get(active); // (nothing noted while it loads: a step can end meanwhile)
     if (T) T.hold = true;
     state.stitch = remapStitch(state.stitch, r.remap); // (its regions and match lines move with their pages)
     state.planChanges = planAfterPages(plan, r);
     if (state.sel && !find(state.sel.id)) state.sel = null;
-    await loadDoc(r.bytes, true);
+    pagesChanged();
+    if (!await loadDoc(r.bytes, true)) throw new Error('The changed PDF couldn\'t be shown.');
     const same = samePages && sameItems && size() === wasSize;
     drawings.set(state.baseBytes, { sheets: same ? drawingOf(base).sheets : {}, edit: {} });
     if (T) T.hold = false;
@@ -14695,10 +14739,14 @@ async function runPageOpNow(label, fn, focusPage, need) {
     if (focusPage !== null) scrollToPage(focusPage);
     return true; // (done: pageOp's promise says so)
   } catch (err) {
+    // The changed PDF couldn't be read: its markups, labels and bookmarks go back to the pages still here.
+    if (pending && state.baseBytes === base) { putBack(pending); renderAll(); }
     pending = null;
     console.error(err);
     alert(`Couldn't change the pages.\n\n${err.message || err}`);
   } finally {
+    if (T) T.hold = false;
+    release();
     busy(null);
   }
 }
@@ -14887,8 +14935,9 @@ function insertPdfBytes(fileBytes, at = state.currentPage + 1, pick = null) {
 // revision. Markups other apps made (Bluebeam, Foxit) are made PlanMark markups first so they come too.
 let slip = null; // the dialog's files and rows while it's open
 async function slipSheetDialog() {
-  if (!state.pdf) return;
+  if (!state.pdf || midPageChange()) return; // (its rows go by page number)
   slip = { files: [], rows: [], current: null };
+  const at = { tab: active, turn: pageTurn(active) }; // (the PDF, and its pages as they are: what the rows go by)
   const dlg = $('#slipDlg');
   const pageName = (i) => {
     const c = slip.current?.[i];
@@ -14997,7 +15046,7 @@ async function slipSheetDialog() {
   store.set('slipOpts', opts);
   const { files, rows } = slip;
   slip = null;
-  await runSlipSheet(files, rows, opts);
+  await runSlipSheet(files, rows, opts, at);
 }
 
 // Each page of a new revision: { number, title } read off it (Bluebeam's sheet tags, its page label
@@ -15021,7 +15070,7 @@ async function slipReadPages(bytes, name) {
 
 // files: [{ name, bytes }]; rows: the new pages, { src, page, number, target } (target: an old page,
 // 'add' or 'skip'). opts: { keep, stamp, carry, align }.
-async function runSlipSheet(files, rows, opts) {
+async function runSlipSheet(files, rows, opts, { tab, turn }) {
   // Earlier revisions sent with a later one are kept (behind it) only when old pages are kept, and
   // only if the later one goes in. Rows are copied; `under` names the copy.
   const live = (r, seen = new Set()) => r.target !== 'skip' && !seen.has(r) && (!r.target?.under || (opts.keep && live(r.target.under, seen.add(r))));
@@ -15030,6 +15079,36 @@ async function runSlipSheet(files, rows, opts) {
   for (const r of rows) if (r.target?.under) r.target = { under: copies.get(r.target.under) };
   if (!rows.length) return;
   const targets = new Set(rows.filter((r) => Number.isInteger(r.target)).map((r) => r.target));
+  // Where each old sheet's drawing is on its new one, before anything is changed: it may have to ask.
+  // (It goes by the pages as they are now, also if another tab is looked at meanwhile.)
+  const n = state.pages.length;
+  const olds = new Map([...targets].map((pg) => [pg, state.pages[pg]?.pdfPage]));
+  const elsewhere = () => { if (active === tab && pageTurn(tab) === turn) return false; $('#hint').textContent = 'Not done: another PDF came to the front first, or its pages were changed. Try again.'; return true; };
+  if (elsewhere()) return; // (since the sheets were picked)
+  const unsure = []; // new sheets where that couldn't be told
+  if (opts.carry && opts.align) {
+    const nameOf = (r) => r.number || names.get(r.target);
+    const names = new Map([...targets].map((pg) => [pg, slipPageName(pg)]));
+    const comes = (pg) => state.items.some((it) => it.page === pg && !it.superseded && it.type !== 'link' && it.type !== 'field') || (state.foreign?.[pg] || []).some((f) => f.convertible);
+    try {
+      const going = rows.filter((r) => Number.isInteger(r.target) && comes(r.target));
+      for (let s = 0; s < files.length; s++) {
+        const mine = going.filter((r) => r.src === s);
+        if (!mine.length) continue;
+        const doc = await pdfjsLib.getDocument({ data: files[s].bytes.slice(), isEvalSupported: false }).promise;
+        try {
+          for (const r of mine) {
+            busy(`Slip sheeting: lining up ${r.number || `page ${r.target + 1}`}…`);
+            r.al = await alignSheets(olds.get(r.target), await doc.getPage(r.page + 1)).catch(() => null) || { T: null, unsure: true };
+            r.alOf = olds.get(r.target);
+            if (r.al.unsure) unsure.push(nameOf(r));
+          }
+        } finally { doc.destroy(); }
+      }
+    } catch (err) { alert(`Couldn't read the new sheets.\n\n${err.message || err}`); return; } finally { busy(null); }
+    if (elsewhere()) return;
+    if (unsure.length && !confirm(unsureText(unsure))) return;
+  }
   // Markups other apps made on the old sheets: the ones PlanMark can edit come along as its own.
   let leftBehind = 0;
   if (opts.carry) {
@@ -15037,16 +15116,18 @@ async function runSlipSheet(files, rows, opts) {
     const refs = on.filter((f) => f.convertible).map((f) => f.ref);
     if (refs.length) { busy('Getting the old sheets’ markups ready…'); try { await convertForeignMany(refs); } catch (err) { console.error(err); } finally { busy(null); } }
     if (!opts.keep) leftBehind = (state.foreign || []).flatMap((list, pg) => (targets.has(pg) ? list : [])).filter((f) => !f.hidden).length;
+    if (elsewhere()) return;
   }
-  const n = state.pages.length;
   const date = today();
   let carried = 0;
   let lined = 0;
+  const resized = new Map(); // new sheet -> its scales that changed with the drawing's size
   const opened = [];
   const planTo = new Map(); // each carried markup's copy on the new sheet, by that page and its id
   let plan = null; // the plan change this starts, with the quantities before it
   const ok = await pageOp('Slip sheeting…', async (bytes) => {
-    carried = 0; lined = 0; planTo.clear();
+    if (elsewhere()) return null;
+    carried = 0; lined = 0; resized.clear(); planTo.clear();
     let out = bytes;
     let count = n;
     const imp = [];
@@ -15080,11 +15161,24 @@ async function runSlipSheet(files, rows, opts) {
       r.oldPage = oldPage;
       let T = pageMatrix(oldPage, newPage);
       if (opts.carry && opts.align) {
-        busy(`Slip sheeting: lining up ${r.number || `page ${r.target + 1}`}…`);
-        const al = await alignSheets(oldPage, newPage).catch(() => null);
-        if (al) { T = al.T; if (al.how && al.how !== 'same') lined++; }
+        // (Lined up above, unless the PDF was read again since, or there was nothing on the sheet to take along.)
+        if (r.alOf !== oldPage) {
+          const asked = r.al?.unsure;
+          busy(`Slip sheeting: lining up ${r.number || `page ${r.target + 1}`}…`);
+          r.al = await alignSheets(oldPage, newPage).catch(() => null) || { T: null, unsure: true };
+          const name = r.number || slipPageName(r.target);
+          if (r.al.unsure && !asked && state.items.some((it) => it.page === r.target && !it.superseded && it.type !== 'link' && it.type !== 'field')) {
+            busy(null);
+            if (!confirm(unsureText([name]))) return null;
+            unsure.push(name);
+          }
+        }
+        const al = r.al;
+        if (al.T) T = al.T;
+        if (al.how && al.how !== 'same') lined++;
       }
       r.map = pageMapper(oldPage, newPage, T);
+      r.T = T;
       r.from = `${slipPageName(r.target)} (before slip sheet ${date})`;
     }
     const extras = () => {
@@ -15105,6 +15199,7 @@ async function runSlipSheet(files, rows, opts) {
     const copy = (it, r) => {
       if (it.type !== 'viewport' && it.type !== 'link') carried++;
       const c = moveItem(it, r.map, r.final, it.type === 'viewport' || it.type === 'link' ? {} : { carriedFrom: r.from });
+      if (it.type === 'viewport') carryScale(it, c, r.T, r.oldPage, r.newPage, r.number || `page ${r.final + 1}`, resized);
       planTo.set(`${r.final}|${it.id}`, c.id);
       return c;
     };
@@ -15142,7 +15237,9 @@ async function runSlipSheet(files, rows, opts) {
   if (carried) parts.push(`${carried} markup${carried === 1 ? '' : 's'} copied to the new sheets`);
   if (lined) parts.push(`lined up ${lined} sheet${lined === 1 ? '' : 's'} whose drawing had moved`);
   if (leftBehind) parts.push(`${leftBehind} markup${leftBehind === 1 ? '' : 's'} from another app couldn't be copied`);
+  if (unsure.length) parts.push(`check where the markups are on ${listSheets(unsure)}`);
   $('#hint').textContent = `${parts.join(', ')}. ${plan ? PLAN_KEPT : ''}Undo puts it all back.`;
+  if (resized.size) alert(resizedText(resized));
 }
 const slipPageName = (i) => (hasLabels() && state.pageLabels[i] ? state.pageLabels[i] : `page ${i + 1}`);
 
@@ -21518,6 +21615,32 @@ function uncropPages() {
 
 // ---------- stitched pages: markups moved onto them ----------
 
+// A scale copied onto a new sheet (c: its copy there) goes with the drawing: on another paper size the
+// takeoff is as much bigger or smaller as the drawing is, and has to come to the same quantities.
+// Notes it in `resized` (sheet → what changed) for the message.
+function carryScale(it, c, T, oldPage, newPage, sheet, resized) {
+  const at = (p) => ({ turn: p.rotate || 0, unit: p.userUnit || 1 });
+  const k = carriedScale(it, T, at(oldPage), at(newPage));
+  for (const f of ['scale', 'profile', 'coords']) if (k[f]) c[f] = k[f]; else if (k.lost?.includes(f)) delete c[f];
+  const said = [...(k.resized ? [`${it.scale.label} is now ${k.scale.label}`] : []),
+    ...(k.lost || []).map((f) => (f === 'coords' ? 'set its coordinates again' : 'set its profile’s known point again'))];
+  if (said.length) resized.set(sheet, [...(resized.get(sheet) || []), ...said]);
+}
+const listSheets = (names) => names.slice(0, 12).join(', ') + (names.length > 12 ? ` and ${names.length - 12} more` : '');
+// A new sheet on another paper size where nothing says how the drawing was put on it: asked before anything changes,
+// as the markups may end up beside what they measure, with the same quantities.
+function unsureText(names) {
+  return `PlanMark can't tell where the drawing is on the new paper size of ${listSheets(names)}.\n\nIt can copy the markups to the same spot on the page, but that may not be the same spot on the drawing. The quantities would look right even if the markups are in the wrong place.\n\nCopy them anyway, and check them yourself? Cancel stops here, without the new sheets.`;
+}
+function resizedText(resized) {
+  const one = resized.size === 1;
+  const all = [...resized.values()].flat();
+  const list = [...resized].slice(0, 12).map(([n, w]) => `${n}: ${w.slice(0, 4).join('; ')}${w.length > 4 ? '…' : ''}`).join('\n') + (resized.size > 12 ? `\n…and ${resized.size - 12} more` : '');
+  const lost = all.some((w) => /^set its/.test(w)) ? '\n\nA profile’s stations or coordinates that couldn’t go along, as they would read wrong on a turned or stretched sheet, were left off the new one.' : '';
+  if (!all.some((w) => !/^set its/.test(w))) return `The drawing is turned or stretched on ${one ? 'this new sheet' : 'these new sheets'}. Your quantities stay the same.${lost}\n\n${list}`;
+  return `The drawing isn't the same size on ${one ? 'this new sheet' : 'these new sheets'} as on the old one, so the scale was changed with it. Your quantities stay the same:\n\n${list}${lost}\n\nCheck ${one ? 'it' : 'them'} against the scale printed on the new sheet before you measure more.`;
+}
+
 // A copy of a markup moved onto the stitched page (map: its sheet's points → the new page's).
 function stitchedCopy(it, map, page) {
   const c = moveItem(it, map, page);
@@ -23394,6 +23517,7 @@ function reverseSelected() {
   begin();
   for (const it of items) {
     it.pts = it.pts.slice().reverse();
+    if (it.corners?.of === it.pts.length) it.corners = { ...it.corners, at: it.corners.at.map((i) => it.pts.length - 1 - i).reverse() };
     if (it.bend) {
       const n = it.bend.length;
       it.bend = closedPath(it) ? it.bend.map((_, k) => -it.bend[(2 * n - 2 - k) % n]) : it.bend.slice().reverse().map((x) => -x);
@@ -25536,7 +25660,7 @@ $('#recPdf').onclick = async () => {
       grand: null,
     });
     busy(null);
-    await saveExport(bytes, `${state.fileName.replace(/\.pdf$/i, '')} - session ${new Date(r.start).toISOString().slice(0, 10)}.pdf`, 'pdf', 'application/pdf');
+    await saveExport(bytes, `${state.fileName.replace(/\.pdf$/i, '')} - session ${todayYmd(new Date(r.start))}.pdf`, 'pdf', 'application/pdf');
   } catch (err) { alert(`Couldn't make the record.\n\n${err.message || err}`); } finally { busy(null); }
 };
 
@@ -32914,7 +33038,8 @@ let dset = null; // { ...set, path } of the open set
 let dsOpenSheets = new Set(); // sheets whose history is expanded
 const dsSel = new Set(); // sheets picked with ⌘- or Shift-click
 let dsAnchor = null; // where a Shift-click run starts
-const today = () => new Date().toISOString().slice(0, 10);
+// The date here (toISOString's is London's: tomorrow already, on an evening in California).
+const today = () => todayYmd();
 
 async function pickPaths(types, multiple) {
   if (!HOST && window.__devPick) return window.__devPick(types);
@@ -35382,6 +35507,8 @@ async function applyDrawingsHeld(rows, opts, letGo) {
   let merged = 0;
   let behind = 0;
   let lined = 0;
+  const unsure = []; // sheets where the drawing's place on the new one couldn't be told
+  const resized = new Map(); // sheet number -> its scales that changed with the drawing's size
   const report = []; // what the revision report lists, one entry per page added
   const date = opts.date;
   // Where the old sheet's markups go on the new one: the same spot on the page or, when the
@@ -35391,6 +35518,7 @@ async function applyDrawingsHeld(rows, opts, letGo) {
     if (opts.align && opts.carry && al?.how && al.how !== 'same') lined++;
     return { al, T: opts.align && al ? al.T : pageMatrix(oldPage, newPage), cmpT: al ? al.T : pageMatrix(oldPage, newPage) };
   };
+  const carries = (it) => !it.superseded && !it.asBuilt && it.type !== 'link' && it.type !== 'field'; // (goes along to the new sheet)
   // Which page of which loaded PDF each page of a document is now (pages get inserted as we go).
   const pageSrc = (d) => (d.src ||= Array.from({ length: d.pdf.numPages }, (_, i) => ({ pdf: d.pdf, i })));
   const pageOf = (d, i) => { const q = pageSrc(d)[i]; return q.pdf.getPage(q.i + 1); };
@@ -35482,11 +35610,13 @@ async function applyDrawingsHeld(rows, opts, letGo) {
         const { al, T, cmpT } = await lineUp(oldPage, newPage);
         Object.assign(rep1, { oldPage, newPage, T: cmpT, al: opts.align && opts.carry ? al : null });
         if (opts.carry) {
+          if (opts.align && al?.unsure && old.items.some((it) => it.page === at + 1 && carries(it))) unsure.push(sheet.number);
           const map = pageMapper(oldPage, newPage, T);
           const hasVp = own.some((it) => it.type === 'viewport');
           for (const it of [...old.items]) {
-            if (it.page !== at + 1 || it.superseded || it.asBuilt || it.type === 'link' || it.type === 'field' || (it.type === 'viewport' && hasVp)) continue;
+            if (it.page !== at + 1 || !carries(it) || (it.type === 'viewport' && hasVp)) continue;
             const c = moveItem(it, map, at, it.type === 'viewport' ? {} : { carriedFrom: from });
+            if (it.type === 'viewport') carryScale(it, c, T, oldPage, newPage, sheet.number, resized);
             old.items.push(c);
             planTo.set(`${sheet.id}|${it.id}`, c.id);
             if (it.type !== 'viewport') { carried++; rep1.carried++; rep1.carriedItems.push(c); }
@@ -35501,12 +35631,14 @@ async function applyDrawingsHeld(rows, opts, letGo) {
         const { al, T, cmpT } = await lineUp(oldPage, newPage);
         Object.assign(rep1, { oldPage, newPage, T: cmpT, al: opts.align && opts.carry ? al : null });
         if (opts.carry) {
+          if (opts.align && al?.unsure && old.items.some((it) => it.page === prev.page && carries(it))) unsure.push(sheet.number);
           const map = pageMapper(oldPage, newPage, T);
           const hasVp = nd.items.some((it) => it.type === 'viewport' && it.page === r.page);
           const over = [];
           for (const it of [...old.items]) {
-            if (it.page !== prev.page || it.superseded || it.asBuilt || it.type === 'link' || it.type === 'field' || (it.type === 'viewport' && hasVp)) continue;
+            if (it.page !== prev.page || !carries(it) || (it.type === 'viewport' && hasVp)) continue;
             const c = moveItem(it, map, r.page, it.type === 'viewport' ? {} : { carriedFrom: from });
+            if (it.type === 'viewport') carryScale(it, c, T, oldPage, newPage, sheet.number, resized);
             nd.items.push(c);
             planTo.set(`${sheet.id}|${it.id}`, c.id);
             over.push(c);
@@ -35529,6 +35661,11 @@ async function applyDrawingsHeld(rows, opts, letGo) {
         d.items.push({ ...supersededStamp(await pageOf(d, v.page), v.page), author: me(), created: nowIso() });
         touched.add(pathOf(v));
       }
+    }
+    if (unsure.length) {
+      busy(null);
+      if (!confirm(unsureText(unsure))) { await undoAll(); $('#hint').textContent = 'No drawings were added. To add them without the markups, turn off carrying them forward.'; return; }
+      busy('Updating the set…');
     }
     // Every PDF is made first, so one that can't be stops this before any file is changed.
     const outs = [];
@@ -35555,6 +35692,7 @@ async function applyDrawingsHeld(rows, opts, letGo) {
     if (behind) parts.push(`${behind} older revision${behind === 1 ? '' : 's'} put behind the current one`);
     if (merged) parts.push(`${merged} put with the old sheet in its PDF`);
     if (lined) parts.push(`lined up ${lined} sheet${lined === 1 ? '' : 's'} whose drawing had moved`);
+    if (unsure.length) parts.push(`check where the markups are on ${listSheets(unsure)}`);
     if (planned) parts.push('the quantities before the change were kept (Review › Plan change)');
     if (reportPath) {
       const { bytes, name } = await readPath(reportPath);
@@ -35562,10 +35700,12 @@ async function applyDrawingsHeld(rows, opts, letGo) {
       parts.push(`revision report saved as “${baseName(reportPath)}”`);
     }
     $('#hint').textContent = `${parts.join(', ')}.`;
+    if (resized.size) alert(resizedText(resized));
   } catch (err) {
     console.error(err);
     const note = saved ? '\n\nThe drawings were added to the set.' : await undoAll();
     alert(`Couldn't finish updating the set.\n\n${err.message || err}${note}`);
+    if (saved && resized.size) alert(resizedText(resized)); // (they're on the new sheets all the same)
   } finally {
     busy(null);
     for (const d of docs.values()) d.pdf.destroy();
@@ -40103,7 +40243,7 @@ async function exportSetup(barsOnly = false) {
   try { assets = await exportAssets(used, (settings.toolChest || []).flatMap((x) => x.tools || [])); } catch (err) { alert(`Couldn't export your setup.\n\n${err.message || err}`); return; }
   const payload = { planmarkSetup: 1, ...(barsOnly ? { kind: 'toolbars' } : {}), made: new Date().toISOString(), on: IS_WIN ? 'Windows' : 'Mac', settings, assets };
   const text = JSON.stringify(payload);
-  const name = `PlanMark ${barsOnly ? 'toolbars' : 'setup'} ${new Date().toISOString().slice(0, 10)}.planmarksetup`;
+  const name = `PlanMark ${barsOnly ? 'toolbars' : 'setup'} ${today()}.planmarksetup`;
   if (HOST) { await host({ cmd: 'saveFile', data: await toBase64(new TextEncoder().encode(text)), name, ext: 'planmarksetup' }); return; }
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([text], { type: 'application/json' }));

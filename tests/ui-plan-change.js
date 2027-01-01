@@ -17,6 +17,15 @@
 //   locked   certified and protected PDFs, a live session
 //   unread   plan changes this version can't read are left alone
 //   redact   priced work redacted: its name is gone from the file, its price isn't
+//   size     the new sheet on paper twice the size, by Slip Sheet and in a set: the scale goes with the drawing, so
+//            nothing has changed; the day's date, late in the evening
+//   unsure   blank new sheets on another paper size: asked first; Cancel changes nothing, in a PDF and in a set
+//   elsewhere  another tab looked at while Slip Sheet lines up the sheets
+//   late     Ctrl+Tab and Undo while the pages are being changed: this PDF stays in front, no other is touched; and a
+//            changed PDF that can't be read leaves everything as it was
+//   moved    the pages put in another order just as Slip Sheet starts (as many as before): not done, no sheet is replaced
+//   undoing  while Undo is still loading the pages it puts back: no Slip Sheet window, no other tab, no save, no page
+//            change; Undo again or Redo comes after it; and one that can't be loaded leaves everything as it was
 //   merge    a set whose new revisions go into the same PDF; two at once; a later one over them
 // Run with serve.py running: node tests/ui-plan-change.js [case ...]
 const { chromium } = require('playwright');
@@ -39,7 +48,7 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
     const check = (ok, what, got) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${what}${ok ? '' : `: ${JSON.stringify(got)}`}`); if (!ok) failed++; };
     p.on('pageerror', (e) => check(false, 'no page error', e.message));
     const said = [];
-    p.on('dialog', (d) => { said.push(d.message()); return d.accept(d.type() === 'prompt' ? d.defaultValue() : undefined); });
+    p.on('dialog', (d) => { said.push(d.message()); if (t.no?.test(d.message())) return d.dismiss(); return d.accept(d.type() === 'prompt' ? d.defaultValue() : undefined); });
     await p.addInitScript(() => { delete window.showSaveFilePicker; window.__exportSink = (bytes, n) => { window.__out = { n, bytes: [...bytes] }; }; });
     const later = async () => { await p.waitForTimeout(500); if (await p.$('#recoverDlg[open]')) await p.click('#recoverDlg button[value="later"]'); };
     const run = (cmd) => p.evaluate((n) => window.planmarkHost.command(n), cmd);
@@ -56,11 +65,11 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
       await p.waitForFunction((n) => window.planmark.state.fileName === n && window.planmark.state.pages.length, file);
       await later();
     };
-    t.slip = async (mode = 'keep') => {
+    t.slip = async (mode = 'keep', file = REV) => {
       await p.evaluate(() => { document.querySelector('#hint').textContent = ''; });
       await run('slipSheet'); await p.waitForSelector('#slipDlg[open]');
       await p.check(`input[name=slMode][value=${mode}]`);
-      await p.setInputFiles('#slipInput', REV);
+      await p.setInputFiles('#slipInput', file);
       await p.waitForFunction(() => document.querySelectorAll('#slRows select').length === 2);
       await p.click('#slOk');
       await p.waitForFunction(() => /Slip sheet done/.test(document.querySelector('#hint').textContent));
@@ -284,6 +293,286 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
       await p.evaluate((pg) => { const s = window.planmark.state; s.items.push({ id: 'rd', type: 'redact', page: pg, quads: [[[100, 320], [500, 320], [500, 280], [100, 280]]], color: '#000000' }); }, ver.page);
       await t.run('applyRedactions'); await p.waitForSelector('#redactDlg[open]');
       check(await p.isVisible('#rdSet'), 'redacting its sheet: says the set isn\'t redacted'); await t.close();
+    },
+    size: async () => {
+      const t = await start('size'); const { p, check, said } = t;
+      const big = path.join(root, 'Big.pdf');
+      fs.writeFileSync(big, Buffer.from(await p.evaluate(async (bytes) => {
+        const { PDFDocument } = await import('/vendor/pdf-lib.esm.min.js');
+        const d = await PDFDocument.load(new Uint8Array(bytes));
+        for (const g of d.getPages()) g.scale(2, 2);
+        return [...await d.save()];
+      }, [...fs.readFileSync(REV)])));
+      const told = () => said.filter((m) => /1" = 25' is now 1" = 12\.5'/.test(m) && /C-102/.test(m)).length;
+      const job = await t.make(JOB);
+      await t.open(job); await t.slip('keep', big);
+      let r = await t.look();
+      check(r.total === 'Total: $0.00', 'Slip Sheet: nothing changed, so no change in price', r);
+      check(told() === 1, 'and the new scale is said', said);
+      const now = await p.evaluate(() => window.planmark.state.items.filter((i) => i.type === 'viewport').map((v) => [v.page, v.scale.label]));
+      check(same(now.filter((x) => x[0] === 1 || x[0] === 2).sort(), [[1, '1" = 12.5\''], [2, '1" = 25\'']]), 'the old sheet keeps its own', now);
+      // Stretched more one way, with a curved pipe and known coordinates.
+      const wide = path.join(root, 'Wide.pdf');
+      fs.writeFileSync(wide, Buffer.from(await p.evaluate(async (bytes) => {
+        const { PDFDocument } = await import('/vendor/pdf-lib.esm.min.js');
+        const d = await PDFDocument.load(new Uint8Array(bytes));
+        for (const g of d.getPages()) g.scale(1, 1.5);
+        return [...await d.save()];
+      }, [...fs.readFileSync(REV)])));
+      await t.open(await t.make(JOB.map((i) => (i.type === 'viewport' ? { ...i, coords: { a: { pt: [0, 0], e: 1000, n: 1000 }, b: { pt: [100, 0], e: 1100, n: 1000 } } } : i.id === 'pipe' ? { ...i, type: 'polylength', bend: [0.4] } : i))));
+      await t.slip('keep', wide); r = await t.look();
+      check(r.total === 'Total: $0.00', 'a stretched sheet with a curved pipe: no change in price', r);
+      check(said.some((m) => /set its coordinates again/.test(m) && /were left off/.test(m)), 'and it says the coordinates were left off', said.at(-1));
+      const left = await p.evaluate(() => window.planmark.state.items.filter((i) => i.type === 'viewport' && i.page === 1).map((v) => !!v.coords));
+      check(left.length && !left[0], 'they are', left);
+      // A set, its clock in California, in the evening.
+      const dir = path.join(root, 'size'); fs.mkdirSync(dir);
+      fs.writeFileSync(path.join(dir, 'Job.pdf'), Buffer.from(job)); fs.copyFileSync(big, path.join(dir, 'New.pdf'));
+      const file = path.join(dir, 'Size.planmarkset');
+      fs.writeFileSync(file, JSON.stringify({ planmarkSet: 1, name: 'Size', payItems: PAY, sheets: [{ id: 's2', number: 'C-102', title: '', versions: [{ id: 'v1', file: 'Job.pdf', page: 1, rev: '0' }] }] }));
+      const cdp = await p.context().newCDPSession(p); await cdp.send('Emulation.setTimezoneOverride', { timezoneId: 'America/Los_Angeles' });
+      await p.clock.setSystemTime(new Date('2027-01-01T05:40:00Z'));
+      await p.evaluate((f) => { localStorage.setItem('planmark.recentSets', JSON.stringify([f])); window.planmark.state.dirty = false; }, file);
+      await p.goto(URL); await t.later();
+      await p.evaluate(([f, n]) => { window.__devSetPath = f; window.__devPick = () => [n]; }, [file, path.join(dir, 'New.pdf')]);
+      if (!await p.isVisible('#dsRecent')) await p.click('[data-ltab="sets"]');
+      await p.click('#dsRecent li[data-path] .rcn'); await p.waitForSelector('#dsList li.sheet');
+      await p.click('#dsAdd'); await p.waitForSelector('#addDlg[open]'); await p.uncheck('#daReport', { force: true });
+      check(await p.inputValue('#daDate') === '2026-12-31', 'the issue date is the day here', await p.inputValue('#daDate'));
+      for (const s of await p.locator('#daRows [data-f="rev"]').all()) if (!(await s.inputValue())) { await s.fill('1'); await s.press('Tab'); }
+      await p.click('#addDlg button[value="ok"]');
+      await p.waitForFunction(() => /^Added/.test(document.querySelector('#hint').textContent)); await p.waitForTimeout(300);
+      r = await t.look();
+      check(r.total === 'Total: $0.00', 'Add drawings: nothing changed either', r);
+      check(told() === 2, 'and it says the new scale', said);
+      // The report after it can't be written: the drawings are in, and the new scale is still said.
+      const half = path.join(dir, 'Half.pdf');
+      fs.writeFileSync(half, fs.readFileSync(REV));
+      await p.evaluate((n) => { window.__devPick = () => [n]; }, half);
+      await p.route('**/__host', async (route) => { if (/Revision Report/.test(route.request().postData() || '') && /"cmd":"(save|saveFile|writePath|writeFile)"/.test(route.request().postData())) await route.abort(); else await route.continue(); });
+      await p.click('#dsAdd'); await p.waitForSelector('#addDlg[open]'); await p.check('#daReport', { force: true });
+      for (const s of await p.locator('#daRows [data-f="rev"]').all()) { await s.fill('2'); await s.press('Tab'); }
+      const n = said.length; await p.click('#addDlg button[value="ok"]');
+      for (let i = 0; i < 200 && said.length < n + 2; i++) await p.waitForTimeout(50);
+      check(said.slice(n).some((m) => /Couldn't finish/.test(m) && /were added/.test(m)) && said.slice(n).some((m) => /is now 1" = 25'/.test(m)), 'the report fails: the new scale is said all the same', said.slice(n));
+    },
+    // Another paper size, and nothing on the new sheets says how the drawing was put on it: asked before anything changes.
+    unsure: async () => {
+      const t = await start('unsure'); const { p, check, said } = t;
+      const ASK = /can't tell where the drawing is/;
+      const asked = () => said.filter((m) => ASK.test(m)).length;
+      const odd = path.join(root, 'Odd.pdf');
+      fs.writeFileSync(odd, Buffer.from(await p.evaluate(async () => {
+        const { PDFDocument } = await import('/vendor/pdf-lib.esm.min.js');
+        const d = await PDFDocument.create(); for (let i = 0; i < 2; i++) d.addPage([1000, 612]);
+        return [...await d.save()];
+      })));
+      const job = await t.make(JOB); await t.open(job);
+      const state = () => p.evaluate(() => { const s = window.planmark.state; return JSON.stringify([s.pages.length, s.items, s.planChanges || null, s.dirty]); });
+      const was = await state();
+      t.no = ASK;
+      await p.evaluate(() => window.planmarkHost.command('slipSheet')); await p.waitForSelector('#slipDlg[open]');
+      await p.check('input[name=slMode][value=keep]'); await p.setInputFiles('#slipInput', odd);
+      await p.waitForFunction(() => document.querySelectorAll('#slRows select').length === 2);
+      const byOrder = async () => { for (const [i, v] of [[0, '0'], [1, '1']]) await p.locator('#slRows select').nth(i).selectOption(v); };
+      await byOrder(); await p.click('#slOk');
+      for (let i = 0; i < 200 && !asked(); i++) await p.waitForTimeout(50);
+      await p.waitForTimeout(400);
+      check(asked() === 1, 'Slip Sheet asks first', said);
+      check(await state() === was, 'Cancel: the PDF, its markups and prices are as they were');
+      await t.close(); t.no = null;
+      await p.evaluate(() => window.planmarkHost.command('slipSheet')); await p.waitForSelector('#slipDlg[open]');
+      await p.setInputFiles('#slipInput', odd);
+      await p.waitForFunction(() => document.querySelectorAll('#slRows select').length === 2);
+      await byOrder(); await p.click('#slOk');
+      await p.waitForFunction(() => /Slip sheet done/.test(document.querySelector('#hint').textContent));
+      check(asked() === 2 && /check where the markups are/.test(await p.textContent('#hint')), 'OK: copied, and it says to check them', [said, await p.textContent('#hint')]);
+      // A set: both ways of adding, cancelled. Not one file changes.
+      for (const place of ['own', 'merge']) {
+        const dir = path.join(root, `unsure-${place}`); fs.mkdirSync(dir);
+        fs.writeFileSync(path.join(dir, 'Job.pdf'), Buffer.from(job)); fs.copyFileSync(odd, path.join(dir, 'New.pdf'));
+        const file = path.join(dir, 'U.planmarkset');
+        fs.writeFileSync(file, JSON.stringify({ planmarkSet: 1, name: 'U', payItems: PAY, sheets: [{ id: 's2', number: 'C-102', title: '', versions: [{ id: 'v1', file: 'Job.pdf', page: 1, rev: '0' }] }] }));
+        await p.evaluate((f) => { localStorage.setItem('planmark.recentSets', JSON.stringify([f])); window.planmark.state.dirty = false; }, file);
+        await p.goto(URL); await t.later();
+        await p.evaluate(([f, n]) => { window.__devSetPath = f; window.__devPick = () => [n]; }, [file, path.join(dir, 'New.pdf')]);
+        if (!await p.isVisible('#dsRecent')) await p.click('[data-ltab="sets"]');
+        await p.click('#dsRecent li[data-path] .rcn'); await p.waitForSelector('#dsList li.sheet');
+        const files = () => ['Job.pdf', 'New.pdf'].map((f) => fs.readFileSync(path.join(dir, f)).toString('base64')).join() + JSON.stringify(JSON.parse(fs.readFileSync(file, 'utf8')).sheets);
+        const before = files();
+        const add = async () => {
+          await p.click('#dsAdd'); await p.waitForSelector('#addDlg[open]'); await p.uncheck('#daReport', { force: true });
+          await p.check(`#addDlg input[value=${place}]`, { force: true });
+          const id = p.locator('#daRows tr:nth-child(1) [data-f="sheetId"]'); if (await id.inputValue() !== 's2') await id.selectOption('s2');
+          const rev = p.locator('#daRows tr:nth-child(1) [data-f="rev"]'); await rev.fill('1'); await rev.press('Tab');
+          await p.evaluate(() => { document.querySelector('#hint').textContent = ''; });
+          await p.click('#addDlg button[value="ok"]');
+        };
+        t.no = ASK; let n = asked(); await add();
+        await p.waitForFunction(() => /^No drawings were added/.test(document.querySelector('#hint').textContent));
+        check(asked() === n + 1 && files() === before, `Add drawings (${place}), Cancel: no file is changed`);
+        check(await p.locator('#dsList li.sheet').count() === 1, 'and the list is as it was');
+        t.no = null; n = asked(); await add();
+        await p.waitForFunction(() => /^Added/.test(document.querySelector('#hint').textContent));
+        check(asked() === n + 1 && /check where the markups are on C-102/.test(await p.textContent('#hint')) && files() !== before, `Add drawings (${place}), OK: added, and it says to check them`, await p.textContent('#hint'));
+      }
+    },
+    // Another tab looked at while the sheets are lined up: still lined up with this PDF's own, or not done at all.
+    elsewhere: async () => {
+      const t = await start('elsewhere'); const { p, check } = t;
+      const both = [...JOB, { id: 'r0', type: 'rect', page: 0, rect: [100, 100, 200, 160], color: '#e03131', width: 1, opacity: 1, subject: 'Box' }];
+      const other = Buffer.from(await p.evaluate(async (bytes) => {
+        const { PDFDocument } = await import('/vendor/pdf-lib.esm.min.js');
+        const d = await PDFDocument.load(new Uint8Array(bytes)); for (const g of d.getPages()) g.scale(2, 2);
+        return [...await d.save()];
+      }, [...OLD]));
+      const places = () => p.evaluate(() => JSON.stringify(window.planmark.state.items.filter((i) => i.pts || i.type === 'rect').map((i) => [i.page, i.type, i.pts || i.rect]).sort()));
+      const job = await t.make(both);
+      await t.open(job, 'Job.pdf'); const was = await places();
+      const tab = (n) => p.evaluate((name) => [...document.querySelectorAll('.tab')].find((x) => x.textContent.includes(name)).click(), n);
+      for (const [stay, name] of [[false, 'Two.pdf'], [true, 'Three.pdf']]) {
+        await t.open(other, `Other ${stay ? 2 : 1}.pdf`); await t.open(job, name);
+        // The new sheets' first page waits while the other tab is looked at; the next one while it's back (or not).
+        await p.evaluate(() => {
+          const P = Object.getPrototypeOf(window.planmark.state.pdf); window.__go = []; if (window.__held) return; window.__held = true; const real = P.getPage; window.__at = 9; window.__go = [];
+          P.getPage = async function (n) { const mine = this.numPages === 2; if (mine && window.__at < 2) { const i = window.__at++; await new Promise((ok) => { window.__go[i] = ok; }); } return real.call(this, n); };
+        });
+        await t.run('slipSheet'); await p.waitForSelector('#slipDlg[open]'); await p.check('input[name=slMode][value=keep]');
+        await p.evaluate(() => { window.__at = 9; }); // (not while the window reads them)
+        await p.setInputFiles('#slipInput', REV); await p.waitForFunction(() => document.querySelectorAll('#slRows select').length === 2);
+        for (const [i, v] of [[0, '0'], [1, '1']]) await p.locator('#slRows select').nth(i).selectOption(v);
+        await p.evaluate(() => { window.__at = 0; document.querySelector('#hint').textContent = ''; }); await p.click('#slOk');
+        await p.waitForFunction(() => window.__go[0]); await tab('Other'); await p.waitForFunction(() => /^Other/.test(window.planmark.state.fileName));
+        await p.evaluate(() => window.__go[0]()); await p.waitForFunction(() => window.__go[1]);
+        if (!stay) { await tab(name); await p.waitForFunction((n) => window.planmark.state.fileName === n, name); }
+        await p.evaluate(() => window.__go[1]());
+        await p.waitForFunction((s) => (s ? /^Not done/ : /Slip sheet done/).test(document.querySelector('#hint').textContent), stay);
+        if (stay) { check(await p.evaluate(() => window.planmark.state.pages.length) === 3 && await p.evaluate(() => !window.planmark.state.items.length), 'the other tab stays in front: nothing is done to it'); await tab(name); await p.waitForFunction((n) => window.planmark.state.fileName === n, name); check(await places() === was, 'nor to this one', [await places(), was]); }
+        else t.got = await places();
+        await p.evaluate(() => { window.__at = 9; window.__go = []; });
+      }
+      // (the same sheets, chosen the same way, with no other tab looked at)
+      await t.open(job, 'Calm.pdf');
+      await t.run('slipSheet'); await p.waitForSelector('#slipDlg[open]'); await p.check('input[name=slMode][value=keep]');
+      await p.setInputFiles('#slipInput', REV); await p.waitForFunction(() => document.querySelectorAll('#slRows select').length === 2);
+      for (const [i, v] of [[0, '0'], [1, '1']]) await p.locator('#slRows select').nth(i).selectOption(v);
+      await p.evaluate(() => { document.querySelector('#hint').textContent = ''; }); await p.click('#slOk');
+      await p.waitForFunction(() => /Slip sheet done/.test(document.querySelector('#hint').textContent));
+      check(await places() === t.got, 'looked at another tab and back: every markup is where it goes otherwise', [t.got, await places()]);
+    },
+    // The pages being changed (the slow part after the lining up): the other tab can't come to the front and get them.
+    late: async () => {
+      const t = await start('late'); const { p, check, said } = t;
+      const job = await t.make(JOB);
+      const file = () => p.evaluate(() => window.planmark.state.fileName);
+      const look = () => p.evaluate(async () => {
+        const s = window.planmark.state; const sum = [...new Uint8Array(await crypto.subtle.digest('SHA-256', s.baseBytes.slice()))].join();
+        return JSON.stringify([s.pages.length, sum, s.items.map((i) => [i.id, i.page, i.pts || i.rect]), s.pageLabels, s.planChanges]);
+      });
+      const places = () => p.evaluate(() => JSON.stringify([window.planmark.state.pages.length, window.planmark.state.items.filter((i) => i.pts).map((i) => [i.page, i.type, i.pts]).sort()]));
+      const tab = async (n) => { await p.evaluate((name) => [...document.querySelectorAll('.tab')].find((x) => x.textContent.includes(name)).click(), n); await p.waitForFunction((x) => window.planmark.state.fileName === x, n); };
+      const slip = async () => {
+        await t.run('slipSheet'); await p.waitForSelector('#slipDlg[open]'); await p.check('input[name=slMode][value=keep]');
+        await p.setInputFiles('#slipInput', REV); await p.waitForFunction(() => document.querySelectorAll('#slRows select').length === 2);
+        for (const [i, v] of [[0, '0'], [1, '1']]) await p.locator('#slRows select').nth(i).selectOption(v);
+        await p.evaluate(() => { document.querySelector('#hint').textContent = ''; }); await p.click('#slOk');
+      };
+      await t.open(job, 'Calm.pdf'); await slip(); await p.waitForFunction(() => /Slip sheet done/.test(document.querySelector('#hint').textContent));
+      const calm = await places();
+      await t.open(await t.make([...JOB, { ...pipe, id: 'theirs', page: 0, pts: [[50, 50], [90, 50]] }]), 'Other.pdf'); const other = await look();
+      await p.evaluate(() => {
+        const P = Object.getPrototypeOf(window.planmark.state.pdf); const real = P.getPage;
+        const wait = () => new Promise((ok) => { window.__go = ok; });
+        P.getPage = async function (n) { if (window.__late === 'read' && this.numPages === 2 && /in order/.test(document.querySelector('#busyText').textContent)) { window.__late = null; await wait(); } return real.call(this, n); };
+        window.__loadDocGate = async () => { const l = window.__late; if (l !== 'reload' && l !== 'broken') return; window.__late = null; await wait(); if (l === 'broken') throw new Error('made to fail'); };
+      });
+      for (const when of ['read', 'reload', 'broken']) {
+        await t.open(job, `${when}.pdf`);
+        await p.evaluate(() => { const s = window.planmark.state; s.pageLabels = ['A', 'B', 'C']; });
+        const was = await look();
+        await p.evaluate((w) => { window.__late = w; window.__go = null; }, when);
+        await slip(); await p.waitForFunction(() => window.__go);
+        await p.keyboard.press('Control+Tab'); await p.keyboard.press('Control+Shift+Tab'); await p.keyboard.press('Control+Shift+Tab'); await p.keyboard.press('Control+z');
+        check(await file() === `${when}.pdf`, `${when}: this PDF stays in front`, await file());
+        const n = said.length;
+        await p.evaluate(() => window.__go());
+        if (when === 'broken') {
+          for (let i = 0; i < 100 && said.length === n; i++) await p.waitForTimeout(50);
+          check(/Couldn't change the pages/.test(said.at(-1)) && await look() === was, 'broken: said, and every page, markup and label is as it was', [said.at(-1), was, await look()]);
+        } else {
+          await p.waitForFunction(() => /Slip sheet done/.test(document.querySelector('#hint').textContent));
+          check(await places() === calm, `${when}: done to this PDF, as it is otherwise`, [await places(), calm]);
+        }
+        await p.waitForFunction(() => document.querySelector('#busy').hidden);
+        await tab('Other.pdf'); check(await look() === other, `${when}: the other PDF is untouched, and can be looked at again`, [await look(), other]);
+      }
+    },
+    // A page moved after the sheets were picked: the numbers picked are other sheets now.
+    moved: async () => {
+      const t = await start('moved'); const { p, check } = t;
+      const job = await t.make([...JOB, { id: 'r0', type: 'rect', page: 0, rect: [100, 100, 200, 160], color: '#e03131', width: 1, opacity: 1, subject: 'Box' }]);
+      const look = () => p.evaluate(async () => { const s = window.planmark.state; const text = []; for (const g of s.pages) text.push((await g.pdfPage.getTextContent()).items.map((i) => i.str).join(' ')); return [text, s.items.map((i) => [i.id, i.page, i.carriedFrom || '', i.type])]; });
+      for (const how of ['moved', 'undone']) {
+        await t.open(job, `${how}.pdf`);
+        const move = (a, b) => p.evaluate(([x, y]) => { window.planmark.movePageForTest(x, y); }, [a, b]);
+        const first = (w) => p.waitForFunction((v) => window.planmark.state.items.find((i) => i.id === 'r0').page === v && document.querySelector('#busy').hidden, w);
+        const [text, items] = await look();
+        if (how === 'undone') { await move(0, 1); await first(1); }
+        await t.run('slipSheet'); await p.waitForSelector('#slipDlg[open]'); await p.check('input[name=slMode][value=replace]');
+        await p.setInputFiles('#slipInput', REV); await p.waitForFunction(() => document.querySelectorAll('#slRows select').length === 2);
+        for (const [i, v] of [[0, '0'], [1, 'skip']]) await p.locator('#slRows select').nth(i).selectOption(v);
+        // The lining up waits at the new sheet, and the page change gets in first.
+        await p.evaluate(() => {
+          const P = Object.getPrototypeOf(window.planmark.state.pdf); window.__go = null; window.__wait = true;
+          if (!window.__held) { window.__held = true; const real = P.getPage; P.getPage = async function (n) { if (window.__wait && this.numPages === 2) { window.__wait = false; await new Promise((ok) => { window.__go = ok; }); } return real.call(this, n); }; }
+          document.querySelector('#hint').textContent = '';
+        });
+        await p.click('#slOk'); await p.waitForFunction(() => window.__go);
+        if (how === 'moved') { await move(0, 1); await first(1); } else { await p.keyboard.press('Control+z'); await p.waitForFunction(() => window.planmark.state.items.find((i) => i.id === 'r0').page === 0); await p.waitForTimeout(300); }
+        await p.evaluate(() => window.__go());
+        await p.waitForFunction(() => /^Not done|Slip sheet done/.test(document.querySelector('#hint').textContent));
+        const [text2, items2] = await look(); const sw = (g) => (how === 'moved' ? [1, 0, 2][g] : g);
+        check(/^Not done/.test(await p.textContent('#hint')), `${how}: not done, and said`, await p.textContent('#hint'));
+        check(same(text2, text.map((_, i) => text[sw(i)])) && same(items2, items.map(([id, g, ...r]) => [id, sw(g), ...r])), `${how}: every sheet is still there with its own markups`, [text2.map((x) => x.slice(0, 40)), items2]);
+      }
+    },
+    undoing: async () => {
+      const t = await start('undoing'); const { p, check, said } = t;
+      await t.open(await t.make(JOB), 'Other.pdf');
+      await t.open(await t.make([...JOB, { id: 'r0', type: 'rect', page: 0, rect: [100, 100, 200, 160], color: '#e03131', width: 1, opacity: 1, subject: 'Box' }]), 'Job.pdf');
+      // Each sheet's number, and the markups on it.
+      const look = () => p.evaluate(async () => { const s = window.planmark.state; const out = []; for (const g of s.pages) out.push([(await g.pdfPage.getTextContent()).items.map((i) => i.str).join(' ').match(/C-\d+/)[0], s.items.filter((i) => i.page === g.index && i.type !== 'viewport').map((i) => i.id).sort().join()]); return out; });
+      const move = (a, b) => p.evaluate(([x, y]) => { window.planmark.movePageForTest(x, y); }, [a, b]);
+      const at = (want) => p.waitForFunction((v) => window.planmark.state.items.find((i) => i.id === 'r0').page === v && document.querySelector('#busy').hidden, want);
+      const was = await look();
+      await move(0, 1); await at(1); const once = await look(); await move(1, 2); await at(2); const twice = await look();
+      check(same(once, [was[1], was[0], was[2]]) && same(twice, [was[1], was[2], was[0]]), 'two page moves', [was, once, twice]);
+      await p.evaluate(() => { window.__loadDocGate = async () => { const l = window.__late; if (!l) return; window.__late = null; await new Promise((ok) => { window.__go = ok; }); if (l === 'broken') throw new Error('made to fail'); }; });
+      const hold = async (how) => { await p.evaluate((h) => { window.__late = h; window.__go = null; }, how); await p.keyboard.press('Control+z'); await p.waitForFunction(() => window.__go); };
+      await hold('broken'); const n = said.length; await p.evaluate(() => window.__go());
+      for (let i = 0; i < 100 && said.length === n; i++) await p.waitForTimeout(50);
+      check(/Couldn't undo/.test(said.at(-1)) && same(await look(), twice), 'one that fails: said, and all as it was', [said.at(-1), await look()]);
+      await hold('slow');
+      await t.run('slipSheet'); await p.waitForTimeout(300); check(!await p.$('#slipDlg[open]'), 'Slip Sheet waits'); await t.close();
+      await p.keyboard.press('Control+Tab'); check(await p.evaluate(() => window.planmark.state.fileName) === 'Job.pdf', 'this PDF stays in front');
+      const dl = p.waitForEvent('download', { timeout: 1000 }).then(() => true, () => false); await p.keyboard.press('Control+s'); check(!await dl, 'not saved half undone');
+      // Undo again, and a page moved, all while the first one loads; the second one is held too.
+      const hint = () => p.textContent('#hint');
+      const pages = async () => { await move(2, 0); const a = await hint(); await p.keyboard.press('Control+Shift+Tab'); return a; };
+      await p.keyboard.press('Control+z'); check(/^One moment/.test(await pages()), 'a page can\'t be moved meanwhile, and it says so', await hint());
+      const next = () => p.evaluate(() => { const go = window.__go; window.__go = null; window.__late = 'slow'; go(); });
+      await next(); await p.waitForFunction(() => window.__go); check(/^One moment/.test(await pages()), 'nor while the second one loads', await hint());
+      await p.evaluate(() => window.__go()); await at(0); await p.waitForTimeout(300); // (the markups come first, then the pages)
+      check(same(await look(), was), 'both are undone, each sheet with its markups', await look());
+      await p.keyboard.press('Control+y'); await at(1); await p.waitForTimeout(300); await p.keyboard.press('Control+y'); await at(2); await p.waitForTimeout(300);
+      check(same(await look(), twice), 'and both redone', await look());
+      await hold('slow'); await p.keyboard.press('Control+y'); await pages(); await next(); await p.waitForFunction(() => window.__go); await pages();
+      await p.evaluate(() => window.__go()); await at(2); await p.waitForTimeout(300);
+      check(same(await look(), twice), 'Undo, then Redo and a page move meanwhile: as before', await look());
+      const saved = await t.saved(); await t.open(saved, 'Saved.pdf');
+      check(same(await look(), twice), 'saved and opened again: each sheet with its markups', await look());
+      await move(2, 0); await at(0); await p.waitForTimeout(300); check(same(await look(), [twice[2], twice[0], twice[1]]), 'then a page can be moved', await look());
+      await t.run('slipSheet'); check(await p.waitForSelector('#slipDlg[open]').then(() => true), 'then Slip Sheet opens'); await t.close();
     },
     // Each new revision goes into the same PDF, in front of the old sheet (the other sheets' pages move down).
     merge: async () => {
