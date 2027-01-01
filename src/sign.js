@@ -563,18 +563,26 @@ function writeUpdate(prev, prevDoc, doc, changed, prevXref, stream, prevSize, cr
 // for any save); only its differences are appended to `prev`.
 // A password-protected file (`password`: the one it was opened with) gets its changes encrypted.
 //
-// What its signatures allow is kept to here, whoever asks. Where they don't allow markups (certified for form
-// fill-in, or for no changes), only the form and the document's own lists are written: see keepMarkups.
+// What its signatures and its password allow is kept to here, whoever asks: the stricter of
+// the two. Where one doesn't allow markups (certified for form fill-in or for no changes, or a password that
+// allows only form fill-in), only the form and what's kept with the document itself are written (keepMarkups).
 // `markups`: whether the person changed any. true there is refused (an error), and so are new ones when
 // it isn't said. `breaks`: write them even so (a separate copy the person agreed to, or a recovery copy).
-export async function appendChanges(prev, built, password = '', { markups, breaks = false } = {}) {
+// `pages`: its pages were changed, where its password allows that but no markups: written as it is now.
+export async function appendChanges(prev, built, password = '', { markups, breaks = false, pages = false } = {}) {
   const [[prevDoc, again, crypt], doc, p] = await Promise.all([openTwice(prev, password), load(built), allowedAfter(prev, password)]);
-  if (!(p < 3) || p === null || (markups && breaks)) return incrementalUpdate(prev, prevDoc, doc, crypt);
-  const no = (what) => new Error(`This PDF's signature allows ${p === 1 ? 'no changes' : 'only form fill-in and signing'}, so ${what} can't be saved into it: that would break the signature.`);
+  const locked = p !== null && p < 3;
+  const may = crypt && !crypt.owner ? crypt.perms : null; // (opened with the password for reading: what its author allows)
+  const noMarkups = locked || (may && !may.annotate);
+  if (!noMarkups || (markups && breaks)) return incrementalUpdate(prev, prevDoc, doc, crypt);
+  const no = (what) => new Error(locked
+    ? `This PDF's signature allows ${p === 1 ? 'no changes' : 'only form fill-in and signing'}, so ${what} can't be saved into it: that would break the signature.`
+    : `This PDF's security settings don't allow ${what}. To save them, enter the permissions password (click the padlock at the top).`);
   if (markups || (markups === undefined && !breaks && newMarkups(prevDoc, doc))) throw no('markup changes');
+  if (pages && !locked && may.modify) return incrementalUpdate(prev, prevDoc, doc, crypt); // (as with one that isn't signed)
   keepMarkups(prevDoc, again, doc);
   const out = incrementalUpdate(prev, prevDoc, again, crypt, { ifAny: true });
-  if (p === 1 && !breaks && out !== prev) throw no('changes');
+  if ((p === 1 || (may && !may.annotate && !may.forms)) && !breaks && out !== prev) throw no('changes');
   return out;
 }
 // The same for a PDF whose password doesn't allow markups (not signed, so written whole): `prev` with only what

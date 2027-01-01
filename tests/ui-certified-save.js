@@ -36,13 +36,22 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
       const S = await import('/src/sign.js');
       const b64 = (u) => btoa(Array.from(u, (c) => String.fromCharCode(c)).join(''));
       const plain = new Uint8Array(await (await fetch('/tests/fixtures/volumes-before-2027.pdf')).arrayBuffer());
-      if (kind === 'password') {
+      let from = plain, password = '';
+      if (kind.includes('pages')) { // (a second page, with no markups to turn along)
+        const L = await import('/vendor/pdf-lib.esm.min.js');
+        const d = await L.PDFDocument.load(plain, { updateMetadata: false });
+        d.addPage([600, 800]);
+        from = await d.save();
+      }
+      if (kind.includes('password')) {
         const C = await import('/src/crypt.js');
-        return [...await C.encryptPdf(plain, await C.newSecurity({ ownerPassword: 'Owner 2', P: C.permissionBits({ changes: 'forms' }) }))];
+        from = await C.encryptPdf(from, await C.newSecurity({ ownerPassword: 'Owner 2', P: C.permissionBits({ changes: 'forms' }) | (kind.includes('pages') ? 8 : 0) }));
+        if (kind === 'password') return [...from];
+        password = 'Owner 2';
       }
       let ids = await host({ cmd: 'idList' });
       if (!ids.length) { await host({ cmd: 'idCreate', name: 'Test Engineer' }); ids = await host({ cmd: 'idList' }); }
-      const prep = await S.prepareSignature(plain, { page: 0, rect: [400, 700, 580, 760], name: ids[0].name, look: { lines: ['Signed'] }, lock: kind });
+      const prep = await S.prepareSignature(from, { page: 0, rect: [400, 700, 580, 760], name: ids[0].name, look: { lines: ['Signed'] }, lock: kind.split(' ')[0], password });
       const { cms } = await host({ cmd: 'sign', id: ids[0].id, data: b64(prep.toSign) });
       return [...S.fillSignature(prep, Uint8Array.from(atob(cms), (c) => c.charCodeAt(0)))];
     }, kind);
@@ -114,6 +123,39 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
     await t.save();
     const now = await t.look(await t.last());
     check(now.filled === 'Filled in' && now.names === was.names && !now.conv && !now.live, 'a password that allows only form fill-in: the markups and legend stay as they were', JSON.stringify([now.filled, now.conv, now.live, t.said]));
+    await t.p.close();
+  }
+  // Signed as well: the signature allows markups, the password doesn't.
+  for (const kind of ['none password', 'certify3 password']) {
+    const t = await start(kind);
+    const was = await t.look(t.file);
+    for (const words of ['Filled in', 'And again']) {
+      await t.fill(words);
+      await t.save();
+      const now = await t.look(await t.last());
+      check(now.filled === words && now.refs === was.refs && now.says === was.says && !now.conv && !now.live, `${kind}: saved “${words}”, the markups and legend are the same objects, unchanged`, JSON.stringify([now.filled, now.conv, now.live, t.said]));
+    }
+    const n = await t.saves();
+    await t.draw();
+    await t.save();
+    check(await t.saves() === n && await t.p.locator('dialog[open]').count() === 1, `${kind}: a new markup asks for the permissions password, and nothing is saved`, t.said.at(-1));
+    await t.p.close();
+  }
+  // Its password allows page changes but no markups: a page turned, saved, turned back and saved again is as asked.
+  {
+    const t = await start('none password pages');
+    const turn = async () => JSON.stringify(await t.p.evaluate(async (bytes) => {
+      const L = await import('/vendor/pdf-lib.esm.min.js');
+      const C = await import('/src/crypt.js');
+      return (await L.PDFDocument.load((await C.decryptPdf(new Uint8Array(bytes))).bytes)).getPages()[1].getRotation().angle;
+    }, [...await t.last()]));
+    await t.p.evaluate(() => { window.planmark.state.currentPage = 1; window.planmark.rotateForTest(90); });
+    await t.p.waitForTimeout(1500);
+    await t.save();
+    check(await t.saves() === 1 && await turn() === '90', 'pages may change, markups may not: the turned page is saved', JSON.stringify([await turn(), t.said]));
+    await t.save('Control+z');
+    await t.save();
+    check(await t.saves() === 2 && await turn() === '0', 'undone and saved again: it\'s turned back', JSON.stringify([await t.saves(), await turn(), t.said]));
     await t.p.close();
   }
   await b.close();

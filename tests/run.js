@@ -6236,6 +6236,73 @@ test('a password that allows form fill-in but no markups: filling the form keeps
   eq((await importPdf(out, color)).crypt.perms, res.crypt.perms, 'protected as before');
 });
 
+// (a signature that allows markups doesn't give what the password's permissions don't)
+test('signed, with a password that allows form fill-in but no markups: the stricter of the two is kept to', async () => {
+  const plain = await fetchBytes('fixtures/volumes-before-2027.pdf');
+  const { read, deep } = await olderVolumes(null);
+  const open = async (b, password) => read((await decryptPdf(b, password)).bytes);
+  const msg = async (...a) => { try { await appendChanges(...a); return 'written'; } catch (e) { return e.message; } };
+  const build = async (bytes, password, { add = [], ...more } = {}) => {
+    const r = await importPdf(bytes, color, { password });
+    return exportPdf(r.bytes, [...r.items, ...add], { looks: r.looks, idsGiven: r.idsGiven, ...more });
+  };
+  // (an empty signature field, to sign afterwards)
+  const d = await PDFDocument.load(plain, { updateMetadata: false });
+  const N = (k) => PDFName.of(k), page = d.getPages()[0];
+  const field = d.context.register(d.context.obj({ Type: 'Annot', Subtype: 'Widget', FT: 'Sig', T: PDFString.of('Approval'), Rect: [60, 300, 260, 350], F: 4, P: page.ref }));
+  page.node.addAnnot(field);
+  d.catalog.lookup(N('AcroForm')).lookup(N('Fields')).push(field);
+  const base = await d.save();
+  const secured = async (changes) => encryptPdf(base, await newSecurity({ openPassword: 'Reader 1', ownerPassword: 'Owner 2', P: permissionBits({ changes }) }));
+  const fill = { formValues: { Inspector: 'Filled in' } };
+  for (const lock of [undefined, 'certify3', 'certify2']) {
+    const what = lock || 'an ordinary signature';
+    const file = await signFile(await secured('forms'), { password: 'Owner 2', ...(lock ? { lock } : {}) });
+    const c = (await decryptPdf(file, 'Reader 1')).crypt;
+    eq([c.owner, c.perms.annotate, c.perms.forms, c.perms.modify], [false, false, true, false]);
+    const was = await open(file, 'Reader 1');
+    let now = file;
+    for (const words of ['Filled in', 'And again']) {
+      const before = now;
+      now = await appendChanges(now, await build(now, 'Reader 1', { formValues: { Inspector: words } }), 'Reader 1', { markups: false });
+      ok(before.every((b, i) => b === now[i]), `${what}: added at the end`);
+      const r = await open(now, 'Reader 1');
+      eq([filledIn(r), r.tuc('vol'), r.live], [words, false, false], `${what}: the form, and nothing else`);
+      eq(r.refs, was.refs, `${what}: the same objects in the same order`);
+      eq(deep(r), deep(was), `${what}: the volume, the legend and all the others as they were`);
+      eq((await checks(now, 'Reader 1')).map((g) => g.ok), [true]);
+    }
+    eq((await decryptPdf(now, 'Reader 1')).crypt.perms, c.perms, `${what}: protected as before`);
+    // A markup is refused, said to be one or not; a recovery copy has it.
+    const more = await build(file, 'Reader 1', { add: [{ ...RECT, id: 'later' }] });
+    const why = lock === 'certify2' ? /only form fill-in and signing/ : /security settings don't allow markup changes/;
+    for (const o of [undefined, { markups: true }]) ok(why.test(await msg(file, more, 'Reader 1', o)), `${what}: a new markup`);
+    ok((await open(await appendChanges(file, more, 'Reader 1', { markups: true, breaks: true }), 'Reader 1')).order.includes('later'), `${what}: a recovery copy`);
+    // Signing the empty field and time stamping afterwards leave them alone too.
+    const at = (await readSignatures(now, 'Reader 1')).find((g) => g.name === 'Approval');
+    const signed = await signFile(now, { field: 'Approval', page: at.page, rect: at.rect, password: 'Reader 1' });
+    eq(deep(await open(signed, 'Reader 1')), deep(was), `${what}: signed`);
+    eq(deep(await open((await prepareDocTimestamp(signed, { password: 'Reader 1' })).bytes, 'Reader 1')), deep(was), `${what}: time stamped`);
+    // With the permissions password, only the signature counts.
+    const owner = await open(await appendChanges(file, await build(file, 'Owner 2', fill), 'Owner 2', { markups: false }), 'Owner 2');
+    eq([owner.tuc('vol'), owner.live, filledIn(owner)], lock === 'certify2' ? [false, false, 'Filled in'] : [true, true, 'Filled in'], `${what}: the owner`);
+  }
+  // A password that allows page changes but no markups: changed pages are written, a new markup isn't.
+  const sheets = await signFile(await encryptPdf(base, await newSecurity({ openPassword: 'Reader 1', ownerPassword: 'Owner 2', P: permissionBits({ changes: 'forms' }) | 8 })), { password: 'Owner 2' });
+  const turned = await PDFDocument.load(await build(sheets, 'Reader 1'), { updateMetadata: false });
+  turned.getPages()[0].setRotation(pdfLibAll.degrees(90));
+  const now = await decryptPdf(await appendChanges(sheets, await turned.save(), 'Reader 1', { markups: false, pages: true }), 'Reader 1');
+  eq((await PDFDocument.load(now.bytes)).getPages()[0].getRotation().angle, 90, 'a turned page');
+  ok(/don't allow markup changes/.test(await msg(sheets, await turned.save(), 'Reader 1', { markups: true, pages: true })), 'a markup with it');
+  // A password that allows markups: as without one. One that allows no changes at all: not even the form.
+  const marks = await signFile(await secured('comments'), { password: 'Owner 2' });
+  const r = await open(await appendChanges(marks, await build(marks, 'Reader 1', fill), 'Reader 1', { markups: false }), 'Reader 1');
+  eq([r.tuc('vol'), r.live, filledIn(r)], [true, true, 'Filled in'], 'markups allowed');
+  const none = await signFile(await secured('none'), { password: 'Owner 2' });
+  ok(/security settings don't allow changes/.test(await msg(none, await build(none, 'Reader 1', fill), 'Reader 1', { markups: false })), 'no changes allowed');
+  eq(await appendChanges(none, await build(none, 'Reader 1'), 'Reader 1', { markups: false }) === none, true, 'nothing filled in, nothing written');
+});
+
 test('what each kind of signature allows is kept to when a file is written', async () => {
   const fill = { formValues: { Inspector: 'Filled in' } };
   const msg = async (...a) => { try { await appendChanges(...a); return 'written'; } catch (e) { return e.message; } };

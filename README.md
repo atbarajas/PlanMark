@@ -1801,6 +1801,7 @@ apps. They're standard PDF signatures (the kind Acrobat, Bluebeam and Foxit make
   you change it: Bluebeam calls the signature invalid when a scale is written after it.
 - **Password-protected PDFs** can be signed and time stamped, and markups saved after a signature,
   as in Acrobat: what's added is encrypted with the file's own passwords, so it stays protected.
+  If its password allows only form fill-in, saving the form leaves every markup as it was, signed or not.
 - **Not yet:** long-term validation (LTV: storing the certificate checks in the file), and signing with a
   smart card on the Mac.
 
