@@ -444,7 +444,7 @@ export function parseStation(str, metric = null) {
 // it, and its offset is the distance from the line, left (LT) or right (RT) looking up-station.
 // Page points to real distances (inches on the ground) and back, so separate across and up scales
 // project, measure and offset the way the ground does. (U, V: the sheet's across and up, a rotation.)
-function ground(s, page) {
+export function ground(s, page) {
   const ix = s.inchesPerPt;
   const iy = s.yInchesPerPt || s.inchesPerPt;
   const { U, V } = s.yInchesPerPt ? axes(rotationOf(page)) : { U: [1, 0], V: [0, 1] };

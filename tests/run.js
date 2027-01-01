@@ -8,6 +8,7 @@ import { applyOutsideEdits, collapseSymbols, backgroundFromAppearance, importPdf
 import { md5, rc4, aesCbc, decryptPdf, encryptPdf, protectPdf, checkOwnerPassword, newSecurity, permissionBits, permissionChoices } from '../src/crypt.js';
 import { calOfItems, pasteGeometry, realPasteAt, pasteMap } from '../src/pastecal.js';
 import { withRotations, paperUnit } from '../src/measure.js';
+import { stripAlong, traceAs, traceKind, placeLabels } from '../src/reuse.js';
 import { splitCounts, countTotals, measureInfo, segmentLabels, formatStation, parseStation, profileAt, stationOf, pointAtStation, formatStaOff, coordTransform, formatNE, netArea, setUnitPrefs } from '../src/measure.js';
 import { pageVectors, vectorKind, vectorInBox, vectorShows, tracePath } from '../src/vectors.js';
 import { fillAt, fillScan, inkOf, hatchAreas } from '../src/fill.js';
@@ -9227,6 +9228,176 @@ test('revision report: changed areas, markups to check, and the PDF', async () =
 });
 
 // ---------- run ----------
+
+section('Use one trace for several items');
+
+const RU = (scale = {}) => ({ id: 'vp', type: 'viewport', page: 0, rect: [0, 0, 1000, 1000], name: 'Plan', scale: { inchesPerPt: 240 / 72, display: 'ft', label: '1" = 20\'', ...scale } });
+const ruLine = (pts, more = {}) => ({ id: 'l', type: 'polylength', page: 0, pts, ...more });
+const ruInfo = (vp, it, want) => { const g = traceAs([vp, it], it, want); ok(!g.error, g.error); return { g, m: measureInfo([vp], { page: 0, ...g }) }; };
+
+test('a line with a width: its area is the length times the width, round corners, arcs, sharp turns and loops too', () => {
+  const vp = RU();
+  const lines = {
+    straight: ruLine([[100, 100], [400, 100]]),
+    corners: ruLine([[100, 100], [400, 100], [400, 300], [550, 420]]),
+    'an arc between two tangents': ruLine([[100, 100], [300, 100], [400, 200], [400, 400]], { bend: [0, -(Math.SQRT2 - 1) / 2, 0] }),
+    'an arc tighter than half the width': ruLine([[100, 100], [110, 100], [300, 300]], { bend: [0.5, 0] }),
+    'a turn nearly back on itself': ruLine([[100, 100], [400, 100], [120, 130]]),
+    'sides shorter than the width': ruLine([[100, 100], [103, 100], [103, 104], [300, 110]]),
+    'a loop back to its start': ruLine([[100, 100], [400, 100], [400, 300], [100, 300], [100, 100]]),
+    'a point clicked twice': ruLine([[100, 100], [250, 100], [250, 100], [250, 300]]),
+  };
+  for (const [what, it] of Object.entries(lines)) {
+    const len = measureInfo([vp], it).inches;
+    const { g, m } = ruInfo(vp, it, { kind: 'area', width: 144 });
+    near(m.sqIn / (len * 144), 1, 1e-5, what);
+    if (it.bend) ok(g.bend.some((b) => b), `${what}: still an arc`);
+  }
+  // Mitred: a right-angled corner stays one point on each side.
+  const { pts } = stripAlong([[0, 0], [100, 0], [100, 100]], null, 10);
+  eq(pts.map((p) => p.map(Math.round)), [[0, 10], [90, 10], [90, 100], [110, 100], [110, -10], [0, -10]]);
+  eq(stripAlong([[5, 5], [5, 5]], null, 10), null, 'no length');
+});
+
+test('a trench line as pipe, pavement and excavation; an outline as its edge and its depth', () => {
+  const vp = RU();
+  const line = ruLine([[100, 100], [460, 100]], { slope: { v: 10, as: 'pct' } }); // 100 ft in plan
+  eq(ruInfo(vp, line, { kind: 'length' }).g, { type: 'polylength', pts: line.pts, slope: line.slope });
+  const area = ruInfo(vp, { ...line, slope: undefined }, { kind: 'area', width: 36 });
+  near(area.m.value, 300, 1e-6); eq(area.m.unit, 'sq ft');
+  near(ruInfo(vp, line, { kind: 'area', width: 36 }).m.value, 300 * Math.sqrt(1.01), 1e-6, 'up the slope, as the length is');
+  const vol = ruInfo(vp, line, { kind: 'volume', width: 36, depth: 54 });
+  near(vol.m.value, 1350, 1e-6, '3 x 4.5 x 100 ft, in plan'); eq(vol.g.slope, undefined);
+  eq(ruInfo(vp, { ...line, type: 'measure' }, { kind: 'length' }).g.type, 'measure');
+
+  const shape = { id: 's', type: 'area', page: 0, pts: [[100, 100], [460, 100], [460, 280], [100, 280]], bend: [0, 0.1, 0, 0], cutouts: [[[200, 150], [236, 150], [236, 186], [200, 186]]] };
+  const was = JSON.stringify(shape); const own = measureInfo([vp], shape);
+  near(ruInfo(vp, shape, { kind: 'length' }).m.inches, own.perim.value * 12, 1e-6, 'all the way around');
+  near(ruInfo(vp, shape, { kind: 'area' }).m.sqIn, own.sqIn, 1e-6);
+  const v = ruInfo(vp, shape, { kind: 'volume', depth: 6 });
+  near(v.m.value, (own.sqIn * 6) / 1728, 1e-6); eq(v.g.cutouts, shape.cutouts);
+  v.g.pts[0][0] = 0; v.g.cutouts[0][0][0] = 0; v.g.bend[1] = 0;
+  eq(JSON.stringify(shape), was, 'the trace has nothing in common with what\'s made');
+});
+
+test('the length around an outline over two scales, or partly on none, is its own perimeter', () => {
+  const page = { ...RU({ inchesPerPt: 1 }), id: 'pg', rect: [0, 0, 1000, 1000] };
+  const detail = { ...RU({ inchesPerPt: 2 }), id: 'dt', rect: [0, 0, 50, 50] };
+  const tri = { id: 's', type: 'area', page: 0, pts: [[20, 20], [100, 20], [100, 100]] };
+  for (const [what, it] of [['straight', tri], ['curved', { ...tri, bend: [0.1, -0.2, 0] }]]) {
+    const own = measureInfo([page, detail], it);
+    eq(own.viewport.id, 'pg');
+    const { m, g } = (() => { const made = traceAs([page, detail, it], it, { kind: 'length' }); return { g: made, m: measureInfo([page, detail], { page: 0, ...made }) }; })();
+    near(m.value, own.perim.value, 1e-6, what); eq(m.viewport.id, 'pg');
+    eq(g.pts.length, 4); eq(g.pts[0], g.pts[3]);
+  }
+  const part = { ...page, rect: [60, 0, 1000, 1000] }; // the first corner is off any scale
+  const made = traceAs([part, tri], tri, { kind: 'length' });
+  near(measureInfo([part], { page: 0, ...made }).value, measureInfo([part], tri).perim.value, 1e-6);
+});
+
+test('words of markups on one trace can be read: clear of each other, the line, the edges and the dashed lines to them', () => {
+  const vp = RU();
+  const words = (items, x, rot) => {
+    const ps = primitives(x, { items, rot }); const t = ps.find((p) => p.mlabel); const M = t.M; const { u, v } = t.lines[0];
+    const lead = ps.find((p) => p.k === 'path' && p.dash?.[0] === 2 && p.width === 0.5);
+    return { box: [[u, v], [-u, v], [-u, v + 6.5], [u, v + 6.5]].map(([a, b]) => [M[0] * a + M[2] * b + M[4], M[1] * a + M[3] * b + M[5]]), lead: lead && lead.cmds.map((c) => c[1]) };
+  };
+  const inside = (b, p) => { const s = b.map((c, i) => { const d = b[(i + 1) % 4]; return Math.sign((d[0] - c[0]) * (p[1] - c[1]) - (d[1] - c[1]) * (p[0] - c[0])); }); return s.every((x) => x > 0) || s.every((x) => x < 0); };
+  const through = (b, [p, q]) => { for (let t = 0; t <= 1; t += 0.002) if (inside(b, [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t])) return true; return false; };
+  const ring = (b) => b.map((p, i) => [p, b[(i + 1) % b.length]]);
+  const from = {
+    across: [[100, 500], [400, 500]], 'the other way': [[400, 500], [100, 500]], up: [[300, 100], [300, 400]], down: [[300, 400], [300, 100]],
+    slanted: [[100, 100], [300, 320]], 'with a corner': [[100, 100], [400, 100], [400, 300]], 'with a corner, down': [[100, 300], [400, 300], [400, 100]],
+  };
+  // Made together, or one after the other; an area and a volume as wide, or not; then lengths.
+  const A = (width) => ({ kind: 'area', width }); const Vo = (width) => ({ kind: 'volume', width, depth: 54 }); const Le = { kind: 'length' };
+  const batches = [[[A(36), Vo(36)]], [[A(36)], [Vo(60)]], [[A(12)]], [[A(48)]], [[A(120), Vo(120)]], [[A(36), Vo(36)], [Le]], [[A(36), Vo(36), Le]], [[Le], [A(36)]]];
+  let stepped = 0;
+  for (const rot of [0, 90]) for (const type of ['polylength', 'measure']) for (const [what, pts] of Object.entries(from)) for (const batch of batches) {
+    if (type === 'measure' && pts.length > 2) continue;
+    withRotations(() => rot, () => {
+      const src = { color: '#1c62b9', width: 1, ...ruLine(pts), type };
+      const items = [vp, src];
+      batch.forEach((wants, k) => {
+        const made = wants.map((w, i) => ({ id: `m${k}${i}`, page: 0, color: '#2f9e44', width: 1, ...traceAs(items, src, w) }));
+        items.push(...made);
+        const to = placeLabels(items, src, made, rot, { auto: true });
+        if (to) { src.lblOff = to; stepped++; }
+      });
+      const list = items.slice(1); const got = list.map((x) => words(items, x, rot));
+      const name = `${type} ${what}, turned ${rot}, ${JSON.stringify(batch)}`;
+      got.forEach((a, i) => {
+        // (the gap a plain length has for its words where they usually are isn't crossing it)
+        // (nor are an earlier area's words moved for a wider one made later)
+        for (const x of list) if (!(x.id[0] === 'm' && list[i].id[0] === 'm' && x.id[1] > list[i].id[1]) && !(type === 'measure' && !list[i].lblOff && x.type === 'measure')) for (const s of (x.type === 'area' || x.type === 'volume' ? ring(x.pts) : x.pts.slice(1).map((q, j) => [x.pts[j], q]))) ok(!through(a.box, s), `${name}: ${i} has a line of ${x.id} through it`);
+        got.forEach((b, j) => {
+          if (i === j) return;
+          ok(!ring(b.box).some((s) => through(a.box, s)), `${name}: ${i} and ${j}`);
+          if (b.lead && !(type === 'polylength' && what.startsWith('with a corner') && batch.length > 1)) ok(!through(a.box, b.lead), `${name}: the dashed line to ${j} runs through ${i}`);
+        });
+      });
+    });
+  }
+  ok(stepped > 20, `${stepped} stepped aside`);
+  // An outline's, one after the other.
+  const shape = { id: 'l', type: 'area', page: 0, color: '#1c62b9', width: 1, pts: [[100, 100], [400, 100], [400, 300], [100, 300]] };
+  const items = [vp, shape];
+  for (const w of [Vo(0), Le, A(0), Le]) { const m = { id: `o${items.length}`, page: 0, color: '#2f9e44', width: 1, ...traceAs(items, shape, w) }; items.push(m); eq(placeLabels(items, shape, [m], 0), null, 'the outline\'s own stay'); }
+  const o = items.slice(1).map((x) => words(items, x, 0));
+  o.forEach((a, i) => o.forEach((b, j) => { if (i !== j) ok(!ring(b.box).some((s) => through(a.box, s)), `outline: ${i} and ${j}`); }));
+  // Words the user put somewhere, hidden ones, and a line that can't be changed: left alone.
+  const line = { color: '#1c62b9', width: 1, ...ruLine(from.across) };
+  const strip = () => ({ id: 'm', page: 0, color: '#2f9e44', width: 1, ...traceAs([vp, line], line, A(36)) });
+  const own = (more, still) => { const l = { ...line, ...more }; const m = strip(); return placeLabels([vp, m, l], l, [m], 0, { still }); };
+  eq([own({ lblOff: [60, 5] }), own({ lblOff: [0, -9] }), own({ lblOff: [0, 4] }), own({ hideLabel: true }), own({}, true)], [null, null, null, null, null]);
+  ok(own({}));
+});
+
+test('words that step aside stay on the sheet: at every edge, turned pages and a cropped sheet too', () => {
+  const vp = { ...RU(), rect: [-2000, -2000, 4000, 4000] };
+  let stepped = 0;
+  for (const page of [[0, 0, 1000, 1000], [-300, 200, 700, 1200]]) for (const rot of [0, 90, 180, 270]) withRotations(() => rot, () => {
+    const [x0, y0, x1, y1] = page;
+    const lines = { top: [[x0 + 100, y1 - 9], [x0 + 460, y1 - 9]], bottom: [[x0 + 100, y0 + 9], [x0 + 460, y0 + 9]], left: [[x0 + 9, y0 + 100], [x0 + 9, y0 + 460]], right: [[x1 - 9, y0 + 460], [x1 - 9, y0 + 100]], corner: [[x1 - 200, y1 - 9], [x1 - 9, y1 - 9], [x1 - 9, y1 - 60]] };
+    const on = (items, x) => { const t = primitives(x, { items, rot }).find((p) => p.mlabel); const M = t.M; const { u, v } = t.lines[0]; return [[u, v], [-u, v], [-u, v + 6.5], [u, v + 6.5]].map(([a, b]) => [M[0] * a + M[2] * b + M[4], M[1] * a + M[3] * b + M[5]]).every(([x, y]) => x >= x0 && x <= x1 && y >= y0 && y <= y1); };
+    for (const [what, pts] of Object.entries(lines)) for (const wants of [[{ kind: 'area', width: 48 }], [{ kind: 'area', width: 36 }, { kind: 'volume', width: 36, depth: 54 }], [{ kind: 'length' }]]) {
+      const src = { color: '#1c62b9', width: 1, ...ruLine(pts) };
+      const made = wants.map((w, i) => ({ id: `m${i}`, page: 0, color: '#2f9e44', width: 1, ...traceAs([vp, src], src, w) }));
+      const items = [vp, ...made, src];
+      const was = on(items, src);
+      const to = placeLabels(items, src, made, rot, { page });
+      if (to) { src.lblOff = to; stepped++; }
+      const name = `${what}, turned ${rot}, ${JSON.stringify([page, wants])}`;
+      ok(!was || on(items, src), `${name}: the line's own`);
+      for (const m of made) ok(on(items, m), `${name}: the ${m.type}'s`);
+    }
+  });
+  ok(stepped > 20, `${stepped} stepped aside`);
+});
+
+test('the dashed line to a measurement\'s moved words stops at them', () => {
+  const vp = RU();
+  const at = (lblOff, pts = [[100, 100], [460, 100]]) => { const p = primitives({ ...ruLine(pts), color: '#1c62b9', width: 1, lblOff }, { items: [vp], rot: 0 }); return { lead: p.find((x) => x.k === 'path' && x.dash?.[0] === 2)?.cmds.map((c) => c[1]), t: p.find((x) => x.mlabel) }; };
+  for (const off of [[90, 0], [-90, 0], [0, 40], [0, -40], [60, -50]]) {
+    const { lead, t } = at(off); const [x, y] = [lead[1][0] - t.M[4], lead[1][1] - t.M[5]]; const [u0, v0, u1, v1] = t.bg.r;
+    eq(lead[0], [280, 100]);
+    ok(Math.min(Math.abs(x - u0), Math.abs(x - u1), Math.abs(y - v0), Math.abs(y - v1)) < 1e-6 && x > u0 - 1e-6 && x < u1 + 1e-6 && y > v0 - 1e-6 && y < v1 + 1e-6, `${off}: ${[x, y]}`);
+  }
+  eq([at([5, 0]).lead, at([10, 0]).lead], [undefined, undefined], 'none where the words are still over their place');
+});
+
+test('a width across two scales, no scale, and a profile with its own vertical scale', () => {
+  const line = ruLine([[100, 100], [400, 100], [400, 300]]);
+  const prof = RU({ yInchesPerPt: 24 / 72 });
+  for (const turn of [0, 90]) withRotations(() => turn, () => { const { m } = ruInfo(prof, line, { kind: 'area', width: 60 }); near(m.sqIn / (measureInfo([prof], line).inches * 60), 1, 1e-6, `turned ${turn}`); });
+  ok(/no scale/.test(traceAs([line], line, { kind: 'length' }).error));
+  const small = { ...RU(), rect: [90, 90, 410, 110] }; const run = ruLine([[100, 100], [400, 100]]);
+  ok(!traceAs([small, run], run, { kind: 'area', width: 48 }).error);
+  ok(/another scale/.test(traceAs([small, run], run, { kind: 'area', width: 240 }).error), 'its sides are out of the viewport');
+  eq([traceAs([RU(), line], line, { kind: 'area' }).need, traceAs([RU(), line], line, { kind: 'volume', width: 12 }).need], [true, true]);
+  eq([{ ...line, alignment: {} }, { ...line, unsure: {} }, { ...line, type: 'polyline' }, null].map(traceKind), [null, null, null, null]);
+});
 
 section('Verify scale & Check takeoff');
 

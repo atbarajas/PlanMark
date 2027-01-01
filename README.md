@@ -166,6 +166,18 @@ measurement shows the true length or area along the slope ("894.43 sq ft (6/12 s
 plan value underneath; an area's perimeter stays in plan. Legends, totals, CSV and assemblies use
 the sloped amount. **Set as default** keeps a slope for the next ones.
 
+**Use one trace for several items:** right-click a length, polylength, area or volume › **Use for Other
+Items…** (also in Details, and Tools › Measure). One trench line becomes its pavement (type a width) and its
+excavation (a width and a depth); an outline becomes the length around it, or a volume. Each row has its own
+name, color and pay item, and shows its quantity as you type. **+ Add another** makes several at once, and one
+Undo takes them all away. Select several lines to do them together.
+- The trace isn't changed, and what's made doesn't follow it: move or reshape the line, and the others stay.
+  (Only the line's label steps aside when a new edge would run through it, unless you've placed it yourself.)
+- An area made from a line is the line's length times the width, at corners and curves too.
+- A slope on a line carries over to its areas and lengths. Volumes are measured in plan.
+- On a pay item, each gets the trace's **Installed** month, or this month if the trace isn't on an item.
+- **Check takeoff** still asks about areas on the same ground (“Counted twice?”): that's expected for these.
+
 **Curves:** select a line, arrow, polyline, polylength, polygon, area or volume and drag the small
 square in the middle of any side to bend it into a true arc (drag it back to straighten). Lengths
 and areas follow the arc, so curb returns and cul-de-sacs measure correctly.
@@ -2705,6 +2717,7 @@ wording you can change).
 - `src/tsa.js`: trusted time stamps (RFC 3161): the request, adding a server's time stamp to a signature, and reading and checking time stamps (the apps send the request and say whether the time stamp authority is trusted)
 - `tests/`: regression tests (`tests/index.html`) and their sample files (`node tests/suite.js` runs them from the command line); `tests/icons.html` shows every icon
 - `src/pagescale.js`: scales that measure other than they're called, and scales following a page that's resized or stitched
+- `src/reuse.js`: one trace made into other measurements (Use for Other Items)
 - `src/measure.js`, `src/units.js`, `src/geometry.js`, `src/fonts.js`: measurement math and helpers
 - `vendor/fonts/`: Arimo, Tinos and Cousine (SIL Open Font License 1.1, `LICENSE-*.txt` beside them), the fonts review stamps are drawn in as outlines (src/stampfonts.js)
 - `vendor/`: PDF.js 4.10 (Apache-2.0) and pdf-lib 1.17 (MIT); `LICENSE-tabler.txt` covers the Tabler Icons 3.24 drawings copied into `src/icons.js` (MIT)
