@@ -921,6 +921,42 @@ and one of its sheets showing, the estimate is kept with the set; otherwise it's
   its list stays as it is, plus any item you used. Take every pay item out and the list keeps only the
   items still on markups, the next time each PDF is saved.
 
+## RFIs, submittals and change orders on the sheets
+
+**Review › RFIs & submittals** keeps one list of a project's RFIs, submittals and change orders, each pinned on the
+sheets it touches. With a drawing set open the list belongs to the set, for all its sheets. A PDF that isn't in the set
+has its own.
+
+- **RFI pin** (Markup tools, or right-click the page): click the spot, then make a new item or pick one that's in the list.
+  One item can have pins on many sheets, or none. RFIs are blue, submittals green and change orders orange. A solid pin
+  is still open. A white one with a check is closed.
+- **An item** has a number, title, status, who has it, dates, notes and a PDF of its own (the PDF stays in its folder,
+  and PlanMark remembers where). An RFI or submittal can say which change order it led to. A change order has an amount,
+  and can open its Plan change. Double-click a pin to see its item in Details.
+  **Open…** there shows the whole item, with every sheet it's on.
+- **The list** shows what's still open, closed, overdue or not on a sheet. Click a sheet to go to the pin.
+- **Change a status once** and every pin follows in PlanMark. Pins in PDFs that aren't open say the old status in other
+  apps until you click **Update pins**. In Bluebeam and Foxit a pin is an ordinary markup whose note has its number,
+  title, status, who has it and due date. Notes, amounts and documents stay in the list.
+- **A note changed in another app** (a new status line in it, say) doesn't change the list. What was typed becomes the pin's comment, and the list names
+  the pin so you can set the status yourself.
+- **New revisions:** pins are copied to the same spots with the other markups (Slip Sheet, or a set's Add drawings). You
+  can also copy only the pins. Check them on the new sheet.
+- **Import log…** brings in the log you keep in Excel (.xlsx with the log on its first sheet, or .csv). Items are matched
+  by kind and number, so the same log can come in again. If two items have that number, neither is
+  changed unless the title says which, and PlanMark names them. Empty cells change nothing. A date that can't be read is added
+  to the item's notes. Before anything goes in, PlanMark names the items whose notes the log replaces, and says which of
+  the log's own statuses it counts as closed. One that only partly says so ("Approved, resubmit") counts as open. **Export Excel** and **Export PDF**
+  save the list as it's shown, and say so when that's only part of it.
+- **As-built closeout** names open items on their sheets. **Export set as one PDF** can add the list as its last pages.
+- **Where it's kept:** in the set file, or in the PDF that has no set. If a PDF with its own list is in the set, its items
+  follow the set's. A PDF's own list goes along when you send that
+  PDF. A Bluebeam set (.bex) can't hold a list.
+- **Redacting** a pin with the markups also takes its item's title, names, notes and document out of a PDF's own list. A set's
+  list isn't redacted: the Apply window says so.
+- The list can't be changed during a live session. Undo works on a PDF's own list, not on a set's.
+- It sends nothing to anyone, and doesn't take the place of the agency's official log.
+
 ## Plan changes, priced for a change order
 
 **Review › Plan change** compares the quantities before and after a new revision and prices the difference
@@ -1436,7 +1472,7 @@ right-click › Open With › PlanMark, or make PlanMark the default in Get Info
     its PDF. It goes in the nearest clear spot to the corner you pick. If a sheet has no clear spot,
     PlanMark says which, so you can move the stamp. Stamping again brings old stamps up to date where
     they are. **Remove stamps…** takes them off.
-  - **What it needs** shows sheets with no stamp, different contract details, open issues, no answer about
+  - **What it needs** shows sheets with no stamp, different contract details, open issues, open RFIs, submittals and change orders, no answer about
     changes, or a new revision added after the old one was stamped. Click a sheet number to open it.
   - **Save list as PDF…** saves the list. **Combine into one PDF…** makes the record set, with the
     stamps and markups drawn into the sheets.
@@ -2767,6 +2803,7 @@ wording you can change).
   compressions) into PDF pages
 - `src/icons.js`: every interface icon (Tabler Icons for generic controls, PlanMark's own for markup, measuring and PDF tools)
 - `src/estimate.js`: estimates (totals, the PDF quote, the workbook); `src/xlsx.js`: a small Excel (.xlsx) writer
+- `src/pins.js`: RFI, submittal and change order pins: what an item says, a pin's place on the sheet, the list, and logs from Excel
 - `src/planchange.js`: plan changes priced for a change order (what's kept from before, the sums, the PDF)
 - `src/mcp.js`: the AI apps' protocol (MCP) and tool list; the tools are in `main.js`. `mac/mcp.swift` and `win/Mcp.cs`: the link and the `--mcp` relay
 - `src/asbuilt.js`: as-built closeout: the stamp, what each sheet still needs, and the clearest spot for it

@@ -10,6 +10,7 @@
 // readable on rotated sheets.
 import { textWidth, faceWidth, ownWidth, inkOf, hasFamily, installedFamily, pickFace, faceReady, fallbackReady, coverageRuns, runWidth } from './fonts.js';
 import { formStampPrims, formSummary } from './formstamp.js';
+import { PIN_KINDS, isPin, pinLook } from './pins.js';
 import { frame, frameMatrix, axes, leaderPath, rectCorners, applyM, bendArc, bentPoints, hasBends, FINE_ARC } from './geometry.js';
 import { measureInfo, polyArea, TYPE_NAMES, viewportAt, segmentLabels, countIndex, paperUnit, oldSheets } from './measure.js';
 import { tsGeometry, tsName } from './truescale.js';
@@ -1385,6 +1386,7 @@ function shapePrimitives(it, env) {
       break;
     }
     case 'flag': { // a sticky page flag (like the paper ones): a colored tab whose pointed end marks the spot
+      if (isPin(it)) { P.push(...pinPrims(it)); break; }
       const [x0, y0, x1, y1] = it.rect;
       const h = y1 - y0;
       const ym = (y0 + y1) / 2;
@@ -2326,6 +2328,34 @@ export function stampFrame(it, rot) {
   const [w, h] = [asp * k, k];
   const M = mulM(mulM(frameMatrix(f.o, rot), [Math.cos(a), Math.sin(a), -Math.sin(a), Math.cos(a), f.w / 2, -f.h / 2]), [1, 0, 0, 1, -w / 2, h / 2]);
   return { M, w, h, turned: true };
+}
+
+// An RFI, submittal or change order pin (pins.js): a tab with its number and a point on the spot. Solid
+// while it's open; white with a check once it's closed. Turned as its page was when it was put there, so
+// that the point stays on the spot.
+function pinPrims(it) {
+  const f = frame(it.rect, it.rot || 0);
+  const M = frameMatrix(f.o, it.rot || 0);
+  const { label, done } = pinLook(it.pin, textWidth);
+  const s = f.h / 1.5;
+  const { w } = f;
+  const r = s * 0.2;
+  const c = w / 2;
+  const a = s * 0.26; // half the point's width where it meets the tab
+  const col = it.color || PIN_KINDS[it.pin.k].color;
+  const path = (local) => local.map(([op, ...pts]) => [op, ...pts.map((p) => applyM(M, p))]);
+  const lw = s * 0.09;
+  const o = lw / 2;
+  const P = [{ k: 'path', cmds: path([['M', [r, -o]], ['L', [w - r, -o]], ['C', [w - r + r * K, -o], [w - o, -r + r * K], [w - o, -r]],
+    ['L', [w - o, -s + r]], ['C', [w - o, -s + r - r * K], [w - r + r * K, -s], [w - r, -s]],
+    ['L', [c + a, -s]], ['L', [c, -f.h]], ['L', [c - a, -s]], ['L', [r, -s]],
+    ['C', [r - r * K, -s], [o, -s + r - r * K], [o, -s + r]], ['L', [o, -r]], ['C', [o, -r + r * K], [r - r * K, -o], [r, -o]], ['Z']]),
+  stroke: done ? col : '#ffffff', width: lw, fill: done ? '#ffffff' : col, fillOpacity: 1, hitFill: true }];
+  const ink = done ? col : '#ffffff';
+  const fs = s * 0.62;
+  if (done) P.push({ k: 'path', cmds: path([['M', [s * 0.3, -s * 0.52]], ['L', [s * 0.46, -s * 0.7]], ['L', [s * 0.76, -s * 0.3]]]), stroke: ink, width: s * 0.11 });
+  P.push({ k: 'text', M, fs, color: ink, bold: true, bg: null, lines: [{ u: done ? s * 0.95 : (w - textWidth(label, fs, true)) / 2, v: -s * 0.72, s: label }] });
+  return P;
 }
 
 function stampPrims(it, rot) {

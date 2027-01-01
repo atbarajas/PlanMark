@@ -513,6 +513,8 @@ export async function importPdf(bytes, colorFor, { password = '' } = {}) {
   try { const c = doc.catalog.get(PDFName.of('PMStitch')); if (c) stitch = JSON.parse(decode(c)); } catch { /* damaged */ }
   let planChanges = null; // its plan changes, priced for change orders (see planchange.js); undefined: there, but can't be read (left as it is)
   try { const c = doc.catalog.get(PDFName.of('PMPlanChanges')); if (c) planChanges = JSON.parse(decode(c)); } catch { planChanges = undefined; }
+  let pinLog = null; // (its RFI, submittal and change order list: pins.js; undefined when it can't be read)
+  try { const c = doc.catalog.get(PDFName.of('PMPins')); if (c) pinLog = JSON.parse(decode(c)); } catch { pinLog = undefined; }
   { // symbols of your own, saved as their parts, back as one each
     const pageList = doc.getPages();
     const one = collapseSymbols(items, (pi) => pageList[pi]?.getRotation().angle || 0, true);
@@ -533,7 +535,7 @@ export async function importPdf(bytes, colorFor, { password = '' } = {}) {
     }
   }
   assets.push(...await keptAssets(looks));
-  return { bytes: out, items, readOnly, crypt, assets, columns, listView, payItems, estimate, assemblies, stitch, planChanges, idsGiven: renamed.size > 0 || doc.catalog.has(PMIDS), pageCount: doc.getPageCount(), foreignCount, looks, renamed };
+  return { bytes: out, items, readOnly, crypt, assets, columns, listView, payItems, estimate, assemblies, stitch, planChanges, pinLog, idsGiven: renamed.size > 0 || doc.catalog.has(PMIDS), pageCount: doc.getPageCount(), foreignCount, looks, renamed };
 }
 
 // Pages copied or combined in another app bring the markups' names along, so one PDF can have two markups
@@ -2822,7 +2824,7 @@ function storeAssets(doc, res, items = [], getAsset = null, { prunePhotos = fals
   }
 }
 
-export async function exportPdf(baseBytes, items, { getAsset, layers, layerStates, removeLayers, renameLayers, outline, pageLabels, columns, columnValue, listView, payItems, payColumn, estimate, assemblies, stitch, idsAsWere = null, idsGiven = false, planChanges, formValues, getFont, looks = null, pace = null } = {}) {
+export async function exportPdf(baseBytes, items, { getAsset, layers, layerStates, removeLayers, renameLayers, outline, pageLabels, columns, columnValue, listView, payItems, payColumn, estimate, assemblies, stitch, idsAsWere = null, idsGiven = false, planChanges, pinLog, formValues, getFont, looks = null, pace = null } = {}) {
   // (pace: made a little at a time, so the screen keeps moving: gentle.js)
   const doc = await PDFDocument.load(baseBytes, { updateMetadata: false, parseSpeed: pace ? pace.speed : ParseSpeeds.Fastest });
   const ctx = doc.context;
@@ -2881,6 +2883,8 @@ export async function exportPdf(baseBytes, items, { getAsset, layers, layerState
   else if (stitch) doc.catalog.delete(PDFName.of('PMStitch'));
   if (planChanges?.list?.length || planChanges?.limit != null) doc.catalog.set(PDFName.of('PMPlanChanges'), hexText(JSON.stringify(withPages(planChanges, items, pages.length))));
   else if (planChanges !== undefined) doc.catalog.delete(PDFName.of('PMPlanChanges'));
+  if (pinLog?.list?.length || pinLog?.gone?.length) doc.catalog.set(PDFName.of('PMPins'), hexText(JSON.stringify(pinLog)));
+  else if (pinLog !== undefined) doc.catalog.delete(PDFName.of('PMPins'));
   const toWrite = writeMarkupAnnots(doc, res, items, layerRefs, { bbOrder, columnData, add: (page, ref) => page.node.addAnnot(ref) });
   await applyForm(doc, items.filter((it) => it.type === 'field'), formValues, getFont);
   storeAssets(doc, res, items, getAsset, { prunePhotos: true });

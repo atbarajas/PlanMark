@@ -17321,6 +17321,235 @@ test('with an installed font missing, in a symbol, a group, a Bluebeam tool set,
   eq(inOrder((await importPdf(into.bytes, color)).items), inOrder([hex]), 'an FDF');
 });
 
+section('RFI, submittal and change order pins');
+const pinE = (id, k, n, more = {}) => ({ id, k, n, t: '', st: k === 'sub' ? 'In review' : 'Draft', who: '', sent: '', due: '', back: '', text: '', amt: null, doc: '', link: null, plan: null, ...more });
+const pinL = (...list) => ({ v: 1, id: 'L', gone: [], list });
+test('pins: open and closed, PlanMark\'s statuses and a log\'s own words', async () => {
+  const P = await import('../src/pins.js');
+  const shut = (k, st) => P.pinClosed({ k, st });
+  eq(['Answered', 'Void', 'answered'].map((s) => shut('rfi', s)), [true, true, true]);
+  eq(['Closed', 'Approved with comments', 'No Exceptions Taken', 'Executed 1/5', 'Closed - no action'].map((s) => shut('sub', s)), [true, true, true, true, true]);
+  eq(['', 'Open', 'Not approved', 'Pending approval', 'Waiting for answer', 'Rejected', 'Revise and resubmit', 'To be closed'].map((s) => shut('sub', s)), Array(8).fill(false));
+  eq(['Denied', 'Waiting for signature'].map((s) => shut('co', s)), [true, false]);
+  eq([P.pinLate(pinE('a', 'rfi', '1', { due: '2027-01-05' }), '2027-01-06'), P.pinLate(pinE('a', 'rfi', '1', { due: '2027-01-06' }), '2027-01-06'), P.pinLate(pinE('a', 'rfi', '1', { due: '2027-01-05', st: 'Answered' }), '2027-01-06')], [true, false, false], 'due today isn\'t overdue, nor what\'s answered');
+});
+test('pins: a list that can\'t be read is never taken for an empty one', async () => {
+  const P = await import('../src/pins.js');
+  eq([P.cleanPins(null), P.cleanPins({ v: 2, list: [] }), P.cleanPins({ list: [{ id: 'a', k: '__proto__' }] }), P.cleanPins('x'), P.cleanPins({ v: 1, list: 'x' })], [null, undefined, undefined, undefined, undefined]);
+  const c = P.cleanPins({ v: 1, id: 'L', later: 1, list: [{ id: 'a', k: 'rfi', n: 7, due: 'soon', amt: '', extra: { x: 1 } }] });
+  eq([c.later, c.list[0].extra, c.list[0].n, c.list[0].due, c.list[0].amt], [1, { x: 1 }, '7', '', null], 'what this version doesn\'t know is kept');
+});
+test('pins: the point stays on its spot, however the sheet is turned or the label changes', async () => {
+  const P = await import('../src/pins.js');
+  const { textWidth } = await import('../src/fonts.js');
+  for (const rot of [0, 90, 180, 270]) {
+    const e = pinE('a', 'rfi', '9');
+    const it = { id: 'x', page: 0, ...P.newPinMarkup(e, pinL(e), [300, 200], 14, rot, textWidth) };
+    const at = () => P.pinSpot(it).tip.map((v) => Math.round(v * 100) / 100);
+    eq(at(), [300, 200], `turned ${rot}`);
+    const w = it.rect.join();
+    ok(P.refreshPin(it, { ...e, n: '1234', st: 'Answered' }, pinL(e), textWidth, rot) && it.rect.join() !== w, 'a longer label, and its check');
+    eq(at(), [300, 200]);
+    P.refreshPin(it, { ...e, n: '1234', st: 'Answered' }, pinL(e), textWidth, (rot + 90) % 360);
+    eq([at(), it.rot], [[300, 200], (rot + 90) % 360], 'its page turned');
+    ok(!P.refreshPin(it, { ...e, n: '1234', st: 'Answered' }, pinL(e), textWidth, (rot + 90) % 360), 'the same again changes nothing');
+  }
+});
+test('pins: a copy on a new sheet lands on the same spot, turned and sized as the drawing is', async () => {
+  const P = await import('../src/pins.js');
+  const { moveItem } = await import('../src/sets.js');
+  const { textWidth } = await import('../src/fonts.js');
+  const e = pinE('a', 'sub', '5');
+  const it = { id: 'x', page: 0, ...P.newPinMarkup(e, pinL(e), [300, 200], 14, 0, textWidth) };
+  const near = (c, tip, s, rot) => { const q = P.pinSpot(c); ok(Math.hypot(q.tip[0] - tip[0], q.tip[1] - tip[1]) < 0.01 && Math.abs(q.s - s) < 0.01 && q.rot === rot, JSON.stringify(q)); };
+  near(moveItem(it, ([x, y]) => [x + 50, y - 20], 1), [350, 180], 14, 0);
+  near(moveItem(it, ([x, y]) => [x * 2, y * 2], 1), [600, 400], 28, 0);
+  near(moveItem(it, ([x, y]) => [1000 - y, x], 1), [800, 300], 14, 90);
+  eq(moveItem(it, ([x, y]) => [x, y], 1).pin.id, 'a', 'the same item');
+});
+test('pins: saved in a PDF and read back; its words, and nothing private', async () => {
+  const P = await import('../src/pins.js');
+  const { textWidth } = await import('../src/fonts.js');
+  const e = pinE('a', 'co', '3', { t: 'Extra paving', st: 'Approved', amt: 98765, text: 'PRIVATE', doc: 'Letters/CO 3.pdf' });
+  const log = pinL(e);
+  const it = { id: 'x', page: 0, author: 'A', ...P.newPinMarkup(e, log, [300, 200], 14, 0, textWidth) };
+  const src = await fetchBytes('../samples/sample-plan.pdf');
+  const alone = await importPdf(await exportPdf(src, [it], { pinLog: null }), () => '#000');
+  eq([alone.items[0].pin, alone.items[0].rect.map(Math.round), alone.pinLog], [it.pin, it.rect.map(Math.round), null], 'the pin');
+  ok(!/PRIVATE|98765|Letters/.test(JSON.stringify(alone.items)), 'no notes, amount or document with the pin');
+  eq(alone.items[0].text, 'Change order 3: Extra paving\nStatus: Approved');
+  const out = await exportPdf(src, [it], { pinLog: log });
+  eq((await importPdf(out, () => '#000')).pinLog, log, 'the list, in a PDF that keeps its own');
+  eq((await importPdf(await exportPdf(out, [it], {}), () => '#000')).pinLog, log, 'left alone when it isn\'t given');
+  eq((await importPdf(await exportPdf(out, [it], { pinLog: null }), () => '#000')).pinLog, null, 'taken out when it\'s emptied');
+});
+test('pins: words typed on one in another app become its comment', async () => {
+  const P = await import('../src/pins.js');
+  const e = pinE('a', 'rfi', '1', { t: 'Depth?' });
+  const it = P.newPinMarkup(e, pinL(e), [0, 0], 14, 0, () => 1);
+  it.text = `${it.text}\n\nAsk the county`;
+  P.refreshPin(it, { ...e, st: 'Answered' }, pinL(e), () => 1);
+  eq([it.comment, it.text], ['Ask the county', 'RFI 1: Depth?\nStatus: Answered']);
+  P.refreshPin(it, { ...e, st: 'Void' }, pinL(e), () => 1);
+  eq(it.comment, 'Ask the county', 'once');
+});
+test('pins: the list: numbers, filters, what\'s known only from a pin, deleting', async () => {
+  const P = await import('../src/pins.js');
+  let log = pinL(pinE('a', 'rfi', '9', { link: 'c', due: '2027-01-01' }), pinE('b', 'rfi', '010', { st: 'Answered' }), pinE('c', 'co', '2'));
+  eq([P.nextPinNo(log.list, 'rfi'), P.nextPinNo(log.list, 'sub')], ['11', '1']);
+  eq([P.pinKey('rfi', 'RFI-014') === P.pinKey('rfi', '14'), P.pinKey('sub', '12A') === P.pinKey('sub', '012a'), P.pinKey('rfi', '1') === P.pinKey('sub', '1')], [true, true, false]);
+  const pin = (id, where, more = {}) => ({ where, it: { pin: { id, k: 'sub', n: '7', t: 'Elsewhere', st: 'In review', ...more } } });
+  const rows = P.pinRows(log, [pin('a', 'C-1'), pin('a', 'C-1'), pin('a', 'C-2'), pin('z', 'C-3')]);
+  eq(rows.map((r) => [P.pinLabel(r.e), P.pinPlaces(r.pins).join(), r.found]), [['RFI 9', 'C-1,C-2', false], ['RFI 010', '', false], ['SUB 7', 'C-3', true], ['CO 2', '', false]]);
+  const f = (o) => P.filterPins(rows, { today: '2027-02-01', ...o }).map((r) => P.pinLabel(r.e));
+  eq([f({}), f({ show: 'late' }), f({ show: 'loose' }), f({ show: 'all', q: 'c-3' }), f({ show: 'closed', kind: 'co' })], [['RFI 9', 'SUB 7', 'CO 2'], ['RFI 9'], ['RFI 010', 'CO 2'], ['SUB 7'], []]);
+  eq(P.pinSummary(rows, '2027-02-01'), '3 of 4 are still open. RFI 9 is overdue.');
+  log = P.withoutEntry(log, 'c');
+  eq([log.list.find((e) => e.id === 'a').link, log.gone], [null, ['c']], 'nothing points at a deleted one');
+  eq(P.pinRows(log, [pin('c', 'C-9')]).some((r) => r.e.id === 'c'), false, 'its leftover pins don\'t bring it back');
+});
+test('pins: days as logs write them', async () => {
+  const { readDay } = await import('../src/pins.js');
+  eq(['46400', '46400.75', '2027-01-13', '1/13/2027', '1/13/27', 'Jan 13, 2027', '13-Jan-27', 'January 13 2027'].map(readDay), Array(8).fill('2027-01-13'));
+  eq(['', 'TBD', 'N/A', '-'].map(readDay), ['', '', '', '']);
+  eq(['soon', '2/30/2027', '13/13/2027', '12'].map(readDay), [null, null, null, null]);
+});
+test('pins: a log from Excel, its headings and kinds', async () => {
+  const P = await import('../src/pins.js');
+  const sub = P.readPinLog([['SUBMITTAL LOG'], ['Submittal No.', 'Spec Section', 'Description', 'Date Received', 'Date Returned', 'Action Taken'], ['3.0', '90', 'Mix', '1/2/2027', '1/9/2027', 'Approved as noted']]);
+  eq(sub.rows.map((r) => [r.k, r.n, r.t, r.sent, r.back, r.st]), [['sub', '3', 'Mix', '2027-01-02', '2027-01-09', 'Approved as noted']]);
+  const co = P.readPinLog([['CO No.', 'Title', 'Amount', 'Status'], ['2', 'Paving', '$1,250.00', 'Pending'], ['3', 'Credit', '(500)', 'Executed'], ['Total', '', '750', '']]);
+  eq(co.rows.map((r) => [r.k, r.n, r.amt]), [['co', '2', 1250], ['co', '3', -500]]);
+  const mixed = P.readPinLog([['Type', 'No.', 'Subject', 'Change Order No.'], ['RFI', '1', 'A', '4'], ['Change Order', '4', 'B', '']]);
+  const m = P.mergePinLog(null, mixed.rows);
+  eq([m.added, m.log.list[0].link === m.log.list[1].id], [2, true], 'an RFI and the change order it led to');
+  eq(P.readPinLog([['Name', 'Phone'], ['A', '1']]), null);
+});
+test('pins: a log brought in again updates, and empty cells change nothing', async () => {
+  const P = await import('../src/pins.js');
+  const had = pinL(pinE('a', 'rfi', '4', { t: 'Curb', who: 'Engineer', text: 'mine', doc: 'x.pdf' }));
+  const log = P.readPinLog([['RFI #', 'Subject', 'Status', 'Ball in court'], ['004', '', 'Answered', ''], ['5', 'New', '', '']]);
+  const m = P.mergePinLog(had, log.rows);
+  eq([m.added, m.changed, m.same], [1, 1, 0]);
+  eq(m.log.list[0], { ...had.list[0], st: 'Answered' });
+  eq([m.log.list[1].st, had.list[0].st], ['Draft', 'Draft'], 'and the list it was given stays as it was');
+  const again = P.mergePinLog(m.log, log.rows);
+  eq([again.added, again.changed, again.same], [0, 0, 2]);
+});
+test('pins: words that only partly say closed count as open', async () => {
+  const P = await import('../src/pins.js');
+  const open = ['Approved pending revisions', 'Approved, resubmit', 'Approval required', 'Approved except item 3', 'Answered - follow-up required', 'Answer disputed', 'Previously closed, reopened', 'Closed?', 'Closed: No', 'Never approved', 'Partially complete', 'Void check requested', 'Make corrections noted', 'Action required', 'Approved by owner only'];
+  eq(open.filter((st) => P.pinClosed({ k: 'rfi', st })), []);
+  const shut = ['CLOSED', 'Closed 1/5/2027', 'Closed - no further action required', 'Approved as Noted', 'Approved with comments', 'No exceptions taken', 'Completed', 'Cancelled', 'Fully executed Jan 5, 2027'];
+  eq(shut.filter((st) => !P.pinClosed({ k: 'sub', st })), []);
+});
+test('pins: a log never takes away notes: a bad date is added to them, long ones come back whole', async () => {
+  const P = await import('../src/pins.js');
+  const X = await import('../src/xlsx.js');
+  const had = pinL(pinE('a', 'rfi', '1', { t: 'Curb', text: 'Called the county' }));
+  const log = P.readPinLog([['RFI No.', 'Subject', 'Due', 'Notes'], ['1', 'Curb', 'next week', '']]).rows;
+  const m = P.mergePinLog(had, log);
+  eq(m.log.list[0].text, 'Called the county\nDue: next week');
+  const again = P.mergePinLog(m.log, log);
+  eq([again.same, again.log.list[0].text], [1, m.log.list[0].text], 'once');
+  for (const n of [4113, 31990, 40000]) { // (the last is more than an Excel cell holds)
+    const own = pinL(pinE('a', 'rfi', '1', { t: 'T'.repeat(4200), text: 'x'.repeat(n - 4) + '\nend' }));
+    const cells = P.pinCells({ e: own.list[0], pins: [] }, own.list);
+    ok(cells.every((c) => String(c).length <= 32767), 'fits its cell');
+    const back = P.mergePinLog(own, P.readPinLog(await X.readXlsx(X.makeXlsx([{ name: 'Log', widths: [], rows: [P.PIN_COLUMNS, cells] }]))).rows);
+    eq([back.same, back.log.list[0].text.length, back.log.list[0].t.length], [1, n, 4200], `${n} characters, unchanged`);
+  }
+  eq(P.mergePinLog(had, P.readPinLog([['RFI No.', 'Notes'], ['1', 'Other words']]).rows).notes, ['RFI 1'], 'notes it replaces are named');
+});
+test('pins: a log\'s row for an item that\'s only on a pin, or in a PDF\'s own list, updates that one', async () => {
+  const P = await import('../src/pins.js');
+  const rows = P.readPinLog([['RFI No.', 'Status', 'CO No.'], ['RFI-001', 'Answered', '2'], ['5', 'Open', '']]).rows;
+  const m = P.mergePinLog(pinL(), rows, 'rfi', [pinE('fromPdf', 'rfi', '1', { t: 'Curb', text: 'mine' }), pinE('co', 'co', '2')]);
+  eq(m.log.list.filter((e) => e.k === 'rfi').map((e) => [e.id === 'fromPdf', e.n, e.st, e.t, e.text]), [[true, '1', 'Answered', 'Curb', 'mine'], [false, '5', 'Open', '', '']]);
+  eq([m.added, m.changed, m.log.list[0].link, m.log.list.some((e) => e.id === 'co')], [1, 1, 'co', true], 'with the change order it led to');
+  const two = P.mergePinLog(pinL(pinE('set', 'rfi', '1')), rows.slice(0, 1), 'rfi', [pinE('fromPdf', 'rfi', '1')]);
+  eq([two.log.list.map((e) => [e.id, e.st]), two.changed, two.unsure], [[['set', 'Draft']], 0, ['RFI 1']], 'two of one number: neither is guessed at');
+  eq(P.mergePinLog({ ...pinL(), gone: ['x'] }, rows.slice(0, 1), 'rfi', [pinE('x', 'rfi', '1')]).log.list[0].id === 'x', false, 'a deleted one isn\'t brought back');
+});
+test('pins: a log\'s row for a number two items have changes neither, unless its title says which', async () => {
+  const P = await import('../src/pins.js');
+  const had = pinL(pinE('a', 'rfi', '12', { t: 'Drainage', st: 'Waiting for answer', text: 'A' }), pinE('b', 'rfi', '12', { t: 'Electrical feeder', text: 'B' }), pinE('co1', 'co', '3', { t: 'X' }), pinE('co2', 'co', '3', { t: 'Y' }), pinE('c', 'rfi', '13'));
+  const bring = (...rows) => P.mergePinLog(had, P.readPinLog([['RFI No.', 'Subject', 'Status', 'CO No.'], ...rows]).rows);
+  const m = bring(['12', 'Drainage response', 'Answered', ''], ['13', '', 'Answered', '3']);
+  eq(m.log.list.filter((e) => e.n === '12'), had.list.slice(0, 2));
+  eq([m.added, m.changed, m.same, m.unsure, m.log.list[4].link], [0, 1, 0, ['RFI 12', 'CO 3'], null], 'named, and counted right; no guess at which change order either');
+  const t = bring(['12', 'drainage ', 'Answered', '']);
+  eq([t.log.list.slice(0, 2).map((e) => [e.st, e.text]), t.changed, t.unsure], [[['Answered', 'A'], ['Draft', 'B']], 1, []], 'the title says which');
+  eq(P.mergePinLog(pinL(pinE('a', 'rfi', '1', { t: 'Electrical' })), P.readPinLog([['RFI No.', 'Subject'], ['1', 'Drainage']]).rows).titles, ['RFI 1'], 'a title it replaces is named');
+});
+test('pins: a change that waited its turn is made to the item as it is by then', async () => {
+  const P = await import('../src/pins.js');
+  const throws = (fn, word) => { let err = null; try { fn(); } catch (e) { err = e; } ok(err && err.message.includes(word), `throws: ${word}`); };
+  const old = pinE('a', 'rfi', '1', { st: 'Draft', text: 'old' });
+  const now = pinL({ ...old, st: 'Answered', text: 'new notes' });
+  eq(P.changeEntry(now, old).list[0], now.list[0], 'only pinned: nothing else');
+  eq(P.changeEntry(now, old, { who: 'County' }).list[0], { ...now.list[0], who: 'County' }, 'only what was changed');
+  const text = (mine, base = old) => P.changeEntry(now, base, { text: mine }).list[0].text;
+  eq([text('old\nmine'), text('mine'), text('new notes'), text('new notes\nmore'), text('mine', now.list[0]), text('')], ['new notes\nmine', 'new notes\n\nmine', 'new notes', 'new notes\nmore', 'mine', 'new notes'], 'notes both changed: both are kept');
+  throws(() => P.changeEntry({ ...pinL(), gone: ['a'] }, old, { st: 'Void' }), 'deleted');
+  throws(() => P.changeEntry(now, pinE('b', 'rfi', 'RFI-001'), {}, true), 'number');
+  throws(() => P.changeEntry(pinL(old, pinE('b', 'rfi', '2')), old, { n: '02' }), 'number');
+  eq(P.changeEntry(now, pinE('b', 'rfi', '1', { t: 'From a PDF' }), { st: 'Void' }).list.length, 2, 'one that came with its number already is taken in as it is');
+});
+test('pins: notes that only look alike are never taken for the same', async () => {
+  const P = await import('../src/pins.js');
+  const both = (base, first, second) => { const e = pinE('a', 'rfi', '1', { text: base }); return P.changeEntry(P.changeEntry(pinL(e), e, { text: first }), e, { text: second }).list[0].text; };
+  const B = 'existing notes';
+  eq([both(B, `${B}\nChecked MH-10`, `${B}\nChecked MH-1`), both(B, `${B}\nChecked MH-1`, `${B}\nChecked MH-10`)], [`${B}\nChecked MH-10\nChecked MH-1`, `${B}\nChecked MH-1\nChecked MH-10`], 'added to the same notes, either way round');
+  eq([both('', 'Checked MH-10', 'Checked MH-1'), both('', 'Checked MH-1', 'Checked MH-10')], ['Checked MH-10\n\nChecked MH-1', 'Checked MH-1\n\nChecked MH-10'], 'the first notes');
+  eq(both('Checked MH-1', 'Checked MH-1\nDry', 'Checked MH-10'), 'Checked MH-1\nDry\n\nChecked MH-10', 'the last line changed');
+  eq(both(B, `${B}\nMH-1:\nOK`, `${B}\nMH-2:\nOK`), `${B}\nMH-1:\nOK\nMH-2:\nOK`, 'a line that\'s the same in two entries stays in both');
+  eq([both(B, `${B}\nSame`, `${B}\nSame`), both(B, `${B}\nA`, `${B}\nA\nB`), both(B, `${B}\nA\nB`, `${B}\nA`)], [`${B}\nSame`, `${B}\nA\nB`, `${B}\nA\nB`], 'nothing twice when one has all of the other');
+  // The same for words typed on a pin in another app, and for notes a log replaces.
+  const e = pinE('a', 'rfi', '1', { t: 'Depth?', text: 'Checked MH-1' });
+  const it = P.newPinMarkup(e, pinL(e), [0, 0], 14, 0, () => 1);
+  it.comment = 'Checked MH-10'; it.text += '\nChecked MH-1';
+  P.refreshPin(it, e, pinL(e), () => 1);
+  eq(it.comment, 'Checked MH-10\n\nChecked MH-1');
+  it.text += '\nChecked MH-1'; P.refreshPin(it, e, pinL(e), () => 1);
+  eq(it.comment, 'Checked MH-10\n\nChecked MH-1', 'once');
+  eq(P.mergePinLog(pinL(e), P.readPinLog([['RFI No.', 'Notes'], ['1', 'Checked MH-10']]).rows).notes, ['RFI 1'], 'named before they go');
+});
+test('pins: a PDF\'s own list follows its set\'s, without its notes or redacted words', async () => {
+  const P = await import('../src/pins.js');
+  const own = { ...pinL(pinE('a', 'rfi', '1', { t: 'Old', text: 'mine' }), pinE('b', 'rfi', '2'), pinE('c', 'rfi', '3', { t: 'Secret', who: 'Secret' })), id: 'PDF' };
+  const set = { ...pinL(pinE('a', 'rfi', '1', { t: 'New', st: 'Answered', text: 'PRIVATE', doc: 'P.pdf' }), pinE('c', 'rfi', '3', { t: 'Secret', who: 'Secret', st: 'Void' })), id: 'SET', gone: ['b'] };
+  const now = P.followSet(P.redactPins(own, new Set(['c'])), set);
+  eq(now.list.map((e) => [e.id, e.t, e.st, e.text, e.doc, e.who, e.set]), [['a', 'New', 'Answered', 'mine', '', '', 'SET'], ['c', '(redacted)', 'Void', '', '', '', 'SET']]);
+  eq(P.followSet(now, set) === now, true, 'the same list when there\'s nothing new');
+});
+test('pins: a status typed on a pin in another app is said to be that', async () => {
+  const P = await import('../src/pins.js');
+  const e = pinE('a', 'rfi', '1', { t: 'Depth?' });
+  const it = P.newPinMarkup(e, pinL(e), [0, 0], 14, 0, () => 1);
+  it.text = 'RFI 1: Depth?\rStatus: Answered\rPer phone call';
+  ok(P.pinStale(it, pinL(e)) && P.pinTold(it), 'seen before it\'s opened');
+  P.refreshPin(it, e, pinL(e), () => 1);
+  eq([it.text, it.comment], ['RFI 1: Depth?\nStatus: Draft', `${P.TYPED}\nStatus: Answered\nPer phone call`]);
+  ok(!P.pinStale(it, pinL(e)) && P.pinTold(it));
+  it.text = 'RFI 1: Depth? Status: Draft Ask'; it.comment = '';
+  P.refreshPin(it, e, pinL(e), () => 1);
+  eq([it.comment, P.pinTold(it)], ['Ask', false], 'its lines run together by the other app');
+  // A new line after PlanMark's own, which are as they were (Bluebeam and Foxit, on the Mac mini).
+  for (const [more, told] of [['\rStatus: Answered by phone', true], ['\n\nAsk the county\nDue: 2/1/2027', true], [' Ask. Status: Answered by phone', true], ['\nThe status is fine', false]]) {
+    it.text = `RFI 1: Depth?${more[0] === ' ' ? ' ' : '\n'}Status: Draft${more}`; it.comment = '';
+    ok(P.pinTold(it) === told, `${JSON.stringify(more)}: before it's opened`);
+    P.refreshPin(it, e, pinL(e), () => 1);
+    eq([it.text, it.comment, P.pinTold(it)], ['RFI 1: Depth?\nStatus: Draft', `${told ? `${P.TYPED}\n` : ''}${more.trim()}`, told]);
+  }
+});
+test('pins: Slip Sheet can bring the pins alone', async () => {
+  const { slipRemap } = await import('../src/slipsheet.js');
+  const rows = [{ target: 0, final: 0 }];
+  const go = (carry) => slipRemap({ rows, newAt: new Map([[0, 0]]), oldAt: new Map([[0, 1]]), keep: false, carry, copy: (it) => ({ ...it, id: `${it.id}2` }) })([{ id: 'p', type: 'flag', page: 0, pin: { id: 'a', k: 'rfi' } }, { id: 'f', type: 'flag', page: 0 }]).map((x) => x.id);
+  eq([go('pins'), go(true), go(false)], [['p2'], ['p2', 'f2'], []]);
+});
+
 section('Plan changes');
 const PLIST = [{ no: '12', desc: 'Water main', unit: 'LF', price: 185, qty: 1240 }, { no: '13', desc: 'Bends', unit: 'EA', price: 650, qty: 8 }, { no: '14', desc: 'Valve', unit: 'EA', price: 2400, qty: 6 }, { no: '22', desc: 'Sidewalk', unit: 'SY', price: 90, qty: 100 }];
 const prow = (id, no, v, more = {}) => ({ id, s: 's', no, name: more.name || `Work ${no}`, k: 'len', v, u: 'ft', ...more });
