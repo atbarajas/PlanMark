@@ -2492,7 +2492,7 @@ function strokesOutside(job, subs, op, inv, { gs, privateRes, here }) {
   const pt = (p) => { const q = apply(inv, p); return `${fmt(q[0])} ${fmt(q[1])}`; };
   if (!job.sanitize && h <= 0.5) return thin(subs);
   // (a Snapshot's: one whose middle is all outside the boxes loses nothing, and stays as it is)
-  const still = job.sanitize ? subs.filter((sp) => lineOf(sp, op).every((b, i, l) => { const k = outsideRanges(l[Math.max(0, i - 1)], b, job.boxes); return k.length === 1 && k[0][0] === 0 && k[0][1] === 1; })) : [];
+  const still = job.sanitize ? subs.filter((sp) => lineOf(sp, op).every((b, i, l) => { if (!i && l.length > 1) return true; const k = outsideRanges(l[Math.max(0, i - 1)], b, job.boxes); return k.length === 1 && k[0][0] === 0 && k[0][1] === 1; })) : [];
   if (still.length === subs.length) return asDrawn(subs);
   // (and a thin line with a long sharp corner, or a dot, is as a thick one)
   let fine = job.sanitize && h <= 0.5 ? subs.filter((sp) => apartPoints(sp, op).length > 1 && reachOf({ ...sp, pts: toPage ? sp.pts.map((p) => apply(toPage, p)) : sp.pts }, op, onPage) <= 1) : [];
