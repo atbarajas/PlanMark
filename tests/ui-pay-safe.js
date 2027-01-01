@@ -44,12 +44,12 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
     const month = await exportPdf(plain, [rect('r1', 100, { payItem: '14' }), rect('r2', 300, { payItem: '6', payPeriod: '2026-12' })], { payItems: list });
     return { good: [...good], lost: [...lost], month: [...month] };
   });
-  const open = async (bytes) => { await p.setInputFiles('#fileInput', { name: 'E Street.pdf', mimeType: 'application/pdf', buffer: Buffer.from(bytes) }); await p.waitForTimeout(2000); };
+  const open = async (bytes) => { await p.setInputFiles('#fileInput', { name: 'Sample Ave.pdf', mimeType: 'application/pdf', buffer: Buffer.from(bytes) }); await p.waitForTimeout(2000); };
 
   // 1. Opened with its pay data: nothing asked, a copy kept aside.
   await open(files.good);
   check(!dialogs.length, 'opening the full file asks nothing', dialogs.join(' / '));
-  const kept = await p.evaluate(() => JSON.parse(localStorage.getItem('planmark.payBackups') || '{}')['E Street.pdf']);
+  const kept = await p.evaluate(() => JSON.parse(localStorage.getItem('planmark.payBackups') || '{}')['Sample Ave.pdf']);
   check(kept?.items?.length === 2 && kept.tags?.r1?.[0] === '14' && kept.tags?.r2?.[1] === '2026-12', 'its pay data is kept aside', JSON.stringify(kept)?.slice(0, 200));
 
   // 2. The copy that lost some: asked, put back.
@@ -90,7 +90,7 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
   answers = [false, false];
   await open(files.lost);
   check(dialogs.length === 2 && /Forget the kept copy/.test(dialogs[1]), 'leaving it as it is asks whether to forget the kept copy', dialogs.join(' / '));
-  check(!!(await p.evaluate(() => JSON.parse(localStorage.getItem('planmark.payBackups') || '{}')['E Street.pdf'])), 'the kept copy is still there');
+  check(!!(await p.evaluate(() => JSON.parse(localStorage.getItem('planmark.payBackups') || '{}')['Sample Ave.pdf'])), 'the kept copy is still there');
 
   // 5b. Pay Items › Kept copies…: the kept copy listed with what's missing here; Put back brings it.
   dialogs.length = 0;
@@ -121,7 +121,7 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
     const keptBefore = await p.evaluate(() => localStorage.getItem('planmark.payBackups'));
     await p.evaluate((change) => {
       window.__saved = null;
-      window.showSaveFilePicker = async () => ({ name: 'E Street.pdf', createWritable: async () => ({ write: async (b) => { window.__saved = [...b]; }, close: async () => {} }) });
+      window.showSaveFilePicker = async () => ({ name: 'Sample Ave.pdf', createWritable: async () => ({ write: async (b) => { window.__saved = [...b]; }, close: async () => {} }) });
       window.__tamperSave = async (bytes) => {
         const { importPdf, exportPdf } = await import('/src/pdfio.js');
         const r = await importPdf(bytes, () => '#ff0000');
@@ -147,7 +147,7 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
   check(!made.error, 'a count on item 14', JSON.stringify(made).slice(0, 200));
   await p.evaluate(() => {
     window.__saved = null;
-    window.showSaveFilePicker = async () => ({ name: 'E Street.pdf', createWritable: async () => { const parts = []; return { write: async (b) => parts.push(b), close: async () => { window.__saved = [...parts[0]]; } }; } });
+    window.showSaveFilePicker = async () => ({ name: 'Sample Ave.pdf', createWritable: async () => { const parts = []; return { write: async (b) => parts.push(b), close: async () => { window.__saved = [...parts[0]]; } }; } });
   });
   await p.evaluate(() => window.planmarkHost.command('save'));
   await p.waitForFunction(() => window.__saved, null, { timeout: 30000 }).catch(() => {});
