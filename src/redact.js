@@ -2244,6 +2244,17 @@ const isClosed = (sp, op) => sp.closed || op === 's' || op === 'b' || op === 'b*
 // A closed or open line's points, the first again at the end of a closed one.
 const lineOf = (sp, op) => (isClosed(sp, op) && sp.pts.length > 2 ? [...sp.pts, sp.pts[0]] : sp.pts);
 
+// A line's dashes: their lengths (on, off, on…), which one it starts in and how much of that is left. A
+// dash of no length right at the start counts: with round ends it's a dot.
+function dashStart({ list: d, from }) {
+  const list = d.length % 2 ? [...d, ...d] : d;
+  const all = list.reduce((x, y) => x + y, 0);
+  let k = 0;
+  let left = ((from % all) + all) % all;
+  while (left >= list[k] && (left > 1e-9 || list[k] > 0 || k % 2)) { left -= list[k]; k = (k + 1) % list.length; }
+  return { list, all, k, left: list[k] - left };
+}
+
 // Everything a stroke paints, as shapes on the page with straight sides (all wound the same way): its
 // pieces, dashes, corners and ends. inv: from the page to the space the line's width is in.
 function strokeShapes(subs, op, gs, inv) {
@@ -2286,14 +2297,8 @@ function strokeShapes(subs, op, gs, inv) {
       put([p, [p[0] + n1[0], p[1] + n1[1]], ...tip, [p[0] + n2[0], p[1] + n2[1]]]);
     };
     // Along the line, dash by dash.
-    const list = gs.dash ? (gs.dash.list.length % 2 ? [...gs.dash.list, ...gs.dash.list] : gs.dash.list) : null;
-    let k = 0;
-    let left = Infinity;
+    let { list, all, k, left } = gs.dash ? dashStart(gs.dash) : { list: null, k: 0, left: Infinity };
     if (list) {
-      const all = list.reduce((x, y) => x + y, 0);
-      left = ((gs.dash.from % all) + all) % all;
-      while (left >= list[k]) { left -= list[k]; k = (k + 1) % list.length; }
-      left = list[k] - left;
       if (dir.reduce((n, d) => n + d[2], 0) / all > 20000) throw new Error('A dashed line on this page has too many dashes to go through.');
     }
     const firstOn = k % 2 === 0;
@@ -2407,14 +2412,9 @@ function strokeParts(subs, op, gs, inv, keeps) {
 function dashesOf(sp, op, gs, inv) {
   const pts = apartPoints(sp, op);
   const u = (isClosed(sp, op) ? [...pts, pts[0]] : pts).map((p) => apply(inv, p));
-  const list = gs.dash.list.length % 2 ? [...gs.dash.list, ...gs.dash.list] : gs.dash.list;
-  const all = list.reduce((x, y) => x + y, 0);
+  let { list, all, k, left } = dashStart(gs.dash);
   const long = u.slice(1).reduce((n, b, i) => n + Math.hypot(b[0] - u[i][0], b[1] - u[i][1]), 0);
   if (long / all > 20000) throw new Error('A dashed line on this page has too many dashes to go through.');
-  let k = 0;
-  let left = ((gs.dash.from % all) + all) % all;
-  while (left >= list[k]) { left -= list[k]; k = (k + 1) % list.length; }
-  left = list[k] - left;
   const out = [];
   let now = u.length && k % 2 === 0 ? [u[0]] : null;
   const end = () => { if (now) out.push({ pts: now.map((p) => apply(gs.ctm, p)), closed: false }); now = null; };
@@ -2522,9 +2522,10 @@ function strokesOutside(job, subs, op, inv, { gs, privateRes, here }) {
   const asDrawn = (list) => `${list.map((sp) => `${pt(sp.pts[0])} m ${sp.pts.slice(1).map((p) => `${pt(p)} l`).join(' ')}${isClosed(sp, op) ? ' h' : ''}`).join(' ')} S `;
   const pt = (p) => { const q = apply(inv, p); return `${fmt(q[0])} ${fmt(q[1])}`; };
   if (!job.sanitize && h <= 0.5) return thin(subs);
-  // (a Snapshot's: a part with no length draws a dot if its ends are round or square, or else nothing)
+  // (a Snapshot's: a part with no length draws a dot if its ends are round or square, or else nothing;
+  // and nothing if its dashes start with a gap)
   const dot = (sp) => apartPoints(sp, op).length < 2;
-  if (job.sanitize) subs = subs.filter((sp) => !dot(sp) || (gs.cap && (sp.pts.length > 1 || isClosed(sp, op))));
+  if (job.sanitize) subs = subs.filter((sp) => !dot(sp) || (gs.cap && !(gs.dash && dashStart(gs.dash).k % 2) && (sp.pts.length > 1 || isClosed(sp, op))));
   if (!subs.length) return '';
   // (a Snapshot's: one whose middle is all outside the boxes loses nothing, and stays as it is)
   const still = job.sanitize ? subs.filter((sp) => lineOf(sp, op).every((b, i, l) => { if (!i && l.length > 1) return true; const k = outsideRanges(l[Math.max(0, i - 1)], b, job.boxes); return k.length === 1 && k[0][0] === 0 && k[0][1] === 1; })) : [];

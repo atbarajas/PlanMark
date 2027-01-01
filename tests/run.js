@@ -9056,8 +9056,10 @@ test('a snapshot keeps what shows of a line whose middle is outside it', async (
   const lines = [['a wide line', '12 w 57 32 m 57 44 l S'], ['a thin one', '0.9 w 60.3 10 m 50.3 60 l S'], ['a sharp corner', '6 w 0 j 12 M 150 28 m 76 35 l 150 42 l S'], ['a thin sharp corner', '1 w 0 j 40 M 150 31.5 m 55.5 35 l 150 38.5 l S'], ['a round end', '8 w 1 J 56 30 m 80 30 l S'], ['dashes', '8 w [5 3] 1 d 62 12 m 52 62 l S'], ['a wide box', '14 w 0 0.6 0 RG 62 0 40 70 re S'], ['a see-through one', '/G0 gs 12 w 57 32 m 57 44 l 70 50 l S'],
     ['see-through lines that cross', '/G0 gs 6 w 0 35 m 100 35 l 30 20 m 30 50 l S'], ['thin and thick ones', '/G0 gs 6 w 0 35 m 100 35 l 30 20 m 30 50 l 47 0 m 47 90 l S'], ['see-through dashes that cross', '/G0 gs 0.9 w [6 2] 0 d 0 35 m 100 35 l 20 0 m 40 80 l S'], ['a small square end', '0.8 w 2 J 55.2 35 m 59.5 35 l S'], ['a small round end', '1 w 1 J 54.3 38 m 70 38 l S'],
     ['the thinnest see-through line, and a dot', '/G0 gs 0 w 1 J 0 35 m 100 35 l 32 40 m 32 40 l S'], ['the thinnest see-through line, and a part with no line', '/G0 gs 0 w 0 35 m 100 35 l 32 40 m S'], ['the thinnest line, and a dot', '0 w 1 J 0 35 m 100 35 l 32 40 m 32 40 l S'], ['the thinnest line, and a part with no line', '0 w 0 35 m 100 35 l 32 40 m S'],
-    ['the thinnest see-through dashes that cross', '/G0 gs 0.08 w [4 1] 2 d 0 35 m 100 35 l 30 20 m 30 50 l S'], ['the thinnest see-through dashes with a corner, and dots', '/G0 gs 0.08 w 1 J [4 1 0 1] 1 d 0 35 m 41 35 l 41 90 l 20 20 m 20 50 l h 32 40 m 32 40 l S']];
-  for (const [name, ops] of lines) {
+    ['the thinnest see-through dashes that cross', '/G0 gs 0.08 w [4 1] 2 d 0 35 m 100 35 l 30 20 m 30 50 l S'], ['the thinnest see-through dashes with a corner, and dots', '/G0 gs 0.08 w 1 J [4 1 0 1] 1 d 0 35 m 41 35 l 41 90 l 20 20 m 20 50 l h 32 40 m 32 40 l S'],
+    ['see-through thin dots, the first right where the line starts', '/G0 gs 0.08 w 1 J [0 4] 0 d 40 35 m 100 35 l S', [40, 35]], ['see-through dots, the first right where the line starts', '/G0 gs 4 w 1 J [0 8] 0 d 40 35 m 100 35 l S', [40, 35]],
+    ['a thin dot where the dashes have a gap', '/G0 gs 0.08 w 1 J [4 4] 6 d 0 35 m 100 35 l 42 45 m 42 45 l S', null, [42, 45]], ['a dot where the dashes have a gap', '/G0 gs 4 w 1 J [9 9] 12 d 0 30 m 100 30 l 42 45 m 42 45 l S', null, [42, 45]]];
+  for (const [name, ops, dot, gap] of lines) {
     const src = await drawingPage(`0 G ${ops}`, { ca: 0.5 });
     for (const poly of [corner, null]) {
       const r = poly ? [10, 10, 60, 60] : [10, 10, 54, 60];
@@ -9072,8 +9074,15 @@ test('a snapshot keeps what shows of a line whose middle is outside it', async (
         // (the dot is inside the box, and just outside the slanted outline)
         if (/a dot/.test(name)) eq(/32 40 m 32 40 l/.test(page), !poly, `${name}${poly ? ', slanted' : ''}: the dot, where it's inside`);
       }
+      // (a dot that should be there, and one that shouldn't: looked for in the drawing itself)
+      if (dot || gap) {
+        const { page } = await streamsOf(see2);
+        const [x, y] = dot || gap;
+        const near = [...page.matchAll(/(-?[\d.]+) (-?[\d.]+) [ml]/g)].some((m) => Math.hypot(m[1] - x, m[2] - y) < 2.1);
+        eq(near, !!dot, `${name}${poly ? ', slanted' : ''}: ${dot ? 'the first dot' : 'no dot'}`);
+      }
       if (small && poly) ok(/ l /.test((await streamsOf(see2)).page), `${name}: still there`);
-      ok((d.ink > 20 || !poly || small || /thin one|see-through|thin and|thinnest/.test(name)) && d.bad < 8, `${name}${poly ? ', slanted' : ''}: ${d.bad} dots differ (of ${d.ink} inked)`);
+      ok((d.ink > 20 || !poly || small || /thin one|see-through|thin and|thinnest|dot/.test(name)) && d.bad < 8, `${name}${poly ? ', slanted' : ''}: ${d.bad} dots differ (of ${d.ink} inked)`);
       if (poly && name === 'a thin one') ok(/ l S/.test((await streamsOf(await snapshotContent(src, 0, r, standardWidth, null, false, { poly }))).page), 'a thin line just outside, its edge inside: still there');
     }
   }
