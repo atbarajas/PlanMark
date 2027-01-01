@@ -462,13 +462,13 @@ const sheet = (n, title, file, page = 0) => ({ id: n, number: n, title, versions
       await t.list();
       await edit({ '#pneText': 'First visit' }); await t.page.waitForTimeout(400);
       at = hold();
-      await edit({ '#pneStatus': 'Answered', '#pneText': 'First visit\nEngineer called back' }); await at;
+      await edit({ '#pneStatus': 'Answered', '#pneText': 'First visit\nChecked MH-10' }); await at;
       await t.page.click('#pnlNew'); await t.page.waitForSelector('#pinDlg[open]'); await t.page.fill('#pneNo', '9'); await t.page.fill('#pneTitle', 'Nine'); await t.page.click('#pneSave'); await t.page.waitForTimeout(150);
-      await edit({ '#pneNo': '9', '#pneWho': 'County', '#pneText': 'First visit\nMeasured 4 ft' });
+      await edit({ '#pneNo': '9', '#pneWho': 'County', '#pneText': 'First visit\nChecked MH-1' });
       await free(false); await t.page.waitForSelector('#pinDlg[open]');
-      same(await t.P(() => ['#pneNo', '#pneStatus', '#pneWho', '#pneText'].map((q) => document.querySelector(q).value)), ['2', 'Answered', 'County', 'First visit\nEngineer called back\nMeasured 4 ft'], 'the window comes back with the item as it is now, and what was changed here');
+      same(await t.P(() => ['#pneNo', '#pneStatus', '#pneWho', '#pneText'].map((q) => document.querySelector(q).value)), ['2', 'Answered', 'County', 'First visit\nChecked MH-10\nChecked MH-1'], 'the window comes back with the item as it is now, and what was changed here');
       await t.page.fill('#pneNo', '10'); await t.page.click('#pneSave'); await t.page.waitForTimeout(500);
-      same(t.set().pinLog.list.filter((e) => e.t === 'Two').map((e) => [e.n, e.st, e.who, e.text]), [['10', 'Answered', 'County', 'First visit\nEngineer called back\nMeasured 4 ft']], 'the newer status and notes stay');
+      same(t.set().pinLog.list.filter((e) => e.t === 'Two').map((e) => [e.n, e.st, e.who, e.text]), [['10', 'Answered', 'County', 'First visit\nChecked MH-10\nChecked MH-1']], 'the newer status and notes stay');
       await t.close();
       // A pin for an item that was being deleted.
       await t.list(); await t.page.click('#pnlBody tr:has-text("Water") td:nth-child(2)'); await t.page.waitForSelector('#pinDlg[open]');

@@ -16864,11 +16864,30 @@ test('pins: a change that waited its turn is made to the item as it is by then',
   eq(P.changeEntry(now, old).list[0], now.list[0], 'only pinned: nothing else');
   eq(P.changeEntry(now, old, { who: 'County' }).list[0], { ...now.list[0], who: 'County' }, 'only what was changed');
   const text = (mine, base = old) => P.changeEntry(now, base, { text: mine }).list[0].text;
-  eq([text('old\nmine'), text('mine'), text('new notes'), text('new notes, more'), text('mine', now.list[0]), text('')], ['new notes\nmine', 'new notes\n\nmine', 'new notes', 'new notes, more', 'mine', 'new notes'], 'notes both changed: both are kept');
+  eq([text('old\nmine'), text('mine'), text('new notes'), text('new notes\nmore'), text('mine', now.list[0]), text('')], ['new notes\nmine', 'new notes\n\nmine', 'new notes', 'new notes\nmore', 'mine', 'new notes'], 'notes both changed: both are kept');
   throws(() => P.changeEntry({ ...pinL(), gone: ['a'] }, old, { st: 'Void' }), 'deleted');
   throws(() => P.changeEntry(now, pinE('b', 'rfi', 'RFI-001'), {}, true), 'number');
   throws(() => P.changeEntry(pinL(old, pinE('b', 'rfi', '2')), old, { n: '02' }), 'number');
   eq(P.changeEntry(now, pinE('b', 'rfi', '1', { t: 'From a PDF' }), { st: 'Void' }).list.length, 2, 'one that came with its number already is taken in as it is');
+});
+test('pins: notes that only look alike are never taken for the same', async () => {
+  const P = await import('../src/pins.js');
+  const both = (base, first, second) => { const e = pinE('a', 'rfi', '1', { text: base }); return P.changeEntry(P.changeEntry(pinL(e), e, { text: first }), e, { text: second }).list[0].text; };
+  const B = 'existing notes';
+  eq([both(B, `${B}\nChecked MH-10`, `${B}\nChecked MH-1`), both(B, `${B}\nChecked MH-1`, `${B}\nChecked MH-10`)], [`${B}\nChecked MH-10\nChecked MH-1`, `${B}\nChecked MH-1\nChecked MH-10`], 'added to the same notes, either way round');
+  eq([both('', 'Checked MH-10', 'Checked MH-1'), both('', 'Checked MH-1', 'Checked MH-10')], ['Checked MH-10\n\nChecked MH-1', 'Checked MH-1\n\nChecked MH-10'], 'the first notes');
+  eq(both('Checked MH-1', 'Checked MH-1\nDry', 'Checked MH-10'), 'Checked MH-1\nDry\n\nChecked MH-10', 'the last line changed');
+  eq(both(B, `${B}\nMH-1:\nOK`, `${B}\nMH-2:\nOK`), `${B}\nMH-1:\nOK\nMH-2:\nOK`, 'a line that\'s the same in two entries stays in both');
+  eq([both(B, `${B}\nSame`, `${B}\nSame`), both(B, `${B}\nA`, `${B}\nA\nB`), both(B, `${B}\nA\nB`, `${B}\nA`)], [`${B}\nSame`, `${B}\nA\nB`, `${B}\nA\nB`], 'nothing twice when one has all of the other');
+  // The same for words typed on a pin in another app, and for notes a log replaces.
+  const e = pinE('a', 'rfi', '1', { t: 'Depth?', text: 'Checked MH-1' });
+  const it = P.newPinMarkup(e, pinL(e), [0, 0], 14, 0, () => 1);
+  it.comment = 'Checked MH-10'; it.text += '\nChecked MH-1';
+  P.refreshPin(it, e, pinL(e), () => 1);
+  eq(it.comment, 'Checked MH-10\n\nChecked MH-1');
+  it.text += '\nChecked MH-1'; P.refreshPin(it, e, pinL(e), () => 1);
+  eq(it.comment, 'Checked MH-10\n\nChecked MH-1', 'once');
+  eq(P.mergePinLog(pinL(e), P.readPinLog([['RFI No.', 'Notes'], ['1', 'Checked MH-10']]).rows).notes, ['RFI 1'], 'named before they go');
 });
 test('pins: a PDF\'s own list follows its set\'s, without its notes or redacted words', async () => {
   const P = await import('../src/pins.js');

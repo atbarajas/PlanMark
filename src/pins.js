@@ -54,14 +54,19 @@ export const withoutEntry = (log, id) => ({
   ...log, gone: [...log.gone.filter((x) => x !== id), id], list: log.list.filter((x) => x.id !== id).map((x) => (x.link === id ? { ...x, link: null } : x)),
 });
 
+// Notes two people changed from the same ones (base): theirs, then mine. One is left out only when the other has
+// it whole, from the start and to the end of a line: "Checked MH-1" isn't in "Checked MH-10".
+const begins = (all, part) => !part || all === part || all.startsWith(`${part}\n`);
+function bothNotes(theirs, base, mine) {
+  if (theirs === base || begins(mine, theirs)) return mine;
+  if (begins(theirs, mine)) return theirs;
+  return base && begins(mine, base) ? `${theirs}\n${mine.slice(base.length + 1)}` : `${theirs}\n\n${mine}`;
+}
 // An item as it is now (was) with what someone changed (patch) on the one they were looking at (base). Notes that
 // were changed meanwhile as well are both kept; for the rest, what was picked last counts.
 export function patched(was, base, patch) {
   const now = { ...was, ...patch };
-  if ('text' in patch && was.text !== str(base.text) && !patch.text.includes(was.text)) {
-    const added = base.text && patch.text.startsWith(base.text) ? patch.text.slice(base.text.length) : patch.text && `\n\n${patch.text}`;
-    now.text = was.text.includes(patch.text) ? was.text : was.text + added;
-  }
+  if ('text' in patch) now.text = bothNotes(str(was.text), str(base.text), patch.text);
   return now;
 }
 // One item changed (patch: only what was changed), pinned (no patch) or made, in the list as it is by now: a save
@@ -161,7 +166,7 @@ const flat = (s) => str(s).replace(/\s+/g, ' ').trim();
 export function typedOn(it) {
   const mine = pinText(it.pin);
   if (!flat(it.text) || flat(it.text) === flat(mine)) return '';
-  if (it.text.startsWith(mine)) return it.text.slice(mine.length).trim();
+  if (begins(it.text, mine)) return it.text.slice(mine.length).trim();
   if (flat(it.text).startsWith(`${flat(mine)} `)) return flat(it.text).slice(flat(mine).length).trim();
   const had = mine.split('\n').map(flat);
   const lines = it.text.split(/\r\n?|\n/).filter((l) => flat(l));
@@ -177,7 +182,7 @@ export function refreshPin(it, e, log, width, rot = null) {
   // (words typed in its note in another app aren't lost: they're its comment here)
   if (flat(it.text) !== flat(pinText(now))) {
     const typed = typedOn(it);
-    if (typed && !str(it.comment).includes(typed)) it.comment = [it.comment, typed].filter(Boolean).join('\n\n');
+    if (typed && !`\n\n${str(it.comment)}\n\n`.includes(`\n\n${typed}\n\n`)) it.comment = [it.comment, typed].filter(Boolean).join('\n\n');
   }
   const { tip, s, rot: r0 } = pinSpot(it);
   const shape = JSON.stringify([pinLabel(it.pin), pinClosed(it.pin)]) !== JSON.stringify([pinLabel(now), pinClosed(now)]);
@@ -354,7 +359,7 @@ export function mergePinLog(log, rows, k = 'rfi', known = []) {
     if (r.led && kind !== 'co') links.push([e.id, pinKey('co', r.led)]);
     if (was && JSON.stringify(was) === JSON.stringify(e)) continue;
     if (was) edited.add(e.id); else { if (!e.st) e.st = PIN_KINDS[kind].st[0][0]; fresh.add(e.id); }
-    if (was?.text && !e.text.includes(was.text)) notes.add(pinLabel(e));
+    if (was?.text && !`\n${e.text}\n`.includes(`\n${was.text}\n`)) notes.add(pinLabel(e));
     if (was?.t && flat(was.t) !== flat(e.t)) titles.add(pinLabel(e));
     by.set(key, was ? had.map((x) => (x === was ? e : x)) : [e]);
     out = withEntry(out, e);
