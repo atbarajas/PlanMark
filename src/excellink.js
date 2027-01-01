@@ -609,11 +609,13 @@ export async function writeLinked(old, data) {
     const L = (k) => `${colName(colOf.get(k))}:$${colName(colOf.get(k))}`;
     const [S, Q, U] = [L('subject'), L('qty'), L('unit')];
     // Excel's SUMIFS takes Pipe and PIPE for the same, so they're one row here. A row PlanMark made for
-    // another spelling before stays where it is, at zero: the same pipe isn't added up in both.
+    // another spelling before stays where it is, at zero: the same pipe isn't added up in both. The total
+    // stays on the row that has it (its Quantity is a formula), also after a sort puts the zero first.
     const fold = (k) => k.toLowerCase();
     const main = new Map(); // folded key -> the key its total is on
     const spare = new Set();
-    for (const [k] of [...keyRow].sort((a, b) => a[1] - b[1])) if (main.has(fold(k))) spare.add(k); else main.set(fold(k), k);
+    const live = (r) => (ttRows.get(r)?.cells.get(2)?.getElementsByTagNameNS(NS, 'f').length ? 0 : 1);
+    for (const [k] of [...keyRow].sort((a, b) => live(a[1]) - live(b[1]) || a[1] - b[1])) if (main.has(fold(k))) spare.add(k); else main.set(fold(k), k);
     const keys = [];
     for (const m of data.rows) {
       if (m.old || m.cells.qty === '' || m.cells.qty == null) continue;

@@ -10303,6 +10303,18 @@ test('Excel link: one total for a subject spelled in capitals or not, also in a 
   t = await go(xlZip(was), [xlRow('a', 'Pipe', 50), xlRow('b', 'PIPE', 25)]);
   eq(t.rows, [['Pipe', 'SF', 'sum', 'sum'], ['PIPE', 'SF', '0', '0']], 'the second stays where it is, at zero');
   eq((await go(t.bytes, [xlRow('b', 'PIPE', 25)])).rows, t.rows, 'and stays so');
+  // Sorted in Excel with the zero first: the total stays on its own row, for what points at it.
+  const parts = await xlParts(t.bytes);
+  const d = new DOMParser().parseFromString(parts.get('xl/worksheets/sheet2.xml'), 'application/xml');
+  const [one, other] = [...d.getElementsByTagName('row')].slice(3);
+  const at = [one.getAttribute('r'), other.getAttribute('r')];
+  const put = (row, n) => { row.setAttribute('r', n); for (const c of row.getElementsByTagName('c')) c.setAttribute('r', c.getAttribute('r').replace(/\d+/, n)); };
+  put(other, at[0]); put(one, at[1]); one.parentNode.insertBefore(other, one);
+  parts.set('xl/worksheets/sheet2.xml', new XMLSerializer().serializeToString(d));
+  const sorted = [['PIPE', 'SF', '0', '0'], ['Pipe', 'SF', 'sum', 'sum']];
+  t = await go(xlZip(parts), [xlRow('a', 'Pipe', 50), xlRow('b', 'PIPE', 25)]);
+  eq(t.rows, sorted, 'sorted: the same row has the total');
+  eq((await go(t.bytes, [xlRow('a', 'PIPE', 50), xlRow('b', 'PIPE', 25)])).rows, sorted, 'again, and with the spelling changed');
 });
 test('Excel link: a subject with * ? or < in it is looked for as it is written', async () => {
   const w = await writeLinked(null, { pdf: 'Plan.pdf', columns: xlCols, rows: [xlRow('a', 'Pipe*', 50), xlRow('b', 'Pipe A', 25)] });
