@@ -184,6 +184,7 @@ const sheet = (n, title, ...versions) => ({ id: n, number: n, title, versions })
       same((await t.rows())[3].slice(1, 3), ['Missing', ''], 'and its answer is asked again');
       // The same details again, after someone added a revision to the set: nothing is stamped or removed.
       const addRev = async (rev) => { const s = JSON.parse(fs.readFileSync(t.setPath, 'utf8')); fs.writeFileSync(t.file(`c4-${rev}.pdf`), pdf([['C-4']])); s.sheets[3].versions.push(ver(`d${rev}`, `c4-${rev}.pdf`, 0, String(rev))); await t.theirs('S.planmarkset', JSON.stringify(s)); };
+      await t.page.selectOption('#abBody tr:nth-child(4) select', 'no');
       await addRev(1);
       const files = () => ['both.pdf', 'c3.pdf', 'c4.pdf', 'c4-1.pdf'].map((f) => t.bytes(f).toString('base64').length + ':' + fs.statSync(t.file(f)).mtimeMs).join();
       let was = files();
@@ -193,6 +194,65 @@ const sheet = (n, title, ...versions) => ({ id: n, number: n, title, versions })
       was = files();
       await t.page.click('#abRemove'); await t.idle();
       same([files() === was, /nothing was removed/.test(t.said.at(-1))], [true, true], 'the same for removing');
+    },
+    // Two sheets in one PDF, one already done: replaced by someone else, both are asked about again.
+    shared: async () => {
+      const t = await open('shared');
+      await t.window(); await t.fill(); await t.page.click('#abSuggest'); await t.stamp();
+      await t.page.selectOption('#abBody tr:nth-child(2) select', 'no'); // C-2's stamp needs updating; C-1 is ready
+      await t.theirs('both.pdf', pdf([['C-1'], ['C-2', 90]]));
+      await t.stamp();
+      const rows = async () => (await t.rows()).slice(0, 2).map((r) => [r[1], r[2], /changed since/.test(r[3])]);
+      same(await rows(), [['Missing', '', true], ['Missing', '', true]], 'a PDF replaced: every sheet in it is asked about again, also one that was ready');
+      same([await t.page.isDisabled('#abStamp'), await t.page.isHidden('#abSuggest')], [true, true], 'and none can be stamped, or filled in for you, until it is answered');
+      same(JSON.parse(fs.readFileSync(t.setPath, 'utf8')).sheets.slice(0, 2).map((x) => x.versions[0].asBuilt ?? null), [null, null], 'the old answers are out of the set file too');
+      await t.page.selectOption('#abBody tr:nth-child(1) select', 'yes');
+      await t.stamp();
+      same((await t.stamps('both.pdf')).map((x) => [x[0], x[1].split('|')[3]]), [[0, 'Has field changes']], 'then only the one answered is stamped');
+    },
+    // The set changes while its last PDF is being prepared, or while the set itself is being saved.
+    during: async () => {
+      const t = await open('during');
+      await t.window(); await t.fill(); await t.page.click('#abSuggest');
+      const was = ['both.pdf', 'c3.pdf', 'c4.pdf'].map(t.bytes);
+      const newer = () => { const s = JSON.parse(fs.readFileSync(t.setPath, 'utf8')); s.note = `theirs ${Date.now()}`; const x = JSON.stringify(s); fs.writeFileSync(t.setPath, x); fs.utimesSync(t.setPath, new Date(), new Date(Date.now() + 9000)); return x; };
+      let hit = null;
+      let when = (m) => m.cmd === 'saveFile' && /planmarkset$/.test(m.path || '');
+      await t.page.route('**/__host', (route) => { const m = route.request().postDataJSON(); if (!hit && when(m)) hit = newer(); return route.continue(); });
+      await t.page.click('#abStamp'); await t.idle();
+      same([!!hit, fs.readFileSync(t.setPath, 'utf8') === hit, ['both.pdf', 'c3.pdf', 'c4.pdf'].every((f, i) => was[i].equals(t.bytes(f)))], [true, true, true], 'a newer set saved at the same moment is kept, and nothing is stamped');
+      await t.page.click('#abStamp'); await t.idle(); // (the newer set is opened)
+      hit = null; when = (m) => m.cmd === 'fileToken' && /both\.pdf$/.test(m.path || '');
+      await t.page.click('#abStamp'); await t.idle();
+      same([!!hit, /set was changed somewhere else meanwhile/.test(t.said.at(-1)), ['both.pdf', 'c3.pdf', 'c4.pdf'].every((f, i) => was[i].equals(t.bytes(f)))], [true, true, true], 'a set changed while a PDF is being prepared: that PDF is not written');
+    },
+    // Close is saving the details: nothing else can start.
+    closing: async () => {
+      const t = await open('closing');
+      await t.window(); await t.fill();
+      let go; const held = new Promise((r) => { go = r; });
+      await t.page.route('**/__host', async (route) => { if (route.request().postDataJSON().cmd === 'saveFile') await held; return route.continue(); });
+      await t.page.click('#abClose');
+      await t.page.waitForTimeout(200);
+      same([await t.page.isDisabled('#abStamp'), await t.page.isDisabled('#abRemove')], [true, true], 'while Close saves, stamping can\'t start');
+      await t.page.keyboard.press('Escape'); await t.page.keyboard.press('Escape'); await t.page.keyboard.press('Escape');
+      same(await t.page.$eval('#asBuiltDlg', (d) => d.open), true, 'and the window stays until it is saved');
+      go();
+      await t.page.waitForFunction(() => !document.querySelector('#asBuiltDlg').open);
+      same([JSON.parse(fs.readFileSync(t.setPath, 'utf8')).asBuilt.contract, await t.page.isDisabled('#abForm')], ['SAMPLE-0427', false], 'then it closes, with the details kept');
+    },
+    // An older copy of the set, without the answers, is put back: they're saved again before a stamp goes.
+    restored: async () => {
+      const t = await open('restored');
+      await t.window(); await t.fill(); await t.page.click('#abSuggest'); await t.stamp();
+      const s = JSON.parse(fs.readFileSync(t.setPath, 'utf8')); s.sheets.forEach((x) => { delete x.versions[0].asBuilt; });
+      await t.theirs('S.planmarkset', JSON.stringify(s));
+      await t.page.click('#abRemove'); await t.idle();
+      same([/nothing was removed/.test(t.said.at(-1)), (await t.stamps('both.pdf')).length], [true, 2], 'first the newer set is opened');
+      const order = [];
+      await t.page.route('**/__host', (route) => { const m = route.request().postDataJSON(); if (/^save/.test(m.cmd)) order.push(path.extname(m.path || '')); return route.continue(); });
+      await t.page.click('#abRemove'); await t.idle();
+      same([order[0], JSON.parse(fs.readFileSync(t.setPath, 'utf8')).sheets.map((x) => x.versions[0].asBuilt), (await t.stamps('both.pdf')).length], ['.planmarkset', ['no', 'yes', 'yes', 'no'], 0], 'then the answers are saved before any stamp is removed');
     },
     // At work: the window can't be closed or used, and Stop leaves the rest alone.
     busy: async () => {

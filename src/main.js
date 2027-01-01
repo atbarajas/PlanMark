@@ -32032,7 +32032,8 @@ async function readPath(path) {
   return { bytes: await fetchHostFile(f), name: f.name };
 }
 
-async function writePath(path, bytes, { payLoss = false, expect = null } = {}) {
+// before: looked at last, when all is ready to be written; it throws to leave the file as it is.
+async function writePath(path, bytes, { payLoss = false, expect = null, before = null } = {}) {
   // A PDF written by a batch job is opened again first: one that doesn't open, or has no pages,
   // never replaces a file (the original stays as it was).
   if (/\.pdf$/i.test(path)) {
@@ -32048,7 +32049,9 @@ async function writePath(path, bytes, { payLoss = false, expect = null } = {}) {
     try { const pd = await pdfjsLib.getDocument({ data: bytes.slice(), isEvalSupported: false }).promise; pages = pd.numPages; await pd.destroy(); } catch (err) { pages = err?.name === 'PasswordException' ? 1 : 0; } // a password-protected one can't be looked into here
     if (!pages) throw new Error(`The new “${baseName(path)}” didn't come out right, so the file wasn't changed.`);
   }
-  return setHost({ cmd: 'save', data: await toBase64(bytes), name: baseName(path), path, ...(expect ? { expect } : {}) });
+  const data = await toBase64(bytes);
+  await before?.();
+  return setHost({ cmd: 'save', data, name: baseName(path), path, ...(expect ? { expect } : {}) });
 }
 
 const isBexPath = (p) => !!p && p.toLowerCase().endsWith(`.${BEX_EXT}`);
@@ -32069,19 +32072,23 @@ async function setChangedElsewhere(path) {
   } catch { /* couldn't keep a copy: saving anyway, as asked */ }
   return 'ok';
 }
-async function saveSet() {
-  if ((await setChangedElsewhere(dset?.path)) === 'reloaded') return false;
+// A file's version as the app gave it back when it wrote it (so a change right after it still shows).
+const writtenStamp = async (r, path) => (r?.mtime && r.size !== undefined ? { mtime: r.mtime, size: r.size } : diskStamp(path));
+// expect: the one version of the set file this may replace; if it's another by now, nothing is written and it
+// throws (without it, you're asked about a newer one first).
+async function saveSet({ expect = null } = {}) {
+  if (!expect && (await setChangedElsewhere(dset?.path)) === 'reloaded') return false;
   const { path, bexRaw, stamp: _stamp, ...data } = dset;
   // A set kept in a Bluebeam .bex saves straight back into it (its own settings left as they were).
   if (isBexPath(path)) {
     const text = serializeBex(data, { setPath: path, bexPath: path, original: bexRaw });
-    const r = await setHost({ cmd: 'saveFile', data: await toBase64(new TextEncoder().encode(text)), name: baseName(path), ext: BEX_EXT, path });
-    if (r) { dset.bexRaw = text; dset.stamp = await diskStamp(path); syncBluebeamTags(); }
+    const r = await setHost({ cmd: 'saveFile', data: await toBase64(new TextEncoder().encode(text)), name: baseName(path), ext: BEX_EXT, path, ...(expect ? { expect } : {}) });
+    if (r) { dset.bexRaw = text; dset.stamp = await writtenStamp(r, path); syncBluebeamTags(); }
     return !!r;
   }
-  const r = await setHost({ cmd: 'saveFile', data: await toBase64(new TextEncoder().encode(serializeSet(data))), name: `${dset.name}.${SET_EXT}`, ext: SET_EXT, path: path || null });
+  const r = await setHost({ cmd: 'saveFile', data: await toBase64(new TextEncoder().encode(serializeSet(data))), name: `${dset.name}.${SET_EXT}`, ext: SET_EXT, path: path || null, ...(expect ? { expect } : {}) });
   if (r?.path) dset.path = r.path;
-  if (r) dset.stamp = await diskStamp(dset.path);
+  if (r) dset.stamp = await writtenStamp(r, dset.path);
   return !!r;
 }
 
@@ -34019,19 +34026,21 @@ function abRows() {
     const f = ab.files.get(abPath(ver));
     const on = abOn(f, page);
     const stamps = on.filter((it) => it.asBuilt);
-    const answer = answerOf(ver) || answerOnStamp(stamps[0]);
+    // (a PDF that changed while the window was open is answered again: its stamp's word isn't taken)
+    const answer = answerOf(ver) || (f?.changed ? '' : answerOnStamp(stamps[0]));
     const old = sheet.versions.slice(0, -1).reverse().find((v) => abOn(ab.files.get(abPath(v)), v.page || 0).some((it) => it.asBuilt || isPlainAsBuilt(it)));
     const open = on.filter((m) => isIssue(m, false) && !CLOSED_STATUSES.has(m.status || ''));
     const marks = abMarks(f, page);
     const error = f?.error || (f?.pages && page >= f.pages ? 'the PDF doesn\'t have this page' : '');
     const plain = on.some(isPlainAsBuilt) || (f?.foreign?.[page] || []).some((x) => isPlainAsBuilt({ type: x.kind === 'Stamp' ? 'stamp' : '', text: `${x.contents || ''} ${x.subject || ''}` }));
-    const r = sheetNeeds({ info, answer, stamps, plain, changed: !!f?.changed, before: old ? old.rev || '' : null, rev: ver.rev || '', issues: open.length, issue: open.length ? issueText(open[0]).slice(0, 60) : '', error });
-    return { sheet, ver, page, stamps, answer, marks, issues: open.length, error, ...r };
+    const r = sheetNeeds({ info, answer, stamps, plain, changed: !!f?.changed && !answer, before: old ? old.rev || '' : null, rev: ver.rev || '', issues: open.length, issue: open.length ? issueText(open[0]).slice(0, 60) : '', error });
+    return { sheet, ver, page, stamps, answer, ask: !!f?.changed && !answer, marks, issues: open.length, error, ...r };
   });
 }
 
 const AB_STAMP = { yes: 'Yes', missing: 'Missing', plain: 'No details', differs: 'Needs updating', unknown: '?' };
-const abTodo = (r) => !r.error && (r.stamp !== 'yes');
+const abTodo = (r) => !r.error && !r.ask && r.stamp !== 'yes';
+const abForget = (path) => { for (const sh of dset.sheets) { const v = currentVersion(sh); if (abPath(v) === path) delete v.asBuilt; } };
 const abSummary = (rows) => {
   const bad = rows.filter((r) => r.needs.length).length;
   return bad ? `${rows.length - bad} of ${rows.length} sheets are ready. ${bad} need${bad === 1 ? 's' : ''} something first.` : `All ${rows.length} sheets are ready.`;
@@ -34045,12 +34054,12 @@ function renderAsBuilt() {
     <td><select data-answer aria-label="Changes on ${esc(r.sheet.number || '')}"${r.error ? ' disabled' : ''}><option value="">Choose…</option>${Object.entries(AS_BUILT_ANSWERS).map(([k, l]) => `<option value="${k}"${r.answer === k ? ' selected' : ''}>${l}</option>`).join('')}</select></td>
     <td class="abneeds">${r.needs.map((x) => `<div>${esc(x)}</div>`).join('') || 'Ready'}</td></tr>`).join('');
   $('#abSummary').textContent = abSummary(ab.rows);
-  const left = ab.rows.filter((r) => !r.answer && !r.error);
+  const left = ab.rows.filter((r) => !r.answer && !r.error && !r.ask);
   $('#abSuggest').hidden = !left.length;
   const todo = ab.rows.filter(abTodo).length;
   $('#abStamp').disabled = !todo;
-  $('#abStamp').textContent = todo ? `Stamp ${todo} sheet${todo === 1 ? '' : 's'}` : 'All stamped';
-  $('#abRemove').disabled = !ab.rows.some((r) => r.stamps.length);
+  $('#abStamp').textContent = todo ? `Stamp ${todo} sheet${todo === 1 ? '' : 's'}` : ab.rows.every((r) => r.stamp === 'yes') ? 'All stamped' : 'Stamp';
+  $('#abRemove').disabled = !ab.rows.some((r) => r.stamps.length && !r.ask);
 }
 
 // The window's details into the set (in memory; saved by abSave).
@@ -34078,9 +34087,12 @@ async function abReady(what) {
     const path = dset.path;
     try { await loadSet(path); } catch (err) { alert(`The set was changed or moved, and couldn't be read again. Nothing was ${what}.\n\n${err.message || err}`); return false; }
     alert(`This set was changed somewhere else since this window read it, so nothing was ${what}.\n\nThe newer set is open now, with the details you typed. Look over the list, then try again.`);
+    ab.was = abKept(); // (what's on disk now: what's put back below still has to be saved)
     dset.asBuilt = { ...dset.asBuilt, ...typed };
     for (const sh of dset.sheets) for (const v of sh.versions) { const a = answers.get(`${v.id}|${v.file}|${v.page || 0}`); if (a && !answerOf(v)) v.asBuilt = a; }
+    const seen = ab.files;
     await abLoad();
+    for (const [p, f] of ab.files) if (seen.has(p) && (seen.get(p).changed || !abSameFile(seen.get(p).disk, f.disk))) { f.changed = true; abForget(p); }
     return false;
   }
   // (an answer only its stamp had is kept in the set too, before the stamp can go)
@@ -34088,7 +34100,7 @@ async function abReady(what) {
   const now = abKept();
   if (now === ab.was) return true;
   try {
-    if (!(await saveSet())) throw new Error('It wasn\'t saved.');
+    if (!(await saveSet({ expect: dset.stamp }))) throw new Error('It wasn\'t saved.');
     ab.was = now;
     return true;
   } catch (err) { alert(`The set couldn't be saved, so nothing was ${what}.\n\n${err.message || err}`); return false; }
@@ -34170,17 +34182,22 @@ $('#abBody').onclick = async (e) => {
 };
 ['#abContract', '#abEngineer', '#abAccepted', '#abCorner', '#abScale'].forEach((id) => { $(id).onchange = () => { abTake(); renderAsBuilt(); }; });
 $('#abSuggest').onclick = () => {
-  for (const r of ab.rows) if (!r.answer && !r.error) r.ver.asBuilt = r.marks ? 'yes' : 'no';
+  for (const r of ab.rows) if (!r.answer && !r.error && !r.ask) r.ver.asBuilt = r.marks ? 'yes' : 'no';
   renderAsBuilt();
 };
 
-// Closes the window, keeping the details. False: they couldn't be saved, and it stays open.
+// Closes the window, keeping the details. False: it's at work, or they couldn't be saved, and it stays open.
+// (Saving counts as being at work: nothing else can start until it's done.)
 async function abClose() {
   if (!ab || ab.job) return false;
+  const job = ab.job = { stop: false };
   abTake();
-  try { if (!(await abSave())) $('#hint').textContent = 'The newer set was opened. The as-built details typed here weren\'t kept.'; } catch (err) {
+  $('#abForm').disabled = true;
+  try {
+    if (!(await abSave())) $('#hint').textContent = 'The newer set was opened. The as-built details typed here weren\'t kept.';
+  } catch (err) {
     if (!confirm(`The as-built details couldn't be saved in the set.\n\n${err.message || err}\n\nClose anyway?`)) return false;
-  }
+  } finally { if (ab?.job === job) ab.job = null; $('#abForm').disabled = false; }
   ab = null;
   $('#asBuiltDlg').close();
   return true;
@@ -34254,15 +34271,18 @@ async function abEach(job, rows, what, edit) {
   const problems = [];
   let done = 0;
   let n = 0;
+  let forgot = false;
   for (const [path, list] of byPath) {
     if (job.stop) break;
     abSay(`${what} ${baseName(path)}… (${++n} of ${byPath.size})`);
     let d = null;
     let changed = false;
     let wrote = false;
+    let moved = false;
+    let halted = false;
     const unsaved = () => { const s = findOpen(path); if (s && get(s, 'live')) throw new Error('it\'s open in a live session. End or leave the session first'); if (s && get(s, 'dirty')) throw new Error('it\'s open with unsaved changes. Save or close it first'); };
     try {
-      if (dset !== set || !(await abSetFresh())) { problems.push('The set was changed somewhere else, so the rest were left alone. Close this window and open it again.'); break; }
+      if (dset !== set || !(await abSetFresh())) { problems.push('The set was changed somewhere else, so the rest were left alone. Stamp or remove again: the newer set is opened first.'); break; }
       const seen = files.get(path)?.disk;
       if (!abSameFile(seen, await diskStamp(path))) { changed = true; throw new Error('it changed since this window read it. Look at it again and choose its changes'); }
       unsaved();
@@ -34277,21 +34297,27 @@ async function abEach(job, rows, what, edit) {
       }
       if (!count) continue;
       const out = await setPdfBytes(d);
-      unsaved();
-      if (job.stop) break;
-      await writePath(path, out, { expect: seen });
+      await writePath(path, out, { expect: seen, before: async () => {
+        if (dset !== set || !(await abSetFresh())) { moved = true; throw new Error('the set was changed somewhere else meanwhile'); }
+        unsaved();
+        if (job.stop) { halted = true; throw new Error('stopped'); }
+      } });
       wrote = true;
       done += count;
       if (!get(findOpen(path) || active, 'dirty')) await reloadOpen([path]);
     } catch (err) {
+      if (halted) break;
       console.warn(what, path, err);
       problems.push(`${baseName(path)}: ${wrote ? 'saved, but the open tab couldn\'t be refreshed. ' : ''}${err.message || err}`);
       if (!wrote && !changed) changed = !abSameFile(files.get(path)?.disk, await diskStamp(path)); // (changed while it was being stamped)
     } finally { d?.pdf.destroy(); }
+    if (moved) { problems.push('The rest were left alone too. Stamp or remove again: the newer set is opened first.'); break; }
     files.set(path, { ...(await abRead(path)), changed });
-    // Answers were about the PDF as it was: they're asked again.
-    if (changed) for (const r of list) delete r.ver.asBuilt;
+    // Answers were about the PDF as it was: every sheet in it is asked about again.
+    if (changed) { abForget(path); forgot = true; }
   }
+  // (not left in the set either, for the next time it's opened)
+  if (forgot && dset === set) try { if (await abSetFresh()) { await saveSet({ expect: dset.stamp }); ab.was = abKept(); } } catch (err) { problems.push(`The set couldn't be saved: ${err.message || err}`); }
   return { done, problems, stopped: job.stop };
 }
 
@@ -34328,7 +34354,7 @@ $('#abStamp').onclick = () => abJob(async (job) => {
 });
 
 $('#abRemove').onclick = () => abJob(async (job) => {
-  const rows = ab.rows.filter((r) => r.stamps.length);
+  const rows = ab.rows.filter((r) => r.stamps.length && !r.ask);
   if (openUnsaved(new Set(rows.map((r) => abPath(r.ver))), 'remove the stamps again')) return;
   if (!confirm(`Remove the as-built stamp from ${rows.length} sheet${rows.length === 1 ? '' : 's'}?\n\nThe contract details and your answers for each sheet stay in the set, so you can stamp again.`)) return;
   if (!(await abReady('removed'))) return;

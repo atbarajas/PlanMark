@@ -207,7 +207,7 @@ static class Commands
                         FileSafety.CheckUnchanged(to0, b["expect"]);
                         return Write(app, data, to0, b["expect"]);
                     }
-                    return Write(app, data, to0);
+                    return Write(app, data, to0, b["expect"]); // (a drawing set says which version it may replace)
                 }
                 var ext = S(b, "ext", "csv");
                 var to = Dialogs.SaveAs(doc, S(b, "name", "export." + ext), ext, S(b, "dir"));
