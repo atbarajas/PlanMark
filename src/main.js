@@ -15,6 +15,7 @@ import { sheetChanges, markupsToCheck, revisionReportPdf } from './revreport.js'
 import { ocrPage, ocrRegion } from './ocr.js';
 import { summaryPdf } from './summary.js';
 import { emptyPlan, cleanPlan, nextPlanNo, withChange, withoutChange, planFigures, planChangePdf, planName, revText, limitText, workKey, redactPlan, followPages, signedQty, signedMoney, COLORS as PLAN_COLORS } from './planchange.js';
+import { PIN_KINDS, PIN_COLUMNS, emptyPins, cleanPins, newEntry, withEntry, withoutEntry, pinClosed, pinLate, pinLabel, pinName, pinDay, pinSize, refreshPin, newPinMarkup, pinStale, isPin, pinKey, nextPinNo, pinRows, filterPins, pinSummary, pinPlaces, pinCells, redactPins, readPinLog, mergePinLog } from './pins.js';
 import { letterPdf, LETTER_KINDS } from './letter.js';
 import { peekText, replaceText, inQuad, standardFontFor } from './textedit.js';
 import { textLineAt, textParagraphAt } from './textblocks.js';
@@ -344,6 +345,7 @@ const TOOLS = [
   { id: 'cloud', key: 'c', name: 'Revision cloud' },
   { id: 'cloudplus', key: 'k', name: 'Cloud Callout (a revision cloud and its note)' },
   { id: 'flag', key: 'shift+f', name: 'Flag (click to stick a flag on the sheet, like a sticky page flag)' },
+  { id: 'pin', name: 'RFI, submittal or change order pin (click the spot it\'s about; the set keeps one list of them)' },
   { id: 'note', key: 'n', name: 'Note (click to add a sticky note)' },
   '|Measure',
   { id: 'viewport', key: 'shift+alt+s', name: 'Viewport (region with its own scale)' },
@@ -451,6 +453,7 @@ const HINTS = {
   stregion: 'Region to stitch: drag a rectangle around the drawing (leave the title block out), or click its corners and double-click / Enter. Backspace or ⌘Z takes back the last point; Esc cancels.',
   stline: 'Match line: click one end, then the other (snaps to the drawing). Then the same on the sheet it joins.',
   angle: 'Click three points: first arm, the vertex, then the second arm.',
+  pin: 'Click the spot the RFI, submittal or change order is about. Esc cancels.',
   flag: 'Click to stick a flag (its point goes where you click). Type why in Details (optional) · flags show in the Markups list and on the page thumbnail · double-click the tool to drop several.',
   symsearch: 'Drag a box around one symbol (a hydrant, an inlet, a sign…). PlanMark finds every one like it and counts them.',
   fillarea: 'Click inside a closed outline (a sidewalk panel, a median, a lot): it becomes an area markup on the lines, with islands inside cut out. Hatching inside is ignored. For an outline with openings (a driveway, a doorway), type how wide in Close gaps up to. Scanned sheets work too. Alt-click bridges small gaps.',
@@ -786,8 +789,8 @@ function normalizeItem(it) {
 
 // ---------- undo (snapshots include the PDF bytes so page edits undo too) ----------
 
-// (plan: state.planChanges as it is: it's never changed in place, so it needs no copy)
-const snap = () => ({ plan: state.planChanges, n: active ? historyOf(active).n : 0, items: JSON.stringify(state.items), bytes: state.baseBytes, nav: JSON.stringify([state.bookmarks, state.pageLabels, state.outlineDirty, state.labelsDirty, state.columns, state.formValues, state.stitch || null, state.project?.pageMap || null]) });
+// (plan: state.planChanges as it is, and pins, the PDF's own pin list: it's never changed in place, so it needs no copy)
+const snap = () => ({ plan: state.planChanges, pins: state.pinLog, n: active ? historyOf(active).n : 0, items: JSON.stringify(state.items), bytes: state.baseBytes, nav: JSON.stringify([state.bookmarks, state.pageLabels, state.outlineDirty, state.labelsDirty, state.columns, state.formValues, state.stitch || null, state.project?.pageMap || null]) });
 function begin() { if (!pending) { pending = snap(); if (mcpActive) aiQtyBefore = aiQuantities(); } }
 // Each count point is a markup of its own: a count holding several points (an older file, another
 // app's) is split on opening, with the same totals (checked; a difference is logged). Not an undo
@@ -840,7 +843,7 @@ function commit() {
     seqTilesSoon(); // (the Library's numbered tools show their next number)
   }
   const now = snap();
-  if (now.items !== pending.items || now.bytes !== pending.bytes || now.nav !== pending.nav || now.plan !== pending.plan) {
+  if (now.items !== pending.items || now.bytes !== pending.bytes || now.nav !== pending.nav || now.plan !== pending.plan || now.pins !== pending.pins) {
     undoStack.push(pending);
     if (undoStack.length > 100) undoStack.shift();
     redoStack = [];
@@ -867,10 +870,12 @@ async function restore(from, to) {
   const s = from.pop();
   state.items = JSON.parse(s.items);
   state.planChanges = s.plan;
+  state.pinLog = s.pins;
   if (s.nav) { let st; let pm; [state.bookmarks, state.pageLabels, state.outlineDirty, state.labelsDirty, state.columns = state.columns, state.formValues = state.formValues, st, pm] = JSON.parse(s.nav); state.stitch = cleanStitch(st); if (state.project?.working && Array.isArray(pm)) state.project.pageMap = pm; } // (a checked-out copy: where its pages went, as at that step)
   for (const p of state.pages) p.formKey = '';
   if (state.sel && !find(state.sel.id)) state.sel = null;
   if (s.bytes !== state.baseBytes) await loadDoc(s.bytes, true);
+  syncPins(); // (a pin put back says what its item does now)
   keepTaking();
   renderBookmarks();
   updatePageNav();
@@ -1005,6 +1010,7 @@ async function openBytesNow(bytes, name, handle, opts = {}) {
       listView: res.listView || null,
       stitch: cleanStitch(res.stitch),
       planChanges: planFrom(res),
+      pinLog: pinsFrom(res),
       viewMode: openViewMode(), // (Preferences › Page layout, as set now: the tab may have been made before)
     });
     adoptAssemblies(res.assemblies);
@@ -1034,8 +1040,10 @@ async function openBytesNow(bytes, name, handle, opts = {}) {
     // Signed files are never rewritten (that would break the signatures): saves are added at the end.
     state.sigs = saveDir === null ? await readSignatures(asOnDisk, cryptPw(res.crypt)) : [];
     computeSigLock();
+    syncPins();
     state.itemsAtOpen = JSON.stringify(state.items);
     state.planAtOpen = state.planChanges;
+    state.pinsAtOpen = state.pinLog;
     if (!saveDir) checkPayDataOnOpen(); // (not an image just made into a PDF)
     checkLiveOnOpen().catch(() => {});
     lap('signatures');
@@ -1135,9 +1143,9 @@ function updateSigLockBadge() {
   const b = $('#sgLockNote');
   if (b) { b.hidden = !lk; if (lk) b.textContent = `This PDF is ${sigLockText(lk)}.`; }
 }
-// Markups, or the plan changes kept with them, changed since the file was opened (signing re-opens it).
+// Markups, or the plan changes or pin list kept with them, changed since the file was opened (signing re-opens it).
 const planChanged = () => state.planAtOpen !== state.planChanges && JSON.stringify(state.planAtOpen) !== JSON.stringify(state.planChanges);
-const markupsChanged = () => state.itemsAtOpen !== undefined && (planChanged() || JSON.stringify(state.items) !== state.itemsAtOpen);
+const markupsChanged = () => state.itemsAtOpen !== undefined && (planChanged() || state.pinsAtOpen !== state.pinLog || JSON.stringify(state.items) !== state.itemsAtOpen);
 
 async function allowed(what) {
   const lk = state.sigLock;
@@ -4106,7 +4114,8 @@ function renderOverlayNow(pv, quick) {
   pv.ovLift = lift;
   const cull = cullRect(pv);
   const keep = cull && new Set([state.sel?.id, ...multiIds()]); // (the selection always, with its handles)
-  const items = state.items.filter((it) => it.page === pv.index && !onHiddenLayer(it) && !it.hidden && it.id !== lift && (!cull || it.type === 'legend' || keep.has(it.id) || inCull(it, cull)));
+  const noDone = pinsHideClosed();
+  const items = state.items.filter((it) => it.page === pv.index && !onHiddenLayer(it) && !it.hidden && it.id !== lift && !(noDone && isPin(it) && pinClosed(it.pin) && it.id !== state.sel?.id) && (!cull || it.type === 'legend' || keep.has(it.id) || inCull(it, cull)));
   pv.overlayCulled = !!cull;
   let s = svgSearchHits(pv);
   s += svgForeign(pv);
@@ -4296,7 +4305,7 @@ function svgHandles(pv, it) {
     });
   } else if (RECT_TYPES.has(it.type)) {
     rectCorners(it.rect).forEach((c, i) => { const p = S(pv, turnPoint(it, c)); s += handle(p[0], p[1], `c${i}`, 'corner'); });
-  } else if (it.freehand) {
+  } else if (it.freehand || isPin(it)) {
     const b = itemBox(it);
     const a = S(pv, [b[0], b[1]]), c = S(pv, [b[2], b[3]]);
     s += `<rect class="sel-outline" x="${esc(Math.min(a[0], c[0]) - 3)}" y="${esc(Math.min(a[1], c[1]) - 3)}" width="${esc(Math.abs(c[0] - a[0]) + 6)}" height="${esc(Math.abs(c[1] - a[1]) + 6)}"/>`;
@@ -4324,7 +4333,7 @@ function svgHandles(pv, it) {
     (it.cutouts || []).forEach((h, k) => h.forEach((p, i) => { const q = S(pv, p); s += handle(q[0], q[1], `h:${k}:${i}`); }));
   }
   // Rotate: a round handle on a stalk above the markup (as seen); drag it around (Shift: 15° steps).
-  if (ROTATABLE.has(it.type) && !(it.type === 'stamp' && it.kind === 'text' && it.style === 'diagonal')) {
+  if (ROTATABLE.has(it.type) && !isPin(it) && !(it.type === 'stamp' && it.kind === 'text' && it.style === 'diagonal')) {
     const b = itemBox(it);
     if (b) {
       const cs = [[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]].map((q) => S(pv, q));
@@ -4344,7 +4353,7 @@ const ROTATABLE = new Set(['line', 'arrow', 'polyline', 'polygon', 'cloud', 'are
 // The markup toolbar (Drawboard-style): a row of categories, then that category's tools with the
 // style controls inline. Select and Edit text stay at the left of every category.
 const CATS = [
-  { id: 'markup', name: 'Markup', tools: ['textsel', 'highlight', 'areahl', 'pen', 'freepen', 'underline', 'strikeout', 'replace', 'redact', 'text', 'typewriter', 'callout', 'cloudplus', 'flag', 'note'] },
+  { id: 'markup', name: 'Markup', tools: ['textsel', 'highlight', 'areahl', 'pen', 'freepen', 'underline', 'strikeout', 'replace', 'redact', 'text', 'typewriter', 'callout', 'cloudplus', 'flag', 'pin', 'note'] },
   { id: 'shapes', name: 'Shapes', tools: ['line', 'arrow', 'polyline', 'arc', 'polygon', 'dim', 'rect', 'ellipse', 'cloud'] }, // part of Markup in the ribbon
   { id: 'measure', name: 'Measure', tools: ['viewport', 'verifyscale', 'measure', 'polylength', 'area', 'volume', 'radius', 'grade', 'alignment', 'stalabel', 'nelabel', 'angle', 'count', 'symsearch', 'fillarea', 'hatcharea'] },
   { id: 'modify', name: 'Modify' },
@@ -4443,6 +4452,7 @@ const CAT_ACTIONS = {
     ['payest', 'Pay estimate', 'Quantities and amounts per pay item, this month and to date, for this PDF or the whole set; export CSV or PDF', () => openPayEstimate()],
     ['planchange', 'Plan change', 'Price a change order: what a new revision does to each pay item, before and after, at the bid prices; export a PDF with before and after pictures', () => openPlanChange()],
     ['issues', 'Issues', 'Issues: markups with a status, an assignee or a due date, for this PDF or the whole set; filter, open, export', () => openIssues()],
+    ['pins', 'RFIs & submittals', 'RFIs, submittals and change orders: one list for the whole set (or this PDF), each pinned on the sheets it touches; status, who has it, due dates, documents; Excel in and out', () => openPins()],
     ['merge', 'Merge markups', 'Bring in the markups from coworkers\' copies of this PDF', () => mergeMarkupsDialog()],
     ['open', 'Import markups', 'Bring in markups exported from another markup app (a .bax or .fdf file): Bluebeam\'s Markups › Export, Foxit\'s Comment › Export', () => importBax()],
     ['exportbax', 'Export markups', 'Save just the markups as a .bax file (no drawing): Bluebeam\'s Markups › Import, or PlanMark\'s Import markups, brings them in', () => exportBaxFile()],
@@ -5350,7 +5360,7 @@ function ribbonTab(id) {
       rbGroup('Text markup', [rT('highlight', true), rT('underline'), rT('strikeout'), rT('replace'), rT('areahl'), rT('pen'), rT('freepen')]),
       rbGroup('Lines', [rT('line', true), rT('arrow', true), rT('polyline', true), rT('arc'), rT('dim'), rA('linetype', 'Line types', 'Water, sewer, gas, fence… and your own: line types with letters and symbols along the line', () => lineTypesDialog())]),
       rbGroup('Shapes', [rT('rect', true), rT('ellipse', true), rT('polygon', true), rT('cloud', true), rA('hatchpat', 'Hatch patterns', 'Hatches of your own for shape and area fills, and Bluebeam Revu hatch sets (.bhx)', () => hatchesDialog())]),
-      rbGroup('Review', [rT('flag'), rT('note')], 2),
+      rbGroup('Review', [rT('flag'), rT('note'), rT('pin')], 2),
       rbGroup('Quick marks', [
         rA('quickmarks', 'Symbols ▾', 'Check marks and review symbols: pick one, then click on the drawing', (b) => quickMenu(b, 'sym'), { big: true }),
         rA('quicknumbers', 'Numbers ▾', 'Numbers in a circle (or another shape), counting up as you click', (b) => quickMenu(b, 'num'), { big: true }),
@@ -5409,7 +5419,7 @@ function ribbonTab(id) {
       rbGroup('Form data', [rCat('forms', 'clear'), rCat('forms', 'csv'), rCat('forms', 'flatten')]),
     ];
     case 'review': return [
-      rbGroup('Lists', [rCat('review', 'list', { big: true }), rCat('review', 'table'), rCat('review', 'columns'), rCat('review', 'issues')]),
+      rbGroup('Lists', [rCat('review', 'list', { big: true }), rCat('review', 'table'), rCat('review', 'columns'), rCat('review', 'issues'), rCat('review', 'pins')]),
       rbGroup('Compare', [rCat('review', 'compare', { big: true })]),
       rbGroup('Together', [rA('live', state.live ? 'Session' : 'Live session', state.live ? 'The live session: who\'s in, chat, and what each person did' : 'Mark up this PDF with others at the same time: signed in to Microsoft, in a OneDrive folder you share by link; otherwise from their own copy of the shared folder', () => liveButton(), { big: true, on: !!state.live, id: 'b:live' }), rA('link', 'Join a session', 'Join a live session: one you were invited to, or from a link (needs your Microsoft sign-in; experimental)', () => joinLiveLink(), { big: true }), rA('liverec', 'Session records', 'Past live sessions on this PDF: who took part, what each person did and the chat; save one as a PDF', () => openSessionRecords(), { big: true })]),
       rbGroup('Markup files', [rCat('review', 'open', { big: true }), rCat('review', 'exportbax', { big: true }), rCat('review', 'exportfdf', { big: true }), rCat('review', 'merge', { big: true }), rCat('review', 'report', { big: true })]),
@@ -7640,6 +7650,8 @@ function renderProps() {
       <div class="btns">${del}</div>`;
     $('#pNote').onchange = (e) => { begin(); it.text = e.target.value; commit(); renderMarkups(); };
     $('#pNoteColor').onchange = (e) => { begin(); it.color = e.target.value; commit(); renderAll(); };
+  } else if (isPin(it)) {
+    pinProps(el, it, del);
   } else if (it.type === 'flag') {
     el.innerHTML = `<h3>Flag</h3>
       <label class="col">Why <textarea id="pFlag" rows="3" placeholder="Optional: what to look at here (the first words show on the flag). Return: done · Shift+Return: new line">${esc(it.text || '')}</textarea></label>
@@ -7992,7 +8004,7 @@ function buildDetails(el, it) {
   const lgLook = it.type === 'legend' && main.querySelector('.lg-lookpart');
   if (lgLook) { lgLook.remove(); tabs.look.push(psec('lgstyle', 'Legend look', [lgLook])); }
   if (hasMain) (measures ? tabs.measure : tabs.details).push(psec('content', measures ? 'Measurement' : 'Content', [main]));
-  if (!isVp && !lgLook && (STYLE_KEYS[it.typewriter ? 'typewriter' : it.type] || []).length) {
+  if (!isVp && !lgLook && !isPin(it) && (STYLE_KEYS[it.typewriter ? 'typewriter' : it.type] || []).length) {
     const tmp = document.createElement('div');
     appearanceCard(tmp, it);
     const card = tmp.firstElementChild;
@@ -8006,7 +8018,7 @@ function buildDetails(el, it) {
   if (!isVp) {
     tabs.details.push(generalSection(it));
     const lay = layoutSection(it);
-    if (lay) tabs.look.push(lay);
+    if (lay) (isPin(it) ? tabs.details : tabs.look).push(lay); // (a pin has no look of its own to set)
     const side = measures ? tabs.measure : tabs.details;
     const cols = colsHtml(it);
     if (cols) { side.push(cardSection(htmlNode(cols), 'columns')); wire.push(wireColFields); }
@@ -8023,7 +8035,7 @@ function buildDetails(el, it) {
     const dbtn = [];
     if (DEFAULT_STYLES[it.type]) dbtn.push(`<button id="paDefault" title="New markups of this kind get this look">${icon('check', 'sm')} Set as default</button>`);
     dbtn.push(`<button id="paLib" title="Save it as a tool in the Library">${icon('addtool', 'sm')} Add to library</button>`);
-    (tabs.look.length ? tabs.look : tabs.details).push(psec('defaults', 'Defaults', [htmlNode(`<div class="pdefaults">${dbtn.join('')}</div>`)]));
+    if (!isPin(it)) (tabs.look.length ? tabs.look : tabs.details).push(psec('defaults', 'Defaults', [htmlNode(`<div class="pdefaults">${dbtn.join('')}</div>`)]));
   }
   const names = { look: 'Look', measure: 'Measure', details: 'Details' };
   const shown = Object.keys(tabs).filter((k) => tabs[k].length);
@@ -8092,7 +8104,7 @@ function generalSection(it) {
     lab.querySelector('input').onchange = (e) => setSeqNumber(it, e.target.value.trim() === '' ? NaN : +e.target.value);
     nodes.push(lab);
   }
-  if (!NO_SUBJECT.has(it.type)) {
+  if (!NO_SUBJECT.has(it.type) && !isPin(it)) { // (a pin is called what its item is)
     const lab = htmlNode(`<label>Subject <input id="pSubj" value="${esc(it.subject || '')}" placeholder="${esc(subjectOf({ ...it, subject: '' }))}" title="What this markup is: legends and the Markups list group by it"></label>`);
     lab.querySelector('input').onchange = (e) => { begin(); const v = e.target.value.trim(); if (v) it.subject = v; else delete it.subject; commit(); renderAll(); };
     nodes.push(lab);
@@ -8103,7 +8115,7 @@ function generalSection(it) {
     lab.querySelector('input').onchange = (e) => { begin(); const v = e.target.value.trim(); if (v) it.label = v; else delete it.label; commit(); renderAll(); };
     nodes.push(lab);
   }
-  if (legendCountable(it) && !NO_SUBJECT.has(it.type)) {
+  if (legendCountable(it) && !NO_SUBJECT.has(it.type) && !isPin(it)) {
     const lab = htmlNode(`<label class="check" title="Untick to leave it out of every legend (a legend's Properties can still tick it back in)"><input type="checkbox" id="pNoLegend" ${it.noLegend ? '' : 'checked'}> Show in legends</label>`);
     lab.querySelector('input').onchange = (e) => setNoLegend([it], !e.target.checked);
     nodes.push(lab);
@@ -8146,7 +8158,7 @@ function layoutSection(it) {
   const inch = (v) => +(v / 72).toFixed(3);
   const canSize = sizable(it);
   const turns = ANGLE_TYPES.has(it.type) && it.type !== 'stamp'; // a stamp's Angle is in its own card
-  const turnBy = !turns && ROTATABLE.has(it.type) && it.pts?.length > 1;
+  const turnBy = !turns && ROTATABLE.has(it.type) && !isPin(it) && it.pts?.length > 1;
   const f = (id, label, v, on = true, tip = '') => `<label class="plxy" title="${tip}"><span>${label}</span><input id="${esc(id)}" type="number" step="0.01" value="${esc(v)}"${on ? '' : ' disabled'}><i>in</i></label>`;
   const box = htmlNode(`<div class="playout">
     <div class="pgrid">${f('plX', 'X', inch(b[0]), true, 'From the left edge of the sheet')}${f('plY', 'Y', inch(b[1]), true, 'From the top edge of the sheet')}
@@ -8597,16 +8609,18 @@ function reviewHtml(it) {
   const [, label, color] = statusInfo(it.status);
   const log = it.statusLog || [];
   const last = log[log.length - 1];
+  // A pin's status, who has it and its due date are its item's: these show only if one was set in another app.
+  const off = (v) => (isPin(it) && !v ? ' hidden' : '');
   return `<div class="review">
     <h3>Review</h3>
-    <label>Status <span class="stsel"><i class="dot" style="background:${color}"></i><select id="rvStatus">${allStatuses().map(([k, l]) => `<option value="${esc(k)}" ${k === (it.status || '') ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></span></label>
+    <label${off(it.status)}>Status <span class="stsel"><i class="dot" style="background:${color}"></i><select id="rvStatus">${allStatuses().map(([k, l]) => `<option value="${esc(k)}" ${k === (it.status || '') ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></span></label>
     ${last ? `<p class="muted small">${esc(statusInfo(last.status)[1] === 'None' ? 'Status cleared' : label)} by ${esc(last.author)} · ${fmtDate(last.date)}</p>` : ''}
     ${String(it.status || '').includes('::') ? `<p class="muted small">From the Bluebeam status set “${esc(it.status.slice(0, it.status.indexOf('::')))}”</p>` : ''}
     ${log.length > 1 ? `<details class="small"><summary class="muted">Status history (${log.length})</summary>${log.slice().reverse().map((l) => `<div class="muted">${esc(statusInfo(l.status)[1])} · ${esc(l.author)} · ${fmtDate(l.date)}</div>`).join('')}</details>` : ''}
     <label class="check" title="A checkmark, as in Bluebeam's and Acrobat's Markups lists"><input type="checkbox" id="rvChecked" ${it.checked ? 'checked' : ''}> Checked${it.checked && it.checkedBy ? ` <span class="muted small">by ${esc(it.checkedBy)}${it.checkedAt ? ` · ${fmtDate(it.checkedAt)}` : ''}</span>` : ''}</label>
-    <label>Assigned to <input id="rvAssignee" list="rvPeople" value="${esc(it.assignee || '')}" placeholder="Nobody" autocomplete="off"></label>
+    <label${off(it.assignee)}>Assigned to <input id="rvAssignee" list="rvPeople" value="${esc(it.assignee || '')}" placeholder="Nobody" autocomplete="off"></label>
     <datalist id="rvPeople">${knownPeople().map((n) => `<option value="${esc(n)}">`).join('')}</datalist>
-    <label>Due <input id="rvDue" type="date" value="${esc(it.due || '')}"></label>
+    <label${off(it.due)}>Due <input id="rvDue" type="date" value="${esc(it.due || '')}"></label>
     <p class="muted small">${it.author ? `Created by ${esc(it.author)}` : 'Author unknown'}${it.created ? ` · ${fmtDate(it.created)}` : ''}</p>
     <textarea id="rvComment" rows="3" placeholder="Comment…">${esc(it.comment || '')}</textarea>
     <div class="thread">${(it.replies || []).map((r) => `<div class="reply">
@@ -9141,6 +9155,7 @@ function alignItems(list, how, pv) {
 const STYLE_COMMON = ['color', 'width', 'lineStyle', 'linePattern', 'lineScale', 'lineDash', 'slope', 'fill', 'fillOpacity', 'fillPattern', 'hatchSpec', 'blend', 'opacity', 'font', 'fontSize', 'textColor', 'textAlign', 'vAlign', 'bold', 'italic', 'underline', 'leaderEnd', 'startEnd', 'endEnd', 'endSize', 'endFill', 'cloudFill', 'cloudFillOpacity', 'cloudFillPattern', 'cloudHatchSpec', 'cloudBlend'];
 const styleKeysFor = (type) => [...new Set([...Object.keys(DEFAULT_STYLES[type] || {}), ...STYLE_COMMON])];
 function startFormatPainter(src) {
+  if (isPin(src)) { $('#hint').textContent = 'A pin gets its look from its RFI, submittal or change order.'; return; }
   endMod();
   state.painter = Object.fromEntries(styleKeysFor(src.type).filter((k) => src[k] !== undefined).map((k) => [k, clone(src[k])]));
   // (ends filled in the line's own color say nothing: painting them takes off another fill, or none)
@@ -9220,6 +9235,7 @@ function stepStacked() {
 // Its whole look: line, fill, text color, size, alignment, bold/italic/underline… (a setting this
 // markup doesn't have goes back to the usual one).
 function setAsDefault(it) {
+  if (isPin(it)) { $('#hint').textContent = 'A pin gets its look from its RFI, submittal or change order.'; return; }
   const st = toolStyles[it.type];
   if (!st) return;
   for (const k of styleKeysFor(it.type)) {
@@ -9372,7 +9388,7 @@ function addFlagAt(pv, p, { quiet = false } = {}) {
 
 // Every flag in page order (top to bottom on each sheet).
 function flagsInOrder() {
-  return state.items.filter((it) => it.type === 'flag' && !it.hidden)
+  return state.items.filter((it) => it.type === 'flag' && !isPin(it) && !it.hidden)
     .sort((a, b) => a.page - b.page || b.rect[3] - a.rect[3] || a.rect[0] - b.rect[0]);
 }
 function goToFlag(dir) {
@@ -9422,7 +9438,7 @@ async function openPageMenu(e, pv) {
   lastPointer = { page: pv.index, pt: p };
   const [word, os] = await Promise.all([wordNear(pv, p), HOST ? host({ cmd: 'pasteboardImage' }).catch(() => null) : null]);
   const canPaste = !!clip || !!os?.b64;
-  const flagCount = state.items.filter((it) => it.type === 'flag').length;
+  const flagCount = state.items.filter((it) => it.type === 'flag' && !isPin(it)).length;
   const n = state.pages.length;
   const row = (act, label, key = '', on = true) => `<button data-act="${esc(act)}"${on ? '' : ' disabled'}><span>${esc(label)}</span>${key ? `<span class="ks">${key}</span>` : ''}</button>`;
   ctxMenu.innerHTML = [
@@ -9430,6 +9446,7 @@ async function openPageMenu(e, pv) {
     row('note', 'Add Note'),
     row('bookmark', 'Add Bookmark'),
     row('flag', 'Add Flag Here'),
+    row('pin', 'Pin an RFI, Submittal or Change Order Here…'),
     row('nextflag', 'Next Flag', '', flagCount > 0),
     row('prevflag', 'Previous Flag', '', flagCount > 0),
     '<hr>',
@@ -9454,6 +9471,7 @@ async function openPageMenu(e, pv) {
     else if (act === 'note') addNoteAt(pv, p);
     else if (act === 'bookmark') { setCurrentPage(pv.index); showLeftTab('bookmarks'); $('#bmAdd').click(); }
     else if (act === 'flag') addFlagAt(pv, p);
+    else if (act === 'pin') pinAt(pv, p);
     else if (act === 'nextflag') goToFlag(1);
     else if (act === 'prevflag') goToFlag(-1);
     else if (act === 'next') goToPage(pv.index + 1);
@@ -10476,7 +10494,8 @@ async function payBuiltOk(bytes, d = state) {
   // (with no pay data open, only a file that had some is read back: one with none can't gain any unseen
   // without a markup of it carrying pay data, which the list below would show)
   const plan = d.planChanges?.list?.length ? JSON.stringify(d.planChanges) : ''; // (its plan changes: the quantities before a change are nowhere else)
-  if (!plan && !hasPayData(want) && !hasPayData(payBackupOf(d))) {
+  const pins = d.pinLog?.list?.length ? JSON.stringify(d.pinLog) : ''; // (the same for its RFIs, submittals and change orders)
+  if (!plan && !pins && !hasPayData(want) && !hasPayData(payBackupOf(d))) {
     // (none here and none kept: not read back, which takes a while on a big set; but a file that has
     // pay data going in, when there's none here, is stopped the same way)
     const w = bytes.payWritten;
@@ -10490,6 +10509,8 @@ async function payBuiltOk(bytes, d = state) {
     got = payDataOf({ payItems: r.payItems || [], items: loadedItems(r.items.map(normalizeItem)) });
     const p = planFrom(r);
     got.plan = p ? JSON.stringify(p) : '';
+    const pl = pinsFrom(r);
+    got.pins = pl ? JSON.stringify(pl) : '';
   } catch (err) { got = null; console.error(err); }
   const row = (p) => JSON.stringify([String(p.no ?? ''), p.desc ?? '', p.unit ?? '', p.price ?? null, p.qty ?? null]);
   const wrong = [];
@@ -10498,6 +10519,7 @@ async function payBuiltOk(bytes, d = state) {
     const have = new Set(got.items.map(row));
     const items = want.items.filter((p) => !have.has(row(p))).length;
     if (plan && got.plan !== plan) wrong.push('the plan changes');
+    if (pins && got.pins !== pins) wrong.push('the list of RFIs, submittals and change orders');
     if (items || got.items.length !== want.items.length) wrong.push('the pay items list');
     // (both ways: missing or changed here, and any the new file has that isn't here)
     const ids = new Set([...Object.keys(want.tags), ...Object.keys(got.tags)]);
@@ -10910,13 +10932,14 @@ const pcAt = () => ({ n: pcLoad.now, id: pcId, raw: pcLoad.now?.raw });
 const pcStill = ({ n, id }) => !!n && pcLoad.now === n && pcId === id && (n.scope === 'set' ? n.set === dset : n.pdf === state.pdf);
 const pcList = (scope) => (scope === 'set' ? dset.payItems || [] : payItems());
 const pcChange = () => pcLoad.now?.plan.list.find((c) => c.id === pcId) || null;
-async function openPlanChange() {
+async function openPlanChange(id = null) { // (id: the one to show)
   if (!state.pdf && !dset) { alert('Open a PDF or a drawing set first.'); return; }
   finishEdit();
   $('#pcScope').innerHTML = `${state.pdf ? '<option value="doc">This PDF</option>' : ''}${dset ? `<option value="set">The whole set (${esc(dset.name)})</option>` : ''}`;
   // (this PDF's own, if it has some and the set has none)
   $('#pcScope').value = payOnSet() && !(state.planChanges?.list.length && !dset.planChanges?.list?.length) ? 'set' : 'doc';
-  pcId = null;
+  if (id) $('#pcScope').value = pinsOnSet() ? 'set' : 'doc';
+  pcId = id;
   await loadPlanChange();
   if (!$('#planDlg').open) $('#planDlg').showModal();
 }
@@ -11262,6 +11285,534 @@ $('#pcPdf').onclick = async () => {
     await saveExport(bytes, `${n.name || 'PlanMark'} - plan change ${c.no}.pdf`.replace(/[\\/:*?"<>|]/g, '-'), 'pdf', 'application/pdf');
   } catch (err) { console.error(err); alert(`Couldn't make the change order backup.\n\n${err.message || err}`); } finally { busy(null); }
 };
+
+// ---------- RFIs, submittals and change orders: pins on the sheets, one list (see pins.js) ----------
+//
+// The list is the open set's for its sheets' PDFs (kept in the set file), else the PDF's own (Undo works on
+// it). It's what counts: pins on open PDFs follow it, and pins in PDFs that aren't open say what they said
+// until Update Pins writes them again, or they're opened and saved. Never changed in place.
+const pinsFrom = (res) => (res.pinLog === undefined ? undefined : cleanPins(res.pinLog)); // (undefined: can't be read, left in the file as it is)
+const pinsOnSet = (d = state) => !!dset && (!d.pdf || setSheetPaths().has(d.fileHandle?.path));
+const pinsCleaned = new WeakMap();
+function setPins(set = dset) {
+  const raw = set?.pinLog;
+  if (raw == null || typeof raw !== 'object') return raw == null ? null : undefined;
+  if (!pinsCleaned.has(raw)) pinsCleaned.set(raw, cleanPins(raw));
+  return pinsCleaned.get(raw);
+}
+const pinLogNow = (d = state) => (pinsOnSet(d) ? setPins() : d.pinLog);
+const pinsOnDisk = new WeakMap(); // a set -> its list as last read or saved (an edit that fails goes back to it)
+const pinsHideClosed = () => store.get('pinsHideClosed', false);
+const PIN_LIST_BAD = 'The list of RFIs, submittals and change orders here isn\'t as this PlanMark knows it, so it\'s left as it is. A newer PlanMark may be able to read it.';
+
+// The pins on one open PDF say what the list says now. Not an undo step. Not on one whose signature allows no
+// markups, or in a live session. True if any changed.
+function syncPinsOf(d) {
+  if (!d.items?.some(isPin) || d.live || (d.sigLock && d.sigLock.p < 3)) return false;
+  const log = pinLogNow(d);
+  const by = new Map((log?.list || []).map((e) => [e.id, e]));
+  const gone = new Set(log?.gone || []);
+  let n = 0;
+  for (const it of d.items) {
+    if (!isPin(it)) continue;
+    const e = by.get(it.pin.id);
+    if (refreshPin(it, e || it.pin, e ? log : { id: it.pin.set }, textWidth, d.pages?.[it.page]?.rotate ?? null)) n++;
+  }
+  const left = gone.size ? d.items.filter((it) => !(isPin(it) && gone.has(it.pin.id))) : d.items;
+  if (left.length < d.items.length) { n++; d.items = left; }
+  return n > 0;
+}
+const syncPins = () => { const did = syncPinsOf(state); if (did && state.sel && !find(state.sel.id)) state.sel = null; return did; };
+// Every open PDF's (the one in front is drawn again). True if the one in front changed.
+function syncAllPins() {
+  for (const s of sessions) if (s !== active && get(s, 'pdf')) syncPinsOf(s);
+  const did = !!state.pdf && syncPins();
+  if (did) renderAll();
+  return did;
+}
+// A set PDF's markups read from disk, with its pins as the set's list has them (for an export).
+function withPinsNow(items) {
+  const d = { items, pages: null, pinLog: null };
+  const log = setPins();
+  const by = new Map((log?.list || []).map((e) => [e.id, e]));
+  d.items = items.filter((it) => !(isPin(it) && log?.gone.includes(it.pin.id)));
+  for (const it of d.items) if (isPin(it) && by.has(it.pin.id)) refreshPin(it, by.get(it.pin.id), log, textWidth);
+  return d.items;
+}
+
+// Puts a changed list in its place and keeps it. make(list) gives the new one; add(list): a pin to put on the
+// sheet with it. Gives the list kept, or null when it couldn't be (nothing is changed then).
+async function keepPins(make, add = null) {
+  if (state.live) { alert('RFIs, submittals and change orders can be looked at, but not added or changed, during a live session. End or leave the session first.'); return null; }
+  const was = pinLogNow();
+  if (was === undefined) { alert(PIN_LIST_BAD); return null; }
+  const tab = active;
+  const noMarks = () => { const lk = state.sigLock; if (!lk || lk.p > 2) return false; alert(`This PDF is ${sigLockText(lk)}, so ${add ? 'a pin can\'t be added' : 'its list can\'t be changed'} without breaking the signature.`); return true; };
+  if (!pinsOnSet()) {
+    if (noMarks() || !(await allowed('annotate')) || tab !== active) return null;
+    begin();
+    const log = make(state.pinLog || emptyPins());
+    state.pinLog = log;
+    if (add) state.items.push(add(log));
+    syncPins();
+    commit();
+    renderAll();
+    return log;
+  }
+  const set = dset;
+  if (isBexPath(set.path)) { alert('This set is a Bluebeam set (.bex), which has no place for a list of RFIs, submittals and change orders.\n\nMake a PlanMark set from the same PDFs (Sets panel › ⋯ › New set), and keep the list there.'); return null; }
+  if (add && (noMarks() || !(await allowed('annotate')) || tab !== active || dset !== set)) return null;
+  if (!pinsOnDisk.has(set)) pinsOnDisk.set(set, set.pinLog);
+  const log = make(setPins(set) || emptyPins());
+  set.pinLog = log;
+  let why = ''; let ok = false;
+  try { ok = await saveSet(set); } catch (err) { why = err.message || String(err); }
+  if (!ok) {
+    if (dset !== set) { $('#hint').textContent = 'That wasn\'t kept: the set was opened again, or another one was opened, meanwhile.'; return null; }
+    if (set.pinLog !== log) return null; // (an edit made since has this one in it, and waits for its own turn to be saved)
+    if (pinsOnDisk.get(set)) set.pinLog = pinsOnDisk.get(set); else delete set.pinLog;
+    alert(`That couldn't be saved in the set, so it wasn't kept.${why ? `\n\n${why}` : ''}`);
+    return null;
+  }
+  if (dset !== set) return null;
+  if (syncAllPins()) markDirty();
+  if (add && tab === active) { begin(); state.items.push(add(log)); commit(); renderAll(); }
+  return log;
+}
+
+// -- placing a pin --
+let pinToPlace = null; // the item whose pin the next click places (from the list); else the click asks
+async function pinAt(pv, p, id = null) {
+  if (state.live) { alert('Pins for RFIs, submittals and change orders can\'t be added during a live session. End or leave the session first.'); return; }
+  if (pinLogNow() === undefined) { alert(PIN_LIST_BAD); return; }
+  const tab = active; const pdf = state.pdf; const page = pv.index;
+  let e = id && (pinLogNow()?.list.find((x) => x.id === id) || state.items.find((it) => isPin(it) && it.pin.id === id)?.pin);
+  if (!e) {
+    const r = await pinDialog(null, { placing: true });
+    if (r?.act !== 'save') return;
+    e = r.e;
+  }
+  if (tab !== active || pdf !== state.pdf) { $('#hint').textContent = 'No pin was placed: another PDF came to the front.'; return; }
+  const vp = pv.pdfPage.getViewport({ scale: 1 });
+  let mark = null;
+  const log = await keepPins((l) => withEntry(l, { ...newEntry(e.k), ...e }), (l) => {
+    mark = newItem('flag', page, newPinMarkup(l.list.find((x) => x.id === e.id), l, p, pinSize(vp.width, vp.height), pv.rotate || 0, textWidth));
+    return mark;
+  });
+  if (!log || !mark || !find(mark.id)) return;
+  select(mark.id);
+  $('#hint').textContent = `${pinName(e)} is pinned here. Double-click the pin to see it; drag it to move it.`;
+}
+function startPin(id = null) {
+  if (!state.pdf) { alert('Open the sheet to pin it on first.'); return; }
+  setTool('pin');
+  pinToPlace = id;
+  if (id) $('#hint').textContent = 'Click the spot on the sheet. Go to another sheet first if it belongs there. Esc cancels.';
+}
+
+// -- a pin's Details --
+function pinProps(el, it, del) {
+  const log = pinLogNow();
+  const e = log?.list.find((x) => x.id === it.pin.id) || it.pin;
+  const k = PIN_KINDS[e.k];
+  const late = pinLate(e, todayYmd());
+  const row = (name, v, cls = '') => (v ? `<div class="prow"><span>${esc(name)}</span><b class="pval ${cls}">${esc(v)}</b></div>` : '');
+  const to = (x, name) => (x ? `<div class="prow"><span>${name}</span><button type="button" class="ablink" data-pin-open="${esc(x.id)}">${esc(pinLabel(x))}</button></div>` : '');
+  el.innerHTML = `<h3>${esc(pinName(e))}</h3>
+    ${e.t ? `<p class="pintitle">${esc(e.t)}</p>` : ''}
+    <label>Status <select id="pPinSt">${pinStatusOptions(e)}</select></label>
+    ${row('Who has it', e.who)}${row(k.sent, pinDay(e.sent))}${row('Due', e.due && `${pinDay(e.due)}${late ? ' (overdue)' : ''}`, late ? 'pinlate' : '')}${row(k.back, pinDay(e.back))}
+    ${e.amt != null ? row('Amount', fmtMoney(e.amt)) : ''}${to(log?.list.find((x) => x.id === e.link), 'Led to')}${(log?.list || []).filter((x) => x.link === e.id).map((x) => to(x, 'Came from')).join('')}
+    ${e.text ? `<p class="pinnotes">${esc(e.text)}</p>` : ''}
+    <div class="btns"><button type="button" id="pPinOpen" class="small primary">Open…</button>${e.doc ? '<button type="button" id="pPinDoc" class="small">Open its PDF</button>' : ''}<button type="button" id="pPinList" class="small">Show the list</button></div>
+    <p class="muted small">Deleting the pin takes it off this sheet. ${esc(pinName(e))} stays in the list.</p>
+    <div class="btns">${del}</div>`;
+  $('#pPinSt').onchange = async (ev) => { await changePin(e, { st: ev.target.value }, it.pin); renderProps(); };
+  $('#pPinOpen').onclick = () => editPin(e.id);
+  if ($('#pPinDoc')) $('#pPinDoc').onclick = () => openPinDoc(e);
+  $('#pPinList').onclick = () => openPins();
+  el.querySelectorAll('[data-pin-open]').forEach((b) => { b.onclick = () => editPin(b.dataset.pinOpen); });
+}
+const pinStatusOptions = (e) => {
+  const own = PIN_KINDS[e.k].st.map(([s]) => s);
+  return [...(e.st && !own.includes(e.st) ? [e.st] : []), ...own].map((s) => `<option${s === e.st ? ' selected' : ''}>${esc(s)}</option>`).join('');
+};
+// An item this list doesn't have yet (its pin came from another set or PDF): said before it's changed here.
+// (In a set it's simply taken into the set's list.)
+const pinElsewhere = (e, pin) => !pinsOnSet() && !!pin?.set && !state.pinLog?.list.some((x) => x.id === e.id) && pin.set !== state.pinLog?.id;
+async function changePin(e, patch, pin = null) {
+  if (pinElsewhere(e, pin) && !confirm(`${pinName(e)} is kept in another list (a drawing set's, or another PDF's), which isn't open.\n\nIt's best to open that set and change it there. What you change here is only in this PDF, and the set's list replaces it the next time this PDF is opened with the set.\n\nChange it here anyway?`)) return false;
+  return !!(await keepPins((log) => withEntry(log, { ...newEntry(e.k), ...(log.list.find((x) => x.id === e.id) || e), ...patch })));
+}
+
+// -- its document --
+const pinDocBase = () => (pinsOnSet() ? dset.path : state.fileHandle?.path) || '';
+async function openPinDoc(e) {
+  const path = e.doc && resolvePath(pinDocBase(), e.doc);
+  if (!path || !/\.pdf$/i.test(path)) { alert('That document can\'t be opened from here. Choose it again in the item\'s window.'); return false; }
+  try {
+    busy(`Opening ${baseName(path)}…`);
+    const { bytes, name } = await readPath(path);
+    busy(null);
+    await openBytes(bytes, name, { path });
+    return true;
+  } catch (err) { alert(`Couldn't open ${baseName(path)}. It may have been moved or renamed: choose it again in the item's window.\n\n${err.message || err}`); return false; } finally { busy(null); }
+}
+
+// -- one item's window --
+// id's item, or a new one. placing: it's for a pin on the sheet, so one already in the list can be picked.
+// → null, or { act: 'save' | 'place' | 'delete' | 'doc' | 'plan' | 'go', e, pin }
+let pinRowsNow = []; // (the rows of the list window, so an item's sheets can be shown)
+async function pinDialog(e, { placing = false, pins = [] } = {}) {
+  const dlg = $('#pinDlg');
+  if (dlg.open) return null;
+  const log = pinLogNow();
+  const list = log?.list || [];
+  const plans = (pinsOnSet() ? cleanPlan(dset.planChanges) : state.planChanges)?.list || [];
+  let cur = e || newEntry(store.get('pinKind', 'rfi'));
+  let doc = '';
+  const fill = () => {
+    const isNew = !e && !list.some((x) => x.id === cur.id);
+    const k = PIN_KINDS[cur.k];
+    $('#pneHead').textContent = isNew ? (placing ? 'Pin an RFI, submittal or change order' : 'New item') : pinName(cur);
+    $('#pneNo').value = cur.n || (isNew ? nextPinNo(list, cur.k) : '');
+    $('#pneTitle').value = cur.t || '';
+    $('#pneStatus').innerHTML = pinStatusOptions(cur);
+    $('#pneWho').value = cur.who || '';
+    $('#pneSentL').textContent = k.sent; $('#pneBackL').textContent = k.back;
+    $('#pneSent').value = cur.sent || ''; $('#pneDue').value = cur.due || ''; $('#pneBack').value = cur.back || '';
+    $('#pneText').value = cur.text || '';
+    $('#pneAmtRow').hidden = $('#pnePlanRow').hidden = cur.k !== 'co';
+    $('#pneAmt').value = cur.amt ?? '';
+    $('#pneLinkRow').hidden = cur.k === 'co';
+    $('#pneLink').innerHTML = `<option value="">None</option>${list.filter((x) => x.k === 'co').map((x) => `<option value="${esc(x.id)}"${x.id === cur.link ? ' selected' : ''}>${esc(`${pinLabel(x)} ${x.t}`.slice(0, 70))}</option>`).join('')}`;
+    $('#pnePlan').innerHTML = `<option value="">None</option>${plans.map((c) => `<option value="${esc(c.id)}"${c.id === cur.plan ? ' selected' : ''}>${esc(planName(c).slice(0, 70))}</option>`).join('')}`;
+    $('#pnePlanGo').disabled = !plans.some((c) => c.id === cur.plan);
+    doc = cur.doc || '';
+    docShown();
+    const from = list.filter((x) => x.link === cur.id);
+    $('#pneFrom').hidden = !from.length;
+    $('#pneFrom').textContent = `Came from ${from.map(pinLabel).join(', ')}.`;
+    $('#pneSheets').innerHTML = pins.length ? pins.map((p, i) => `<button type="button" class="ablink" data-go="${i}">${esc(p.where)}</button>`).join(' ') : '<span class="muted">Not on a sheet</span>';
+    $('#pneSheetsRow').hidden = isNew || placing;
+    $('#pneDelete').hidden = $('#pnePlace').hidden = isNew || placing;
+    $('#pneErr').hidden = true;
+  };
+  const docShown = () => { $('#pneDoc').textContent = doc ? baseName(doc) : 'None'; $('#pneDocGo').hidden = $('#pneDocX').hidden = !doc; };
+  const people = [...new Set(list.map((x) => x.who).filter(Boolean))].sort();
+  $('#pnePeople').innerHTML = people.map((n) => `<option value="${esc(n)}"></option>`).join('');
+  $('#pneItemRow').hidden = !!e;
+  const opt = (x) => `<option value="${esc(x.id)}">${esc(`${pinLabel(x)} ${x.t}`.slice(0, 80))}</option>`;
+  const sorted = pinRows(log, []).map((r) => r.e);
+  $('#pneItem').innerHTML = `${Object.entries(PIN_KINDS).map(([k, x]) => `<option value="new:${k}"${k === cur.k ? ' selected' : ''}>New ${esc(x.name === 'RFI' ? 'RFI' : x.name.toLowerCase())}</option>`).join('')}${placing && sorted.length ? `<optgroup label="In the list: open">${sorted.filter((x) => !pinClosed(x)).map(opt).join('')}</optgroup><optgroup label="In the list: closed">${sorted.filter(pinClosed).map(opt).join('')}</optgroup>` : ''}`;
+  $('#pneItem').onchange = () => {
+    const v = $('#pneItem').value;
+    if (v.startsWith('new:')) {
+      // (what was typed for a new one is kept when only its kind changes)
+      const typed = list.some((x) => x.id === cur.id) ? {} : { t: $('#pneTitle').value, who: $('#pneWho').value, text: $('#pneText').value, due: $('#pneDue').value };
+      cur = newEntry(v.slice(4), typed);
+      store.set('pinKind', cur.k);
+    } else cur = list.find((x) => x.id === v) || cur;
+    const kept = doc;
+    fill();
+    if (v.startsWith('new:') && kept && !cur.doc) { doc = kept; docShown(); }
+  };
+  const read = () => ({
+    ...cur, n: $('#pneNo').value.trim().replace(/^(rfi|submittal|sub|change order|cco|co)[\s#.:-]+(?=\d)/i, ''), t: $('#pneTitle').value.trim(), st: $('#pneStatus').value, who: $('#pneWho').value.trim(),
+    sent: $('#pneSent').value, due: $('#pneDue').value, back: $('#pneBack').value, text: $('#pneText').value.trim(), doc,
+    ...(cur.k === 'co' ? { amt: $('#pneAmt').value.trim() ? num($('#pneAmt').value) ?? NaN : null, plan: $('#pnePlan').value || null } : { link: $('#pneLink').value || null }),
+  });
+  const err = (t, el) => { $('#pneErr').textContent = t; $('#pneErr').hidden = false; el?.focus(); };
+  const finish = (act, more = {}) => {
+    const x = read();
+    if (!x.n) { err('Type its number.', $('#pneNo')); return; }
+    const same = list.find((y) => y.id !== x.id && pinKey(y.k, y.n) === pinKey(x.k, x.n));
+    if (same) { err(`${pinName(same)} is in the list already${same.t ? `: ${same.t}` : ''}. Use another number${placing ? ', or pick it under Item' : ''}.`, $('#pneNo')); return; }
+    if (x.amt !== null && x.amt !== undefined && !Number.isFinite(x.amt)) { err('The amount isn\'t a number.', $('#pneAmt')); return; }
+    out = { act, e: x, ...more };
+    dlg.close('ok');
+  };
+  let out = null;
+  $('#pneSave').textContent = placing ? 'Pin it' : 'Save';
+  $('#pneSave').onclick = () => finish('save');
+  $('#pnePlace').onclick = () => finish('place');
+  $('#pneDocGo').onclick = () => finish('doc');
+  $('#pnePlanGo').onclick = () => finish('plan');
+  $('#pnePlan').onchange = () => { $('#pnePlanGo').disabled = !$('#pnePlan').value; };
+  $('#pneSheets').onclick = (ev) => { const i = ev.target.closest('[data-go]')?.dataset.go; if (i) finish('go', { pin: pins[+i] }); };
+  $('#pneDocX').onclick = () => { doc = ''; docShown(); };
+  $('#pneDelete').onclick = () => { out = { act: 'delete', e: cur }; dlg.close('ok'); };
+  $('#pneDocPick').onclick = async () => {
+    const base = pinDocBase();
+    if (!base) { err('Save this PDF first: its documents are found from the folder it\'s in.'); return; }
+    let paths;
+    try { paths = await pickPaths(['pdf'], false); } catch (x) { err(x.message || String(x)); return; }
+    if (!paths?.length || !dlg.open) return;
+    const rel = relativePath(base, paths[0]);
+    // (a whole path would only work on this computer, and would put its folders' names in the PDF)
+    if (!resolvePath(base, rel) || (!pinsOnSet() && /^(\/|[A-Za-z]:)/.test(rel))) { err(`That PDF can't be linked from here. Put it on the same drive as the ${pinsOnSet() ? 'set' : 'drawing'}, in a folder next to it for example.`); return; }
+    doc = rel; docShown();
+  };
+  fill();
+  const shown = showDialog(dlg);
+  (e ? $('#pneStatus') : $('#pneTitle')).focus();
+  await shown;
+  return out;
+}
+// (Return in a field saves; the window's first button is Cancel's neighbor, not the one meant)
+$('#pinDlg').addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.matches('input, select') && !e.isComposing) { e.preventDefault(); $('#pneSave').click(); } });
+
+// Opens an item, and does what's picked there. rows: the list window's, when it's open.
+async function editPin(id) {
+  const log = pinLogNow();
+  if (log === undefined) { alert(PIN_LIST_BAD); return; }
+  const onSheet = state.items.filter((it) => isPin(it) && it.pin.id === id);
+  const row = ($('#pinsDlg').open && pinRowsNow.find((r) => r.e.id === id)) || null;
+  const was = log?.list.find((x) => x.id === id) || row?.e || onSheet[0]?.pin;
+  if (!was) return;
+  const e = { ...newEntry(was.k), ...was };
+  const pins = row?.pins || onSheet.map((it) => ({ it, where: hasLabels() ? pageLabel(it.page) : `p.${it.page + 1}` }));
+  const r = await pinDialog(e, { pins });
+  if (!r) return;
+  if (r.act === 'delete') { await deletePin(e, pins); return; }
+  if (JSON.stringify(r.e) !== JSON.stringify(e) && !(await changePin(e, r.e, onSheet[0]?.pin))) return;
+  if (r.act === 'save') { if ($('#pinsDlg').open) await loadPins(); return; }
+  $('#pinsDlg').close();
+  if (r.act === 'place') startPin(e.id);
+  else if (r.act === 'doc') await openPinDoc(r.e);
+  else if (r.act === 'plan') await openPlanChange(r.e.plan);
+  else if (r.act === 'go') await goToPin(r.pin);
+}
+async function deletePin(e, pins) {
+  const set = pinsOnSet();
+  const where = pinPlaces(pins);
+  if (!confirm(`Delete ${pinName(e)} from the list?\n\n${where.length ? `Its pins come off ${where.length > 6 ? `${where.length} sheets` : where.join(', ')}. ` : ''}${set ? 'This can\'t be undone. To keep a record of it, set its status to Void instead.' : 'You can undo this.'}`)) return;
+  if (await keepPins((log) => withoutEntry(log, e.id))) { renderAll(); if ($('#pinsDlg').open) await loadPins(); }
+}
+async function goToPin(p) {
+  if (p.sheet && p.path !== state.fileHandle?.path) await openVersion(p.sheet, p.ver);
+  const it = find(p.it.id);
+  if (!it) { $('#hint').textContent = 'That pin isn\'t on the sheet any more.'; return; }
+  pushNav();
+  select(it.id);
+  scrollToItem(it);
+}
+
+// -- the list --
+const pinFiles = new Map(); // path -> { disk, pins, log } as last read, used again while the file is the same
+async function readPinFile(path) {
+  const s = findOpen(path);
+  if (s && (get(s, 'dirty') || get(s, 'live'))) return { pins: get(s, 'items').filter(isPin), log: get(s, 'pinLog'), open: true };
+  const disk = await diskStamp(path);
+  const had = pinFiles.get(path);
+  if (had && abSameFile(had.disk, disk)) return had;
+  busy(`Reading ${baseName(path)}…`);
+  const res = await importPdf((await readPath(path)).bytes, () => '#1c62b9');
+  const f = { disk, pins: res.items.map(normalizeItem).filter(isPin), log: pinsFrom(res) };
+  pinFiles.set(path, f);
+  return f;
+}
+// Everything in the list with the sheets it's on. → { rows, unread: files, stale: [{ path, n }] }
+async function collectPins(scope) {
+  if (scope !== 'set') {
+    const old = oldSheets(state.items, state.pages.length);
+    const pins = state.items.filter((it) => isPin(it) && !old.has(it.page)).map((it) => ({ it, where: hasLabels() ? pageLabel(it.page) : `p.${it.page + 1}` }));
+    return { rows: pinRows(state.pinLog, pins), unread: [], stale: [] };
+  }
+  const log = setPins();
+  const byPath = new Map();
+  const unread = [];
+  for (const sheet of setOrder()) {
+    const ver = currentVersion(sheet);
+    const path = resolvePath(dset.path, ver.file);
+    if (!path) { unread.push(baseName(String(ver.file || sheet.number))); continue; }
+    if (!byPath.has(path)) byPath.set(path, []);
+    byPath.get(path).push({ sheet, ver });
+  }
+  const pins = []; const more = []; const stale = [];
+  try {
+    for (const [path, sheets] of byPath) {
+      let f;
+      try { f = await readPinFile(path); } catch (err) { console.warn('Pins', path, err); unread.push(baseName(path)); continue; }
+      if (f.log) more.push(...f.log.list.filter((e) => !f.log.gone.includes(e.id)));
+      for (const it of f.pins) {
+        const hit = sheets.find((x) => (x.ver.page || 0) === it.page);
+        if (hit) pins.push({ it, path, ...hit, where: hit.sheet.number || baseName(path) });
+      }
+      const n = f.open ? 0 : f.pins.filter((it) => pinStale(it, log)).length;
+      if (n) stale.push({ path, n });
+    }
+  } finally { busy(null); }
+  return { rows: pinRows(log, pins, more), unread, stale };
+}
+let pinsGot = null; // what the window shows: { rows, unread, stale }
+let pinsTurn = 0;
+const pinScope = () => $('#pnlScope').value;
+const shownPins = () => filterPins(pinsGot?.rows || [], { kind: $('#pnlKind').value, show: $('#pnlShow').value, q: $('#pnlSearch').value, today: todayYmd() });
+async function openPins() {
+  if (!state.pdf && !dset) { alert('Open a PDF or a drawing set first.'); return; }
+  if (pinLogNow() === undefined) { alert(PIN_LIST_BAD); return; }
+  finishEdit();
+  // (one list at a time: the set's for its sheets, else the PDF's own)
+  $('#pnlScope').innerHTML = pinsOnSet() ? `<option value="set">The whole set (${esc(dset.name)})</option>` : '<option value="doc">This PDF</option>';
+  $('#pnlHide').checked = pinsHideClosed();
+  await loadPins();
+  if (!$('#pinsDlg').open) $('#pinsDlg').showModal();
+}
+async function loadPins() {
+  const turn = ++pinsTurn;
+  const got = await collectPins(pinScope());
+  if (turn !== pinsTurn) return;
+  pinsGot = got; pinRowsNow = got.rows;
+  renderPins();
+}
+function renderPins() {
+  const { rows, unread, stale } = pinsGot;
+  const today = todayYmd();
+  const list = shownPins();
+  $('#pnlWhere').textContent = pinScope() === 'set' ? 'Sheets' : 'Pages';
+  $('#pnlBody').innerHTML = list.length ? list.map(({ e, pins }) => {
+    const seen = new Set();
+    const places = pins.map((p, i) => (seen.has(p.where) ? '' : (seen.add(p.where), `<button type="button" class="ablink" data-go="${i}">${esc(p.where)}</button>`))).join(' ');
+    return `<tr data-i="${rows.findIndex((r) => r.e === e)}" class="${pinLate(e, today) ? 'overdue' : ''}" tabindex="0" title="Click to open it">
+      <td><span class="pinchip${pinClosed(e) ? ' done' : ''}" style="--c:${PIN_KINDS[e.k].color}">${pinClosed(e) ? '✓ ' : ''}${esc(pinLabel(e))}</span></td>
+      <td class="txt">${esc(e.t)}</td><td>${places || '<span class="muted">Not on a sheet</span>'}</td><td>${esc(e.st)}</td><td>${esc(e.who)}</td><td class="due">${esc(pinDay(e.due))}</td></tr>`;
+  }).join('') : `<tr><td colspan="6" class="muted">${rows.length ? 'Nothing in the list matches.' : 'Nothing here yet. New item adds one; Import log brings in the log you keep in Excel; or pick the pin tool (Markup tools) and click a sheet.'}</td></tr>`;
+  $('#pnlSum').textContent = pinSummary(rows, today);
+  $('#pnlNote').textContent = unread.length ? `${unread.length === 1 ? 'A PDF' : `${unread.length} PDFs`} couldn't be read, so pins on ${unread.length === 1 ? 'it' : 'them'} aren't shown: ${unread.slice(0, 4).join(', ')}${unread.length > 4 ? '…' : ''}.` : '';
+  $('#pnlStale').hidden = !stale.length;
+  $('#pnlStaleText').textContent = `${stale.length === 1 ? 'A PDF that isn\'t open has pins' : `${stale.length} PDFs that aren't open have pins`} from before the latest changes. PlanMark shows them right; Bluebeam and Foxit show the old words until they're updated.`;
+  for (const b of ['#pnlXlsx', '#pnlPdf']) $(b).disabled = !rows.length;
+}
+['#pnlKind', '#pnlShow'].forEach((id) => { $(id).onchange = renderPins; });
+$('#pnlSearch').oninput = renderPins;
+$('#pnlHide').onchange = () => { store.set('pinsHideClosed', $('#pnlHide').checked); renderOverlays(); };
+$('#pnlBody').onclick = async (ev) => {
+  const row = pinsGot?.rows[+ev.target.closest('tr[data-i]')?.dataset.i];
+  if (!row) return;
+  const go = ev.target.closest('[data-go]');
+  if (go) { $('#pinsDlg').close(); await goToPin(row.pins[+go.dataset.go]); } else await editPin(row.e.id);
+};
+$('#pnlBody').onkeydown = (ev) => { if (ev.key === 'Enter' && ev.target.matches('tr')) { ev.preventDefault(); ev.target.click(); } };
+$('#pinsDlg form').onsubmit = (ev) => { if (ev.submitter?.value !== 'cancel') ev.preventDefault(); };
+$('#pnlNew').onclick = async () => {
+  const r = await pinDialog(null);
+  if (r?.act === 'save' && await keepPins((log) => withEntry(log, r.e))) await loadPins();
+};
+
+// Writes the pins in the set's PDFs that aren't open as the list has them now. One PDF at a time, each only if
+// it's still the one that was read; one that can't be done stays as it is and is named.
+$('#pnlUpdate').onclick = async () => {
+  const set = dset; const log = setPins();
+  const todo = pinsGot?.stale || [];
+  if (!log || !todo.length || $('#pnlForm').disabled) return;
+  const problems = []; const done = [];
+  let n = 0;
+  $('#pnlForm').disabled = true;
+  $('#pnlNote').textContent = '';
+  try {
+    for (const { path } of todo) {
+      busy(`Updating pins in ${baseName(path)}… (${++n} of ${todo.length})`);
+      let d = null;
+      const still = () => {
+        if (dset !== set || setPins() !== log) throw new Error('the set\'s list changed meanwhile');
+        const s = findOpen(path);
+        if (s && (get(s, 'dirty') || get(s, 'live'))) throw new Error('it\'s open with changes of its own. Save it, and its pins are saved with it');
+      };
+      try {
+        still();
+        const seen = pinFiles.get(path)?.disk;
+        if (!seen || !abSameFile(seen, await diskStamp(path))) throw new Error('it changed meanwhile. Open this list again and try once more');
+        d = await loadSetPdf(path);
+        if (d.sigLock && d.sigLock.p < 3) throw new Error(`it's ${sigLockText(d.sigLock)}, so its pins can't be changed without breaking the signature`);
+        d.items = withPinsNow(d.items);
+        await writePath(path, await setPdfBytes(d), { expect: seen, before: async () => still() });
+        done.push(path);
+      } catch (err) { console.warn('Update pins', path, err); problems.push(`${baseName(path)}: ${err.message || err}`); } finally { d?.pdf.destroy(); }
+    }
+    const front = active;
+    try { await reloadOpen(done); } catch (err) { problems.push(`Saved, but an open tab couldn't be refreshed: ${err.message || err}`); }
+    if (sessions.includes(front) && front !== active) switchTo(front);
+  } finally { $('#pnlForm').disabled = false; busy(null); }
+  await loadPins();
+  $('#pnlNote').textContent = `Updated the pins in ${plural(done.length, 'PDF')}. ${$('#pnlNote').textContent}`;
+  if (problems.length) alert(`These couldn't be updated and weren't changed:\n\n${problems.slice(0, 12).join('\n')}`);
+};
+
+// -- Excel and PDF --
+const pinsName = () => `${(pinScope() === 'set' ? dset.name : (state.fileName || 'PDF').replace(/\.pdf$/i, '')).replace(/[\\/:*?"<>|]+/g, '-')} - RFIs, submittals and change orders`;
+$('#pnlXlsx').onclick = async () => {
+  const list = shownPins();
+  const all = pinsGot.rows.map((r) => r.e);
+  const rows = [
+    [{ v: pinsName(), s: 't' }],
+    [`Saved from PlanMark ${new Date().toLocaleString()}. Change it here and bring it back with Import log: items are matched by kind and number.`],
+    PIN_COLUMNS.map((v) => ({ v, s: 'h' })),
+    ...list.map((r) => pinCells(r, all)),
+  ];
+  await saveExport(makeXlsx([{ name: 'Log', widths: [14, 9, 42, 20, 20, 14, 12, 16, 13, 11, 18, 44, 30], rows, freeze: 3 }]), `${pinsName()}.xlsx`, 'xlsx', XLSX_MIME);
+};
+// The list as a PDF: also the last pages of a combined set.
+const pinListPdf = (rows, name) => summaryPdf({
+  title: 'RFIs, submittals and change orders',
+  subtitle: [name, `${pinSummary(rows, todayYmd())}  ·  ${new Date().toLocaleString()}`],
+  columns: [['no', 'No.'], ['t', 'About'], ['on', 'Sheets'], ['st', 'Status'], ['who', 'Who has it'], ['sent', 'Sent or received'], ['due', 'Due'], ['amt', 'Amount']].map(([key, n]) => ({ key, name: n, align: key === 'amt' ? 'right' : 'left' })),
+  sections: Object.entries(PIN_KINDS).map(([k, x]) => ({ title: x.many, rows: rows.filter((r) => r.e.k === k).map(({ e, pins }) => ({ cells: { no: pinLabel(e), t: e.t, on: pinPlaces(pins).join(', ') || 'Not on a sheet', st: e.st, who: e.who, sent: pinDay(e.sent), due: `${pinDay(e.due)}${pinLate(e, todayYmd()) ? ' (overdue)' : ''}`, amt: e.amt == null ? '' : fmtMoney(e.amt) } })) })).filter((s) => s.rows.length),
+  grand: null,
+});
+$('#pnlPdf').onclick = async () => {
+  try {
+    busy('Making the list…');
+    const bytes = await pinListPdf(shownPins(), pinScope() === 'set' ? dset.name : state.fileName || '');
+    busy(null);
+    await saveExport(bytes, `${pinsName()}.pdf`, 'pdf', 'application/pdf', pinScope() === 'set' ? dirOf(dset.path) : undefined);
+  } catch (err) { alert(`Couldn't make the list.\n\n${err.message || err}`); } finally { busy(null); }
+};
+$('#pnlImport').onclick = async () => {
+  let bytes; let name;
+  if (HOST || window.__devPick) {
+    try {
+      const paths = await pickPaths(['xlsx', 'csv'], false);
+      if (!paths?.length) return;
+      ({ bytes, name } = await readPath(paths[0]));
+    } catch (err) { alert(err.message || String(err)); return; }
+  } else {
+    const inp = $('#respInput');
+    inp.value = '';
+    const f = await new Promise((done) => { inp.onchange = () => done(inp.files[0] || null); inp.click(); });
+    if (!f) return;
+    bytes = new Uint8Array(await f.arrayBuffer()); name = f.name;
+  }
+  let got;
+  try { got = readPinLog(/\.csv$/i.test(name) ? parseCsv(new TextDecoder().decode(bytes).replace(/^\uFEFF/, '')) : await readXlsx(bytes)); } catch (err) { alert(`Couldn't read ${name}.\n\n${err.message || err}`); return; }
+  if (!got?.rows.length) { alert(`No log was found in ${name}.\n\nPlanMark looks for a row of headings on the first sheet with a number (No., RFI #, Submittal No.…) and at least one more, such as Subject, Status, Date sent or Due. Nothing was changed.`); return; }
+  const unsaid = got.rows.filter((r) => !r.k).length;
+  let k = 'rfi';
+  if (unsaid) {
+    $('#pkText').textContent = `${name} doesn't say what ${unsaid === got.rows.length ? 'its items' : `${unsaid} of its items`} are.`;
+    if ((await showDialog($('#pinKindDlg'))) !== 'ok') return;
+    k = $('#pkKind').value;
+  }
+  // (worked out on the list as it is when it's put in)
+  const m = mergePinLog(pinLogNow(), got.rows, k);
+  if (!m.added && !m.changed) { alert(`Everything in ${name} is in the list already.`); return; }
+  if (!confirm(`Bring in ${name}?\n\n${m.added} new, ${m.changed} changed, ${m.same} the same. Items are matched by kind and number, and an empty cell changes nothing.${m.twice.length ? `\n\nIn the log more than once (the first row is used): ${m.twice.slice(0, 8).join(', ')}.` : ''}${got.odd ? `\n\n${plural(got.odd, 'date')} couldn't be read. What the cell says goes in the item's notes.` : ''}`)) return;
+  if (await keepPins((log) => mergePinLog(log, got.rows, k).log)) { await loadPins(); $('#pnlNote').textContent = `${m.added} added and ${m.changed} changed from ${name}.`; }
+};
+
+// -- for the as-built closeout --
+// What's open on a sheet, from its pins: a function from the sheet's markups to words.
+function openPinWords() {
+  const by = new Map((setPins()?.list || []).map((e) => [e.id, e]));
+  const gone = new Set(setPins()?.gone || []);
+  return (items) => [...new Map(items.filter((it) => isPin(it) && !gone.has(it.pin.id)).map((it) => [it.pin.id, by.get(it.pin.id) || it.pin])).values()].filter((e) => !pinClosed(e)).map((e) => `${pinName(e)} is still open${e.st ? ` (${e.st})` : ''}`);
+}
+// Open items that are on none of the set's current sheets.
+function abLoosePins() {
+  const on = new Set(ab.rows.flatMap((r) => abOn(ab.files.get(abPath(r.ver)), r.page)).filter(isPin).map((it) => it.pin.id));
+  const loose = (setPins()?.list || []).filter((e) => !pinClosed(e) && !on.has(e.id)).map(pinLabel);
+  return loose.length ? ` Still open, and not pinned on a sheet: ${loose.slice(0, 10).join(', ')}${loose.length > 10 ? ` and ${loose.length - 10} more` : ''}.` : '';
+}
 
 // ---------- estimates (see estimate.js) ----------
 //
@@ -14305,7 +14856,7 @@ function renderThumbs(keepPictures = false) { // keepPictures: only for a resize
 }
 // Flagged pages (right-click › Add Flag) show a flag on their thumbnail.
 function updateThumbFlags() {
-  const flagged = new Set(state.items.filter((it) => it.type === 'flag').map((it) => it.page));
+  const flagged = new Set(state.items.filter((it) => it.type === 'flag' && !isPin(it)).map((it) => it.page));
   document.querySelectorAll('#thumbs .thumb').forEach((t) => t.classList.toggle('flagged', flagged.has(+t.dataset.index)));
 }
 
@@ -14646,8 +15197,10 @@ async function runPageOpNow(label, fn, focusPage, need) {
     if (T) T.hold = true;
     state.stitch = remapStitch(state.stitch, r.remap); // (its regions and match lines move with their pages)
     state.planChanges = planAfterPages(plan, r);
+    if (r.pins) state.pinLog = r.pins(state.pinLog);
     if (state.sel && !find(state.sel.id)) state.sel = null;
     await loadDoc(r.bytes, true);
+    syncPins(); // (upright on a page that was turned)
     const same = samePages && sameItems && size() === wasSize;
     drawings.set(state.baseBytes, { sheets: same ? drawingOf(base).sheets : {}, edit: {} });
     if (T) T.hold = false;
@@ -14907,7 +15460,8 @@ async function slipSheetDialog() {
     const skip = n(out);
     $('#slSummary').textContent = slip.rows.length ? [`${rep} replace${rep === 1 ? 's' : ''} an old sheet`, add ? `${add} added at the end` : '', chain ? `${chain} earlier revision${chain === 1 ? '' : 's'} kept behind the latest, stamped` : '', skip ? `${skip} left out` : ''].filter(Boolean).join(', ') + '.' : '';
     $('#slOk').disabled = !rep && !add;
-    $('#slAlign').disabled = !$('#slCarry').checked;
+    $('#slPins').disabled = $('#slCarry').checked;
+    $('#slAlign').disabled = !$('#slCarry').checked && ($('#slPinsRow').hidden || !$('#slPins').checked);
   };
   const addFiles = async (files) => {
     for (const f of files) {
@@ -14941,11 +15495,13 @@ async function slipSheetDialog() {
   $('#slClear').onclick = () => { slip.files = []; slip.rows = []; draw(); };
   document.querySelectorAll('input[name=slMatch]').forEach((r) => { r.onchange = () => { match(); draw(); }; });
   document.querySelectorAll('input[name=slMode]').forEach((r) => { r.onchange = draw; });
-  $('#slCarry').onchange = draw;
+  $('#slCarry').onchange = $('#slPins').onchange = draw;
   const last = store.get('slipOpts', {});
   document.querySelector(`input[name=slMatch][value="${last.match === 'order' ? 'order' : 'sheet'}"]`).checked = true;
   document.querySelector(`input[name=slMode][value="${last.keep === false ? 'replace' : 'keep'}"]`).checked = true;
-  $('#slCarry').checked = last.carry ?? true;
+  $('#slCarry').checked = (last.carry ?? true) === true;
+  $('#slPins').checked = last.carry !== false;
+  $('#slPinsRow').hidden = !state.items.some(isPin);
   $('#slAlign').checked = last.align ?? true;
   draw();
   const shown = showDialog(dlg);
@@ -14954,7 +15510,7 @@ async function slipSheetDialog() {
   const opts = {
     match: document.querySelector('input[name=slMatch]:checked').value,
     keep: document.querySelector('input[name=slMode]:checked').value === 'keep',
-    carry: $('#slCarry').checked, align: $('#slAlign').checked,
+    carry: $('#slCarry').checked || (!$('#slPinsRow').hidden && $('#slPins').checked && 'pins'), align: $('#slAlign').checked,
   };
   store.set('slipOpts', opts);
   const { files, rows } = slip;
@@ -14994,7 +15550,7 @@ async function runSlipSheet(files, rows, opts) {
   const targets = new Set(rows.filter((r) => Number.isInteger(r.target)).map((r) => r.target));
   // Markups other apps made on the old sheets: the ones PlanMark can edit come along as its own.
   let leftBehind = 0;
-  if (opts.carry) {
+  if (opts.carry === true) { // ('pins': only RFI, submittal and change order pins come along)
     const on = (state.foreign || []).flatMap((list, pg) => (targets.has(pg) ? list : []));
     const refs = on.filter((f) => f.convertible).map((f) => f.ref);
     if (refs.length) { busy('Getting the old sheets’ markups ready…'); try { await convertForeignMany(refs); } catch (err) { console.error(err); } finally { busy(null); } }
@@ -15156,6 +15712,7 @@ function setTool(t) {
   if (t !== 'cutout') state.cutoutFor = null;
   if (t !== 'cloudplus') state.cloudFor = null;
   state.placeLegend = false;
+  pinToPlace = null;
   state.tool = t;
   state.draft = null;
   if (drag && DRAFT_DRAGS.has(drag.kind)) drag = null; // (a shape being dragged out is gone with it)
@@ -15870,8 +16427,11 @@ async function applyRedactionMarks(only = null) {
   sayCutWords(marks, pageName);
   $('#rdSet').hidden = !planInSet(pages);
   $('#rdPlan').hidden = !state.planChanges?.list.length;
+  $('#rdPins').hidden = !state.pinLog?.list.length;
+  $('#rdPinSet').hidden = !(pinsOnSet() && state.items.some((it) => isPin(it) && pages.includes(it.page)));
   if ((await showDialog($('#redactDlg'))) !== 'ok') return;
   if (state.planChanges === undefined && !confirm('This PDF has plan changes (the quantities from before a revision, for change orders) that this PlanMark can\'t read. A newer PlanMark may be able to.\n\nThey can\'t be checked for what you\'re redacting, so ALL of them are taken out of the redacted PDF. Keep a copy of the original: those quantities may not be anywhere else.\n\nOK: redact and take them out. Cancel: leave the PDF as it is.')) return;
+  if (state.pinLog === undefined && !confirm('This PDF has a list of RFIs, submittals and change orders that this PlanMark can\'t read. A newer PlanMark may be able to.\n\nIt can\'t be checked for what you\'re redacting, so the whole list is taken out of the redacted PDF. Keep a copy of the original.\n\nOK: redact and take it out. Cancel: leave the PDF as it is.')) return;
   // A signed PDF is saved by adding the changes after the signed version, which stays in the file
   // whole: what's redacted could be read back from it. Redacting for real means writing it anew.
   if (state.diskBytes) {
@@ -15900,6 +16460,7 @@ async function applyRedactionMarks(only = null) {
     deleted = alsoMarkups ? near.touched.size : 0;
     // (throws, with nothing changed, if any text outside the boxes would move or go)
     result = await redactChecked(bytes, byPage, { overlayText, approxWidth: standardWidth, hidden, nameOf: pageName });
+    const pinsGoing = new Set(alsoMarkups ? state.items.filter((it) => isPin(it) && near.touched.has(it.id)).map((it) => it.pin.id) : []);
     state.diskBytes = null; // (only now: a signed PDF that wasn't redacted keeps its signatures)
     return {
       bytes: result.bytes,
@@ -15909,6 +16470,8 @@ async function applyRedactionMarks(only = null) {
         takes: alsoMarkups ? near.touched : null,
         fix: (p) => redactPlan(p, byPage, new Set(state.items.filter((it) => it.type !== 'redact').map((it) => String(subjectOf(it)).slice(0, 120)))),
       },
+      // (an item whose pin goes with the redaction keeps its number and dates in the PDF's own list, and none of its words)
+      pins: (log) => (log ? redactPins(log, pinsGoing) : null),
       // (the bookmarks PlanMark holds would be written back with the next save)
       ...(hidden ? { after: () => { state.bookmarks = []; state.outlineDirty = false; } } : {}),
     };
@@ -19069,7 +19632,7 @@ onViewers('pointerdown', (e) => {
       startDrag(e, pv, { kind: 'marquee', start: pt, add: e.shiftKey || e.metaKey });
       return;
     }
-    if (state.painter) { paintItem(item); e.preventDefault(); return; }
+    if (state.painter) { if (isPin(item)) { $('#hint').textContent = 'A pin gets its look from its RFI, submittal or change order.'; } else paintItem(item); e.preventDefault(); return; }
     // A measurement's label (its length, area…) drags on its own, off the line.
     if (!h && e.target.closest?.('[data-lbl]') && !e.shiftKey && !e.metaKey && !e.ctrlKey && !item.locked) {
       e.preventDefault();
@@ -19176,6 +19739,7 @@ onViewers('pointerdown', (e) => {
     renderOverlay(pv);
     return;
   }
+  if (tool === 'pin') { e.preventDefault(); const id = pinToPlace; if (!toolLock || id) setTool('select'); pinAt(pv, pdfPt(pv, e), id); return; }
   if (tool === 'flag') { if (!toolLock) setTool('select'); addFlagAt(pv, pdfPt(pv, e), { quiet: toolLock }); return; }
   // Typewriter (as in Foxit): click and type; click somewhere else and keep typing there (the text just
   // typed is finished by that click); click typewriter text to change it. The tool stays on until Esc.
@@ -22850,7 +23414,7 @@ function transformItem(it, M, extra = {}) {
       const [hw, hh] = [(Math.abs(r[2] - r[0]) / 2) * g, (Math.abs(r[3] - r[1]) / 2) * g];
       c.rect = [m[0] - hw, m[1] - hh, m[0] + hw, m[1] + hh];
       const turn = (Math.atan2(M[1], M[0]) * 180) / Math.PI;
-      if (!flip && ROTATABLE.has(it.type) && !it.pts && Math.abs(turn) > 0.05) {
+      if (!flip && ROTATABLE.has(it.type) && !isPin(it) && !it.pts && Math.abs(turn) > 0.05) {
         const deg = ((((it.angle || 0) + turn + 180) % 360) + 360) % 360 - 180;
         if (it.type === 'stamp') setStampAngle(c, deg); else if (Math.abs(deg) < 0.05) delete c.angle; else c.angle = Math.round(deg * 10) / 10;
       }
@@ -32927,9 +33491,10 @@ async function holdSetSaves() {
 }
 async function saveSetNow(set, expect = null) {
   if (!expect && (await setChangedElsewhere(set?.path, set)) === 'reloaded') return false;
+  const pinsWent = set.pinLog;
   const went = set.planChanges; // (as it goes in: an edit made while it's being written waits for its own save)
   const ok = await writeSet(set, expect);
-  if (ok) pcOnDisk.set(set, went);
+  if (ok) { pcOnDisk.set(set, went); pinsOnDisk.set(set, pinsWent); }
   return ok;
 }
 // A file's version as the app gave it back when it wrote it (so a change right after it still shows).
@@ -33037,6 +33602,8 @@ async function loadSet(path) {
     dset = { ...set, path, bexRaw: text, stamp };
   } else dset = { ...parseSet(text), path, stamp };
   pcOnDisk.set(dset, dset.planChanges);
+  pinsOnDisk.set(dset, dset.pinLog);
+  syncAllPins(); // (tabs open already show what the set's list says)
   if (ensureCatRules()) saveSetQuietly();
   setTextCache.clear();
   store.set('lastSet', path);
@@ -33080,6 +33647,8 @@ async function saveBexDialog() {
     if (saved !== guess.replace(/\\/g, '/')) await writePath(saved, text(saved));
     syncBluebeamTags(true);
     if (isBexPath(dset.path)) { $('#hint').textContent = `Saved a copy, “${baseName(r.path)}” (${dset.sheets.length} sheets).`; return; }
+    // (its list of RFIs, submittals and change orders has no place in a .bex: it would be gone with the next save)
+    if (dset.pinLog) { $('#hint').textContent = `Saved a copy, “${baseName(r.path)}”. This set stays a PlanMark set: a .bex can't hold its list of RFIs, submittals and change orders.`; return; }
     if (confirm(`Saved “${baseName(r.path)}” (${dset.sheets.length} sheets).\n\nKeep working in the .bex from now on?\n\nOK: this set saves into the .bex, which both PlanMark and Bluebeam open (PlanMark's extras, like category rules and tags, are kept inside it too).\nCancel: keep the PlanMark set file; the .bex is just a copy.`)) {
       // The sheets' files are kept relative to the set's file: the same files, seen from the .bex's folder.
       const old = dset.path;
@@ -33551,6 +34120,8 @@ async function exportSetPdf(only = null, { print = false, revs = 'latest' } = {}
   $('#spBookmarks').checked = store.get('setPdfBookmarks', true);
   $('#spLabels').checked = store.get('setPdfLabels', true);
   $('#spBmRow').hidden = print;
+  $('#spPinsRow').hidden = print || !setPins()?.list.length;
+  $('#spPins').checked = store.get('setPdfPins', false);
   // (in a browser the sheets open in a new tab, and its own print window sizes them)
   $('#spSizeRow').hidden = $('#spSizeNote').hidden = !print || (!HOST && !window.__printSink);
   const kept = store.get('setPrintSize', 'fit');
@@ -33566,6 +34137,7 @@ async function exportSetPdf(only = null, { print = false, revs = 'latest' } = {}
   store.set('setPdfMarkups', markups ? 'with' : 'without');
   store.set('setPdfBookmarks', $('#spBookmarks').checked);
   store.set('setPdfLabels', $('#spLabels').checked);
+  if (!$('#spPinsRow').hidden) store.set('setPdfPins', $('#spPins').checked);
   const scaling = $('#spSize').value;
   if (print) store.set('setPrintSize', scaling);
   const list = $('#spWhich').value === 'picked' && picked ? picked : setOrder();
@@ -33591,7 +34163,7 @@ async function exportSetPdf(only = null, { print = false, revs = 'latest' } = {}
         const res = await importPdf(bytes, () => '#1c62b9');
         (res.assets || []).forEach(addAsset);
         const pages = [...pageSet].filter((p) => p < res.pageCount).sort((a, b) => a - b);
-        const items = res.items.map(normalizeItem);
+        const items = withPinsNow(res.items.map(normalizeItem));
         const unsure = [];
         // Printing: signatures, form fields and other apps' markups are drawn into the pages, as in the Print
         // window. Putting the sheets together leaves the form behind, and Windows draws no fields without it.
@@ -33623,6 +34195,16 @@ async function exportSetPdf(only = null, { print = false, revs = 'latest' } = {}
       labels.push(sh.number ? `${sh.number}${revs !== 'latest' && v.rev ? ` Rev ${v.rev}` : ''}` : '');
     }
     if (!parts.length) { busy(null); alert(`No sheets could be read.${missing.length ? `\n\n${missing.slice(0, 6).join('\n')}` : ''}`); return; }
+    if (!print && !$('#spPinsRow').hidden && $('#spPins').checked) {
+      busy('Adding the list of RFIs, submittals and change orders…');
+      const all = await collectPins('set');
+      // (not handed over as the whole list when it may not be)
+      if (all.unread.length) { busy(null); if (!confirm(`${all.unread.length === 1 ? 'A PDF' : `${all.unread.length} PDFs`} couldn't be read for the list of RFIs, submittals and change orders, so it may not say every sheet they're on:\n\n${all.unread.slice(0, 6).join('\n')}\n\nAdd the list anyway?`)) return; }
+      const bytes = await pinListPdf(all.rows, dset.name);
+      const count = (await pdfjsLib.getDocument({ data: bytes.slice(), isEvalSupported: false }).promise).numPages;
+      bm.push({ title: 'RFIs, submittals and change orders', page: parts.length });
+      for (let i = 0; i < count; i++) { parts.push({ bytes, page: i }); labels.push(`List ${i + 1}`); }
+    }
     const note = print ? leftOutOfPrint(leftOut) : '';
     if (note) { busy(null); if (!confirm(`${note}Print anyway?`)) return; }
     busy(`Putting ${parts.length} sheets together…`);
@@ -34146,12 +34728,13 @@ async function setOptionsDialog(tab = 'sort') {
   $('#soGroup').innerHTML = ''; $('#soSort').innerHTML = ''; $('#soShow').innerHTML = '';
   $('#soDesc').value = v.desc ? '1' : '';
   $('#soCarry').checked = ro.carry ?? true;
+  $('#soPins').checked = ro.pins ?? true;
   $('#soAlign').checked = ro.align ?? store.get('setAlign', true);
   $('#soStamp').checked = ro.stamp ?? true;
   $('#soReport').checked = ro.report ?? store.get('setReport', true);
   const place = ro.place ?? store.get('setPlace', 'own');
   for (const r of document.getElementsByName('soPlace')) r.checked = r.value === place;
-  $('#soCarry').onchange = () => { $('#soAlign').disabled = !$('#soCarry').checked; };
+  $('#soCarry').onchange = $('#soPins').onchange = () => { $('#soPins').disabled = $('#soCarry').checked; $('#soAlign').disabled = !$('#soCarry').checked && !$('#soPins').checked; };
   $('#soCarry').onchange();
   // Categories
   $('#soAuto').checked = !!dset.autoCat;
@@ -34287,7 +34870,7 @@ async function setOptionsDialog(tab = 'sort') {
   v.desc = $('#soDesc').value === '1';
   const shown = new Set([...$('#soShow').querySelectorAll('input:checked')].map((i) => i.value));
   v.show = { number: shown.has('number'), title: shown.has('title'), rev: shown.has('rev'), file: shown.has('file'), tags: tags.filter((t) => shown.has(`tag:${t.id}`)).map((t) => t.id) };
-  dset.revOpts = { carry: $('#soCarry').checked, align: $('#soAlign').checked, stamp: $('#soStamp').checked, report: $('#soReport').checked,
+  dset.revOpts = { carry: $('#soCarry').checked, pins: $('#soPins').checked, align: $('#soAlign').checked, stamp: $('#soStamp').checked, report: $('#soReport').checked,
     place: [...document.getElementsByName('soPlace')].find((r) => r.checked)?.value || 'own' };
   orderCatsByRules(); // the panel's groups follow the list's order (the ↑ ↓ arrows)
   let moved = 0;
@@ -34760,16 +35343,17 @@ async function addDrawingsDialog() {
   $('#daDate').value = today();
   const ro = dset.revOpts || {};
   $('#daCarry').checked = ro.carry ?? true;
+  $('#daPins').checked = ro.pins ?? true;
   $('#daStamp').checked = ro.stamp ?? true;
   $('#daAlign').checked = ro.align ?? store.get('setAlign', true);
   $('#daReport').checked = ro.report ?? store.get('setReport', true);
-  $('#daCarry').onchange = () => { $('#daAlign').disabled = !$('#daCarry').checked; };
+  $('#daCarry').onchange = $('#daPins').onchange = () => { $('#daPins').disabled = $('#daCarry').checked; $('#daAlign').disabled = !$('#daCarry').checked && !$('#daPins').checked; };
   $('#daCarry').onchange();
   ((ro.place ?? store.get('setPlace', 'own')) === 'merge' ? $('#daMerge') : $('#daOwn')).checked = true;
   draw();
   if ((await showDialog($('#addDlg'))) !== 'ok') return;
   await applyDrawings(rows.filter((r) => r.include), {
-    place: (store.set('setPlace', $('#daMerge').checked ? 'merge' : 'own'), $('#daMerge').checked ? 'merge' : 'own'), carry: $('#daCarry').checked, stamp: $('#daStamp').checked, date: $('#daDate').value || today(),
+    place: (store.set('setPlace', $('#daMerge').checked ? 'merge' : 'own'), $('#daMerge').checked ? 'merge' : 'own'), carry: $('#daCarry').checked || ($('#daPins').checked && 'pins'), stamp: $('#daStamp').checked, date: $('#daDate').value || today(),
     align: (store.set('setAlign', $('#daAlign').checked), $('#daAlign').checked),
     report: (store.set('setReport', $('#daReport').checked), $('#daReport').checked),
   });
@@ -34863,7 +35447,7 @@ const abSameFile = (a, b) => !!a && !!b && a.mtime === b.mtime && a.size === b.s
 const abPath = (v) => resolvePath(dset.path, v.file);
 const abOn = (f, page) => (f?.items || []).filter((it) => it.page === page);
 // A field change: any markup but what PlanMark or the set puts there.
-const abMarks = (f, page) => abOn(f, page).filter((it) => !it.asBuilt && !it.superseded && !isPlainAsBuilt(it) && !it.hidden && !NO_COMMENT.has(it.type)).length + (f?.foreign?.[page]?.length || 0);
+const abMarks = (f, page) => abOn(f, page).filter((it) => !it.asBuilt && !it.superseded && !isPin(it) && !isPlainAsBuilt(it) && !it.hidden && !NO_COMMENT.has(it.type)).length + (f?.foreign?.[page]?.length || 0);
 
 // (without its version on disk, nothing could tell later that it's still the PDF someone answered for:
 // it's listed as not readable, and can't be answered, stamped or cleared until the window is opened again)
@@ -34884,6 +35468,7 @@ async function abRead(path) {
 
 function abRows() {
   const info = asBuiltInfo(dset);
+  const openPinsOn = openPinWords();
   return setOrder().map((sheet) => {
     const ver = currentVersion(sheet);
     const page = ver.page || 0;
@@ -34897,7 +35482,7 @@ function abRows() {
     const marks = abMarks(f, page);
     const error = f?.error || (f?.pages && page >= f.pages ? 'the PDF doesn\'t have this page' : '');
     const plain = on.some(isPlainAsBuilt) || (f?.foreign?.[page] || []).some((x) => isPlainAsBuilt({ type: x.kind === 'Stamp' ? 'stamp' : '', text: `${x.contents || ''} ${x.subject || ''}` }));
-    const r = sheetNeeds({ info, answer, stamps, plain, ask: ver.asBuilt === ASK_AGAIN, before: old ? old.rev || '' : null, rev: ver.rev || '', issues: open.length, issue: open.length ? issueText(open[0]).slice(0, 60) : '', error });
+    const r = sheetNeeds({ info, answer, stamps, plain, ask: ver.asBuilt === ASK_AGAIN, before: old ? old.rev || '' : null, rev: ver.rev || '', issues: open.length, issue: open.length ? issueText(open[0]).slice(0, 60) : '', pins: openPinsOn(on), error });
     return { sheet, ver, page, stamps, answer, ask: ver.asBuilt === ASK_AGAIN, marks, issues: open.length, error, ...r };
   });
 }
@@ -35033,6 +35618,7 @@ async function openAsBuilt() {
   } finally { busy(null); }
   ab.was = abKept();
   renderAsBuilt();
+  $('#abNote').textContent += abLoosePins();
   dlg.showModal();
 }
 
@@ -35252,7 +35838,7 @@ $('#abList').onclick = async () => {
     busy('Making the list…');
     const bytes = await summaryPdf({
       title: 'As-built closeout',
-      subtitle: [dset.name, `Contract number: ${info.contract || 'not filled in'}  ·  Resident engineer: ${info.engineer || 'not filled in'}  ·  Contract accepted: ${stampDate(info.accepted) || 'not filled in'}`, `${abSummary(rows)}  ·  ${new Date().toLocaleString()}`],
+      subtitle: [dset.name, `Contract number: ${info.contract || 'not filled in'}  ·  Resident engineer: ${info.engineer || 'not filled in'}  ·  Contract accepted: ${stampDate(info.accepted) || 'not filled in'}`, ...[abLoosePins().trim()].filter(Boolean), `${abSummary(rows)}  ·  ${new Date().toLocaleString()}`],
       columns: [['sheet', 'Sheet'], ['title', 'Title'], ['rev', 'Rev'], ['stamp', 'Stamp'], ['changes', 'Changes'], ['issues', 'Open issues'], ['needs', 'What it needs']].map(([key, name]) => ({ key, name, align: 'left' })),
       sections: [...(bad.length ? [{ title: 'Needs attention', rows: bad.map((r) => ({ cells: cells(r) })) }] : []), { title: 'Every sheet', rows: rows.map((r) => ({ cells: cells(r) })) }],
       grand: null,
@@ -35419,7 +36005,7 @@ async function applyDrawingsHeld(rows, opts, letGo) {
           const map = pageMapper(oldPage, newPage, T);
           const hasVp = own.some((it) => it.type === 'viewport');
           for (const it of [...old.items]) {
-            if (it.page !== at + 1 || it.superseded || it.asBuilt || it.type === 'link' || it.type === 'field' || (it.type === 'viewport' && hasVp)) continue;
+            if (it.page !== at + 1 || it.superseded || it.asBuilt || (opts.carry === 'pins' && !isPin(it)) || it.type === 'link' || it.type === 'field' || (it.type === 'viewport' && hasVp)) continue;
             const c = moveItem(it, map, at, it.type === 'viewport' ? {} : { carriedFrom: from });
             old.items.push(c);
             planTo.set(`${sheet.id}|${it.id}`, c.id);
@@ -35439,7 +36025,7 @@ async function applyDrawingsHeld(rows, opts, letGo) {
           const hasVp = nd.items.some((it) => it.type === 'viewport' && it.page === r.page);
           const over = [];
           for (const it of [...old.items]) {
-            if (it.page !== prev.page || it.superseded || it.asBuilt || it.type === 'link' || it.type === 'field' || (it.type === 'viewport' && hasVp)) continue;
+            if (it.page !== prev.page || it.superseded || it.asBuilt || (opts.carry === 'pins' && !isPin(it)) || it.type === 'link' || it.type === 'field' || (it.type === 'viewport' && hasVp)) continue;
             const c = moveItem(it, map, r.page, it.type === 'viewport' ? {} : { carriedFrom: from });
             nd.items.push(c);
             planTo.set(`${sheet.id}|${it.id}`, c.id);
@@ -36807,8 +37393,9 @@ const DOC_KEYS = [
   'currentPage', 'dirty', 'layers', 'layerKeys', 'activeLayer', 'ocConfig', 'removedLayers', 'renamedLayers', 'layerStates', 'layerStateCur', 'layerStatesTouched',
   'bookmarks', 'pageLabels', 'outlineDirty', 'labelsDirty', 'columns', 'formValues', 'foreign', 'fsel',
   'crypt', 'fileStamp', 'editSeq', 'autoSeq', 'lastEditAt', 'diskSeen', 'saveDir', 'sigs', 'diskBytes', 'viewMode', 'fit',
-  'native', 'ocDefault', 'taking', 'sigLock', 'itemsAtOpen', 'planAtOpen', 'live', 'liveRemote', 'liveLeft', 'project', 'listView', 'stitch', 'takeEdits', 'looks',
+  'native', 'ocDefault', 'taking', 'sigLock', 'itemsAtOpen', 'planAtOpen', 'pinsAtOpen', 'live', 'liveRemote', 'liveLeft', 'project', 'listView', 'stitch', 'takeEdits', 'looks',
   'planChanges', // (its plan changes: see planchange.js)
+  'pinLog', // (its RFIs, submittals and change orders, when it isn't a set's: see pins.js)
   // Each PDF's own pay items, estimate and assemblies (2026-12-14: they weren't parked, so with two PDFs
   // open, switching tabs left the other PDF's list in front: pay items seemed gone, or the wrong list
   // was saved into a file. That was how the owner's pay data went missing.)
@@ -36826,8 +37413,8 @@ const blankDoc = () => ({
   layers: [], layerKeys: null, activeLayer: '', ocConfig: null, removedLayers: [], renamedLayers: [], layerStates: [], layerStateCur: '', layerStatesTouched: false,
   bookmarks: [], pageLabels: null, outlineDirty: false, labelsDirty: false, columns: [], formValues: {}, foreign: [], fsel: null,
   crypt: null, fileStamp: null, editSeq: 0, autoSeq: 0, lastEditAt: 0, diskSeen: null, saveDir: null, sigs: [], diskBytes: null,
-  viewMode: openViewMode(), fit: null, native: null, ocDefault: null, taking: [], sigLock: null, itemsAtOpen: undefined, planAtOpen: undefined, takeEdits: null, looks: null,
-  payItems: [], payItemsDirty: false, estimate: null, estimateDirty: false, assemblies: [], planChanges: null,
+  viewMode: openViewMode(), fit: null, native: null, ocDefault: null, taking: [], sigLock: null, itemsAtOpen: undefined, planAtOpen: undefined, pinsAtOpen: undefined, takeEdits: null, looks: null,
+  payItems: [], payItemsDirty: false, estimate: null, estimateDirty: false, assemblies: [], planChanges: null, pinLog: null,
   multi: null, csel: null, textSel: null, overwriteStamp: null,
   saveAsName: '', saveAsFor: null,
 });
@@ -39740,6 +40327,8 @@ function symbolFromItems(list, name) {
 
 async function addToToolChest(arg) {
   const list = Array.isArray(arg) ? arg : [arg];
+  // (a pin stands for one item in one list: a tool made from it would pin that item again and again)
+  if (list.some(isPin)) { $('#hint').textContent = 'Pins can\'t go in the Library. To pin one again, use the Pin tool and pick it from the list.'; return; }
   if (list.length > 1) { addSymbolToToolChest(list); return; }
   const it = list[0];
   $('#toolSymNote').hidden = true;
@@ -40719,6 +41308,7 @@ const layerOpts = (d = state, set = dset) => ({
   assemblies: usedAssemblies(d),
   stitch: d.stitch || undefined,
   planChanges: d.planChanges, // (undefined: couldn't be read, so the file's own stay)
+  pinLog: d.pinLog, // (the same)
   formValues: Object.keys(d.formValues).length ? d.formValues : undefined,
   getFont: HOST ? fontFile : null, // installed fonts picked for fields made in PlanMark
 });
@@ -40728,7 +41318,7 @@ const buildPdf = async (d = state, set = dset) => exportPdf(await settleTaking(d
 // password don't reach it. (Pictures and the PDF's own bytes are never changed in place, so they're
 // shared, not copied.)
 const COPIED_KEYS = ['items', 'layers', 'layerStates', 'removedLayers', 'renamedLayers', 'bookmarks', 'pageLabels', 'columns',
-  'listView', 'payItems', 'estimate', 'assemblies', 'stitch', 'planChanges', 'formValues', 'taking'];
+  'listView', 'payItems', 'estimate', 'assemblies', 'stitch', 'planChanges', 'pinLog', 'formValues', 'taking'];
 function captureDoc(d) {
   const c = Object.fromEntries(DOC_KEYS.map((k) => [k, d[k]]));
   c.pages = [...(d.pages || [])];
@@ -41110,7 +41700,7 @@ async function savedSigned(bytes, tab = active) {
     // these bytes). Written wherever it lives by then (it may have come to the front meanwhile).
     const sigs = await readSignatures(bytes, cryptPw(get(tab, 'crypt')));
     const d = tab === active ? state : tab;
-    Object.assign(d, { diskBytes: bytes, sigs, sigLock: sigLockOf(sigs), itemsAtOpen: JSON.stringify(d.items), planAtOpen: d.planChanges });
+    Object.assign(d, { diskBytes: bytes, sigs, sigLock: sigLockOf(sigs), itemsAtOpen: JSON.stringify(d.items), planAtOpen: d.planChanges, pinsAtOpen: d.pinLog });
     if (tab === active) { updateSigLockBadge(); renderSigs(); checkSignatures(active); }
     return;
   }
@@ -41119,6 +41709,7 @@ async function savedSigned(bytes, tab = active) {
   computeSigLock();
   state.itemsAtOpen = JSON.stringify(state.items);
   state.planAtOpen = state.planChanges;
+  state.pinsAtOpen = state.pinLog;
   renderSigs();
   checkSignatures(active);
 }
@@ -42502,6 +43093,7 @@ function hostCmds() {
     payItems: () => openPayItems(),
     payEstimate: () => openPayEstimate(),
     planChange: () => openPlanChange(),
+    pins: () => openPins(),
     cropPreset: () => cropPresetDialog(),
     legend: () => state.pdf && startLegend({ fromTool: true }),
     batchLink: () => openBatchLink(),
@@ -42607,7 +43199,7 @@ var MENU_MOVED = {
   review: [['cmd:columns', 'Markup Columns…']],
 };
 // Review commands in the Tools menu (the rest are in File › Export and File › Import, or Measure).
-const MENU_REVIEW = ['table', 'report', 'issues']; // (Compare is in the Page menu)
+const MENU_REVIEW = ['table', 'report', 'issues', 'pins']; // (Compare is in the Page menu)
 // Your stamps (from the Library), for Tools › Stamps.
 function menuStamps() {
   try {
@@ -42877,7 +43469,7 @@ const MENU_COMMANDS = [
   ['zoomIn', 'Zoom In', '⌘='], ['zoomOut', 'Zoom Out', '⌘−'], ['fitPage', 'Fit Page', '⌘9'], ['fit', 'Fit Width', '⌘0'],
   ['rulers', 'Rulers (show / hide)', '⌘R'], ['split', 'Split View', '⌘2'], ['toggleSync', 'Sync Split View (on / off)'], ['toggleRibbon', 'Ribbon toolbar (on / off)'], ['present', 'Present (full screen)', '⌘↩'], ['fadeDrawing', 'Fade Drawing (on / off)'], ['thinLines', 'Thin Lines (on / off)'], ['countLabels', 'Count Labels (show / hide)'], ['checkTakeoff', 'Check Takeoff'], ['reuseTrace', 'Use for Other Items (selected length, area or volume)'], ['takeMeasurements', 'Make measurements from other apps editable'], ['presentStart', 'Present from First Page', '⇧⌘↩'], ['singlePage', 'Single Page view', '⌘4'], ['continuous', 'Continuous view', '⌘5'],
   ['nextPage', 'Next Page', '⌘→'], ['prevPage', 'Previous Page', '⌘←'], ['goBack', 'Back (previous view)', '⌥←'], ['bookmarks', 'Bookmarks', '⌥B'], ['addBookmark', 'Add Bookmark', '⌘B'],
-  ['markupsTable', 'Markups Table', '⌥L'], ['goToPage', 'Go to Page', '⌘L'], ['headerFooter', 'Headers & Footers'], ['batesNumbers', 'Bates Numbering'], ['uncrop', 'Uncrop Pages'], ['reduceSize', 'Reduce File Size'], ['security', 'Security (Passwords and Permissions)'], ['mergeMarkups', 'Merge Markups from Copies'], ['importBax', 'Import Markups (.bax or .fdf file)'], ['exportFdf', 'Export Markups (.fdf file)'], ['assemblies', 'Assemblies (takeoff recipes)'], ['assemblyTakeoff', 'Assembly Takeoff (materials and cost)'], ['estimate', 'Estimate (priced bid)'], ['issues', 'Issues'], ['exportSet', 'Export Set as One PDF'], ['asBuilt', 'As-built Closeout (stamp a drawing set and list what is missing)'], ['payItems', 'Pay Items'], ['payEstimate', 'Pay Estimate'], ['planChange', 'Plan Change'], ['cropPreset', 'Crop with a Preset'], ['legend', 'Place a Legend'], ['batchLink', 'Batch Link'], ['shortcuts', 'Keyboard Shortcuts', '⌘/'], ['nextSheet', 'Next Sheet in Set', '⌥⌘]'], ['prevSheet', 'Previous Sheet in Set', '⌥⌘['],
+  ['markupsTable', 'Markups Table', '⌥L'], ['goToPage', 'Go to Page', '⌘L'], ['headerFooter', 'Headers & Footers'], ['batesNumbers', 'Bates Numbering'], ['uncrop', 'Uncrop Pages'], ['reduceSize', 'Reduce File Size'], ['security', 'Security (Passwords and Permissions)'], ['mergeMarkups', 'Merge Markups from Copies'], ['importBax', 'Import Markups (.bax or .fdf file)'], ['exportFdf', 'Export Markups (.fdf file)'], ['assemblies', 'Assemblies (takeoff recipes)'], ['assemblyTakeoff', 'Assembly Takeoff (materials and cost)'], ['estimate', 'Estimate (priced bid)'], ['issues', 'Issues'], ['pins', 'RFIs, Submittals and Change Orders (pins and one list for the set)'], ['exportSet', 'Export Set as One PDF'], ['asBuilt', 'As-built Closeout (stamp a drawing set and list what is missing)'], ['payItems', 'Pay Items'], ['payEstimate', 'Pay Estimate'], ['planChange', 'Plan Change'], ['cropPreset', 'Crop with a Preset'], ['legend', 'Place a Legend'], ['batchLink', 'Batch Link'], ['shortcuts', 'Keyboard Shortcuts', '⌘/'], ['nextSheet', 'Next Sheet in Set', '⌥⌘]'], ['prevSheet', 'Previous Sheet in Set', '⌥⌘['],
   ['setPageScale', 'Page Scale (this page, all pages or a range)'], ['actualSize', 'Actual Size (100%)', '⌘8'], ['unsplit', 'Unsplit', '⇧⌘2'], ['splitSide', 'Split View: side by side'], ['splitStack', 'Split View: one above the other'],
   ['bringFront', 'Bring to Front', '⇧⌘J'], ['bringForward', 'Bring Forward', '⌘J'], ['sendBackward', 'Send Backward', '⌘['], ['sendBack', 'Send to Back', '⇧⌘['],
   ['alignLeft', 'Align Left', '⌥⌘L'], ['alignCenter', 'Align Center', '⌥⌘E'], ['alignRight', 'Align Right', '⌥⌘R'],
@@ -43403,6 +43995,7 @@ window.planmark = { openTimes, renderBench, get drawLog() { return drawLog.slice
   deleteCloudForTest: (id, i) => { deleteLeg(find(id), { cloud: i, key: `cloud:${i}` }); },
   convertForeignForTest: (refs) => convertForeignMany(refs),
   loadSetForTest: loadSet, movePageForTest: movePage, deletePagesForTest: deletePages,
+  get setForTest() { return dset; }, syncAllPinsForTest: syncAllPins, rotateForTest: (by) => rotatePages([state.currentPage], by),
   deleteItemForTest: (id) => { begin(); state.items = state.items.filter((x) => x.id !== id); commit(); renderAll(); },
   moveContentForTest: (page, area, dx, dy) => { state.csel = { page, area }; return contentEdit('move', { by: [dx, dy] }); },
   editItemForTest: (id, patch) => { begin(); Object.assign(find(id), patch); commit(); renderAll(); },

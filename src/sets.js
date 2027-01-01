@@ -11,6 +11,7 @@
 // revision numbering, carrying markups forward); main.js has the panel and dialogs.
 
 import { uid, normRect } from './geometry.js';
+import { isPin, movePin } from './pins.js';
 import { mul, inv, apply, renderMapped } from './compare.js';
 
 export const SET_EXT = 'planmarkset';
@@ -565,6 +566,7 @@ export function moveItem(it, map, page, extra = {}) {
     const re = (k) => String(k).replace(/[^:]+$/, (x) => ids.get(x) || x);
     if (c.joins) c.joins = Object.fromEntries(Object.entries(c.joins).map(([a, b]) => [re(a), re(b)]));
   }
+  if (isPin(it)) Object.assign(c, movePin(it, map)); // (its point stays on the spot)
   Object.assign(c, extra);
   if (c.cloudNms && c.cloudNms.of !== c.id) delete c.cloudNms; // (a copy names its clouds afresh)
   // Another app's count marker shape (offsets from its point): turned as the points are (a copy onto a
