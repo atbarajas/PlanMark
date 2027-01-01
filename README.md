@@ -1850,6 +1850,9 @@ watermark added again replaces the old one.
 - **PDF, markups flattened:** a copy with the markups drawn into the pages, so they can't be moved
   or edited. Handy for sending to an owner or contractor.
 - **PDF, drawing only:** a copy without any PlanMark markups.
+- These two copies hold what the pages show. Left out: PlanMark's own lists for the PDF (pay items,
+  estimate, RFIs & submittals, plan changes, columns, stitching), photos attached to markups, and the
+  copies that let flattened markups be unflattened. A PDF made with **Print…** leaves them out too.
 - **PDF/A archive copy:** a PDF/A-2b copy for records and agency archives. Markups (other apps'
   too) and filled-in forms are drawn into the pages; fonts the PDF only names (Helvetica, Arial,
   Times, Courier) are put inside it as their open look-alikes (Arimo, Tinos, Cousine, same letter

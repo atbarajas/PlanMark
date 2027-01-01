@@ -145,6 +145,9 @@ function turnMatrix(r, [bx, by, w0, h0]) {
   }
 }
 
+// What a PDF of printed sheets keeps of the document's own settings: its layers, colors, language and title.
+const SHEETS_KEEP = new Set(['Type', 'Pages', 'Version', 'Extensions', 'OCProperties', 'OutputIntents', 'Lang', 'Metadata']);
+
 // The print-ready PDF: one page per sheet, the paper's size. bytes holds the pages being printed,
 // in print order (pages[i] is its page i). grayscale: every color printed as its gray.
 // labels: a small note in the bottom margin of each sheet ("title · page 3 · tile B2").
@@ -205,9 +208,10 @@ export async function imposePdf(bytes, sheets, { grayscale = false, labels = nul
     const text = labels?.(sh, n);
     if (text && font) page.drawText(writable(text), { x: 18, y: 6, size: 6, font, color: rgb(0.35, 0.35, 0.35) });
   }
-  // The original pages out; and what pointed at them (bookmarks, links, the form, opening view).
+  // The original pages out. The document keeps only what drawing the sheets needs: what pointed at the
+  // pages (bookmarks, links, the form) goes, and so does every list kept for the whole PDF.
   for (let k = 0; k < nSrc; k++) out.removePage(0);
-  for (const key of ['Outlines', 'Dests', 'Names', 'AcroForm', 'StructTreeRoot', 'MarkInfo', 'PageLabels', 'OpenAction', 'PageMode']) out.catalog.delete(PDFName.of(key));
+  for (const [key] of out.catalog.entries()) if (!SHEETS_KEEP.has(key.decodeText())) out.catalog.delete(key);
   // And everything only those pages used, so the saved sheets hold nothing but what they show.
   dropUnreachable(out);
   return out.save();

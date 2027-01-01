@@ -4020,7 +4020,26 @@ export async function printPdf(baseBytes, items, { pages, markups = true, drawin
     dropUnreachable(doc); // a saved copy of some pages mustn't carry the others inside it
   }
   forgetLayerKeys(doc);
+  leaveOutWorkingData(doc);
   return doc.save({ updateFieldAppearances: formOk });
+}
+
+// A printed, flattened or markup-free copy holds what its pages show. What PlanMark and Bluebeam keep in the
+// PDF for working on it is left out: the lists about the whole PDF (pay items, RFIs, columns…), the photos and
+// copies of stamp artwork (a stamp drawn on a page has its own), and the markups kept inside flattened drawings
+// for bringing them back. Those drawings stay.
+function leaveOutWorkingData(doc) {
+  for (const k of doc.catalog.keys()) if (/^(PM|BSI)/.test(k.decodeText())) doc.catalog.delete(k); // (as in toPdfA)
+  for (const { node } of doc.getPages()) {
+    for (const { stream } of meltedOn(node)) { stream.dict.delete(BBTYPE); stream.dict.delete(ANNOTS); }
+    node.delete(PMFLAT);
+    // (values of the custom columns in other apps' markups left on the page)
+    for (const r of node.lookupMaybe(ANNOTS, PDFArray)?.asArray() || []) {
+      const d = doc.context.lookup(r);
+      if (d instanceof PDFDict) d.delete(N('BSIColumnData'));
+    }
+  }
+  dropUnreachable(doc); // (taken off the list isn't enough: nothing of them stays inside the file)
 }
 
 // Whether a form field on these pages has a value but nothing drawn for it (one that prints, or with view

@@ -13133,6 +13133,71 @@ test('print sheets: left-out pages aren\'t inside the file; other apps\' markups
   }
 });
 
+test('print sheets: a printed, flattened or markup-free copy holds no photos, artwork copies or flattened markups to bring back', async () => {
+  const one = layoutSheets([{ w: 612, h: 792 }], { paper: { w: 612, h: 792 }, margins: {}, orient: 'auto', mode: 'scale', scale: 'actual' });
+  const latin = (b) => new TextDecoder('latin1').decode(b);
+  // Every word and every byte in the file, compressed or not.
+  const everything = async (bytes) => {
+    const doc = await PDFDocument.load(bytes, { updateMetadata: false });
+    let all = '';
+    const walk = (o) => {
+      if (o instanceof PDFString || o instanceof PDFHexString) all += `${o.decodeText()}\n`;
+      else if (o instanceof PDFRawStream) { walk(o.dict); all += latin(o.contents); try { all += latin(decodePDFRawStream(o).decode()); } catch { /* a picture */ } }
+      else if (o instanceof PDFDict) for (const [, v] of o.entries()) walk(v);
+      else if (o instanceof PDFArray) o.asArray().forEach(walk);
+    };
+    for (const [, o] of doc.context.enumerateIndirectObjects()) walk(o);
+    return all;
+  };
+  const png = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='), (c) => c.charCodeAt(0));
+  const assets = {
+    seal: { id: 'seal', kind: 'png', name: 'PRIVATE SEAL NAME', bytes: png },
+    photo: { id: 'photo', kind: 'photo', name: 'PRIVATE PHOTO NAME', bytes: new Uint8Array([0xff, 0xd8, 0xff, 0xe0, ...new TextEncoder().encode('PRIVATE PHOTO BYTES'), 0xff, 0xd9]) },
+  };
+  const getAsset = (id) => assets[id] || null;
+  const secret = { payItem: 'PRIVATE PAY', cols: { k: 'PRIVATE VALUE' }, comment: 'PRIVATE COMMENT', author: 'PRIVATE AUTHOR', photos: [{ id: 'photo' }], replies: [{ id: 'r1', author: 'Pat', date: '2026-10-29T12:00:00Z', text: 'PRIVATE REPLY' }] };
+  const now = [base('rect', { ...secret, id: 'n1', rect: [300, 300, 400, 400], fill: '#e03131' }), base('stamp', { id: 'n2', kind: 'image', asset: 'seal', rect: [300, 500, 400, 600] }), base('rect', { ...secret, id: 'n3', rect: [450, 300, 500, 400], hidden: true })];
+  const before = [base('rect', { ...secret, id: 'f1', rect: [50, 300, 150, 400], fill: '#e03131' }), base('stamp', { id: 'f2', kind: 'image', asset: 'seal', rect: [50, 500, 150, 600] })];
+  const columns = [{ id: 'k', name: 'PRIVATE COLUMN', type: 'text' }];
+  const first = await exportPdf(await blankPages(), before, { getAsset, columns });
+  const in1 = await importPdf(first, () => '#000');
+  const flat = await flattenItems(in1.bytes, in1.items, in1.items, { getAsset });
+  const work = await exportPdf(flat, now, { getAsset, columns });
+  eq((await countFlattened(work))[0], 2, 'the working PDF can bring its flattened markups back');
+  ok((await everything(work)).includes('PRIVATE PHOTO BYTES'), 'and has the photo');
+  const open = await importPdf(work, () => '#000');
+  const ink = async (bytes) => { // how much is drawn in each of the four places: flattened before (shape, stamp), markups now (shape, stamp)
+    const doc = await pdfjsLib.getDocument({ data: bytes.slice() }).promise;
+    const p = await doc.getPage(1);
+    const vp = p.getViewport({ scale: 1 });
+    const c = document.createElement('canvas'); c.width = vp.width; c.height = vp.height;
+    await p.render({ canvasContext: c.getContext('2d'), viewport: vp, annotationMode: pdfjsLib.AnnotationMode.DISABLE }).promise;
+    await doc.destroy();
+    return [[100, 350], [100, 550], [350, 350], [350, 550]].map(([x, y]) => { const d = c.getContext('2d').getImageData(x, vp.height - y, 1, 1).data; return d[0] + d[1] + d[2] < 700; });
+  };
+  for (const [what, o, seen] of [
+    ['flattened', {}, [true, true, true, true]], ['flattened, one page', { pages: [0] }, [true, true, true, true]],
+    ['drawing only', { markups: false }, [true, true, false, false]], ['drawing only, one page', { markups: false, pages: [0] }, [true, true, false, false]],
+    ['for paper', { bakeAnnots: true, pages: [0] }, [true, true, true, true]],
+  ]) {
+    const copy = await printPdf(open.bytes, open.items, { getAsset, ...o });
+    for (const [name, bytes] of [[what, copy], [`${what}, on sheets`, await imposePdf(copy, one, {})]]) {
+      eq([...new Set((await everything(bytes)).match(/PRIVATE [A-Z]+/g) || [])], [], `${name}: nothing private inside`);
+      eq(await countFlattened(bytes), {}, `${name}: nothing to unflatten`);
+      const un = await unflattenPages(bytes, [0]);
+      eq([un.items.length, un.melted], [0, 0], `${name}: unflattening brings nothing back`);
+      eq(await ink(bytes), seen, `${name}: what shows is still drawn`);
+    }
+    const into = await pageOps.addPagesTo(await blankPages(), copy, 'end');
+    eq([...new Set((await everything(into.bytes)).match(/PRIVATE [A-Z]+/g) || [])], [], `${what}, added to another PDF: nothing private inside`);
+  }
+  // One Bluebeam flattened: stays drawn, can't be brought back.
+  const bb = await fetchBytes('fixtures/bluebeam-melted.pdf');
+  ok((await countFlattened(bb))[0] > 0, 'Bluebeam\'s flattened markups can be unflattened');
+  const bbCopy = await printPdf(bb, [], {});
+  eq(await countFlattened(bbCopy), {}, 'not in the copy');
+});
+
 test('print sheets: shared resources, text boxes and arrows from other apps', async () => {
   const render = async (bytes) => {
     const doc = await pdfjsLib.getDocument({ data: bytes.slice(), isEvalSupported: false }).promise;
@@ -13182,6 +13247,56 @@ test('print sheets: shared resources, text boxes and arrows from other apps', as
     ok(direct.includes('SCAN_PAGE_ONE') && !direct.includes('SCAN_PAGE_TWO'), `${how} resources: a page no sheet uses leaves its scan out`);
     const saved = await unpacked(await printPdf(bytes, [], { pages: [0] }));
     ok(saved.includes('SCAN_PAGE_ONE') && !saved.includes('SCAN_PAGE_TWO'), `${how} resources: Save As of page 1 leaves page 2's scan out`);
+  }
+
+  // A printed, flattened or markup-free copy holds what its pages show, not the lists PlanMark keeps with the PDF.
+  {
+    const d = await PDFDocument.create();
+    d.addPage([400, 200]).drawText('SHEET ONE', { x: 20, y: 20, size: 12 });
+    d.catalog.set(PDFName.of('XXOther'), PDFString.of('ANOTHER LIST'));
+    const box = base('rect', { id: 'w1', rect: [50, 50, 100, 100], payItem: '6' });
+    const work = await exportPdf(await d.save(), [box], {
+      payItems: [{ no: '6', desc: 'PRIVATE ITEM', unit: 'EA', price: 12345, qty: 1 }], estimate: { note: 'PRIVATE ESTIMATE' }, assemblies: [{ id: 'a', name: 'PRIVATE ASSEMBLY' }],
+      planChanges: { list: [{ id: 'c', note: 'PRIVATE CHANGE', sheets: [] }] }, pinLog: { list: [{ id: 'p', kind: 'rfi', no: '1', title: 'PRIVATE RFI' }] }, columns: [{ id: 'k', name: 'PRIVATE COLUMN', type: 'choice', choices: ['PRIVATE CHOICE'] }], stitch: { regions: [{ id: 's', page: 0, name: 'PRIVATE REGION' }], lines: [] }, listView: { note: 'PRIVATE VIEW' },
+    });
+    const keys = async (b) => (await PDFDocument.load(b)).catalog.keys().map((k) => k.decodeText());
+    const lists = ['PMPayItems', 'PMEstimate', 'PMAssemblies', 'PMPlanChanges', 'PMPins', 'PMColumns', 'PMListView', 'PMStitch', 'BSIAnnotColumns'];
+    // every string anywhere in the file, used or not
+    const words = async (bytes) => {
+      const doc = await PDFDocument.load(bytes);
+      const all = [];
+      const walk = (o) => {
+        if (o instanceof PDFString || o instanceof PDFHexString) all.push(o.decodeText());
+        else if (o instanceof PDFRawStream) walk(o.dict);
+        else if (o instanceof PDFDict) for (const [, v] of o.entries()) walk(v);
+        else if (o instanceof PDFArray) o.asArray().forEach(walk);
+      };
+      for (const [, o] of doc.context.enumerateIndirectObjects()) walk(o);
+      return all.filter((t) => t.includes('PRIVATE'));
+    };
+    const had = await keys(work);
+    eq(lists.filter((k) => !had.includes(k)), [], 'the working PDF has every list');
+    const open = await importPdf(work, () => '#000'); // as PlanMark holds it: its markups read off the pages
+    for (const [what, o] of [['flattened', {}], ['no markups', { markups: false }], ['one page', { pages: [0] }], ['markups only', { drawing: false }]]) {
+      const copy = await printPdf(open.bytes, open.items, o);
+      eq((await keys(copy)).filter((k) => lists.includes(k)), [], `a copy (${what}) is made without them`);
+      eq(await words(copy), [], `a copy (${what}): none of their words are left inside the file`);
+    }
+    ok((await words(work)).length >= 7, 'the working PDF has them all');
+    { // another app's markup left on its page: it stays, its column values don't
+      const t = await PDFDocument.load(open.bytes);
+      t.getPage(0).node.set(PDFName.of('Annots'), t.context.obj([t.context.register(t.context.obj({ Type: 'Annot', Subtype: 'Movie', Rect: [0, 0, 9, 9], BSIColumnData: [PDFString.of('PRIVATE VALUE')] }))]));
+      const copy = await printPdf(await t.save(), open.items, {});
+      eq(await words(copy), [], 'nor values in another app\'s markup');
+      eq((await PDFDocument.load(copy)).getPage(0).node.lookup(PDFName.of('Annots')).size(), 1, 'which itself stays');
+    }
+    for (const from of [work, await printPdf(open.bytes, open.items, { bakeAnnots: true })]) {
+      const sheets = await imposePdf(from, one, {});
+      const has = await keys(sheets);
+      eq(await words(sheets), [], 'printed sheets: none of their words are left inside the file');
+      eq(has.filter((k) => !['Type', 'Pages', 'Metadata', 'OCProperties'].includes(k)), [], 'printed sheets keep only what draws them');
+    }
+    eq(open.payItems.length, 1, 'and the working PDF is left as it was');
   }
 
   // A text box and an arrow with no look of their own.
@@ -14559,16 +14674,16 @@ test('start screen: tips and the What\'s New panel', async () => {
   ok(news.indexOf('>0.7.8<') >= 0 && news.indexOf('>0.7.7<') > news.indexOf('>0.7.8<') && news.indexOf('>0.7.6<') < 0, 'the two latest versions, newest first');
   ok(news.includes('<b>Start screen</b>: what&#39;s new') || news.includes("<b>Start screen</b>: what's new"), 'a short line per group');
   ok(!W.homeNewsHtml('0.7.7').includes('>0.7.8<'), 'nothing newer than the running version');
-  ok(W.homeNewsHtml('').includes('>2026.12.25<'), 'version unknown (the browser): the newest');
+  ok(W.homeNewsHtml('').includes('>2027.01.01<'), 'version unknown (the browser): the newest');
   eq(W.latestNotes('0.7.7'), '0.7.7', 'Help › What\'s New unchanged');
   const n9 = W.homeNewsHtml('0.7.9');
   ok(n9.indexOf('>0.7.9<') >= 0 && n9.indexOf('>0.7.8<') > n9.indexOf('>0.7.9<') && n9.indexOf('>0.7.7<') < 0, '0.7.9: it and 0.7.8, newest first');
   eq(W.latestNotes('0.7.9'), '0.7.9', '0.7.9 has notes');
   const all = W.allNotesHtml('0.7.8');
-  ok(Object.keys(W.WHATS_NEW).filter((v) => !['0.7.9', '0.7.91', '0.7.92', '0.7.93', '0.7.94', '2026.12.1', '2026.12.02', '2026.12.03', '2026.12.04', '2026.12.05', '2026.12.06', '2026.12.07', '2026.12.08', '2026.12.09', '2026.12.10', '2026.12.11', '2026.12.12', '2026.12.13', '2026.12.14', '2026.12.15', '2026.12.16', '2026.12.17', '2026.12.18', '2026.12.19', '2026.12.20', '2026.12.21', '2026.12.22', '2026.12.23', '2026.12.24', '2026.12.25'].includes(v)).every((v) => all.includes(`PlanMark ${v}<`)), 'All of What\'s New: every version up to the running one');
+  ok(Object.keys(W.WHATS_NEW).filter((v) => !['0.7.9', '0.7.91', '0.7.92', '0.7.93', '0.7.94', '2026.12.1', '2026.12.02', '2026.12.03', '2026.12.04', '2026.12.05', '2026.12.06', '2026.12.07', '2026.12.08', '2026.12.09', '2026.12.10', '2026.12.11', '2026.12.12', '2026.12.13', '2026.12.14', '2026.12.15', '2026.12.16', '2026.12.17', '2026.12.18', '2026.12.19', '2026.12.20', '2026.12.21', '2026.12.22', '2026.12.23', '2026.12.24', '2026.12.25', '2027.01.01'].includes(v)).every((v) => all.includes(`PlanMark ${v}<`)), 'All of What\'s New: every version up to the running one');
   ok(!all.includes('PlanMark 0.7.9<'), '0.7.8: no notes for newer versions');
-  const all9 = W.allNotesHtml('2026.12.25');
-  ok(Object.keys(W.WHATS_NEW).every((v) => all9.includes(`PlanMark ${v}<`)), 'All of What\'s New from 2026.12.25: every version');
+  const all9 = W.allNotesHtml('2027.01.01');
+  ok(Object.keys(W.WHATS_NEW).every((v) => all9.includes(`PlanMark ${v}<`)), 'All of What\'s New from 2027.01.01: every version');
   ok(!W.allNotesHtml('0.7.9').includes('PlanMark 0.7.91<'), '0.7.9: not 0.7.91\'s notes');
   const n91 = W.homeNewsHtml('0.7.91');
   ok(n91.indexOf('>0.7.91<') >= 0 && n91.indexOf('>0.7.9<') > n91.indexOf('>0.7.91<'), '0.7.91: it and 0.7.9, newest first (91 comes after 9)');

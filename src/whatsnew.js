@@ -3,6 +3,54 @@
 // Plain words, written for the people using PlanMark, not for programmers.
 
 export const WHATS_NEW = {
+  '2027.01.01': {
+    title: 'PlanMark 2027.01.01',
+    intro: 'Plan changes priced for a change order, RFIs and submittals pinned on the sheets, an as-built closeout for a drawing set, and legends and volumes that total right in Bluebeam.',
+    groups: [
+      { head: 'Plan changes', short: 'price what a new revision added or took out.', items: [
+        'Review › Plan change compares the quantities before and after a new revision, prices them at the bid prices, and exports a PDF for the change order.',
+        'The quantities before are kept by themselves when a new sheet goes in with Slip Sheet or a set\'s Add drawings.',
+        'It points out bid items that have changed a lot, against the limit you type for the contract.',
+      ] },
+      { head: 'RFIs & submittals', short: 'one list, pinned on the sheets it touches.', items: [
+        'Review › RFIs & submittals keeps a project\'s RFIs, submittals and change orders, with a pin on every sheet each one touches. Change its status once and every pin follows.',
+        'Bring in a log from Excel again and again, and send the list out as Excel or PDF. Pins move to new revisions.',
+      ] },
+      { head: 'As-built closeout', short: 'stamp a whole set, and see what each sheet still needs.', items: [
+        'In the Sets panel, ⋯ › As-built closeout stamps every current sheet and lists the ones with something missing, such as an open issue.',
+      ] },
+      { head: 'Takeoffs', short: 'trace once for several items, with more checks on scales.', items: [
+        'Right-click a measurement › Use for Other Items… makes areas, lengths and volumes from one traced line, each with its own pay item.',
+        'Fixed: totals counted a sheet twice after Slip Sheet kept the old one behind the new one.',
+        'Fixed: measurements changed when a new sheet was another paper size. The scale now changes with the drawing.',
+        'Fixed: a scale picked on a PDF with its own page units could measure wrong. Check Takeoff lists older scales to look at, and exports ask first.',
+        'Fixed: when a PDF had the same markup twice, the Excel link counted only one.',
+      ] },
+      { head: 'Bluebeam', short: 'live legends keep their rows, and volumes total right.', items: [
+        'Fixed: some PlanMark legends lost their rows when the PDF was opened in Bluebeam, and volumes there could total far too high. Open an older PDF here and save it again to put them right.',
+      ] },
+      { head: 'Snapshots', short: 'sharp when you zoom in.', items: [
+        'Snapshots with hatching or slanted sides stay a sharp drawing instead of turning into a picture.',
+      ] },
+      { head: 'Signed and protected PDFs', short: 'saving keeps to what they allow.', items: [
+        'Fixed: filling in the form of a PDF certified for that could make its certification invalid. Markups a PDF doesn\'t allow changing are now left exactly as they were.',
+        'If a PDF\'s password allows page changes only, they can be saved without the permissions password.',
+        'Fixed: the Signatures panel could still show the last PDF\'s signatures.',
+      ] },
+      { head: 'Ribbon', short: 'tidier, with the main tools large.', items: [
+        'Small buttons stack in threes and the main tools are large, on every tab. In Review, one Markups List button opens and closes the list.',
+      ] },
+      { head: 'Printing', short: 'a drawing set can print to scale.', items: [
+        'Print set has a size choice: fit to paper, shrink oversized sheets only, or actual size.',
+        'Fixed: PDFs with their own page units print at their real size.',
+        'A PDF made with Print, and a flattened or markup-free copy, now leaves out PlanMark\'s own lists, such as pay items and RFIs, and attached photos. Markups flattened earlier can\'t be unflattened in it.',
+      ] },
+      { head: 'Steadier', short: 'a page that stops drawing starts again.', items: [
+        'Fixed: when the part that draws pages froze or quit, pages could stay blank or keep waiting.',
+        'Fixed: markups from other apps could move to another layer with the same name.',
+      ] },
+    ],
+  },
   '2026.12.25': {
     title: 'PlanMark 2026.12.25',
     intro: 'Printed sets keep their signatures and form fields, signed PDFs are protected when you print into them, and hidden layers stay hidden.',
