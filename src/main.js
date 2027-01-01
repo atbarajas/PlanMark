@@ -1082,6 +1082,8 @@ async function openBytesNow(bytes, name, handle, opts = {}) {
     // Signed files are never rewritten (that would break the signatures): saves are added at the end.
     state.sigs = saveDir === null ? await readSignatures(asOnDisk, cryptPw(res.crypt)) : [];
     computeSigLock();
+    // (not noted, as in a copy an older version made: it may have anything)
+    state.notAllowed = (opts.recovered || opts.edited) && state.sigLock?.p < 3 ? opts.recovered?.notAllowed || opts.notAllowed || ['contents'] : [];
     renderSigs(); // (also with none: the panel may be open)
     syncPins();
     state.itemsAtOpen = JSON.stringify(state.items);
@@ -1205,10 +1207,13 @@ const layerFacts = (d) => JSON.stringify(d.layers.map((l) => [l.name, !!l.locked
 const layersChange = () => { state.layersAtOpen ??= layerFacts(state); };
 const listsOf = (d) => Object.fromEntries(Object.entries(LISTS).map(([k, f]) => [k, JSON.stringify(f(d) ?? null)]));
 const listsChanged = (d = state) => { const now = listsOf(d); return d.listsAtOpen ? Object.keys(LISTS).filter((k) => now[k] !== d.listsAtOpen[k]) : []; };
+// What a PDF has now that its signature doesn't allow, by name. A recovery copy, and a PDF brought over from another
+// window with unsaved changes, already have that in what they opened with: it's noted with them (notAllowed).
+const beyondForm = (d = state) => (d.sigLock?.p < 3 ? [...new Set([...(d.notAllowed || []), ...(withDoc(d, markupsChanged) ? ['markups'] : []), ...listsChanged(d)])] : []);
 // Said before a signature is added to a PDF that only allows that and its form.
 function onlyForm(then) {
   if (state.sigLock?.p !== 2) return true;
-  const what = markupsChanged() ? 'markups' : listText(listsChanged());
+  const what = listText(beyondForm());
   if (what) alert(`This PDF allows only form fill-in and signing, but its ${what} changed too. Undo that (or close without saving and reopen), then ${then}.`);
   return !what;
 }
@@ -37826,7 +37831,7 @@ const DOC_KEYS = [
   'currentPage', 'dirty', 'layers', 'layersAtOpen', 'layerKeys', 'activeLayer', 'ocConfig', 'removedLayers', 'renamedLayers', 'layerStates', 'layerStateCur', 'layerStatesTouched',
   'bookmarks', 'pageLabels', 'outlineDirty', 'labelsDirty', 'columns', 'formValues', 'foreign', 'fsel',
   'crypt', 'fileStamp', 'editSeq', 'autoSeq', 'lastEditAt', 'diskSeen', 'saveDir', 'sigs', 'diskBytes', 'asOpened', 'viewMode', 'fit',
-  'native', 'ocDefault', 'taking', 'sigLock', 'itemsAtOpen', 'listsAtOpen', 'idsGiven', 'idsSaved', 'hadRepeats', 'planAtOpen', 'pinsAtOpen', 'live', 'liveRemote', 'liveLeft', 'project', 'listView', 'stitch', 'takeEdits', 'looks',
+  'native', 'ocDefault', 'taking', 'sigLock', 'itemsAtOpen', 'listsAtOpen', 'notAllowed', 'idsGiven', 'idsSaved', 'hadRepeats', 'planAtOpen', 'pinsAtOpen', 'live', 'liveRemote', 'liveLeft', 'project', 'listView', 'stitch', 'takeEdits', 'looks',
   'planChanges', // (its plan changes: see planchange.js)
   'pinLog', // (its RFIs, submittals and change orders, when it isn't a set's: see pins.js)
   // Each PDF's own pay items, estimate and assemblies (2026-12-14: they weren't parked, so with two PDFs
@@ -37846,7 +37851,7 @@ const blankDoc = () => ({
   layers: [], layersAtOpen: null, layerKeys: null, activeLayer: '', ocConfig: null, removedLayers: [], renamedLayers: [], layerStates: [], layerStateCur: '', layerStatesTouched: false,
   bookmarks: [], pageLabels: null, outlineDirty: false, labelsDirty: false, columns: [], formValues: {}, foreign: [], fsel: null,
   crypt: null, fileStamp: null, editSeq: 0, autoSeq: 0, lastEditAt: 0, diskSeen: null, saveDir: null, sigs: [], diskBytes: null, asOpened: null,
-  viewMode: openViewMode(), fit: null, native: null, ocDefault: null, taking: [], sigLock: null, itemsAtOpen: undefined, listsAtOpen: null, idsGiven: null, idsSaved: false, hadRepeats: false, planAtOpen: undefined, pinsAtOpen: undefined, takeEdits: null, looks: null,
+  viewMode: openViewMode(), fit: null, native: null, ocDefault: null, taking: [], sigLock: null, itemsAtOpen: undefined, listsAtOpen: null, notAllowed: [], idsGiven: null, idsSaved: false, hadRepeats: false, planAtOpen: undefined, pinsAtOpen: undefined, takeEdits: null, looks: null,
   payItems: [], payItemsDirty: false, estimate: null, estimateDirty: false, assemblies: [], planChanges: null, pinLog: null,
   multi: null, csel: null, textSel: null, overwriteStamp: null,
   saveAsName: '', saveAsFor: null,
@@ -38359,7 +38364,7 @@ async function sendTab(s, where) {
   let r;
   try {
     // Unsaved changes travel with it, markups and all; a saved file is simply opened again.
-    if (d.dirty || !path) Object.assign(msg, { data: await toBase64(await fileBytes(d, null, undefined, { breaks: true })), dirty: !!d.dirty, stamp: d.fileStamp || null });
+    if (d.dirty || !path) Object.assign(msg, { notAllowed: beyondForm(d), data: await toBase64(await fileBytes(d, null, undefined, { breaks: true })), dirty: !!d.dirty, stamp: d.fileStamp || null });
     r = await setHost(msg);
   } catch (err) {
     alert(`Couldn't move “${d.fileName}” to another window.\n\n${err.message || err}`);
@@ -41671,7 +41676,7 @@ async function openFromHostNow(f) {
     return;
   }
   const twice = f.dirty && f.path && findOpen(f.path);
-  await openBytes(await fetchHostFile(f), f.name, f.path ? { path: f.path } : null, { keepBoth: !!f.dirty, edited: !!f.dirty });
+  await openBytes(await fetchHostFile(f), f.name, f.path ? { path: f.path } : null, { keepBoth: !!f.dirty, edited: !!f.dirty, notAllowed: f.notAllowed });
   if (twice) $('#hint').textContent = `“${f.name}” was open here already: the one brought over, with its unsaved changes, is the new tab.`;
   // A tab moved here from another window with its unsaved changes.
   if (f.dirty && state.pdf && state.fileName === f.name) {
@@ -41784,6 +41789,7 @@ const asAllowed = (d, bytes, markups, breaks) => (d.asOpened && !d.crypt.owner &
   ? withMarkupsKept(d.asOpened.bytes, bytes, cryptPw(d.crypt), { pages: d.asOpened.base !== d.baseBytes, breaks }) : bytes);
 // (breaks: also markup changes its signatures don't allow: a copy the person agreed to, or a recovery copy)
 const fileBytes = async (d = state, pace = null, set = dset, { breaks = false } = {}) => {
+  if (!breaks && d.sigLock?.p < 3 && d.notAllowed?.length) throw new Error(`This PDF is ${sigLockText(d.sigLock)}, and has other changes that would break the signature. Save As makes a separate copy.`);
   const markups = d.itemsAtOpen === undefined ? undefined : withDoc(d, markupsChanged); // (as they are now: the build takes a while)
   const lists = d.listsAtOpen ? listsChanged(d).length > 0 : undefined;
   const bytes = await (pace ? buildPdfGently(d, pace, set) : buildPdf(d, set));
@@ -41990,7 +41996,9 @@ async function makeRecoveryCopy(s, latest) {
     const seq = now.editSeq;
     const at = Date.now();
     const meta = { name: now.fileName, path: now.fileHandle?.path || null, stamp: now.fileStamp || null, savedAt: at };
-    const bytes = await fileBytes(captureDoc(now), pace, undefined, { breaks: true });
+    const doc = captureDoc(now);
+    meta.notAllowed = beyondForm(doc);
+    const bytes = await fileBytes(doc, pace, undefined, { breaks: true });
     while (wanted() && !autosaveMoment() && Date.now() < latest) await sleep(250);
     if (!wanted()) return;
     const data = await toBase64(bytes);
@@ -42146,7 +42154,7 @@ async function savedSigned(bytes, tab = active) {
     // these bytes). Written wherever it lives by then (it may have come to the front meanwhile).
     const sigs = await readSignatures(bytes, cryptPw(get(tab, 'crypt')));
     const d = tab === active ? state : tab;
-    Object.assign(d, { diskBytes: bytes, sigs, sigLock: sigLockOf(sigs), itemsAtOpen: JSON.stringify(d.items), listsAtOpen: listsOf(d), planAtOpen: d.planChanges, pinsAtOpen: d.pinLog });
+    Object.assign(d, { diskBytes: bytes, sigs, sigLock: sigLockOf(sigs), itemsAtOpen: JSON.stringify(d.items), listsAtOpen: listsOf(d), notAllowed: [], planAtOpen: d.planChanges, pinsAtOpen: d.pinLog });
     if (tab === active) { updateSigLockBadge(); renderSigs(); checkSignatures(active); }
     return;
   }
@@ -42155,6 +42163,7 @@ async function savedSigned(bytes, tab = active) {
   computeSigLock();
   state.itemsAtOpen = JSON.stringify(state.items);
   state.listsAtOpen = listsOf(state);
+  state.notAllowed = [];
   state.planAtOpen = state.planChanges;
   state.pinsAtOpen = state.pinLog;
   renderSigs();
@@ -43263,11 +43272,13 @@ async function saveFront(saveAs, set) {
   if (!wordsAllIn()) { $('#hint').textContent = WORDS_WAITING; return false; } // (nothing saved without them)
   endFlows();
   const lk = state.sigLock;
-  const lists = lk?.p === 2 && !markupsChanged() ? listText(listsChanged()) : '';
+  const more = lk?.p === 2 ? beyondForm() : [];
+  const marks = more.includes('markups');
+  const lists = marks ? '' : listText(more);
   let original = null; // (the signed PDF a copy must not replace)
-  if (lk && (lk.p === 1 || (lk.p === 2 && markupsChanged()) || lists)) {
+  if (lk && (lk.p === 1 || marks || lists)) {
     const what = lk.p === 1 ? 'no changes can' : lists ? `changes to its ${lists} can't` : 'no markup changes can';
-    if (!saveAs) { alert(`This PDF is ${sigLockText(lk)}, so ${what} be saved into it: that would break the signature.\n\nSave As makes a separate copy instead.${lists ? ' To save only its form, undo those changes first.' : ''}`); return false; }
+    if (!saveAs) { alert(`This PDF is ${sigLockText(lk)}, so ${what} be saved into it: that would break the signature.\n\nSave As makes a separate copy instead.${!lists ? '' : state.notAllowed.length ? ' To save only its form, open the signed PDF again and fill it in there.' : ' To save only its form, undo those changes first.'}`); return false; }
     if (!confirm(`This PDF is ${sigLockText(lk)}.\n\nThe copy will still hold the signature, but readers will show it as changed after signing. Save the copy anyway?`)) return false;
     original = state.fileHandle;
   }

@@ -24,6 +24,8 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
       window.planmarkWinHost = { postMessage: async (m) => {
         if (['idList', 'idCreate', 'sign', 'verifySig', 'certTrust'].includes(m.cmd)) return dev(m);
         if (m.cmd === 'save') { window.__asked = { ...m, data: null }; if (window.__refuse) throw new Error(window.__refuse); window.__saves.push(m.data); return { name: m.name, path: '/tmp/certified.pdf' }; }
+        if (m.cmd === 'recoverySave') window.__copy = m;
+        if (m.cmd === 'moveTab') { window.__moved = m; return 'new'; }
         return undefined;
       } };
     });
@@ -185,6 +187,60 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
       check(copy && has(copy) && copy.filled === 'Filled in' && !await t.p.evaluate(() => window.planmark.state.dirty), `a layer ${what}: kept in the copy`, JSON.stringify([copy, t.said.at(-1)]));
     }
     await t.p.close();
+  }
+  // Unsaved changes that come back after a crash, or go to another window with their tab: the PDF there still knows
+  // what its signature doesn't allow. (A new window here, given what this one handed the app.)
+  for (const how of ['recovered', 'from an older version\'s copy', 'moved to another window']) for (const change of ['only filled in', 'a pay item', 'a markup']) {
+    if (how.includes('older') && change === 'a markup') continue;
+    const t = await start('certify2');
+    await t.p.evaluate(() => { window.planmark.state.fileHandle = { path: '/tmp/original.pdf' }; });
+    await t.fill('Filled in');
+    await t.p.evaluate((change) => {
+      const s = window.planmark.state;
+      if (change === 'a pay item') { s.payItems = [{ no: '1', desc: 'Pipe', unit: 'LF', price: 10, qty: 5 }]; s.payItemsDirty = true; }
+      document.activeElement?.blur();
+    }, change);
+    if (change === 'a markup') await t.draw();
+    if (how.includes('moved')) await t.p.evaluate(() => window.planmarkHost.moveAllTo(2));
+    else for (let i = 0; i < 150 && !await t.p.evaluate(() => !!window.__copy); i++) await t.p.waitForTimeout(200);
+    const given = await t.p.evaluate(() => window.__moved || window.__copy);
+    await t.p.close();
+    const p = await (await b.newContext({ viewport: { width: 1400, height: 900 } })).newPage();
+    const said = [];
+    p.on('dialog', async (d) => { said.push(d.message()); await d.accept(); });
+    await p.route('**/__file/brought', (r) => r.fulfill({ body: Buffer.from(given.data, 'base64'), contentType: 'application/pdf' }));
+    const copy = given.cmd === 'recoverySave' ? { ...given.meta, id: given.id, token: 'brought' } : null;
+    if (how.includes('older')) delete copy.notAllowed;
+    await p.addInitScript((copy) => {
+      window.__saves = [];
+      window.planmarkWinHost = { postMessage: async (m) => {
+        if (m.cmd === 'recoveryList') return copy ? [copy] : [];
+        if (m.cmd === 'moveTab') window.__moved = m;
+        if (m.cmd === 'save') { window.__asked = { ...m, data: null }; window.__saves.push(m.data); return { name: m.name, path: m.path || '/tmp/copy.pdf' }; }
+        return undefined;
+      } };
+    }, copy);
+    await p.goto(URL);
+    if (copy) { await p.waitForSelector('#recoverDlg[open]'); await p.click('#recoverDlg button[value=ok]'); } else {
+      await p.waitForTimeout(800);
+      await p.evaluate((f) => window.planmarkHost.open(f), { name: given.name, path: given.path, token: 'brought', dirty: given.dirty, notAllowed: given.notAllowed }); // (as both apps hand it on)
+    }
+    await p.waitForTimeout(2000);
+    const press = async (key) => { await p.evaluate(() => document.activeElement?.blur()); await p.keyboard.press(key); await p.waitForTimeout(1500); };
+    const saves = () => p.evaluate(() => window.__saves.length);
+    await press('Control+s');
+    const name = `${how}, ${change}`;
+    if (change === 'only filled in' && !how.includes('older')) check(await saves() === 1 && await p.evaluate(() => window.__asked.path) === '/tmp/original.pdf', `${name}: saved over the signed PDF as usual`, said.at(-1));
+    else {
+      check(await saves() === 0 && /can('t)? be saved into it/.test(said.at(-1)) && await p.evaluate(() => window.planmark.state.dirty), `${name}: not saved over the signed PDF, and PlanMark says so`, JSON.stringify([await saves(), said.at(-1)]));
+      await p.evaluate(() => window.planmarkHost.moveAllTo(2)); // (and on to one more window, which doesn't take it)
+      check(JSON.stringify(await p.evaluate(() => window.__moved.notAllowed)) === JSON.stringify([how.includes('older') ? 'contents' : change === 'a markup' ? 'markups' : 'pay items']), `${name}: and that goes on with the PDF`, JSON.stringify(await p.evaluate(() => window.__moved?.notAllowed)));
+      await press('Control+Shift+s');
+      check(await saves() === 1 && await p.evaluate(() => window.__asked.keep === '/tmp/original.pdf' && !window.__asked.path && !window.planmark.state.dirty), `${name}: Save As makes a copy`, said.at(-1));
+      await press('Control+s');
+      check(await saves() === 2, `${name}: and the copy saves as usual`, said.at(-1));
+    }
+    await p.close();
   }
   // A sheet of a set that has pay items: filling in its form is enough to offer them in Bluebeam's Pay Item column.
   {

@@ -1777,7 +1777,8 @@ apps. They're standard PDF signatures (the kind Acrobat, Bluebeam and Foxit make
   saving, or signing, leaves every markup and legend exactly as it was. Where a certification allows only
   that, changed pay items, pay estimates, columns, bookmarks, page labels, stitched views and layers aren't
   saved into the file either: PlanMark says so, and Save As makes a copy (never over the signed PDF itself). How the Markups List is sorted and
-  which layers show just isn't kept in it. The Signatures panel shows what each signature allows.
+  which layers show just isn't kept in it. Changes recovered after a crash, or moved to another window with their
+  tab, are treated the same way. The Signatures panel shows what each signature allows.
 - **Digital IDs** live in your Mac's Keychain or the Windows certificate store (Personal), so an
   ID you already use in Acrobat or Bluebeam on that computer shows up too.
   **New digital ID…** makes a self-signed one (name, email, company). **Add an ID file…** imports a

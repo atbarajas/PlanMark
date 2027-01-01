@@ -726,6 +726,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
             }
             if let d = body["dirty"] as? Bool { f["dirty"] = d }
             if let st = body["stamp"] as? [String: Any] { f["stamp"] = st }
+            if let no = body["notAllowed"] as? [String] { f["notAllowed"] = no } // (what its signature doesn't allow)
             if let target {
                 deliver(f, to: target)
                 target.window.makeKeyAndOrderFront(nil)

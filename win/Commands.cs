@@ -110,6 +110,7 @@ static class Commands
                 else throw new HostError("Couldn't find the document to move.");
                 if (b["dirty"] != null) f["dirty"] = B(b, "dirty");
                 if (b["stamp"] is JsonObject st) f["stamp"] = st.DeepClone();
+                if (b["notAllowed"] is JsonArray no) f["notAllowed"] = no.DeepClone(); // (what its signature doesn't allow)
                 if (target != null)
                 {
                     target.Deliver(f);
