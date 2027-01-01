@@ -114,20 +114,24 @@ jobs:
       - name: Does the Mac cope with page-drawing helpers that freeze or quit?
         timeout-minutes: 5
         run: |
+          # (The test's made-up PDFs go in macOS's own folder for temporary files, whatever TMPDIR says: in one with the
+          # test's process number in its name. It clears that away itself, but not when it's stopped.)
+          own="" temp="$(getconf DARWIN_USER_TEMP_DIR)"
           dir="$(mktemp -d "$RUNNER_TEMP/render-helpers.XXXXXXXX")"
           cleanup() {
             status=$?
             trap '' INT TERM
             for _ in 1 2 3 4 5; do pkill -KILL -f "$dir/" || break; sleep 0.2; done
-            rm -rf "$dir" || true
+            rm -rf "$dir" ${own:+"$own"} || true
             exit "$status"
           }
           trap cleanup EXIT
           trap 'exit 130' INT
           trap 'exit 143' TERM
-          export TMPDIR="$dir/" # (the test's own files go there too)
+          export TMPDIR="$dir/" # (for the compiler)
           xcrun swiftc -parse-as-library -swift-version 5 mac/pdfium.swift mac/tests/render-helpers.swift \
             -o "$dir/render-helpers" &
           wait $!
           "$dir/render-helpers" &
+          own="${temp%/}/PlanMark-render-test-$!"
           wait $!
