@@ -1774,8 +1774,10 @@ apps. They're standard PDF signatures (the kind Acrobat, Bluebeam and Foxit make
 - **Locked and certified files** (made in PlanMark or elsewhere) are respected: changes the signature
   doesn't allow can't be saved into the file (Save As makes a separate copy), page and content edits
   are refused, and new signatures go only into existing empty signature fields. Filling in the form and
-  saving, or signing, leaves every markup and legend exactly as it was. The Signatures panel
-  shows what each signature allows.
+  saving, or signing, leaves every markup and legend exactly as it was. Where a certification allows only
+  that, changed pay items, pay estimates, columns, bookmarks, page labels, stitched views and layers aren't
+  saved into the file either: PlanMark says so, and Save As makes a copy. How the Markups List is sorted and
+  which layers show just isn't kept in it. The Signatures panel shows what each signature allows.
 - **Digital IDs** live in your Mac's Keychain or the Windows certificate store (Personal), so an
   ID you already use in Acrobat or Bluebeam on that computer shows up too.
   **New digital ID…** makes a self-signed one (name, email, company). **Add an ID file…** imports a

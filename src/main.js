@@ -1085,6 +1085,7 @@ async function openBytesNow(bytes, name, handle, opts = {}) {
     renderSigs(); // (also with none: the panel may be open)
     syncPins();
     state.itemsAtOpen = JSON.stringify(state.items);
+    state.listsAtOpen = listsOf(state);
     state.planAtOpen = state.planChanges;
     state.pinsAtOpen = state.pinLog;
     if (!saveDir) checkPayDataOnOpen(); // (not an image just made into a PDF)
@@ -1191,6 +1192,23 @@ function updateSigLockBadge() {
 // Markups, or the plan changes or pin list kept with them, changed since the file was opened (signing re-opens it).
 const planChanged = () => state.planAtOpen !== state.planChanges && JSON.stringify(state.planAtOpen) !== JSON.stringify(state.planChanges);
 const markupsChanged = () => state.itemsAtOpen !== undefined && (planChanged() || state.pinsAtOpen !== state.pinLog || JSON.stringify(state.items) !== state.itemsAtOpen);
+// What else is kept with the document itself and was changed since then, by name: a certification for form fill-in
+// doesn't allow these either. Not how the Markups List is sorted or which layers show: a save just leaves those out.
+const LISTS = {
+  'pay items': (d) => d.payItems || [], 'pay estimate': (d) => d.estimate || null, columns: (d) => d.columns || [],
+  bookmarks: (d) => (d.outlineDirty ? d.bookmarks : null), 'page labels': (d) => (d.labelsDirty ? d.pageLabels : null),
+  'stitched view': (d) => d.stitch || null, layers: (d) => [d.removedLayers || [], d.renamedLayers || [], d.layerStatesTouched ? d.layerStates : null],
+};
+const listsOf = (d) => Object.fromEntries(Object.entries(LISTS).map(([k, f]) => [k, JSON.stringify(f(d) ?? null)]));
+const listsChanged = (d = state) => { const now = listsOf(d); return d.listsAtOpen ? Object.keys(LISTS).filter((k) => now[k] !== d.listsAtOpen[k]) : []; };
+// Said before a signature is added to a PDF that only allows that and its form.
+function onlyForm(then) {
+  if (state.sigLock?.p !== 2) return true;
+  const what = markupsChanged() ? 'markups' : listText(listsChanged());
+  if (what) alert(`This PDF allows only form fill-in and signing, but its ${what} changed too. Undo that (or close without saving and reopen), then ${then}.`);
+  return !what;
+}
+const listText = (l) => (l.length > 1 ? `${l.slice(0, -1).join(', ')} and ${l.at(-1)}` : l[0] || '');
 // Markups that came with one id each got their own on opening (idsGiven: ownIds in pdfio.js). In a PDF whose
 // markups may not be changed (its author's permissions, or a certification), a save of something else, such as
 // its form filled in, leaves them as the file has them: new ids would be a change to markups. Given again, the
@@ -37799,7 +37817,7 @@ const DOC_KEYS = [
   'currentPage', 'dirty', 'layers', 'layerKeys', 'activeLayer', 'ocConfig', 'removedLayers', 'renamedLayers', 'layerStates', 'layerStateCur', 'layerStatesTouched',
   'bookmarks', 'pageLabels', 'outlineDirty', 'labelsDirty', 'columns', 'formValues', 'foreign', 'fsel',
   'crypt', 'fileStamp', 'editSeq', 'autoSeq', 'lastEditAt', 'diskSeen', 'saveDir', 'sigs', 'diskBytes', 'asOpened', 'viewMode', 'fit',
-  'native', 'ocDefault', 'taking', 'sigLock', 'itemsAtOpen', 'idsGiven', 'idsSaved', 'hadRepeats', 'planAtOpen', 'pinsAtOpen', 'live', 'liveRemote', 'liveLeft', 'project', 'listView', 'stitch', 'takeEdits', 'looks',
+  'native', 'ocDefault', 'taking', 'sigLock', 'itemsAtOpen', 'listsAtOpen', 'idsGiven', 'idsSaved', 'hadRepeats', 'planAtOpen', 'pinsAtOpen', 'live', 'liveRemote', 'liveLeft', 'project', 'listView', 'stitch', 'takeEdits', 'looks',
   'planChanges', // (its plan changes: see planchange.js)
   'pinLog', // (its RFIs, submittals and change orders, when it isn't a set's: see pins.js)
   // Each PDF's own pay items, estimate and assemblies (2026-12-14: they weren't parked, so with two PDFs
@@ -37819,7 +37837,7 @@ const blankDoc = () => ({
   layers: [], layerKeys: null, activeLayer: '', ocConfig: null, removedLayers: [], renamedLayers: [], layerStates: [], layerStateCur: '', layerStatesTouched: false,
   bookmarks: [], pageLabels: null, outlineDirty: false, labelsDirty: false, columns: [], formValues: {}, foreign: [], fsel: null,
   crypt: null, fileStamp: null, editSeq: 0, autoSeq: 0, lastEditAt: 0, diskSeen: null, saveDir: null, sigs: [], diskBytes: null, asOpened: null,
-  viewMode: openViewMode(), fit: null, native: null, ocDefault: null, taking: [], sigLock: null, itemsAtOpen: undefined, idsGiven: null, idsSaved: false, hadRepeats: false, planAtOpen: undefined, pinsAtOpen: undefined, takeEdits: null, looks: null,
+  viewMode: openViewMode(), fit: null, native: null, ocDefault: null, taking: [], sigLock: null, itemsAtOpen: undefined, listsAtOpen: null, idsGiven: null, idsSaved: false, hadRepeats: false, planAtOpen: undefined, pinsAtOpen: undefined, takeEdits: null, looks: null,
   payItems: [], payItemsDirty: false, estimate: null, estimateDirty: false, assemblies: [], planChanges: null, pinLog: null,
   multi: null, csel: null, textSel: null, overwriteStamp: null,
   saveAsName: '', saveAsFor: null,
@@ -41758,9 +41776,10 @@ const asAllowed = (d, bytes, markups, breaks) => (d.asOpened && !d.crypt.owner &
 // (breaks: also markup changes its signatures don't allow: a copy the person agreed to, or a recovery copy)
 const fileBytes = async (d = state, pace = null, set = dset, { breaks = false } = {}) => {
   const markups = d.itemsAtOpen === undefined ? undefined : withDoc(d, markupsChanged); // (as they are now: the build takes a while)
+  const lists = d.listsAtOpen ? listsChanged(d).length > 0 : undefined;
   const bytes = await (pace ? buildPdfGently(d, pace, set) : buildPdf(d, set));
   // signed: add the changes after the signatures; (what pay data went in comes along: see payBuiltOk)
-  const out = d.diskBytes ? await appendChanges(d.diskBytes, bytes, cryptPw(d.crypt), { markups, breaks, pages: !!d.asOpened && d.asOpened.base !== d.baseBytes }) : d.crypt ? await encryptPdf(await asAllowed(d, bytes, markups, breaks), d.crypt, pace) : bytes;
+  const out = d.diskBytes ? await appendChanges(d.diskBytes, bytes, cryptPw(d.crypt), { markups, lists, breaks, pages: !!d.asOpened && d.asOpened.base !== d.baseBytes }) : d.crypt ? await encryptPdf(await asAllowed(d, bytes, markups, breaks), d.crypt, pace) : bytes;
   if (out !== bytes && bytes.payWritten) out.payWritten = bytes.payWritten;
   out.idsAsWere = !!bytes.idsAsWere;
   return out;
@@ -42118,7 +42137,7 @@ async function savedSigned(bytes, tab = active) {
     // these bytes). Written wherever it lives by then (it may have come to the front meanwhile).
     const sigs = await readSignatures(bytes, cryptPw(get(tab, 'crypt')));
     const d = tab === active ? state : tab;
-    Object.assign(d, { diskBytes: bytes, sigs, sigLock: sigLockOf(sigs), itemsAtOpen: JSON.stringify(d.items), planAtOpen: d.planChanges, pinsAtOpen: d.pinLog });
+    Object.assign(d, { diskBytes: bytes, sigs, sigLock: sigLockOf(sigs), itemsAtOpen: JSON.stringify(d.items), listsAtOpen: listsOf(d), planAtOpen: d.planChanges, pinsAtOpen: d.pinLog });
     if (tab === active) { updateSigLockBadge(); renderSigs(); checkSignatures(active); }
     return;
   }
@@ -42126,6 +42145,7 @@ async function savedSigned(bytes, tab = active) {
   state.sigs = await readSignatures(bytes, cryptPw(state.crypt));
   computeSigLock();
   state.itemsAtOpen = JSON.stringify(state.items);
+  state.listsAtOpen = listsOf(state);
   state.planAtOpen = state.planChanges;
   state.pinsAtOpen = state.pinLog;
   renderSigs();
@@ -42653,7 +42673,7 @@ async function signDialog(page, rect, field = null) {
   setTool('select');
   if (!(await allowed('sign'))) return;
   if (state.sigLock && !field) { alert(`This PDF is ${sigLockText(state.sigLock)}, so new signature fields can't be added.\n\nSign in one of its empty signature fields (Signatures panel › Sign here…).`); return; }
-  if (state.sigLock?.p === 2 && markupsChanged()) { alert('This PDF allows only form fill-in and signing, and markups were changed. Undo them (or close without saving and reopen), then sign.'); return; }
+  if (!onlyForm('sign')) return;
   if (!HOST && !state.fileHandle?.path) { alert('Save the PDF first, then sign it.'); return; }
   const last = store.get('signLast', {});
   try { await loadIds(last.id); } catch (err) { alert(`Signing needs the PlanMark app (Mac or Windows).\n\n${err.message}`); return; }
@@ -43026,7 +43046,7 @@ async function docTimestampDialog() {
   const tab = active; // the PDF that's time stamped, whatever comes to the front meanwhile
   setTool('select');
   if (!(await allowed('sign'))) return;
-  if (state.sigLock?.p === 2 && markupsChanged()) { alert('This PDF allows only form fill-in and signing, and markups were changed. Undo them (or close without saving and reopen), then time stamp it.'); return; }
+  if (!onlyForm('time stamp it')) return;
   if (!HOST && !state.fileHandle?.path) { alert('Save the PDF first, then time stamp it.'); return; }
   const set = copyOfSet();
   const last = store.get('signLast', {});
@@ -43234,9 +43254,10 @@ async function saveFront(saveAs, set) {
   if (!wordsAllIn()) { $('#hint').textContent = WORDS_WAITING; return false; } // (nothing saved without them)
   endFlows();
   const lk = state.sigLock;
-  if (lk && (lk.p === 1 || (lk.p === 2 && markupsChanged()))) {
-    const what = lk.p === 1 ? 'no changes' : 'no markup changes';
-    if (!saveAs) { alert(`This PDF is ${sigLockText(lk)}, so ${what} can be saved into it: that would break the signature.\n\nSave As makes a separate copy instead.`); return false; }
+  const lists = lk?.p === 2 && !markupsChanged() ? listText(listsChanged()) : '';
+  if (lk && (lk.p === 1 || (lk.p === 2 && markupsChanged()) || lists)) {
+    const what = lk.p === 1 ? 'no changes can' : lists ? `changes to its ${lists} can't` : 'no markup changes can';
+    if (!saveAs) { alert(`This PDF is ${sigLockText(lk)}, so ${what} be saved into it: that would break the signature.\n\nSave As makes a separate copy instead.${lists ? ' To save only its form, undo those changes first.' : ''}`); return false; }
     if (!confirm(`This PDF is ${sigLockText(lk)}.\n\nThe copy will still hold the signature, but readers will show it as changed after signing. Save the copy anyway?`)) return false;
   }
   if (!payDataSaveOk(saveAs)) return false;

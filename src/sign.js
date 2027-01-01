@@ -406,8 +406,9 @@ const nameOf = (ctx, ref) => {
 
 // What the file's signatures allow after them: 1 no changes, 2 form fill-in and signing, 3 markups too,
 // or null when none says. (The strictest counts: a certification, or a signature that locks the document.)
-async function allowedAfter(bytes, password) {
-  const p = (await readSignatures(bytes, password)).filter((g) => g.signed && g.mdp).map((g) => g.mdp.p);
+// `doc`: those bytes as already read (a big PDF read again all at once would stop the screen for a second).
+async function allowedAfter(bytes, password, doc) {
+  const p = (await readSignatures(bytes, password, doc)).filter((g) => g.signed && g.mdp).map((g) => g.mdp.p);
   return p.length ? Math.min(...p) : null;
 }
 
@@ -419,7 +420,8 @@ async function allowedAfter(bytes, password) {
 // `pages`: the pages themselves were changed too (turned, added, moved, edited), which the password can allow
 // while it doesn't allow markups: those changes are written as well, see keepPages. Answers false when a markup
 // of another app's went with them, so this can't be done.
-function keepMarkups(prevDoc, doc, built, { pages = false } = {}) {
+// `lists`: false leaves out what's kept with the document itself (a certification for form fill-in allows none of it).
+function keepMarkups(prevDoc, doc, built, { pages = false, lists = true } = {}) {
   const pc = prevDoc.context, bc = built.context, ctx = doc.context;
   const { same, fixed } = comparer(bc, pc, (k) => fields.has(k));
   // The form's fields and their boxes in the file, by number.
@@ -481,13 +483,21 @@ function keepMarkups(prevDoc, doc, built, { pages = false } = {}) {
     }
     for (const key of was.keys()) if (!now.has(key)) form.delete(key);
   }
-  for (const key of new Set([...built.catalog.keys(), ...prevDoc.catalog.keys()])) {
+  for (const key of lists ? new Set([...built.catalog.keys(), ...prevDoc.catalog.keys()]) : []) {
     if (['Pages', 'Perms'].some((x) => N(x) === key) || (key === N('AcroForm') && !(pages && !form !== !now))) continue;
     if (!built.catalog.has(key)) doc.catalog.delete(key);
     else if (!prevDoc.catalog.has(key) || !same(built.catalog.get(key), prevDoc.catalog.get(key))) doc.catalog.set(key, bring(built.catalog.get(key)));
   }
   return true;
 }
+// Whether `built` has other work in what's kept with the document itself than the file (not how the Markups List is
+// sorted, or what's only there for Bluebeam).
+const LISTS = ['PMPayItems', 'PMEstimate', 'PMColumns', 'PMStitch', 'PMPlanChanges', 'PMPins', 'Outlines', 'PageLabels'].map(N);
+function newLists(prevDoc, built) {
+  const { same } = comparer(built.context, prevDoc.context);
+  return LISTS.some((k) => !same(built.catalog.get(k), prevDoc.catalog.get(k)));
+}
+
 // For keepMarkups: the pages of `doc` as they are in `built`, each with the markups the file has on it, as they
 // are there. (Nobody changed a markup, so none of them moved, or went with a page.)
 function keepPages(prevDoc, doc, built, { same, bring, added }) {
@@ -639,11 +649,14 @@ function writeUpdate(prev, prevDoc, doc, changed, prevXref, stream, prevSize, cr
 // What its signatures and its password allow is kept to here, whoever asks: the stricter of
 // the two. Where one doesn't allow markups (certified for form fill-in or for no changes, or a password that
 // allows only form fill-in), only the form and what's kept with the document itself are written (keepMarkups).
+// After a signature that doesn't allow markups, only the form: pay items or bookmarks would break it too.
 // `markups`: whether the person changed any. true there is refused (an error), and so are new ones when
 // it isn't said. `breaks`: write them even so (a separate copy the person agreed to, or a recovery copy).
+// `lists`: whether the person changed what's kept with the document itself. Refused after such a signature, as markups are.
 // `pages`: its pages were changed: written too where the password allows that, with the markups left as they were.
-export async function appendChanges(prev, built, password = '', { markups, breaks = false, pages = false } = {}) {
-  const [[prevDoc, again, crypt], doc, p] = await Promise.all([openTwice(prev, password), load(built), allowedAfter(prev, password)]);
+export async function appendChanges(prev, built, password = '', { markups, lists, breaks = false, pages = false } = {}) {
+  const [[prevDoc, again, crypt], doc] = await Promise.all([openTwice(prev, password), load(built)]);
+  const p = await allowedAfter(prev, password, prevDoc);
   const locked = p !== null && p < 3;
   const may = crypt && !crypt.owner ? crypt.perms : null; // (opened with the password for reading: what its author allows)
   const noMarkups = locked || (may && !may.annotate);
@@ -652,7 +665,8 @@ export async function appendChanges(prev, built, password = '', { markups, break
     ? `This PDF's signature allows ${p === 1 ? 'no changes' : 'only form fill-in and signing'}, so ${what} can't be saved into it: that would break the signature.`
     : `This PDF's security settings don't allow ${what}. To save them, enter the permissions password (click the padlock at the top).`);
   if (markups || (markups === undefined && !breaks && newMarkups(prevDoc, doc))) throw no('markup changes');
-  if (!keepMarkups(prevDoc, again, doc, { pages: pages && !locked && may.modify })) {
+  if (locked && !breaks && (lists || (lists === undefined && newLists(prevDoc, doc)))) throw no('changes to its bookmarks, columns or pay items');
+  if (!keepMarkups(prevDoc, again, doc, { pages: pages && !locked && may.modify, lists: !locked || (breaks && lists !== false) })) {
     if (breaks) return incrementalUpdate(prev, prevDoc, doc, crypt);
     throw no('markup changes');
   }
@@ -747,14 +761,15 @@ function derLength(b) {
 // Every signature field: [{ name, page, rect, signed, byteRange, cms, signedBytes, revisionEnd,
 // coversWhole, wellFormed, reason, location, signer, time, certify }].
 // `password`: a password-protected file's (its signatures' names, reasons and dates are encrypted).
-export async function readSignatures(bytes, password = '') {
+// `read`: the file as already read, and decrypted (only looked at here).
+export async function readSignatures(bytes, password = '', read = null) {
   // Looking for signatures must never stop a file opening: anything it can't read means none found.
-  try { return await readSignaturesIn(bytes, password); } catch { return []; }
+  try { return await readSignaturesIn(bytes, password, read); } catch { return []; }
 }
-async function readSignaturesIn(bytes, password) {
-  let doc;
-  try { doc = await readDoc(bytes); } catch { return []; }
-  let encrypted = isEncrypted(doc);
+async function readSignaturesIn(bytes, password, read) {
+  let doc = read;
+  if (!doc) try { doc = await readDoc(bytes); } catch { return []; }
+  let encrypted = !read && isEncrypted(doc);
   // An encrypted file is read from a decrypted copy: its catalog and pages may sit in encrypted
   // object streams (as in Caltrans' Standard Specifications), and its signatures' names, reasons
   // and dates are encrypted. Offsets and signature values still come from the bytes on disk

@@ -1,6 +1,6 @@
 // Saving a PDF that's certified, or whose password allows only form fill-in, clicked through in the real app:
 // filling in its form and saving writes no markup or legend again (also an older PDF's, which PlanMark would
-// write differently today), a changed markup isn't saved into it, and Save As makes a copy.
+// write differently today), a changed markup or pay item isn't saved into it, and Save As makes a copy.
 // The app host is stood in for here, and the saved files are kept in the page.
 // Run with `python3 serve.py` going, then: node tests/ui-certified-save.js   (OUT=folder keeps the files)
 const { chromium } = require('playwright');
@@ -97,6 +97,75 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
     const copy = await t.look(await t.last());
     check(await t.saves() === n + 1 && copy.names.endsWith('later'), 'Save As makes a copy with it, once agreed to', t.said.at(-1));
     await t.p.close();
+  }
+  // What PlanMark keeps with the document itself: nothing of it goes in with the form.
+  const rest = (p, bytes) => p.evaluate(async (bytes) => { // the PDF's own list of what it has, without its form
+    const L = await import('/vendor/pdf-lib.esm.min.js');
+    const d = await L.PDFDocument.load(new Uint8Array(bytes), { updateMetadata: false });
+    return { has: d.catalog.entries().filter(([k]) => String(k) !== '/AcroForm').map(([k, v]) => `${k} ${v}`).sort().join(), filled: d.getForm().getTextField('Inspector').getText() || '' };
+  }, [...bytes]);
+  let certified;
+  {
+    const t = await start('certify2');
+    certified = t.file;
+    const was = await rest(t.p, t.file);
+    await t.fill('Filled in');
+    await t.p.evaluate(() => document.activeElement?.blur());
+    const head = t.p.locator('#mtHead th', { hasText: 'Subject' }).first();
+    if (!(await head.isVisible())) { await t.p.keyboard.press('Alt+l'); await t.p.waitForTimeout(600); }
+    await head.click();
+    await t.p.waitForTimeout(600);
+    check(await t.p.evaluate(() => !!window.planmark.state.listView?.sort), 'the Markups List is sorted');
+    await t.save();
+    const now = await rest(t.p, await t.last());
+    check(await t.saves() === 1 && now.filled === 'Filled in' && now.has === was.has, 'sorted and filled in: only the form is saved', JSON.stringify([was, now]));
+    await t.p.evaluate(() => window.planmarkHost.command('payItems'));
+    await t.p.waitForTimeout(500);
+    await t.p.locator('#payItemsDlg button', { hasText: 'Add' }).first().click();
+    await t.p.locator('#payItemsDlg tbody input').nth(0).fill('1');
+    await t.p.locator('#payItemsDlg tbody input').nth(1).fill('Pipe');
+    await t.p.locator('#payItemsDlg button[value=ok]').click();
+    await t.p.waitForTimeout(400);
+    await t.save();
+    check(await t.saves() === 1 && /changes to its pay items can't be saved into it/.test(t.said.at(-1)), 'a pay item isn\'t saved into it, and PlanMark says so', t.said.at(-1));
+    await t.save('Control+Shift+s');
+    const copy = await rest(t.p, await t.last());
+    check(await t.saves() === 2 && /PMPayItems/.test(copy.has) && copy.filled === 'Filled in', 'Save As makes a copy with it, once agreed to', JSON.stringify([copy, t.said.at(-1)]));
+    await t.fill('And again');
+    await t.save();
+    check(await t.saves() === 3 && (await rest(t.p, await t.last())).filled === 'And again', 'and the copy\'s form saves as usual', t.said.at(-1));
+    await t.p.close();
+  }
+  // A sheet of a set that has pay items: filling in its form is enough to offer them in Bluebeam's Pay Item column.
+  {
+    const dir = path.join(__dirname, 'tmp', `certified-${process.pid}`);
+    fs.mkdirSync(dir, { recursive: true });
+    const [pdf, set] = [path.join(dir, 'Form.pdf'), path.join(dir, 'Job.planmarkset')];
+    fs.writeFileSync(pdf, Buffer.from(certified));
+    fs.writeFileSync(set, JSON.stringify({ planmarkSet: 1, name: 'Job', payItems: [{ no: '1', desc: 'Pipe', unit: 'LF', price: 10, qty: 5 }],
+      sheets: [{ id: 's1', number: 'C-1', title: 'Form', versions: [{ id: 'v1', file: 'Form.pdf', page: 0, rev: '0' }] }] }));
+    const p = await (await b.newContext({ viewport: { width: 1400, height: 900 } })).newPage();
+    const said = [];
+    p.on('dialog', async (d) => { said.push(d.message()); await d.accept(); });
+    await p.goto(URL);
+    await p.waitForTimeout(800);
+    if (await p.locator('button[value=later]').isVisible()) { await p.locator('button[value=later]').click(); await p.waitForTimeout(300); }
+    await p.evaluate((s) => window.planmark.loadSetForTest(s), set);
+    await p.click('[data-ltab="sets"]');
+    await p.click('#dsList li.sheet[data-sheet="s1"]');
+    await p.waitForTimeout(2500);
+    const f = p.locator('.formlayer [title="Inspector"], [title="Inspector"]').first();
+    await f.fill('Filled in');
+    await f.dispatchEvent('change');
+    await p.waitForTimeout(200);
+    await p.evaluate(() => document.activeElement?.blur());
+    await p.keyboard.press('Control+s');
+    await p.waitForTimeout(1500);
+    const [was, now] = [await rest(p, certified), await rest(p, fs.readFileSync(pdf))];
+    check(now.filled === 'Filled in' && now.has === was.has, 'a sheet of a set with pay items: only the form is saved', JSON.stringify([was, now, said]));
+    if (process.env.OUT) fs.copyFileSync(pdf, path.join(process.env.OUT, 'set.pdf'));
+    fs.rmSync(dir, { recursive: true });
+    await p.close();
   }
   {
     const t = await start('certify1');
