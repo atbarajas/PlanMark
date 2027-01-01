@@ -667,6 +667,9 @@ function measureDictObj(ctx, scale, units) {
   const ak = areaKey(display, units.area);
   return ctx.obj({
     Type: 'Measure', Subtype: 'RL', R: hexText(scale.label),
+    // (points to X's unit, as Bluebeam writes on every measurement of its own: its legend needs it to turn
+    // a volume's depth into feet, and without it adds up 864 times the volume)
+    TargetUnitConversion: 1 / (72 * UNIT_IN[base]),
     X: fmt(scale.inchesPerPt), ...extra,
     D: display === 'ft-in'
       ? [numberFormat(ctx, "'", 1, { F: 'T', D: parts, FD: true, SS: PDFString.of('-'), PS: PDFString.of('') }), numberFormat(ctx, '"', 12, { F: 'F', D: parts, FD: true, PS: PDFString.of('') })]
@@ -1574,7 +1577,7 @@ const BB_LEGEND_MARK = { Square: 0, Circle: 1, Triangle: 2, Diamond: 3, Checkmar
 const BB_LEGEND_TYPE = { // by /Subtype and /IT
   Text: 0, FreeText: 2, FreeTextTypewriter: 3, FreeTextCallout: 4, Line: 6, LineArrow: 8, LineDimension: 45, Square: 9, Circle: 10,
   Polygon: 11, PolyLine: 12, PolygonCloud: 17, Underline: 19, SquigglyUnderline: 20, StrikeOut: 21, StrikeOutTextEdit: 21, Stamp: 22, Ink: 24,
-  PolygonDimension: 36, PolygonCount: 38, PolyLineDimension: 39, PolyLineAngle: 40, CircleArc: 43, Highlight: 48,
+  PolygonDimension: 36, PolygonCount: 38, PolyLineDimension: 39, PolyLineAngle: 40, CircleArc: 43, PolygonVolume: 46, Highlight: 48,
 };
 const argbOf = (c) => (c?.length === 3 ? (0xff000000 | (Math.round(c[0] * 255) << 16) | (Math.round(c[1] * 255) << 8) | Math.round(c[2] * 255)) | 0 : null);
 const argbHex = (hex) => (0xff000000 | parseInt(hex, 16)) | 0;
@@ -1654,18 +1657,26 @@ function otherSubjects(pages, had) {
 }
 // A unit by one name, however it's worded ("sf", "sq ft"; "sq m", "m²").
 const unitName = (u) => { const t = String(u || '').trim().toLowerCase().replace(/^(\w+)²$/, 'sq $1'); return { "'": 'ft', '"': 'in', sf: 'sq ft', sy: 'sq yd', si: 'sq in' }[t] || t; };
-// What Bluebeam adds up for a length or area as it's saved, from its points and its own /Measure: { value, unit }.
-// null when that isn't known: no scale, a separate vertical scale, or two units at once (feet and inches).
-function savedAmount(d, area) {
+// What Bluebeam adds up for a length, area or volume (kind: 'length', 'area', 'volume') as it's saved, from its points and its own /Measure: { value, unit }.
+// null when that isn't known: no scale, a separate vertical scale, a length in two units at once (feet and
+// inches), or a volume not measured in feet (only those were seen to add up right in Bluebeam's legend).
+function savedAmount(d, kind) {
+  const area = kind !== 'length';
   const m = d.lookupMaybe(N('Measure'), PDFDict);
   const f = (k) => { const a = m?.lookupMaybe(N(k), PDFArray); const x = a?.size() === 1 ? a.lookup(0, PDFDict) : null; return x && { unit: text(x, 'U'), c: x.lookupMaybe(N('C'), PDFNumber)?.asNumber() }; };
   const x = f('X');
-  const u = f(area ? 'A' : 'D');
+  const u = f({ length: 'D', area: 'A', volume: 'V' }[kind]);
   const pts = pairs(nums(d, area ? 'Vertices' : d.has(N('L')) ? 'L' : 'Vertices') || []);
   if (!x || !u?.unit || m.has(N('Y')) || pts.length < 2) return null;
   let paper = area ? polyArea(pts) : pts.slice(1).reduce((n, q, i) => n + Math.hypot(q[0] - pts[i][0], q[1] - pts[i][1]), 0);
   if (area) for (let i = 0, holes = d.lookupMaybe(N('Cutouts'), PDFArray); i < (holes?.size() || 0); i++) paper -= polyArea(pairs(holes.lookup(i, PDFArray).asArray().map((n) => d.context.lookup(n).asNumber())));
-  const value = paper * x.c ** (area ? 2 : 1) * u.c;
+  let deep = 1;
+  if (kind === 'volume') { // (its depth in points, then in X's unit)
+    const du = d.lookupMaybe(N('DepthUnit'), PDFArray)?.lookup(0, PDFDict).lookupMaybe(N('C'), PDFNumber)?.asNumber();
+    deep = ((d.lookupMaybe(N('Depth'), PDFNumber)?.asNumber() || 0) / du) * m.lookupMaybe(N('TargetUnitConversion'), PDFNumber)?.asNumber();
+    if (unitName(x.unit) !== 'ft' || !(deep > 0)) return null;
+  }
+  const value = paper * x.c ** (area ? 2 : 1) * deep * u.c;
   return Number.isFinite(value) ? { value, unit: u.unit } : null;
 }
 // The legend's /BSILegend (as a plain object), or null when Bluebeam couldn't keep it current.
@@ -1688,16 +1699,16 @@ function bsiLegend(it, items, pageCount, saved, others = new Map()) {
   };
   // What a counted markup adds to its row, { unit, quantity }: null when Bluebeam would add up anything else.
   const amountOf = (m) => {
-    // (Bluebeam adds up a radius's length and a grade's, where PlanMark counts them, and its total for a volume hasn't matched)
-    if (m.type === 'radius' || m.type === 'grade' || m.type === 'volume') return null;
+    // (Bluebeam adds up a radius's length and a grade's, where PlanMark counts them)
+    if (m.type === 'radius' || m.type === 'grade') return null;
     if (m.type === 'count') return { unit: 'Count', quantity: m.pts.length };
     if (m.type === 'angle') return { unit: '°', quantity: 1 };
     const info = measureInfo(items, m);
     if (!info || !Number.isFinite(info.value)) return { unit: 'Count', quantity: 1 };
-    // A length or area: Bluebeam has to get PlanMark's own amount from it, in the same unit. So not with other
+    // A length, area or volume: Bluebeam has to get PlanMark's own amount from it, in the same unit. So not with other
     // units in Preferences, not along a slope, and not with words of its own (Bluebeam only counts those).
     if (info.plan || slopeFactor(m.slope) !== 1 || (m.type === 'dim' && m.text)) return null;
-    const own = savedAmount(saved.get(m.id).d, m.type === 'area');
+    const own = savedAmount(saved.get(m.id).d, ['area', 'volume'].includes(m.type) ? m.type : 'length');
     if (!own || unitName(own.unit) !== unitName(info.unit) || Math.abs(own.value - info.value) > Math.max(0.005, Math.abs(info.value) * 1e-4)) return null;
     return { unit: own.unit, quantity: info.value };
   };

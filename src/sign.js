@@ -176,6 +176,7 @@ function keepSameMarkups(prevDoc, doc) {
   const map = new Map(); // new object number → the file's own ref
   // Whether a (new) and b (the file's) are the same, following references; `pairs` collects the new
   // objects matched to the file's, and is kept only if the whole markup matches.
+  let olderMeasure = false;
   const same = (a, b, pairs, depth = 0) => {
     if (depth > 60) return false;
     if (a instanceof PDFRef || b instanceof PDFRef) {
@@ -191,9 +192,11 @@ function keepSameMarkups(prevDoc, doc) {
     if (str(a) && str(b)) return sameBytes(a.asBytes(), b.asBytes()); // (a decrypted file's strings are all written in hex)
     if (!a || !b || a.constructor !== b.constructor) return false;
     if (a instanceof PDFDict) {
-      const ka = a.keys().map(String).sort(), kb = b.keys().map(String).sort();
-      if (ka.join() !== kb.join()) return false;
-      return a.keys().every((k) => same(a.get(k), b.get(k), pairs, depth + 1));
+      // (a measurement saved before PlanMark wrote how points turn into its unit: nobody changed it)
+      const isNew = (k) => olderMeasure && k === N('TargetUnitConversion') && String(a.get(N('Type'))) === '/Measure' && !b.has(k);
+      const ka = a.keys().filter((k) => !isNew(k)), kb = b.keys().map(String).sort();
+      if (ka.map(String).sort().join() !== kb.join()) return false;
+      return ka.every((k) => same(a.get(k), b.get(k), pairs, depth + 1));
     }
     if (a instanceof PDFArray) return a.size() === b.size() && a.asArray().every((v, i) => same(v, b.get(i), pairs, depth + 1));
     if (a instanceof PDFRawStream) return sameBytes(a.contents, b.contents) && same(a.dict, b.dict, pairs, depth + 1);
@@ -218,6 +221,7 @@ function keepSameMarkups(prevDoc, doc) {
       const old = (nm instanceof PDFString || nm instanceof PDFHexString) ? byName.get(nm.decodeText()) : null;
       if (!old) continue;
       const pairs = new Map();
+      olderMeasure = String(d.get(N('IT'))) !== '/PolygonVolume'; // (a volume is written again: Bluebeam's legends add it up wrong without it)
       if (same(r, old, pairs)) for (const [k, v] of pairs) map.set(k, v);
     }
   });

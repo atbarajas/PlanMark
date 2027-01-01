@@ -374,6 +374,44 @@ test('page scales: Bluebeam\'s are read, and PlanMark writes its own the way Blu
   eq(v3[0]?.scale?.label, '1/4" = 1\'-0"', 'named as PlanMark names it');
 });
 
+// Bluebeam's own measurements all say how points turn into their unit (/TargetUnitConversion). Its legend adds up
+// a volume from it: for one without, 864 times the volume (found in Revu 21).
+test('measurements: each says how points turn into its unit, as Bluebeam\'s own do, and an older PDF\'s get it when saved again', async () => {
+  const N = (k) => PDFName.of(k);
+  const blank = await PDFDocument.create();
+  blank.addPage([600, 800]);
+  const sq = [[100, 200], [172, 200], [172, 272], [100, 272]];
+  const ln = [[100, 100], [172, 100]];
+  const v3 = [[100, 100], [172, 100], [172, 172]];
+  const items = [
+    { id: 'vp', type: 'viewport', page: 0, rect: [0, 0, 600, 800], color: '#1c62b9', scale: SCALE_20, name: 'Sheet' },
+    base('measure', { id: 'len', pts: ln }), base('measure', { id: 'ftin', pts: ln, lenUnit: 'ft-in' }), base('measure', { id: 'len-m', pts: ln, lenUnit: 'm' }),
+    base('measure', { id: 'len-in', pts: ln, lenUnit: 'in' }), base('dim', { id: 'dim', pts: [...ln, [100, 120]] }), base('polylength', { id: 'poly', pts: v3 }),
+    base('area', { id: 'area', pts: sq }), base('volume', { id: 'vol', pts: sq, depth: 54 }), base('volume', { id: 'vol-cy', pts: sq, depth: 54, volUnit: 'cy' }),
+    base('volume', { id: 'vol-m', pts: sq, depth: 54, lenUnit: 'm' }), base('angle', { id: 'ang', pts: v3 }), base('grade', { id: 'grade', pts: ln }),
+    base('radius', { id: 'rad', pts: ln }), base('radius', { id: 'dia', pts: ln, asDiameter: true }), base('count', { id: 'count', pts: ln, name: 'Hydrant' }),
+  ];
+  const measures = (od) => od.getPage(0).node.Annots().asArray().map((r) => od.context.lookup(r)).filter((d) => d.get(N('NM')))
+    .map((d) => [d.get(N('NM')).decodeText(), d.lookup(N('Measure')) || d.lookup(N('BBMeasure'))]).filter(([, m]) => m);
+  const IN = { ft: 12, "'": 12, in: 1, '"': 1, m: 39.37007874 };
+  const check = (od, what) => {
+    const all = measures(od);
+    eq([...new Set(all.map(([id]) => id.replace(/(-n)?-?\d+$/, '')))].sort(), items.slice(1).map((i) => i.id).filter((id) => id !== 'ang').sort(), `${what}: every kind`); // (an angle has no scale of its own)
+    for (const [id, m] of all) {
+      const unit = m.lookup(N('X')).lookup(0).lookup(N('U')).decodeText();
+      near(m.lookup(N('TargetUnitConversion'))?.asNumber() ?? 0, 1 / 72 / IN[unit], 1e-9, `${what}: ${id}, in ${unit}`);
+    }
+  };
+  const od = await PDFDocument.load(await exportPdf(await blank.save(), items));
+  check(od, 'new');
+  // As older versions saved them: none has it. Opening changes nothing, and saving again gives it to each.
+  for (const [, m] of measures(od)) m.delete(N('TargetUnitConversion'));
+  const older = await importPdf(await od.save(), color);
+  const told = (list) => list.filter((i) => i.type !== 'viewport').map((i) => [i.type, measureInfo(list, i)?.label, i.depth]);
+  eq(told(older.items).sort(), told(items).sort(), 'the same measurements, none changed');
+  check(await PDFDocument.load(await exportPdf(older.bytes, older.items)), 'saved again');
+});
+
 test('separate vertical scales: read as Bluebeam writes them, and written with both in the wording', async () => {
   // Bluebeam's own page scale from a profile sheet (H 1" = 50', V 1" = 10').
   const doc = await PDFDocument.create();
@@ -6078,6 +6116,29 @@ test('markups saved after signing are added at the end; the signature stays vali
   const [p0, p1] = [await page(signed), await page(after)];
   eq(String(p1.get(PDFName.of('Contents'))), String(p0.get(PDFName.of('Contents'))), 'the page content is the signed one');
   eq(String(p1.lookup(PDFName.of('Resources'))), String(p0.lookup(PDFName.of('Resources'))), 'and so are its resources');
+});
+
+// (a measurement says how points turn into its unit only since 2027: a PDF signed before that has none)
+test('saving after an older signature writes only its volumes again, not every measurement', async () => {
+  const N = (k) => PDFName.of(k);
+  const base0 = await importPdf(await fetchBytes('../samples/sample-plan.pdf'), color);
+  const made = { created: '2026-12-01T10:00:00Z' };
+  const sq = [[300, 300], [372, 300], [372, 372], [300, 372]];
+  const list = [{ id: 'vp', type: 'viewport', page: 0, rect: [0, 0, 1000, 700], color: '#1c62b9', scale: SCALE_20, name: 'Sheet' },
+    base('measure', { ...made, id: 'len', pts: [[100, 100], [172, 100]] }), base('area', { ...made, id: 'area', pts: sq }),
+    base('count', { ...made, id: 'count', name: 'Hydrant', pts: [[200, 200]] }), base('volume', { ...made, id: 'vol', pts: sq, depth: 54 })];
+  const annots = (d) => d.getPages()[0].node.lookup(N('Annots')).asArray().map((r) => [String(r), d.context.lookup(r)]);
+  const measureOf = (a) => a.lookup(N('Measure')) || a.lookup(N('BBMeasure'));
+  const d = await PDFDocument.load(await exportPdf(base0.bytes, list));
+  for (const [, a] of annots(d)) measureOf(a)?.delete(N('TargetUnitConversion'));
+  const signed = await signFile(await d.save({ useObjectStreams: false }));
+  const res = await importPdf(signed, color);
+  const after = await appendChanges(signed, await exportPdf(res.bytes, [...res.items, { ...RECT, ...made }], { looks: res.looks }));
+  const [was, now] = [annots(await PDFDocument.load(signed, { updateMetadata: false })), annots(await PDFDocument.load(after, { updateMetadata: false }))];
+  const fresh = now.filter(([r]) => !was.some(([x]) => x === r)).map(([, a]) => String(a.get(N('IT')) || a.get(N('Subtype'))));
+  eq(fresh.sort(), ['/PolygonVolume', '/Square'], 'the new markup and the volume');
+  ok(measureOf(now.find(([, a]) => String(a.get(N('IT'))) === '/PolygonVolume')[1]).has(N('TargetUnitConversion')), 'the volume has it now');
+  eq((await checks(after)).map((g) => g.ok), [true], 'the signature stays valid');
 });
 
 test('saving after a signature keeps unchanged markups as they were (Bluebeam and Foxit list only what changed)', async () => {
@@ -11807,6 +11868,9 @@ test('legends: the rows PlanMark tells Bluebeam are the very ones Bluebeam write
     ['polygon', quad, 11, 'Count', 1, { ...C, BlendMode: 0, ...flat }],
     ['cloud', quad, 17, 'Count', 1, { ...C, BorderEffect: 1, BorderEffectIntensity: 2, BlendMode: 0, ...flat }],
     ['area', { ...quad, fill: '#74c0fc', fillOpacity: 0.3 }, 36, 'sf', 277.78, { ...C, FillColor: -9125636, BlendMode: 0, ...flat, OpacityFill: 0.3 }],
+    ['volume', { ...quad, depth: 2 }, 46, 'cu ft', 46.3, { ...C, BlendMode: 0, ...flat }],
+    ['volume', { ...quad, depth: 2, volUnit: 'cy' }, 46, 'cu yd', 1.71, { ...C, BlendMode: 0, ...flat }],
+    ['volume', { ...quad, depth: 2, fill: '#74c0fc', fillOpacity: 0.3 }, 46, 'cu ft', 46.3, { ...C, FillColor: -9125636, BlendMode: 0, ...flat, OpacityFill: 0.3 }],
     ['text', { ...words, width: 0 }, 2, 'Count', 1, { OpacityFill: 1, LineColor: red, TextColor: red, FreeTextType: 0, FreeTextShape: 0, FontSize: 10, Contents: 'WORDS' }],
     ['text', { ...words, width: 1, fill: '#ffffff', fillOpacity: 1, textColor: '#000000' }, 2, 'Count', 1, { Color: -1, FillColor: -1, BorderWidth: 1, OpacityFill: 1, LineColor: red, TextColor: -16777216, FreeTextType: 0, FreeTextShape: 0, FontSize: 10, Contents: 'WORDS' }],
     ['callout', call, 4, 'Count', 1, { Color: -1, FillColor: -1, BorderWidth: 1.5, EndLine: 4, LineEndColor: red, ...tip }],
@@ -11840,7 +11904,7 @@ test('legends: the rows PlanMark tells Bluebeam are the very ones Bluebeam write
   await pic('a dimension with words of its own (counted there, its length added up here)', base('dim', { pts: [[100, 100], [190, 100], [100, 120]], text: '12 ft' }));
   await pic('a length along a slope', base('measure', { ...line, slope: { v: 2, as: 'ratio' } }));
   await pic('an area on a gentle slope', base('area', { ...quad, slope: { v: 4, as: 'pct' } }));
-  await pic('a volume', base('volume', { ...quad, depth: 2 }));
+  await pic('a volume with no depth', base('volume', { ...quad, depth: 0 }));
   await pic('a callout with no box border (a group there)', base('callout', { ...call, noBox: true }));
   await pic('markups grouped by hand', base('line', { id: 'g1', ...line, group: 'g' }), base('line', { id: 'g2', ...line, group: 'g' }));
   await pic('text boxes that say different things (a row each there)', base('text', { id: 'a', ...words, width: 1, subject: 'T' }), base('text', { id: 'b', ...words, width: 1, subject: 'T', text: 'OTHER' }));
@@ -11864,6 +11928,12 @@ test('legends: the rows PlanMark tells Bluebeam are the very ones Bluebeam write
     eq(await totals(pipe({ lenUnit: 'm' }), pave({ areaUnit: 'sy' })), ['6.1 m', '44.44 sq yd'], 'units picked for the markup itself');
     eq((await totals(base('polylength', { pts: [[100, 100], [172, 100], [172, 172]], bend: [0.4, -0.3] }), pave({ bend: [0.3, 0, -0.2, 0] })))?.length, 2, 'curved sides, saved as points along them');
     eq(await totals(pave({ cutouts: [[[110, 210], [146, 210], [146, 246], [110, 246]]] })), ['300 sf'], 'less its cut-out');
+    // Volumes: in feet, whatever the cubic unit. Not along a slope, or in units not tried in Bluebeam.
+    const dig = (more = {}) => pave({ id: 'v', type: 'volume', subject: 'Trench', depth: 54, ...more });
+    eq(await totals(dig(), dig({ id: 'v2', depth: 6 })), ['2000 cu ft'], 'two volumes in one row');
+    eq(await totals(dig({ volUnit: 'cy', cutouts: [[[110, 210], [146, 210], [146, 246], [110, 246]]] })), ['50 cu yd'], 'less its cut-out');
+    eq(await totals(dig({ lenUnit: 'ft-in' })), ['1800 cu ft'], 'feet and inches');
+    eq([await totals(dig({ slope: { v: 4, as: 'pct' } })), await totals(dig({ lenUnit: 'm' })), await totals(dig({ lenUnit: 'yd' })), await totals(dig({ lenUnit: 'in' }))], [null, null, null, null], 'a slope, meters, yards, inches: a picture');
     // Left out of legends by hand, but Bluebeam would count it with the others: a picture, whatever its own
     // amount (a slope, no scale, words of its own…).
     const out = { noLegend: true, pts: [[100, 300], [172, 300]] };
