@@ -223,11 +223,11 @@ final class PdfiumPool {
         let queue: DispatchQueue
         let priority: Bool
         // Main thread only: requests it hasn't finished, the drawings among them, and whether it's been busy
-        // with one for so long that it may be frozen (and if that's a drawing, of which page).
+        // with one for so long that it may be frozen.
         var pending = 0
         fileprivate var drawings: [Drawing] = []
         fileprivate(set) var slow = false
-        fileprivate var slowPage: String?
+        fileprivate var slowPage: String? // the page it's drawing then (under the pool's `gate`)
         private let input: FileHandle
         private let output: FileHandle
         private let limit: TimeInterval
@@ -353,6 +353,9 @@ final class PdfiumPool {
     // A helper busy with one request this long may be frozen (a busy sheet takes seconds).
     static let patience: TimeInterval = 20
     private let patience: TimeInterval
+    // Which pages are kept from the helpers. Under one lock with a helper taking a drawing, so that none of them
+    // starts on a page once it's known to be bad.
+    private let gate = NSLock()
     private var bad = Set<String>() // pages a helper was ended or quit on, until their PDF is closed
     private(set) var helpers: [Helper] = []
     private var files: [String: URL] = [:] // document id → its copy on disk, which the helpers open
@@ -392,26 +395,34 @@ final class PdfiumPool {
         let late = DispatchWorkItem { self.isSlow(h, with: d) }
         DispatchQueue.main.asyncAfter(deadline: .now() + patience, execute: late)
         let res = h.ask(req)
+        if let d, res == nil { locked { _ = bad.insert(d.page) } }
         DispatchQueue.main.async {
             late.cancel()
             h.slow = false // (it answered after all, or it's been ended)
-            h.slowPage = nil
-            if let d, res == nil, self.has(d.id) { self.bad.insert(d.page); self.keepAway(d.page) }
+            self.locked {
+                h.slowPage = nil
+                if let d, !self.has(d.id) { self.bad.remove(d.page) } // (closed meanwhile)
+            }
+            if let d, res == nil { self.keepAway(d.page) }
             then(res)
         }
     }
 
     private func isSlow(_ h: Helper, with d: Drawing?) {
         h.slow = true
-        h.slowPage = d?.page
-        d?.late()
+        locked { h.slowPage = d?.page }
         for m in h.drawings.compactMap({ $0.moved() }) { draw(m) }
-        if let d { keepAway(d.page) }
+        if let d { keepAway(d.page); d.late() }
     }
 
+    private func locked<T>(_ f: () -> T) -> T { gate.lock(); defer { gate.unlock() }; return f() }
+
     // A page that a helper is stuck on, or was stopped by, could stop them all: macOS draws it. (What another
-    // helper answers about the page meanwhile doesn't change that.)
+    // helper answers about the page meanwhile doesn't change that.) Under `gate`.
     private func mayStop(_ page: String) -> Bool { bad.contains(page) || helpers.contains { $0.slowPage == page } }
+    // On a helper's queue, when a drawing's turn comes.
+    private func take(_ d: Drawing) -> Bool { locked { !mayStop(d.page) && d.take() } }
+    // The ones waiting needn't wait for their turn to be told.
     private func keepAway(_ page: String) {
         for h in helpers { for m in h.drawings.filter({ $0.page == page }).compactMap({ $0.moved() }) { draw(m) } }
     }
@@ -439,7 +450,7 @@ final class PdfiumPool {
 
     func close(_ id: String) {
         guard let url = files.removeValue(forKey: id) else { return }
-        bad = bad.filter { !$0.hasPrefix("\(id)#") }
+        locked { bad = bad.filter { !$0.hasPrefix("\(id)#") } }
         let group = DispatchGroup()
         for h in helpers { group.enter(); h.queue.async { self.ask(h, ["op": "close", "id": id]) { _ in group.leave() } } }
         group.notify(queue: .main) { try? FileManager.default.removeItem(at: url) }
@@ -453,7 +464,7 @@ final class PdfiumPool {
 
     private func draw(_ d: Drawing) {
         let lane = free.filter { $0.priority == d.priority }
-        guard !mayStop(d.page), let h = (lane.isEmpty ? free : lane).min(by: { $0.pending < $1.pending }) else { return d.done(nil) }
+        guard !locked({ mayStop(d.page) }), let h = (lane.isEmpty ? free : lane).min(by: { $0.pending < $1.pending }) else { return d.done(nil) }
         h.pending += 1
         h.drawings.append(d)
         var r = d.req
@@ -462,11 +473,12 @@ final class PdfiumPool {
         let req = r
         h.queue.async {
             let finished = { h.pending -= 1; h.drawings.removeAll { $0 === d } }
-            guard h.alive else { // (ended before this one's turn: another helper's, unless it was moved already)
+            // (ended before this one's turn, or its page turned out bad: another helper's or macOS's, unless it was
+            // moved already)
+            guard h.alive, self.take(d) else {
                 DispatchQueue.main.async { finished(); if let m = d.moved() { self.draw(m) } }
                 return
             }
-            guard d.take() else { return DispatchQueue.main.async(execute: finished) }
             if d.skip() { return DispatchQueue.main.async { finished(); d.done(nil) } }
             self.ask(h, req, for: d) { res in
                 finished()

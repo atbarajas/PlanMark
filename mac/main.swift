@@ -280,8 +280,9 @@ final class NativeRenderer {
             // PDFium first (much faster on busy sheets); macOS if it couldn't, or as well if it's taking very
             // long: the first picture is shown.
             let engines = TwoEngines(cancelled: { cancel.isSet }, mac: { done in
-                // No helper left to draw: macOS gets its full set of copies for this document too.
-                if PdfiumPool.shared?.available == false, let data = self.spares.removeValue(forKey: id) { self.addWorkers(id, data) }
+                // No helper left to draw, or its one copy is drawing already (say a whole page, and now the part on
+                // screen is wanted): macOS gets its full set of copies for this document too.
+                if PdfiumPool.shared?.available == false || self.docs[id]?.contains(where: { $0.pending == 0 }) == false, let data = self.spares.removeValue(forKey: id) { self.addWorkers(id, data) }
                 // The part on screen goes to its own copy; whole pages share the others.
                 guard let workers = self.docs[id], let w = workers.filter({ $0.priority == pri }).min(by: { $0.pending < $1.pending }) ?? workers.first else { return done(nil) }
                 w.pending += 1

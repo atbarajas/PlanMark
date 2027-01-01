@@ -279,6 +279,22 @@ struct RenderHelpersTest {
         check(until(1) { fresh.pictures == 1 }, "bad page: forgotten once the PDF is closed")
         p.end()
 
+        // The same, with those helpers getting to the pieces just as the page is found to be bad: PlanMark is held
+        // up at each step until they have.
+        p = pool()
+        _ = p.open("a", data: Data("x".utf8)); _ = idle(p)
+        let hold = { for h in p.helpers[1...2] { h.queue.sync {} } }
+        let piece: [String: Any] = ["w": 10, "h": 10, "p": 1, "do": "freezes"]
+        p.page("a", req: piece, priority: true, skip: { false }, late: hold) { _ in }
+        _ = until(patience / 2) { false }
+        let others = Asked(p, 2, first: 5, how: "a bit slow")
+        var told = 0
+        for _ in 0..<3 { p.page("a", req: piece, priority: true, skip: { false }, late: {}) { if $0 == nil { told += 1 }; hold() } }
+        check(until(patience * 2) { told == 3 && others.pictures == 2 }, "bad page: also just as they get to them")
+        _ = until(patience * 1.5) { false }
+        check(told == 3 && p.lanes == 2 && p.helpers[1...3].allSatisfy(\.alive), "bad page: and those helpers never saw them")
+        p.end()
+
         // One it quits on, rather than freezes.
         p = pool()
         _ = p.open("a", data: Data("x".utf8)); _ = idle(p)
