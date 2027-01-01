@@ -9172,7 +9172,7 @@ function stopFormatPainter() {
 
 // Create Similar: the tool that draws this kind of markup, set to draw more like this one: its look,
 // subject, label, comment, layer and pay item. Only until another tool is picked: the tool's own style stays.
-const LIKE_DROP = ['id', 'page', 'pts', 'rect', 'leaders', 'knees', 'firstLeader', 'arc', 'staText', 'cutouts', 'clouds', 'quads', 'bend', 'angle', 'text', 'rich', 'replacement', 'boxH', 'lblOff', 'moff',
+const LIKE_DROP = ['id', 'page', 'pts', 'rect', 'leaders', 'knees', 'firstLeader', 'arc', 'staText', 'cutouts', 'clouds', 'quads', 'bend', 'corners', 'angle', 'text', 'rich', 'replacement', 'boxH', 'lblOff', 'moff',
   'group', 'groupName', 'countSet', 'seq', 'locked', 'hidden', 'checked', 'photos', 'ai', 'unsure', 'payPeriod', 'subjectAs', 'cal', 'freehand', 'noLegend'];
 // (an arc is a line with a bend, or a run of points when it's part of an ellipse from Bluebeam)
 const likeTool = (it) => (it.freehand ? null : it.typewriter ? 'typewriter' : (it.type === 'line' && it.bend?.[0]) || it.arc ? 'arc' : it.type);
@@ -23380,6 +23380,7 @@ function reverseSelected() {
   begin();
   for (const it of items) {
     it.pts = it.pts.slice().reverse();
+    if (it.corners?.of === it.pts.length) it.corners = { ...it.corners, at: it.corners.at.map((i) => it.pts.length - 1 - i).reverse() };
     if (it.bend) {
       const n = it.bend.length;
       it.bend = closedPath(it) ? it.bend.map((_, k) => -it.bend[(2 * n - 2 - k) % n]) : it.bend.slice().reverse().map((x) => -x);
@@ -35529,6 +35530,7 @@ async function applyDrawingsHeld(rows, opts, letGo) {
     console.error(err);
     const note = saved ? '\n\nThe drawings were added to the set.' : await undoAll();
     alert(`Couldn't finish updating the set.\n\n${err.message || err}${note}`);
+    if (saved && resized.size) alert(resizedText(resized)); // (they're on the new sheets all the same)
   } finally {
     busy(null);
     for (const d of docs.values()) d.pdf.destroy();

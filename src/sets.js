@@ -10,7 +10,7 @@
 // This module has the logic only (reading sheet numbers off pages, matching new drawings to sheets,
 // revision numbering, carrying markups forward); main.js has the panel and dialogs.
 
-import { uid, normRect, hasBends, bentPoints } from './geometry.js';
+import { uid, normRect, hasBends, bentPoints, FINE_ARC } from './geometry.js';
 import { mul, inv, apply, renderMapped } from './compare.js';
 
 export const SET_EXT = 'planmarkset';
@@ -565,26 +565,41 @@ async function alignByImage(oldPage, newPage, base) {
   return mul(inv(F.dev), mul(shift, mul(F.dev, base)));
 }
 
-// Is the drawing stretched more one way than the other?
-const uneven = (map) => {
-  const [o, x, y] = [[0, 0], [1000, 0], [0, 1000]].map(map);
-  const [a, b] = [[x[0] - o[0], x[1] - o[1]], [y[0] - o[0], y[1] - o[1]]];
-  const [la, lb] = [Math.hypot(...a), Math.hypot(...b)];
-  return Math.abs(la / lb - 1) >= 0.001 || Math.abs(a[0] * b[0] + a[1] * b[1]) >= 0.001 * la * lb;
-};
+// The map as a matrix, and whether it stretches the drawing more one way than the other. (Read far out: a map's
+// points are rounded.)
+function matrixOf(map) {
+  const far = 1e6;
+  const [o, x, y] = [[0, 0], [far, 0], [0, far]].map(map);
+  const T = [(x[0] - o[0]) / far, (x[1] - o[1]) / far, (y[0] - o[0]) / far, (y[1] - o[1]) / far, ...o];
+  const [la, lb] = [Math.hypot(T[0], T[1]), Math.hypot(T[2], T[3])];
+  return { T, uneven: Math.abs(la / lb - 1) >= 0.001 || Math.abs(T[0] * T[2] + T[1] * T[3]) >= 0.001 * la * lb };
+}
+
+// A curved side is part of a circle; stretched, it isn't one any more. It goes along as the short straight sides
+// it's measured by (FINE_ARC), so it follows the drawing and comes to the same quantity. corners: which of the
+// points were its own, as those say which scale it goes by (viewportFor).
+function straightened(c, T) {
+  const closed = ['polygon', 'area', 'volume', 'cloud'].includes(c.type);
+  const pts = []; const at = [];
+  c.pts.forEach((p, i) => {
+    at.push(pts.length);
+    if (i === c.pts.length - 1 && !closed) { pts.push(p); return; }
+    const side = bentPoints([p, c.pts[(i + 1) % c.pts.length]], [c.bend[i] || 0], false, FINE_ARC);
+    pts.push(...side.slice(0, -1));
+  });
+  c.corners = { of: pts.length, at };
+  delete c.bend; delete c.segLabels; // (no length on each little side)
+  if (c.type === 'line') c.type = 'polyline';
+  return pts.map((p) => apply(T, p).map((n) => +n.toFixed(6)));
+}
 
 export function moveItem(it, map, page, extra = {}) {
   const c = JSON.parse(JSON.stringify(it));
-  // A curved side is part of a circle; stretched, it isn't one any more. It goes along as many short straight
-  // sides (a degree each), which follow the drawing and come to the same quantity.
-  if (['line', 'polyline', 'polylength', 'polygon', 'area', 'volume', 'cloud'].includes(c.type) && hasBends(c) && uneven(map)) {
-    c.pts = bentPoints(c.pts, c.bend, ['polygon', 'area', 'volume', 'cloud'].includes(c.type), Math.PI / 180);
-    delete c.bend; delete c.segLabels; // (no length on each little side)
-    if (c.type === 'line') c.type = 'polyline';
-  }
+  const curved = ['line', 'polyline', 'polylength', 'polygon', 'area', 'volume', 'cloud'].includes(c.type) && hasBends(c) && matrixOf(map);
   c.id = uid();
   c.page = page;
-  if (c.pts) c.pts = c.pts.map(map);
+  if (curved?.uneven) c.pts = straightened(c, curved.T);
+  else if (c.pts) c.pts = c.pts.map(map);
   if (c.rect) c.rect = normRect(map(c.rect.slice(0, 2)), map(c.rect.slice(2)));
   if (c.quads) c.quads = c.quads.map((q) => q.map(map));
   if (c.cutouts) c.cutouts = c.cutouts.map((h) => h.map(map));

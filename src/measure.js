@@ -201,8 +201,10 @@ export const netArea = (it) => {
 
 // The scale a markup measures at: the viewport most of its points are in (the first point's when
 // it's a tie), so a first point dropped just outside a viewport doesn't change the whole measurement.
+// (Curves made into short straight sides, see moveItem in sets.js: only the points it was drawn with count.)
 export function viewportFor(items, it) {
-  const pts = it.pts || [];
+  const own = it.corners?.of === it.pts?.length && Array.isArray(it.corners?.at) && it.corners.at.length > 1 && it.corners.at.every((i) => it.pts[i]);
+  const pts = own ? it.corners.at.map((i) => it.pts[i]) : it.pts || [];
   if (!pts.length) return null;
   const first = viewportAt(items, it.page, pts[0]);
   if (pts.length < 3) return first;

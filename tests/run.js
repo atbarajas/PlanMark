@@ -9256,13 +9256,37 @@ test('curved takeoffs carried onto a stretched sheet come to the same quantities
       const c = sets.moveItem(it, (p) => [+(T[0] * p[0] + T[2] * p[1] + T[4]).toFixed(3), +(T[1] * p[0] + T[3] * p[1] + T[5]).toFixed(3)], 0);
       near(measureInfo([box(T)], c).value / was.value, 1, 3e-4, `${it.type} ${T}`);
       ok(!c.bend && c.pts.length > 50, 'its curves are short straight sides now');
+      near(measureInfo([box(T)], c).value / was.value, 1, 1e-7, 'to the cent');
       const back = (await roundTrip(await fetchBytes('../samples/sample-plan.pdf'), [c])).items.find((i) => i.type === it.type);
-      near(measureInfo([box(T)], back).value / was.value, 1, 4e-4, 'saved and opened again');
+      near(measureInfo([box(T)], back).value / was.value, 1, 1e-7, 'saved and opened again');
     }
     eq(sets.moveItem(it, (p) => [p[0] * 2, p[1] * 2], 0).bend, it.bend, 'an even size: still curves');
     eq(sets.moveItem(it, (p) => [-p[1] + 400, p[0]], 0).bend, it.bend, 'turned: still curves');
   }
   eq(sets.moveItem(base('line', { pts: [[0, 0], [100, 0]], bend: [0.5] }), (p) => [p[0], p[1] * 2], 0).type, 'polyline', 'an arc');
+});
+
+test('a curved takeoff carried onto a stretched sheet still goes by the scale it was drawn in, and nothing is priced', async () => {
+  const at = (inches, rect) => ({ id: `v${inches}`, type: 'viewport', page: 0, rect, scale: inches ? { inchesPerPt: inches, display: 'ft', label: 'x' } : null });
+  const T = [1, 0, 0, 2, 0, 0];
+  const map = (p) => [+p[0].toFixed(3), +(p[1] * 2).toFixed(3)];
+  const arc = { pts: [[100, 100], [300, 100]], bend: [0.5] };
+  const area = { pts: [[100, 100], [300, 100], [300, 20], [100, 20]], bend: [0.5, 0, 0, 0] };
+  for (const [big, small] of [[1, 2], [1200 / 72, 0], [1200 / 72, 7]]) {
+    const views = [at(big, [0, 0, 612, 792]), at(small, [90, 125, 310, 210])]; // (the small one is over the curve, not its ends)
+    const moved = views.map((v) => ({ ...sets.moveItem(v, map, 0), ...carriedScale(v, T, {}, {}) }));
+    for (const it of [base('polylength', { ...arc, alignment: { name: 'CL', sta0: 1000 } }), base('area', area), base('volume', { ...area, depth: 12 })]) {
+      const was = measureInfo(views, it);
+      const c = sets.moveItem(it, map, 0);
+      const [back] = (await roundTrip(await fetchBytes('../samples/sample-plan.pdf'), [c])).items;
+      for (const now of [c, back]) {
+        const q = measureInfo(moved, now).value;
+        near(q / was.value, 1, 1e-7, `${it.type}, ${big} and ${small}`);
+        eq((q * 30).toFixed(2), (was.value * 30).toFixed(2), 'the same price');
+      }
+      if (it.alignment) near(stationOf(moved, c, [300, 200]).sta, stationOf(views, it, [300, 100]).sta, 0.001, 'the same station');
+    }
+  }
 });
 
 test('lining up on another paper size: fitted evenly, or the size it was', async () => {

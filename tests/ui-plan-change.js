@@ -338,6 +338,16 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
       r = await t.look();
       check(r.total === 'Total: $0.00', 'Add drawings: nothing changed either', r);
       check(told() === 2, 'and it says the new scale', said);
+      // The report after it can't be written: the drawings are in, and the new scale is still said.
+      const half = path.join(dir, 'Half.pdf');
+      fs.writeFileSync(half, fs.readFileSync(REV));
+      await p.evaluate((n) => { window.__devPick = () => [n]; }, half);
+      await p.route('**/__host', async (route) => { if (/Revision Report/.test(route.request().postData() || '') && /"cmd":"(save|saveFile|writePath|writeFile)"/.test(route.request().postData())) await route.abort(); else await route.continue(); });
+      await p.click('#dsAdd'); await p.waitForSelector('#addDlg[open]'); await p.check('#daReport', { force: true });
+      for (const s of await p.locator('#daRows [data-f="rev"]').all()) { await s.fill('2'); await s.press('Tab'); }
+      const n = said.length; await p.click('#addDlg button[value="ok"]');
+      for (let i = 0; i < 200 && said.length < n + 2; i++) await p.waitForTimeout(50);
+      check(said.slice(n).some((m) => /Couldn't finish/.test(m) && /were added/.test(m)) && said.slice(n).some((m) => /is now 1" = 25'/.test(m)), 'the report fails: the new scale is said all the same', said.slice(n));
     },
     // Each new revision goes into the same PDF, in front of the old sheet (the other sheets' pages move down).
     merge: async () => {
