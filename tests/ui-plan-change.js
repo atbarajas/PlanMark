@@ -10,6 +10,7 @@
 //   old      a change made afterwards from old sheets still there, or started by hand; redaction
 //   set      a set's Add drawings keeps them too; one that fails to save leaves everything as it was;
 //            an edit the set can't save isn't kept
+//   merge    a set whose new revisions go into the same PDF; two at once; a later one over them
 // Run with serve.py running: node tests/ui-plan-change.js [case ...]
 const { chromium } = require('playwright');
 const fs = require('fs');
@@ -270,6 +271,66 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
       check(onDisk().planChanges.list[0].title === 'Kept', 'the title is saved in the set at once');
       refuse.on = true; await t.type('#pcTitle', 'Lost'); await p.waitForTimeout(500); refuse.on = false;
       check(/couldn't be saved in the set/.test(said.at(-1)) && await p.inputValue('#pcTitle') === 'Kept' && onDisk().planChanges.list[0].title === 'Kept', 'one that can\'t be saved says so, and shows what is', [said.at(-1), await p.inputValue('#pcTitle')]);
+    },
+    // Each new revision goes into the same PDF, in front of the old sheet (the other sheets' pages move down).
+    merge: async () => {
+      const t = await start('merge'); const { p, check, said } = t;
+      const dir = path.join(root, 'm'); fs.mkdirSync(dir);
+      const job = path.join(dir, 'Job.pdf'); const file = path.join(dir, 'M.planmarkset');
+      fs.writeFileSync(job, Buffer.from(await t.make([...JOB, { ...pipe, id: 'far', page: 2, payItem: '1' }])));
+      fs.writeFileSync(file, JSON.stringify({ planmarkSet: 1, name: 'M', payItems: PAY, sheets: [1, 2].map((n) => ({ id: `s${n}`, number: `C-10${n + 1}`, title: '', versions: [{ id: `v${n}`, file: 'Job.pdf', page: n, rev: '0' }] })) }));
+      const onDisk = () => JSON.parse(fs.readFileSync(file, 'utf8'));
+      await p.evaluate((f) => localStorage.setItem('planmark.recentSets', JSON.stringify([f])), file);
+      await p.goto(URL); await t.later();
+      await p.evaluate((f) => { window.__devSetPath = f; }, file);
+      if (!await p.isVisible('#dsRecent')) await p.click('[data-ltab="sets"]');
+      await p.click('#dsRecent li[data-path] .rcn'); await p.waitForSelector('#dsList li.sheet');
+      // One sheet, C-102, as the revisions given (one file each, all added together).
+      const add = async (revs) => {
+        const files = await p.evaluate(async ([b, n]) => {
+          const { PDFDocument } = await import('/vendor/pdf-lib.esm.min.js');
+          const d = await PDFDocument.load(new Uint8Array(b)); const out = [];
+          for (let i = 0; i < n; i++) { const o = await PDFDocument.create(); o.addPage((await o.copyPages(d, [1]))[0]); out.push([...await o.save()]); }
+          return out;
+        }, [[...OLD], revs.length]);
+        const paths = files.map((b, i) => { const q = path.join(dir, `C-102 Rev ${revs[i]}.pdf`); fs.writeFileSync(q, Buffer.from(b)); return q; });
+        await p.evaluate((f) => { window.__devPick = () => f; document.querySelector('#hint').textContent = ''; }, paths);
+        await p.click('#dsAdd'); await p.waitForSelector('#addDlg[open]'); await p.uncheck('#daReport', { force: true }).catch(() => {});
+        await p.check('#addDlg input[value=merge]', { force: true });
+        for (let i = 0; i < revs.length; i++) for (const [f, v] of [['sheetId', 's1'], ['rev', revs[i]]]) { const s = p.locator(`#daRows tr:nth-child(${i + 1}) [data-f="${f}"]`); if (f === 'rev') { await s.fill(v); await s.press('Tab'); } else if (await s.inputValue() !== v) await s.selectOption(v); }
+        const n = said.length; await p.click('#addDlg button[value="ok"]');
+        for (let i = 0; i < 300 && said.length === n && !/^Added/.test(await p.textContent('#hint')); i++) await p.waitForTimeout(50);
+        await p.waitForTimeout(300);
+      };
+      const longer = async (ft) => {
+        const v = onDisk().sheets[0].versions.at(-1);
+        await p.locator('#dsList li.sheet').nth(0).click(); await p.waitForFunction((f) => window.planmark.state.fileName === f, path.basename(v.file)); await p.waitForTimeout(400);
+        await t.pipe(v.page, ft);
+        // (saved, as Add drawings wants)
+        await t.run('save'); await p.waitForFunction(() => !window.planmark.state.dirty);
+      };
+      await add(['1', '2']);
+      let c = onDisk().planChanges?.list;
+      check(c?.length === 1 && c[0].sheets.length === 1 && c[0].sheets[0].from === '0' && c[0].sheets[0].to === '2', 'two revisions at once: one change, Rev 0 to Rev 2', [said, c]);
+      await longer(130);
+      let r = await t.look();
+      check(same(r.items, ROW), 'the pipe followed through both, 30 ft longer; the other sheet isn\'t in it', r);
+      await add(['3']); await longer(135);
+      r = await t.look(true);
+      check(r.picks.length === 2 && same(r.items, [['1', '130', '135', '+5', '+$50.00']]), 'Rev 3: from 130', [said, r]);
+      await p.selectOption('#pcPick', { index: 0 }); await p.waitForTimeout(400);
+      r = await t.look(true);
+      check(same(r.items, ROW) && /still newer revision/.test(r.notes), 'the first one keeps its 130', r);
+      await p.check('#pcOk'); await p.waitForTimeout(500); await p.selectOption('#pcPick', { index: 1 }); await p.waitForTimeout(400);
+      r = await t.look(true);
+      check(same(r.checks.map((x) => x.slice(0, 3)), [['1', '+30', '135']]), 'approved, it counts in the next one\'s check', r);
+      await p.click('#pcPdf'); await p.waitForFunction(() => window.__out);
+      const pics = await p.evaluate(async () => { const d = await (await import('/vendor/pdf.min.mjs')).getDocument({ data: new Uint8Array(window.__out.bytes) }).promise; let n = 0; for (let i = 1; i <= d.numPages; i++) n += (await (await d.getPage(i)).getOperatorList()).fnArray.filter((f) => f === 85).length; return n; });
+      check(pics === 3, 'its PDF has the pictures, from the one PDF', pics);
+      // Made afterwards, from the revisions already in the set.
+      await p.click('#pcNew'); await p.waitForSelector('#pnDlg[open]');
+      const offered = await p.locator('#pnList').innerText();
+      check(/C-102, Rev 2 to Rev 3 \(in plan change 2\)/.test(offered) && !/C-103/.test(offered), 'New offers the sheets with an old revision', offered);
     },
   };
   const want = process.argv.slice(2);

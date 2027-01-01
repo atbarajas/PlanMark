@@ -915,7 +915,8 @@ at the bid prices. It needs pay items, with takeoffs on them (see above).
 - **Export PDF** makes the change order backup: the cost, the check, each sheet before and after with the
   changed work in color, what moved (red and green), and every measurement behind the numbers.
 - Saved in the PDF, or in the set for a set's sheets. In a PDF each edit can be undone. During a live session
-  they can be looked at, not changed. Bluebeam and Foxit don't show them.
+  they can be looked at, not changed. Bluebeam and Foxit don't show them. **Export set as one PDF**
+  doesn't carry them: they stay with the set.
 - Redacting also takes out the names and shapes kept of markups under the redaction. The quantities stay.
 
 ## Issues
