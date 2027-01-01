@@ -14,9 +14,16 @@ export function setUnitPrefs(p) { unitPrefs = { ...unitPrefs, ...p }; }
 // The pages that are old revisions (stamped SUPERSEDED by Slip Sheet or a drawing set). Their markups
 // were copied onto the new sheet, so totals leave the old ones out: the same pipe would count twice.
 // None when every page is an old sheet: a PDF of old sheets only still adds up what's on them. A current
-// page with no markups at all is still a current page, so give pageCount where it's known (else it's
-// told from the markups' page numbers: a new sheet goes in front of its old one).
-export function oldSheets(items, pageCount = items.reduce((n, it) => Math.max(n, (it.page ?? 0) + 1), 0)) {
+// page with no markups at all is still a current page, so it goes by the PDF's page count: the one
+// given, else the one known for this list of markups: the open document's (setPageCountLookup, by the
+// app) or that of the PDF they're being written to (setPageCount). Only for a list nobody has told of is
+// it taken from the markups' own page numbers.
+const pageCounts = new WeakMap(); // a list of markups -> the page count of its PDF
+let pageCountLookup = () => 0;
+export const setPageCountLookup = (fn) => { pageCountLookup = fn; };
+export const setPageCount = (items, n) => { pageCounts.set(items, n); };
+const pageCountOf = (items) => pageCountLookup(items) || pageCounts.get(items) || items.reduce((n, it) => Math.max(n, (it.page ?? 0) + 1), 0);
+export function oldSheets(items, pageCount = pageCountOf(items)) {
   const old = new Set();
   for (const it of items) if (it.superseded) old.add(it.page);
   return old.size < pageCount ? old : new Set();
