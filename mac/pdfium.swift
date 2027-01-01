@@ -205,20 +205,30 @@ enum RenderWorker {
 }
 
 // The helpers, in the app. Each has its own queue: one request at a time, written then answered.
+// A helper that quits, answers nonsense or doesn't answer in time is ended and isn't asked again. Whatever
+// still waits for it then goes on without it, so a frozen helper can't hold up its queue for good.
 final class PdfiumPool {
-    static let shared: PdfiumPool? = PdfiumPool()
+    private static var started: PdfiumPool? // `shared` once it's in use (main thread only)
+    static let shared: PdfiumPool? = { started = PdfiumPool(); return started }()
 
     final class Helper {
+        // For one request, from the first byte sent to the last one answered. Generous: a busy sheet takes
+        // seconds, and more on a slow Mac. (As long as in PlanMark for Windows.)
+        static let limit: TimeInterval = 120
+        // The biggest picture a helper draws (see "page" above).
+        private static let mostBytes = 80_000_000 * 4
+
         let proc = Process()
-        let input: FileHandle
-        let output: FileHandle
         let queue: DispatchQueue
         let priority: Bool
         var pending = 0 // main thread only
-        var dead = false // set on its queue
+        private let input: FileHandle
+        private let output: FileHandle
+        private let limit: TimeInterval
+        private let lock = NSLock()
+        private var stopped = false // under `lock`: read on the main thread, set on the queue too
 
-        init?(n: Int, priority: Bool) {
-            guard let exe = Bundle.main.executableURL else { return nil }
+        init?(n: Int, priority: Bool, exe: URL, limit: TimeInterval) {
             let inPipe = Pipe(), outPipe = Pipe()
             proc.executableURL = exe
             proc.arguments = ["--render-worker"]
@@ -228,54 +238,123 @@ final class PdfiumPool {
             do { try proc.run() } catch { return nil }
             input = inPipe.fileHandleForWriting
             output = outPipe.fileHandleForReading
+            // Writing never waits by itself: a helper that stopped reading would hold it for good (see `ready`).
+            let fd = input.fileDescriptor
+            _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
             queue = DispatchQueue(label: "planmark.pdfium.\(n)", qos: priority ? .userInteractive : .userInitiated)
             self.priority = priority
+            self.limit = limit
         }
 
-        // On its queue: one request, its answer (nil if the helper failed).
+        var alive: Bool { lock.lock(); defer { lock.unlock() }; return !stopped }
+
+        // Any thread: ends the helper, and it isn't asked again. SIGKILL, as a frozen one doesn't act on a
+        // polite request to quit. (A helper only reads copies of documents, so there's nothing to lose.)
+        func end() {
+            lock.lock()
+            defer { lock.unlock() }
+            stopped = true
+            if proc.isRunning { kill(proc.processIdentifier, SIGKILL) }
+        }
+
+        // On its queue: one request, its answer (nil if the helper failed, and then it's ended).
         func ask(_ req: [String: Any]) -> (head: [String: Any], body: Data)? {
-            if dead { return nil }
-            guard let line = try? JSONSerialization.data(withJSONObject: req) else { return nil }
-            do { try input.write(contentsOf: line + Data([10])) } catch { dead = true; return nil }
+            guard alive, let line = try? JSONSerialization.data(withJSONObject: req) else { return nil }
+            // (this clock stands still while the Mac sleeps, as the helper does)
+            let deadline = DispatchTime.now().uptimeNanoseconds + UInt64(limit * 1e9)
+            if send(line + Data([10]), by: deadline), let answer = receive(by: deadline) { return answer }
+            // What comes next on these pipes can't be trusted.
+            end()
+            try? input.close()
+            try? output.close()
+            return nil
+        }
+
+        private func send(_ data: Data, by deadline: UInt64) -> Bool {
+            data.withUnsafeBytes { bytes in
+                var sent = 0
+                while sent < bytes.count {
+                    guard ready(input, POLLOUT, by: deadline) else { return false }
+                    let n = write(input.fileDescriptor, bytes.baseAddress! + sent, bytes.count - sent)
+                    if n > 0 { sent += n } else if n < 0, errno != EAGAIN, errno != EINTR { return false }
+                }
+                return true
+            }
+        }
+
+        private func receive(by deadline: UInt64) -> (head: [String: Any], body: Data)? {
             var head = Data()
             while true {
-                guard let b = try? output.read(upToCount: 1), let c = b.first else { dead = true; return nil }
+                var c: UInt8 = 0
+                guard head.count < 65_536, fill(&c, 1, by: deadline) else { return nil }
                 if c == 10 { break }
                 head.append(c)
             }
-            guard let h = (try? JSONSerialization.jsonObject(with: head)) as? [String: Any] else { dead = true; return nil }
-            let len = (h["len"] as? NSNumber)?.intValue ?? 0
-            var body = Data(capacity: len)
-            while body.count < len {
-                guard let chunk = try? output.read(upToCount: len - body.count), !chunk.isEmpty else { dead = true; return nil }
-                body.append(chunk)
-            }
+            guard let h = (try? JSONSerialization.jsonObject(with: head)) as? [String: Any],
+                  let len = (h["len"] as? NSNumber)?.intValue, len >= 0, len <= Self.mostBytes else { return nil }
+            var body = Data(count: len)
+            guard len == 0 || body.withUnsafeMutableBytes({ fill($0.baseAddress!, len, by: deadline) }) else { return nil }
             return (h, body)
+        }
+
+        // Reads exactly `count` bytes (false: it quit, or ran out of time).
+        private func fill(_ to: UnsafeMutableRawPointer, _ count: Int, by deadline: UInt64) -> Bool {
+            var got = 0
+            while got < count {
+                guard ready(output, POLLIN, by: deadline) else { return false }
+                let n = read(output.fileDescriptor, to + got, count - got)
+                if n > 0 { got += n } else if n == 0 || errno != EINTR { return false }
+            }
+            return true
+        }
+
+        // Waits until the pipe can be read or written, or has closed. False once the time is up.
+        private func ready(_ pipe: FileHandle, _ what: Int32, by deadline: UInt64) -> Bool {
+            while true {
+                let now = DispatchTime.now().uptimeNanoseconds
+                guard now < deadline else { return false }
+                var p = pollfd(fd: pipe.fileDescriptor, events: Int16(what), revents: 0)
+                let n = poll(&p, 1, Int32(clamping: (deadline - now) / 1_000_000 + 1))
+                if n > 0 { return true }
+                if n < 0, errno != EINTR { return false }
+            }
         }
     }
 
     private(set) var helpers: [Helper] = []
     private var files: [String: URL] = [:] // document id → its copy on disk, which the helpers open
-    private let dir = FileManager.default.temporaryDirectory.appendingPathComponent("PlanMark-render", isDirectory: true)
+    private let dir: URL
 
-    private init?() {
+    private convenience init?() {
         // PLANMARK_PDFIUM=0 (testing): draw with macOS, to compare.
         if ProcessInfo.processInfo.environment["PLANMARK_PDFIUM"] == "0" { return nil }
-        guard let path = PdfiumLib.path, FileManager.default.fileExists(atPath: path) else { return nil }
+        guard let path = PdfiumLib.path, FileManager.default.fileExists(atPath: path), let exe = Bundle.main.executableURL else { return nil }
+        let cores = ProcessInfo.processInfo.activeProcessorCount
+        self.init(exe: exe, count: max(2, min(8, cores / 2)),
+                  dir: FileManager.default.temporaryDirectory.appendingPathComponent("PlanMark-render", isDirectory: true))
+    }
+
+    // (On its own for mac/tests/render-helpers.swift, which brings helpers that freeze and a shorter limit.)
+    init?(exe: URL, count k: Int, dir: URL, limit: TimeInterval = Helper.limit) {
+        self.dir = dir
         try? FileManager.default.removeItem(at: dir)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let cores = ProcessInfo.processInfo.activeProcessorCount
-        let k = max(2, min(8, cores / 2))
         let pri = max(1, k - max(1, k / 4)) // most for the part on screen, at least one for whole pages
-        for i in 0..<k { if let h = Helper(n: i, priority: i < pri) { helpers.append(h) } }
+        for i in 0..<k { if let h = Helper(n: i, priority: i < pri, exe: exe, limit: limit) { helpers.append(h) } }
         if helpers.isEmpty { return nil }
     }
 
-    var lanes: Int { max(1, helpers.filter { $0.priority && !$0.dead }.count) }
+    // Main thread, as PlanMark quits. A helper notices by itself that PlanMark is gone, but not while it's frozen.
+    static func quit() { started?.end() }
+    func end() { helpers.forEach { $0.end() } }
+
+    var lanes: Int { max(1, helpers.filter { $0.priority && $0.alive }.count) }
     func has(_ id: String) -> Bool { files[id] != nil }
 
-    // Main thread. Each helper opens its own copy of the document (from one file on disk).
+    // Main thread. Each helper opens its own copy of the document (from one file on disk). False if there's no
+    // helper left: macOS then gets as many copies of the document as it needs to draw on its own.
     func open(_ id: String, data: Data) -> Bool {
+        guard helpers.contains(where: \.alive) else { return false }
         let url = dir.appendingPathComponent("\(id).pdf")
         do { try data.write(to: url) } catch { return false }
         files[id] = url
@@ -284,7 +363,7 @@ final class PdfiumPool {
             h.queue.async {
                 // A helper whose PDFium didn't load says so and quits: stop asking it. (One file it
                 // can't open is just that file.)
-                if let r = h.ask(["op": "open", "id": id, "path": url.path]), (r.head["ok"] as? Bool) == false, r.head["err"] != nil { h.dead = true }
+                if let r = h.ask(["op": "open", "id": id, "path": url.path]), (r.head["ok"] as? Bool) == false, r.head["err"] != nil { h.end() }
                 DispatchQueue.main.async { h.pending -= 1 }
             }
         }
@@ -299,8 +378,10 @@ final class PdfiumPool {
     }
 
     // Main thread. Draws a part of a page; `done` on the main thread with the pixels (nil: draw another way).
+    // A drawing whose helper stopped before its turn came goes to another one. The drawing a helper stopped on
+    // doesn't: it could stop them all.
     func page(_ id: String, req: [String: Any], priority: Bool, skip: @escaping () -> Bool, done: @escaping (Data?) -> Void) {
-        let alive = helpers.filter { !$0.dead }
+        let alive = helpers.filter(\.alive)
         guard let h = (alive.filter { $0.priority == priority }.isEmpty ? alive : alive.filter { $0.priority == priority })
             .min(by: { $0.pending < $1.pending }) else { return done(nil) }
         h.pending += 1
@@ -308,9 +389,11 @@ final class PdfiumPool {
         r["op"] = "page"
         r["id"] = id
         h.queue.async {
-            let res = skip() ? nil : h.ask(r)
+            let unwanted = skip(), ask = !unwanted && h.alive
+            let res = ask ? h.ask(r) : nil
             DispatchQueue.main.async {
                 h.pending -= 1
+                if !unwanted, !ask { return self.page(id, req: req, priority: priority, skip: skip, done: done) }
                 done(res.flatMap { ($0.head["ok"] as? Bool) == true ? $0.body : nil })
             }
         }
