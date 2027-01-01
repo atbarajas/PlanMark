@@ -1596,14 +1596,20 @@ function bsiLegend(it, items, pageCount) {
   // markup of a kind, so it would put them back. A picture keeps the legend as chosen.
   if (it.only || it.exclude?.length) return null;
   const all = legendAllRows(it, items);
-  if (all.some((x) => x.out?.length)) return null;
+  // (Bluebeam counts every markup of a kind and subject it lists, so one left out that it would count with
+  // a listed row stands in the way. A row with all its markups left out isn't listed: an RFI pin's or an
+  // as-built stamp's, which no legend counts.)
+  const listed = all.filter((x) => !x.hidden && !(x.out?.length && !x.members.length));
+  const bbKind = (m) => `${BB_LEGEND_TYPE[m.type]}|${m.subject || subjectOf(m)}`;
+  const kinds = new Set(listed.filter((x) => x.sample).map((x) => bbKind(x.sample)));
+  if (all.some((x) => x.out?.some((m) => kinds.has(bbKind(m))))) return null;
   // A symbol of your own is a group of its parts in Bluebeam, which its legend doesn't count as one:
   // a picture keeps the count right (Bluebeam would rebuild the legend with no rows).
   if (all.some((x) => x.sample?.type === 'symbol' && x.sample.parts?.length)) return null;
   // (nor a text box of a shape only PlanMark has, a group of its parts there too: shapeParts)
   if (all.some((x) => [x.sample, ...(x.members || [])].some((m) => m && ownBoxShape(m)))) return null;
   const keys = new Map(); // `${type}|${subject}` -> { key, quantity }
-  for (const r of all.filter((x) => !x.hidden)) {
+  for (const r of listed) {
     const m = r.sample;
     const type = m && BB_LEGEND_TYPE[m.type];
     if (type === undefined) continue;

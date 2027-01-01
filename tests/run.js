@@ -11404,6 +11404,31 @@ test('legends with markups picked by hand stay a picture in Bluebeam (it would c
   ok(od2.getPage(0).node.Annots().asArray().map((r) => od2.context.lookup(r)).find((d) => d.get(N('NM'))?.decodeText?.() === 'lg1').has(N('BSILegend')));
 });
 
+test('a legend stays live in Bluebeam beside RFI pins and stamps that no legend counts, and doesn\'t list them', async () => {
+  const N = (k) => PDFName.of(k);
+  const P = await import('../src/pins.js');
+  const blank = await PDFDocument.create();
+  for (let i = 0; i < 3; i++) blank.addPage([600, 800]);
+  const plain = await blank.save();
+  const log = P.emptyPins();
+  const rfi = P.newEntry('rfi', { n: '1', t: 'Depth?' });
+  const pin = (id, page, more = {}) => ({ id, page, ...P.newPinMarkup(rfi, log, [300, 300], 12, 0, (t, s) => t.length * s * 0.6), ...more });
+  const hyd = (id, page, more = {}) => base('count', { id, page, name: 'Hydrant', subject: 'Hydrant', pts: [[100, 100]], ...more });
+  const lg = { id: 'lg', type: 'legend', page: 0, rect: [400, 600, 580, 700], scope: 'all', color: '#000000' };
+  const live = async (items) => {
+    const od = await PDFDocument.load(await exportPdf(plain, [...items, lg]));
+    const a = od.getPage(0).node.Annots().asArray().map((r) => od.context.lookup(r)).find((d) => d.get(N('NM'))?.decodeText?.() === 'lg').lookup(N('BSILegend'));
+    return a && { keys: a.lookup(N('Keys')).asArray().map((k) => od.context.lookup(k).lookup(N('AdditionalData')).lookup(0).decodeText()), pages: a.lookup(N('PageRange')).asArray().map((n) => n.asNumber()), sums: a.lookup(N('Sums')).lookup(N('QuantityColumn')).asArray().map((n) => n.asNumber()) };
+  };
+  const stamp = base('stamp', { id: 'ab', subject: 'As-built', text: 'AS-BUILT', rect: [20, 20, 120, 60], noLegend: true });
+  eq(await live([hyd('a', 0), hyd('b', 2), pin('p', 2), stamp]), { keys: ['Hydrant'], pages: [0, 1, 2], sums: [2] });
+  // After a slip sheet that keeps the old sheet behind (page 3): it isn't in the legend's pages.
+  eq(await live([hyd('a', 0), hyd('b', 1), pin('p', 1), hyd('old', 2), pin('p2', 2), base('stamp', { id: 'ss', page: 2, text: 'SUPERSEDED', rect: [20, 20, 120, 60], superseded: true })]), { keys: ['Hydrant'], pages: [0, 1], sums: [2] });
+  // One left out that Bluebeam would count with a listed row: still a picture.
+  eq(await live([hyd('a', 0), hyd('b', 2, { noLegend: true }), pin('p', 2)]), undefined);
+  eq(await live([base('stamp', { id: 's', text: 'X', subject: 'RFI 1', rect: [20, 20, 120, 60] }), pin('p', 2)]), undefined, 'a counted stamp with a pin\'s own name');
+});
+
 section('Symbol search');
 
 // A sheet with a "hydrant" (circle, a flag to one side, a cross) at several places, some turned,
