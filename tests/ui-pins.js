@@ -435,6 +435,30 @@ const sheet = (n, title, file, page = 0) => ({ id: n, number: n, title, versions
       same(await t.P(() => window.planmark.state.items.filter((i) => i.pin || i.type === 'rect').map((i) => [i.type, i.page])), [['flag', 1], ['rect', 1], ['flag', 0]], 'Slip Sheet: the pin is on the new page too, the other markup only on the old one');
       await t.list();
       same((await t.rows())[0][2], 'p.1', 'the list counts the new page, not the old one behind it');
+      await t.page.context().close();
+      // A blank new sheet on another paper size, and only the pins come along: asked about its place for a pin, not
+      // for a markup that stays behind.
+      const b = await open('paper', { set: false });
+      await b.load('a.pdf');
+      await b.P(() => { const pm = window.planmark; pm.addItemForTest({ id: 'box', type: 'rect', page: 0, rect: [100, 350, 200, 400], color: '#e03131', width: 2 }); });
+      const blank = Buffer.from(pdf([['C-1']]).toString('latin1').replace('[0 0 1224 792]', '[0 0 612 792] ').replace(/stream\n[^]*?\nendstream/, (x) => `stream\n${'BT /F 12 Tf 540 30 Td (C-1) Tj ET'.padEnd(x.length - 17)}\nendstream`), 'latin1');
+      const slip = async (page) => {
+        await b.P((i) => { document.querySelector('#hint').textContent = ''; window.planmark.state.currentPage = i; }, page);
+        await b.cmd('slipSheet'); await b.page.waitForSelector('#slipDlg[open]');
+        await b.page.setInputFiles('#slipDlg input[type=file], #slFile', { name: 'C-1 Rev 1.pdf', mimeType: 'application/pdf', buffer: blank });
+        await b.page.waitForFunction(() => !document.querySelector('#slOk').disabled);
+        await b.page.uncheck('#slCarry');
+        const n = b.said.length;
+        await b.page.click('#slOk'); await b.page.waitForTimeout(2500);
+        return b.said.slice(n).map((x) => /can't tell where the drawing is/.test(x));
+      };
+      const at = () => b.P(() => window.planmark.state.items.filter((i) => i.pin || i.type === 'rect').map((i) => [i.type, i.page]));
+      await b.cmd('tool:pin'); await b.click([400, 420]); await b.item({ '#pneTitle': 'Depth?' }); await b.save();
+      b.answer = false;
+      same([await slip(0), await at()], [[true], [['rect', 0], ['flag', 0]]], 'on another paper size, a pin\'s place is asked about, and Cancel changes nothing');
+      b.answer = true;
+      await b.P(() => { window.planmark.state.items.find((x) => x.pin).page = 1; }); // (the only pin is on the other sheet)
+      same([await slip(0), await at()], [[], [['rect', 1], ['flag', 2]]], 'not for a markup that isn\'t coming along');
     },
 
     excel: async () => {
