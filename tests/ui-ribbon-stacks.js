@@ -76,6 +76,24 @@ const check = (cond, what) => { console.log(`${cond ? 'ok  ' : 'FAIL'} ${what}`)
   await p.waitForTimeout(300);
   check(await p.locator('dialog[open]').count() === 1, 'Summary opens its window');
 
+  // The Markups button left the ribbon (Markups List does the same), but toolbars people put it in keep it.
+  const old = 'a:review:list';
+  const q = await b.newPage({ viewport: { width: 1700, height: 800 } });
+  await q.addInitScript((k) => {
+    const set = (n, v) => localStorage.setItem(`planmark.${n}`, JSON.stringify(v));
+    set('toolbar', 'bars');
+    set('barsLayout', { top: [['my.old', 'review']], bottom: [], left: [], right: [], railL: [], railR: [], panelL: [], panelR: [] });
+    set('barsCustom', [{ id: 'my.old', name: 'Old list', items: [k] }]);
+    set('barsItems', { 'review': ['b:copy', k] });
+  }, old);
+  await q.goto(URL);
+  await q.waitForTimeout(600);
+  if (await q.$('#recoverDlg[open]')) { await q.click('#recoverDlg button[value=later]'); await q.waitForTimeout(100); }
+  check(await q.locator(`[data-tb="my.old"] [data-ref="${old}"]`).count() === 1, 'a toolbar of your own keeps its Markups button');
+  check(await q.locator(`[data-tb="review"] [data-ref="${old}"]`).count() === 1, 'a built-in toolbar you changed keeps its Markups button');
+  await q.evaluate((k) => document.querySelector(`[data-tb="my.old"] [data-ref="${k}"]`)?.click(), old);
+  check(await q.evaluate(() => document.body.classList.contains('table-open')), 'and it still opens the Markups List');
+
   await b.close();
   console.log(failed ? `${failed} failed` : 'all passed');
   process.exit(failed ? 1 : 0);

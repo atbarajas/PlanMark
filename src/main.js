@@ -5668,6 +5668,9 @@ function barCatalog(custom = barsCustom()) {
   } finally { rbCollect = null; }
   const byKey = new Map();
   for (const g of groups) for (const i of g.items) if (!byKey.has(i.key)) byKey.set(i.key, i.x);
+  // Markups left the ribbon (Markups List does the same): toolbars that already have it keep it.
+  const gone = rCat('review', 'list');
+  if (!byKey.has(barKey(gone))) byKey.set(barKey(gone), gone);
   const list = [];
   for (const [id, name, keys] of BAR_DEFS) {
     const ks = [...new Set(typeof keys === 'function' ? keys(groups) : keys)].filter((k) => byKey.has(k));
