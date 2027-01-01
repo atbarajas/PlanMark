@@ -60,8 +60,9 @@ signing key is kept in a GitHub environment only `main` may use. Set up once, in
 GitHub's settings: see [docs/release-setup.md](docs/release-setup.md).
 Building by hand (`mac/build.sh --dmg`, `win/build.sh`, then copying the files) still works.
 The native wrapper is `mac/main.swift`, a Swift window around the same web code.
-Pages are drawn with PDFium by two to eight helper copies of PlanMark (`mac/pdfium.swift`). A helper that quits, or takes
-over two minutes for one piece, is ended: the others go on without it, and what they can't draw macOS draws, slower.
+Pages are drawn with PDFium by two to eight helper copies of PlanMark (`mac/pdfium.swift`). When a
+helper takes over 20 seconds for one piece, macOS draws that piece too, and the other helpers go on without it. One that
+quits, or takes over two minutes, is ended. What the helpers can't draw macOS draws, slower.
 `mac/tests/render-helpers.swift` checks that (how to run it: see the top of the file).
 The app icon (the Angular Split P: a dark stem with an angled head and a bowl in the accent color, apart by 45° gaps) is one
 shape, `src/appicon-shape.json`, drawn by `src/appicon.js` (the logos in the app), `mac/appicon.swift` (the Dock

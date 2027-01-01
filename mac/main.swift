@@ -296,13 +296,20 @@ final class NativeRenderer {
                 }
             }
             }
-            // PDFium first (much faster on busy sheets); macOS if it couldn't.
+            // PDFium first (much faster on busy sheets); macOS if it couldn't, or as well if it's taking very
+            // long: the first picture is shown.
             if let pool = PdfiumPool.shared, pool.has(id) {
                 let req: [String: Any] = ["p": p, "W": W, "H": H, "x": x, "y": y, "w": pw, "h": ph]
-                pool.page(id, req: req, priority: pri, skip: { cancel.isSet }) { pixels in
+                var spare = false // macOS is drawing it
+                pool.page(id, req: req, priority: pri, skip: { cancel.isSet }, late: {
+                    if !cancel.isSet { spare = true; drawWithMac() }
+                }) { pixels in
                     if let pixels, pixels.count == pw * ph * 4 {
                         self.cancels[key] = nil
+                        cancel.set() // (macOS needn't start on it any more)
                         self.reply(task, pixels, type: "application/octet-stream")
+                    } else if spare {
+                        // macOS answers
                     } else if cancel.isSet {
                         self.cancels[key] = nil
                     } else {
