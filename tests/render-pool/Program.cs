@@ -173,6 +173,25 @@ static byte[] Picture(int p, int w, int h) => Pdfium.Draw(new Pdfium.Doc(), p, 0
     Check($"stuck, back again or quitting at any moment, 100 times: each answered once ({right})", right == 100);
 }
 
+{
+    // A PDF that opens just as PlanMark gives up on it: kept by both drawers if it counts as open, else closed again.
+    int kept = 0, given = 0, wrong = 0;
+    for (var round = 0; round < 300; round++)
+    {
+        var fakes = new[] { new Fake { OpenTicks = 30_000 + round * 100 }, new Fake { OpenTicks = 60_000 - round * 100 } }; // 3 to 6 ms
+        var asked = new Asked(new RenderPool(i => fakes[i], 2, TimeSpan.FromMilliseconds(4)));
+        asked.Open("a", pdf);
+        asked.All(Wait);
+        var want = asked.Opens[0] == 2 ? 0 : 1;
+        if (want == 0) kept++; else given++;
+        bool Right() => fakes.All(f => f.Did.Count(x => x == "close:a") == want * f.Did.Count(x => x == "open:a"));
+        foreach (var f in fakes) Within(1000, () => f.Opens == f.Did.Count(x => x == "open:a"));
+        if (!Within(100, Right)) wrong++;
+        foreach (var f in fakes) f.Live = false;
+    }
+    Check($"a PDF that opens just as it's given up, 300 times ({kept} kept, {given} closed again)", wrong == 0 && kept > 0 && given > 0);
+}
+
 // ---- Real helper programs ----
 {
     var asked = new Asked(new RenderPool(_ => Real("real", TimeSpan.FromMinutes(1)), 2));
@@ -269,6 +288,8 @@ sealed class Fake : IDrawer
 {
     public volatile bool Live = true, Throws;
     public volatile int StuckOn = -1; // waits in drawing this page until Go
+    public long OpenTicks; // how long opening takes (ten thousand to a ms)
+    public volatile int Opens; // finished
     public bool Hold; // waits in its first open until Go
     public readonly ManualResetEventSlim Busy = new(false), Go = new(false);
     public readonly ConcurrentQueue<string> Did = new();
@@ -277,6 +298,8 @@ sealed class Fake : IDrawer
     {
         Did.Enqueue("open:" + id);
         if (Hold) { Busy.Set(); Go.Wait(10_000); }
+        for (var sw = Stopwatch.StartNew(); sw.Elapsed.Ticks < OpenTicks;) Thread.SpinWait(20);
+        Opens++;
         if (Throws) throw new Exception("can't open");
         return Live ? 2 : -1;
     }

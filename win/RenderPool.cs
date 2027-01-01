@@ -44,24 +44,22 @@ sealed class RenderPool
         public byte[] Pdf;
         public int Left;
         public Action<int> Done;
-        public volatile bool GivenUp; // nobody could open it in time: PlanMark does without
-        int answered;
+        // Decided once: opened, or not (nobody could, or not in time, and PlanMark does without).
+        const int Waiting = 0, Opened = 1, Not = 2;
+        int state;
+        bool Decide(int to) => Interlocked.CompareExchange(ref state, to, Waiting) == Waiting;
+        public bool GivenUp => Volatile.Read(ref state) == Not;
 
         // Once for each drawer that was asked. (Success is noted before this drawer is counted off, or another
         // one failing just then could say that nobody opened it.)
         public void Answer(int n)
         {
-            var tell = n >= 0 && Interlocked.Exchange(ref answered, 1) == 0;
-            if (Interlocked.Decrement(ref Left) == 0 && n < 0) tell = Interlocked.Exchange(ref answered, 1) == 0;
+            var tell = n >= 0 && Decide(Opened);
+            if (Interlocked.Decrement(ref Left) == 0 && n < 0) tell = Decide(Not);
             if (tell) Tell(() => Done(n));
         }
 
-        public void GiveUp()
-        {
-            if (Interlocked.Exchange(ref answered, 1) != 0) return;
-            GivenUp = true;
-            Tell(() => Done(-1));
-        }
+        public void GiveUp() { if (Decide(Not)) Tell(() => Done(-1)); }
     }
 
     sealed class Lane
