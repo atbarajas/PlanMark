@@ -3,7 +3,7 @@
 // request without an answer, refuse it, or do it and lose the answer. Two browsers stand in for two
 // computers. Real computers, sign-ins and networks are tried by hand.
 // Run with `python3 serve.py` going, then: node tests/ui-live-onedrive.js. Exits 1 on a failure.
-// (one part alone, so parts can run side by side: node tests/ui-live-onedrive.js changes | hosthung | guesthung | offline | lost | force | vanish | carryon | switch | outage | endlater | former | newhost | unsentpic | unsentline | displaced | displacedback | invited | sheets | slowdown | slowend | cancelend | slowfinish1 | slowfinish2 | leftlong | gaveup | gaveupslow | lateend1 | lateend2)
+// (one part alone, so parts can run side by side: node tests/ui-live-onedrive.js changes | hosthung | guesthung | offline | lost | force | vanish | carryon | switch | outage | endlater | former | newhost | unsentpic | unsentline | displaced | displacedback | invited | sheets | slowdown | slowend | cancelend | slowfinish1 | slowfinish2 | leftlong | gaveup | gaveupslow | lateend1 | lateend2 | savedcopy)
 const { chromium } = require('playwright');
 const fs = require('fs');
 const path = require('path');
@@ -764,6 +764,26 @@ const until = async (fn, ms = 15000) => { for (const t = Date.now(); Date.now() 
       check(await until(() => said.A.some((t) => /Another document came to the front/.test(t)), 10000), 'the host goes to another PDF while it waits: it doesn\'t end', said.A.at(-1));
       check(!(await ended()), 'nothing says it ended');
     });
+
+    // ---- the save before it starts ends as a copy (the file had changed on disk): nothing is started ----
+    if (!PART || PART === 'savedcopy') {
+      await begin(); await end();
+      await until(async () => !(await live('A')) && !(await live('B')), 60000);
+      await start('A'); await open('A', PDF);
+      await add('A', 'mine');
+      const was = fs.readFileSync(PDF);
+      fs.writeFileSync(PDF, was); fs.utimesSync(PDF, new Date(), new Date(Date.now() + 60000));
+      const copy = path.join(WORK, 'My copy.pdf');
+      await page.A.route('**/__host', async (route) => {
+        const m = JSON.parse(route.request().postData() || '{}');
+        if (m.cmd === 'save' && !m.path) await route.continue({ postData: JSON.stringify({ ...m, path: copy }) }); else await route.continue();
+      });
+      const before = (await infos()).length;
+      await cmd('A', 'liveSession'); await name('A', 'Alex');
+      await page.A.click('#conflictDlg button[value=copy]');
+      check(await until(() => said.A.some((t) => /wasn't started/.test(t))), 'saved as a copy: the session isn\'t started, and it says so', said.A.join(' | '));
+      check(fs.existsSync(copy) && (await infos()).length === before && !(await live('A')) && fs.readFileSync(PDF).equals(was), 'the copy is there, and nothing went to OneDrive');
+    }
   } catch (err) { console.log('FAIL', err); failed++; } finally {
     await b.close();
     fs.rmSync(WORK, { recursive: true, force: true });
