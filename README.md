@@ -893,7 +893,7 @@ and one of its sheets showing, the estimate is kept with the set; otherwise it's
   marked **Deleted in PlanMark**). Deleting a row in Excel doesn't delete the markup.
 - Pages copied or combined in another app can carry two markups of the same name (ID) in one PDF. PlanMark gives
   the second one an ID of its own when the PDF opens, so each has its row and both are in Totals.
-  (Starting a live session on such a PDF saves it first, and only this version or later can join it. One started by an older PlanMark can't be joined: PlanMark
+  (Starting a live session on such a PDF saves it first, and everyone who joins needs this version or later. One started by an older PlanMark can't be joined: PlanMark
   says so, and that the host needs to update and start it again.)
 - If PlanMark's columns are moved or renamed in Excel, it stops writing and says so (reading still
   works). **Link to an existing one…** picks up a workbook linked before (another computer, or after
