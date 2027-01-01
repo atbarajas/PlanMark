@@ -32,7 +32,7 @@ import {
 } from './shapes.js';
 import { primsToSvg, pushSharpView, popSharpView } from './render-svg.js';
 import { formLayout, formStampPrims, formNaturalRect, reviewStampItem, STAMP_STYLES, lineDefaults, REVIEW_ACTIONS, formAsks, formFaces } from './formstamp.js';
-import { AS_BUILT_ANSWERS, AS_BUILT_CORNERS, asBuiltInfo, asBuiltItem, answerOf, answerOnStamp, isPlainAsBuilt, sheetNeeds, stampDate, stampDiffers, clearSpot } from './asbuilt.js';
+import { AS_BUILT_ANSWERS, AS_BUILT_CORNERS, ASK_AGAIN, asBuiltInfo, asBuiltItem, answerOf, answerOnStamp, isPlainAsBuilt, sheetNeeds, stampDate, stampDiffers, clearSpot } from './asbuilt.js';
 import { setStampFontListener, loadStampFonts } from './stampfonts.js';
 import { layoutSheets, imposePdf, PAPERS } from './printlayout.js';
 import { pageDimensions, dimensionsNear, verifyResult, checkTakeoff, nearestStandard, scaleNotes, sheetScaleGuess, scaleBars, vectorSegments, dimensionReadings, dimensionScale, checkScale } from './scalecheck.js';
@@ -34039,6 +34039,8 @@ async function stampOldRevisions() {
 let ab = null; // while the window is open: { set, files: path → { items, foreign, pages, disk (its version on disk when it was read) } or { error }, rows, was, job: { stop } while it's at work }
 
 // (strict: a version that isn't known is never taken for the same)
+// (abOtherFile: known to be another version. One that can't be looked at just now is neither.)
+const abOtherFile = (a, b) => !!a && !!b && !abSameFile(a, b);
 const abSameFile = (a, b) => !!a && !!b && a.mtime === b.mtime && a.size === b.size;
 const abPath = (v) => resolvePath(dset.path, v.file);
 const abOn = (f, page) => (f?.items || []).filter((it) => it.page === page);
@@ -34067,20 +34069,20 @@ function abRows() {
     const on = abOn(f, page);
     const stamps = on.filter((it) => it.asBuilt);
     // (a PDF that changed while the window was open is answered again: its stamp's word isn't taken)
-    const answer = answerOf(ver) || (f?.changed ? '' : answerOnStamp(stamps[0]));
+    const answer = answerOf(ver) || (ver.asBuilt === ASK_AGAIN ? '' : answerOnStamp(stamps[0]));
     const old = sheet.versions.slice(0, -1).reverse().find((v) => abOn(ab.files.get(abPath(v)), v.page || 0).some((it) => it.asBuilt || isPlainAsBuilt(it)));
     const open = on.filter((m) => isIssue(m, false) && !CLOSED_STATUSES.has(m.status || ''));
     const marks = abMarks(f, page);
     const error = f?.error || (f?.pages && page >= f.pages ? 'the PDF doesn\'t have this page' : '');
     const plain = on.some(isPlainAsBuilt) || (f?.foreign?.[page] || []).some((x) => isPlainAsBuilt({ type: x.kind === 'Stamp' ? 'stamp' : '', text: `${x.contents || ''} ${x.subject || ''}` }));
-    const r = sheetNeeds({ info, answer, stamps, plain, changed: !!f?.changed && !answer, before: old ? old.rev || '' : null, rev: ver.rev || '', issues: open.length, issue: open.length ? issueText(open[0]).slice(0, 60) : '', error });
-    return { sheet, ver, page, stamps, answer, ask: !!f?.changed && !answer, marks, issues: open.length, error, ...r };
+    const r = sheetNeeds({ info, answer, stamps, plain, ask: ver.asBuilt === ASK_AGAIN, before: old ? old.rev || '' : null, rev: ver.rev || '', issues: open.length, issue: open.length ? issueText(open[0]).slice(0, 60) : '', error });
+    return { sheet, ver, page, stamps, answer, ask: ver.asBuilt === ASK_AGAIN, marks, issues: open.length, error, ...r };
   });
 }
 
 const AB_STAMP = { yes: 'Yes', missing: 'Missing', plain: 'No details', differs: 'Needs updating', unknown: '?' };
 const abTodo = (r) => !r.error && !r.ask && r.stamp !== 'yes';
-const abForget = (path) => { for (const sh of dset.sheets) { const v = currentVersion(sh); if (abPath(v) === path) delete v.asBuilt; } };
+const abForget = (path) => { for (const sh of dset.sheets) { const v = currentVersion(sh); if (abPath(v) === path) v.asBuilt = ASK_AGAIN; } };
 const abSummary = (rows) => {
   const bad = rows.filter((r) => r.needs.length).length;
   return bad ? `${rows.length - bad} of ${rows.length} sheets are ready. ${bad} need${bad === 1 ? 's' : ''} something first.` : `All ${rows.length} sheets are ready.`;
@@ -34123,16 +34125,16 @@ const abSetFresh = async () => abSameFile(dset.stamp, await diskStamp(dset.path)
 async function abReady(what) {
   if (!(await abSetFresh())) {
     const typed = dset.asBuilt;
-    const answers = new Map(dset.sheets.flatMap((sh) => sh.versions.map((v) => [`${v.id}|${v.file}|${v.page || 0}`, answerOf(v)])));
+    const answers = new Map(dset.sheets.flatMap((sh) => sh.versions.map((v) => [`${v.id}|${v.file}|${v.page || 0}`, v.asBuilt])));
     const path = dset.path;
     try { await loadSet(path); } catch (err) { alert(`The set was changed or moved, and couldn't be read again. Nothing was ${what}.\n\n${err.message || err}`); return false; }
     alert(`This set was changed somewhere else since this window read it, so nothing was ${what}.\n\nThe newer set is open now, with the details you typed. Look over the list, then try again.`);
     ab.was = abKept(); // (what's on disk now: what's put back below still has to be saved)
     dset.asBuilt = { ...dset.asBuilt, ...typed };
-    for (const sh of dset.sheets) for (const v of sh.versions) { const a = answers.get(`${v.id}|${v.file}|${v.page || 0}`); if (a && !answerOf(v)) v.asBuilt = a; }
+    for (const sh of dset.sheets) for (const v of sh.versions) { const a = answers.get(`${v.id}|${v.file}|${v.page || 0}`); if (a === ASK_AGAIN || (a && !v.asBuilt)) v.asBuilt = a; }
     const seen = ab.files;
     await abLoad();
-    for (const [p, f] of ab.files) if (seen.has(p) && (seen.get(p).changed || !abSameFile(seen.get(p).disk, f.disk))) { f.changed = true; abForget(p); }
+    for (const [p, f] of ab.files) { const was = seen.get(p)?.disk; if (abOtherFile(was, f.disk)) abForget(p); else f.disk ||= was; }
     return false;
   }
   // (an answer only its stamp had is kept in the set too, before the stamp can go)
@@ -34207,11 +34209,7 @@ async function openAsBuilt() {
 $('#abBody').onchange = (e) => {
   const r = ab?.rows[+e.target.closest('tr')?.dataset.i];
   if (!r || !e.target.matches('[data-answer]')) return;
-  if (e.target.value) r.ver.asBuilt = e.target.value;
-  else { // (back to "Choose…": a stamp's own answer isn't taken again)
-    delete r.ver.asBuilt;
-    if (answerOnStamp(r.stamps[0])) { $('#hint').textContent = 'This sheet\'s stamp already says so. Pick the other answer to change it.'; }
-  }
+  r.ver.asBuilt = e.target.value || ASK_AGAIN; // (back to “Choose…”: its stamp's own answer isn't taken instead)
   renderAsBuilt();
 };
 $('#abBody').onclick = async (e) => {
@@ -34324,7 +34322,9 @@ async function abEach(job, rows, what, edit) {
     try {
       if (dset !== set || !(await abSetFresh())) { problems.push('The set was changed somewhere else, so the rest were left alone. Stamp or remove again: the newer set is opened first.'); break; }
       const seen = files.get(path)?.disk;
-      if (!abSameFile(seen, await diskStamp(path))) { changed = true; throw new Error('it changed since this window read it. Look at it again and choose its changes'); }
+      const now = await diskStamp(path);
+      if (abOtherFile(seen, now)) { changed = true; throw new Error('it changed since this window read it. Look at it again and choose its changes'); }
+      if (!abSameFile(seen, now)) throw new Error('it can\'t be checked for changes just now. Your answers are kept: try again when the folder can be reached');
       unsaved();
       d = await loadSetPdf(path);
       if (d.sigLock && d.sigLock.p < 3) throw new Error(`it's ${sigLockText(d.sigLock)}, so a stamp can't be added or removed without breaking the signature`);
@@ -34349,10 +34349,11 @@ async function abEach(job, rows, what, edit) {
       if (halted) break;
       console.warn(what, path, err);
       problems.push(`${baseName(path)}: ${wrote ? 'saved, but the open tab couldn\'t be refreshed. ' : ''}${err.message || err}`);
-      if (!wrote && !changed) changed = !abSameFile(files.get(path)?.disk, await diskStamp(path)); // (changed while it was being stamped)
+      if (!wrote && !changed) changed = abOtherFile(files.get(path)?.disk, await diskStamp(path)); // (changed while it was being stamped)
     } finally { d?.pdf.destroy(); }
     if (moved) { problems.push('The rest were left alone too. Stamp or remove again: the newer set is opened first.'); break; }
-    files.set(path, { ...(await abRead(path)), changed });
+    // (one that wasn't changed or written stays as it was read: the next try is checked against that)
+    if (changed || wrote || !files.get(path)?.disk) files.set(path, await abRead(path));
     // Answers were about the PDF as it was: every sheet in it is asked about again.
     if (changed) { abForget(path); forgot = true; }
   }

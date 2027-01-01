@@ -3,13 +3,15 @@
 //
 // The contract's details are kept in the set: set.asBuilt = { contract, engineer, accepted (YYYY-MM-DD),
 // corner, scale }, and each sheet's answer on its revision: version.asBuilt = 'yes' (has field changes)
-// or 'no' (none), so a new revision has to be answered again. The stamp is an ordinary review stamp
+// or 'no' (none), so a new revision has to be answered again. 'ask': its PDF changed after it was answered,
+// so it has to be looked at again, whatever its stamp says. The stamp is an ordinary review stamp
 // (formstamp.js) marked `asBuilt: true`. What it says is read from its own fields, the words that are
 // printed, so a stamp someone edited is checked as it reads.
 import { lineDefaults } from './formstamp.js';
 
 export const AS_BUILT_FIELDS = { contract: 'Contract number', engineer: 'Resident engineer', accepted: 'Contract accepted', changes: 'This sheet' };
 export const AS_BUILT_ANSWERS = { yes: 'Has field changes', no: 'No changes' };
+export const ASK_AGAIN = 'ask';
 export const AS_BUILT_CORNERS = { br: 'Bottom right', bl: 'Bottom left', tr: 'Top right', tl: 'Top left' };
 
 const str = (v) => (typeof v === 'string' ? v.trim() : '');
@@ -63,8 +65,8 @@ export const answerOnStamp = (it) => {
 
 // What one sheet still needs. stamps: the as-built stamps on it; plain: it has one without the details;
 // before: the older revision that has one ('' if it has no name, null if none has); issues: how many are
-// open, and the first one's words; changed: its PDF changed while the window was open.
-export function sheetNeeds({ info, answer = '', stamps = [], plain = false, before = null, rev = '', issues = 0, issue = '', error = '', changed = false }) {
+// open, and the first one's words; ask: see ASK_AGAIN.
+export function sheetNeeds({ info, answer = '', stamps = [], plain = false, before = null, rev = '', issues = 0, issue = '', error = '', ask = false }) {
   if (error) return { stamp: 'unknown', needs: [`Couldn't be read: ${error}`] };
   const needs = [];
   let stamp = 'yes';
@@ -83,8 +85,8 @@ export function sheetNeeds({ info, answer = '', stamps = [], plain = false, befo
     }
   }
   if (stamps.length && plain) needs.push('There\'s another as-built stamp too, without these details: keep or delete it on the sheet');
-  if (changed) needs.push('The PDF changed since this window read it: look at it again');
-  if (!answer) needs.push('Not marked as having changes or not');
+  if (ask) needs.push('Look at this sheet again and choose: its PDF changed, or its answer was taken back');
+  else if (!answer) needs.push('Not marked as having changes or not');
   if (issues) needs.push(`${issues} open issue${issues === 1 ? '' : 's'}${issue ? `: ${issue}` : ''}`);
   return { stamp, needs };
 }

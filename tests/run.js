@@ -12556,7 +12556,7 @@ test('as-built closeout: the stamp, what a sheet still needs, and the clear spot
   ok(need({ stamps: [A.asBuiltItem(info, '')] }).needs.length === 1, 'a stamp from before the sheet was answered');
   eq(need({ issues: 2, issue: 'RFI 7' }).needs[0], '2 open issues: RFI 7', 'open issues');
   ok(/another as-built stamp/.test(need({ plain: true }).needs[0]), 'an older stamp beside the new one is not called ready');
-  ok(/changed since/.test(need({ changed: true }).needs[0]), 'a PDF that changed while the window was open');
+  ok(/Look at this sheet again/.test(need({ answer: '', ask: true }).needs.join()), 'a PDF that changed after it was answered');
   eq(A.sheetNeeds({ info, error: 'gone' }).stamp, 'unknown', 'a file that can\'t be read is never called ready');
   ok(A.isPlainAsBuilt({ type: 'stamp', text: 'AS-BUILT' }) && !A.isPlainAsBuilt(it) && !A.isPlainAsBuilt({ type: 'stamp', text: 'HAS BUILT' }), 'the plain stamp is told apart');
   ok((await import('../src/slipsheet.js')).carriesOver(it, false) === false, 'not copied onto a new revision');

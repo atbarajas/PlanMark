@@ -202,13 +202,43 @@ const sheet = (n, title, ...versions) => ({ id: n, number: n, title, versions })
       await t.page.selectOption('#abBody tr:nth-child(2) select', 'no'); // C-2's stamp needs updating; C-1 is ready
       await t.theirs('both.pdf', pdf([['C-1'], ['C-2', 90]]));
       await t.stamp();
-      const rows = async () => (await t.rows()).slice(0, 2).map((r) => [r[1], r[2], /changed since/.test(r[3])]);
+      const rows = async () => (await t.rows()).slice(0, 2).map((r) => [r[1], r[2], /Look at this sheet again/.test(r[3])]);
       same(await rows(), [['Missing', '', true], ['Missing', '', true]], 'a PDF replaced: every sheet in it is asked about again, also one that was ready');
       same([await t.page.isDisabled('#abStamp'), await t.page.isHidden('#abSuggest')], [true, true], 'and none can be stamped, or filled in for you, until it is answered');
-      same(JSON.parse(fs.readFileSync(t.setPath, 'utf8')).sheets.slice(0, 2).map((x) => x.versions[0].asBuilt ?? null), [null, null], 'the old answers are out of the set file too');
+      same(JSON.parse(fs.readFileSync(t.setPath, 'utf8')).sheets.slice(0, 2).map((x) => x.versions[0].asBuilt), ['ask', 'ask'], 'and the set file says so too');
       await t.page.selectOption('#abBody tr:nth-child(1) select', 'yes');
       await t.stamp();
       same((await t.stamps('both.pdf')).map((x) => [x[0], x[1].split('|')[3]]), [[0, 'Has field changes']], 'then only the one answered is stamped');
+    },
+    // Replaced with the old stamps still on it: answering one sheet doesn't answer the other.
+    stamped: async () => {
+      const t = await open('stamped');
+      await t.window(); await t.fill(); await t.page.click('#abSuggest'); await t.stamp();
+      const theirs = Buffer.concat([t.bytes('both.pdf'), Buffer.from('\n% theirs\n')]);
+      await t.page.selectOption('#abBody tr:nth-child(1) select', 'yes');
+      await t.theirs('both.pdf', theirs);
+      await t.stamp();
+      await t.page.selectOption('#abBody tr:nth-child(1) select', 'yes');
+      await t.stamp();
+      const c2 = async () => { const r = (await t.rows())[1]; return [r[2], /Look at this sheet again/.test(r[3])]; };
+      same([(await t.stamps('both.pdf')).map((x) => x[1].split('|')[3]), await c2()], [['Has field changes', 'Has field changes'], ['', true]], 'the sheet not answered yet is still not ready, whatever its stamp says');
+      await t.page.click('#abClose'); await t.window();
+      same(await c2(), ['', true], 'also after the window is opened again');
+      await t.page.click('#abRemove'); await t.idle();
+      same((await t.stamps('both.pdf')).map((x) => x[0]), [1], 'and its stamp is not removed with the others');
+    },
+    // The folder can't be reached for a moment: nothing is written, and no answer is lost.
+    offline: async () => {
+      const t = await open('offline');
+      await t.window(); await t.fill(); await t.page.click('#abSuggest');
+      const was = t.bytes('both.pdf');
+      let away = true;
+      await t.page.route('**/__host', (route) => { const m = route.request().postDataJSON(); return away && m.cmd === 'fileInfo' && /both\.pdf$/.test(m.path || '') ? route.fulfill({ json: { error: 'Not reachable.' } }) : route.continue(); });
+      const said = await t.stamp();
+      same([/both\.pdf: it can't be checked/.test(said.at(-1)), was.equals(t.bytes('both.pdf')), JSON.parse(fs.readFileSync(t.setPath, 'utf8')).sheets.map((x) => x.versions[0].asBuilt)], [true, true, ['no', 'yes', 'yes', 'no']], 'a PDF that can\'t be checked is not written, and its answers stay');
+      away = false;
+      await t.stamp();
+      same((await t.stamps('both.pdf')).map((x) => x[1].split('|')[3]), ['No changes', 'Has field changes'], 'once it can, it is stamped with them');
     },
     // The set changes while its last PDF is being prepared, or while the set itself is being saved.
     during: async () => {
