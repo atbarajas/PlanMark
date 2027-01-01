@@ -830,6 +830,13 @@ table.mt input.num { text-align: right; }
 .checkgrid input { width: auto !important; }
 dialog h4.sub { margin: 12px 0 4px; font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .5px; }
 dialog code { background: var(--hover); padding: 0 4px; border-radius: 4px; font-size: 11.5px; }
+#reuseDlg .ru-from { margin: 0 0 4px; font-weight: 600; }
+#reuseDlg .datable td:nth-child(4) { min-width: 0; }
+#reuseDlg .datable [data-k="kind"] { width: 86px; }
+#reuseDlg .datable [data-k="width"], #reuseDlg .datable [data-k="depth"] { width: 72px; }
+#reuseDlg .datable [data-k="name"] { width: 140px; }
+#reuseDlg .datable [data-k="pay"] { width: 190px; max-width: 190px; }
+#reuseDlg .ru-q { white-space: nowrap; }
 #colsDlg .datable input, #colsDlg .datable select { min-width: 0; }
 #colsDlg .datable td:nth-child(4) input:not([type=number]) { width: 100%; }
 #colsDlg .datable td:nth-child(4) input[type=number] { width: 52px; }

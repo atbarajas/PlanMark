@@ -36,6 +36,7 @@ import { formLayout, formStampPrims, formNaturalRect, reviewStampItem, STAMP_STY
 import { AS_BUILT_ANSWERS, AS_BUILT_CORNERS, ASK_AGAIN, asBuiltInfo, asBuiltItem, answerOf, answerOnStamp, isPlainAsBuilt, sheetNeeds, stampDate, stampDiffers, clearSpot } from './asbuilt.js';
 import { setStampFontListener, loadStampFonts } from './stampfonts.js';
 import { layoutSheets, imposePdf, PAPERS } from './printlayout.js';
+import { traceKind, traceAs, placeLabels } from './reuse.js';
 import { pageDimensions, dimensionsNear, verifyResult, checkTakeoff, nearestStandard, scaleNotes, sheetScaleGuess, scaleBars, vectorSegments, dimensionReadings, dimensionScale, checkScale } from './scalecheck.js';
 import { proposeViews } from './viewscales.js';
 import { redactChecked, cutWords } from './textcheck.js';
@@ -7536,6 +7537,7 @@ function renderProps() {
       ${vpNote}
       ${it.type === 'count' && state.sel?.pt !== undefined && it.pts[state.sel.pt] ? `<div class="value" data-label="Selected point">${esc(`${subjectOf(it)} #${countStart(it, state.items, true) + state.sel.pt + 1}`)}</div>` : ''}
       <div class="btns">${it.type === 'count' ? '<button id="pMore">Add more</button><button id="pCntAll" title="Select every marker with this name on this page">Select all on page</button>' : ''}${it.type === 'count' && state.sel?.pt !== undefined && it.pts.length > 1 ? '<button id="pRmPt" title="Take just this point out of the count (Delete does the same)">Remove this point</button>' : ''}
+        ${traceKind(it) ? '<button id="pReuse" title="Use this trace again: its length, an area or a volume, each with its own pay item">Use for other items…</button>' : ''}
         ${it.type === 'area' || it.type === 'volume' ? '<button id="pCut">Add cutout</button>' : ''}
         ${it.cutouts?.length ? '<button id="pUncut">Remove cutouts</button>' : ''}${del}</div>`;
     const change = (fn) => { begin(); fn(); commit(); renderAll(); };
@@ -7600,6 +7602,7 @@ function renderProps() {
       $('#pDia').value = it.asDiameter ? (it.around ? 'c' : 'd') : 'r';
       $('#pDia').onchange = (e) => change(() => { it.asDiameter = e.target.value !== 'r'; it.around = e.target.value === 'c'; toolStyles.radius.asDiameter = it.asDiameter; toolStyles.radius.around = it.around; store.set('toolStyles', toolStyles); });
     }
+    if ($('#pReuse')) $('#pReuse').onclick = () => openReuse([it]);
     if ($('#pCut')) $('#pCut').onclick = () => { setTool('cutout'); state.cutoutFor = it.id; state.sel = { id: it.id }; renderAll(); };
     if ($('#pUncut')) $('#pUncut').onclick = () => change(() => { delete it.cutouts; });
     if (it.type === 'count') {
@@ -8964,6 +8967,7 @@ function openCtxMenu(e, it) {
     { act: 'ungroup', label: 'Ungroup', key: '⇧⌘G', off: !list.some((x) => x.group) },
     ...(list.some((x) => x.type === 'symbol' && x.parts) ? [{ act: 'explodesym', label: 'Explode into Markups', off: list.some((x) => x.locked) }] : []),
     { act: 'similar', label: 'Create Similar', off: many || !canDrawLike(it) },
+    ...(list.some(traceKind) ? [{ act: 'reuse', label: 'Use for Other Items…' }] : []),
     { act: 'painter', label: 'Format Painter', key: '⇧⌘C', off: many },
     ...(many && list.some((x) => AREA_KINDS.has(x.type)) ? [{ label: 'Combine', sub: [
       { act: 'combine:subtract', label: AREA_KINDS.has(it.type) ? 'Subtract the Others from This One' : 'Subtract (the biggest minus the others)', off: list.filter((x) => AREA_KINDS.has(x.type)).length < 2 },
@@ -9016,6 +9020,7 @@ function openCtxMenu(e, it) {
     else if (cmd === 'paste') ribbonPaste(); // (the same as ⌘V: whichever was copied last, here, in another window or app)
     else if (cmd === 'multiply') openMultiply();
     else if (cmd === 'similar') createSimilar(it);
+    else if (cmd === 'reuse') openReuse(list);
     else if (cmd === 'painter') startFormatPainter(it);
     else if (cmd === 'cntpage' || cmd === 'cntall') selectCountGroup(it, cmd === 'cntall');
     else if (cmd === 'subjpage' || cmd === 'subjall') selectSameSubject(it, cmd === 'subjall');
@@ -13798,16 +13803,20 @@ function xlHold(cols = xlColumns()) {
 }
 const sameHold = (a, b) => !!a && !!b && a.pdf === b.pdf && a.key === b.key;
 
-// The measurements, one row each (AI markups waiting for review are left out, as from the totals).
+// The measurements, one row each (AI markups waiting for review are left out, as from the totals). One on an
+// old sheet kept behind its new revision keeps its row, and what's typed there, but its unit says
+// "ft (superseded)", so Totals, which add up by subject and unit, don't count it again (old: true).
 function xlRows(cols, only = () => true, items = state.items) {
+  const olds = oldSheets(items, state.pages.length);
   return items.filter((it) => xlHas(it) && only(it)).map((it) => {
+    const old = olds.has(it.page);
     const count = it.type === 'count';
     const info = count ? null : measureInfo(items, it);
     const cells = {
       id: it.id, page: pageLabel(it.page), type: TYPE_NAMES[it.type] || it.type, subject: subjectOf(it),
       label: count ? '' : it.label || '',
       qty: count ? it.pts?.length || 1 : info && Number.isFinite(info.value) ? info.value : '',
-      unit: count ? 'ea' : info?.unit ?? '',
+      unit: `${count ? 'ea' : info?.unit ?? ''}${old ? ' (superseded)' : ''}`.trim(),
       perim: info?.perim && Number.isFinite(info.perim.value) ? info.perim.value : '', perimUnit: info?.perim?.unit ?? '',
       depth: it.type === 'volume' ? info?.depthLabel || formatLength(it.depth || 0, info?.viewport?.scale.display || 'ft-in', true) : '',
       layer: it.layer || '', status: it.status ? statusInfo(it.status)[1] : '', assignee: it.assignee || '', comment: it.comment || '',
@@ -13817,7 +13826,7 @@ function xlRows(cols, only = () => true, items = state.items) {
       const v = it.cols?.[c.col.id];
       cells[c.k] = c.col.type === 'formula' ? colNumber(c.col, it) : c.col.type === 'yesno' ? (v ? 'Yes' : '') : v ?? '';
     }
-    return { id: it.id, cells };
+    return { id: it.id, cells, ...(old ? { old } : {}) };
   });
 }
 
@@ -28793,6 +28802,196 @@ async function openMultiply() {
   $('#hint').textContent = `Made ${made.length} cop${made.length === 1 ? 'y' : 'ies'} (${rows} × ${cols}).`;
 }
 
+// ---- use one trace for several items (see reuse.js) ----
+//
+// A selected length, area or volume (or several) made into other measurements along the same trace,
+// each with its own name and pay item. What's made are ordinary markups: the trace isn't changed, and
+// they don't follow it afterwards.
+const REUSE_KINDS = { length: 'Length', area: 'Area', volume: 'Volume' };
+const REUSE_COLORS = ['#1c62b9', '#2f9e44', '#e8590c', '#9c36b5', '#0c8599', '#d0021b'];
+const reuseMoved = new Map(); // where a line's own words were moved to (by id): anywhere else, the user put them there
+const reuseLast = {}; // the rows used last, for a line and for a shape (until PlanMark closes)
+async function openReuse(picked) {
+  endMod();
+  let src = picked.filter(traceKind);
+  if (!src.length) { alert('Select a length, area or volume first.'); return; }
+  const from = traceKind(src[0]);
+  if (src.some((it) => traceKind(it) !== from)) { alert('Select lengths, or areas and volumes, but not both at once.'); return; }
+  const scale = src.map((it) => viewportFor(state.items, it)?.scale).find(Boolean);
+  if (!scale) { alert('There\'s no scale here. Set the page\'s scale first.'); return; }
+  const disp = scale.display;
+  let list = sortedPayItems();
+  const typeOf = (r, it) => (r.kind === 'length' ? (from === 'line' ? it.type : 'polylength') : r.kind);
+  const colorFor = (kind, rows) => {
+    const usual = toolStyles[kind === 'length' ? 'polylength' : kind].color;
+    const used = new Set([...rows, ...src].map((x) => x.color));
+    return [usual, ...REUSE_COLORS].find((c) => !used.has(c)) || usual;
+  };
+  const rowOf = (kind, rows) => ({ kind, width: rows[rows.length - 1]?.width ?? null, depth: null, name: '', pay: '', color: colorFor(kind, rows) });
+  const samePay = (r) => list.some((p) => String(p.no) === r.pay && (p.desc || '') === r.payDesc);
+  let rows = (reuseLast[from] || []).map((r) => ({ ...r, pay: samePay(r) ? r.pay : '' }));
+  if (!rows.length) rows.push(rowOf(from === 'line' ? 'area' : 'volume', rows));
+
+  const nameOf = (r) => r.name.trim() || list.find((p) => String(p.no) === r.pay)?.desc || '';
+  const monthOf = (it) => (it.payItem ? it.payPeriod || '' : thisMonth()); // (the trace's own, if it's on an item)
+  // The markup a row makes from one of the traces, or { error }.
+  const make = (r, it) => {
+    const g = traceAs(state.items, it, r);
+    if (g.error) return g;
+    const type = typeOf(r, it);
+    const m = { id: uid(), page: it.page, ...clone(toolStyles[type] || {}) };
+    // (a name already used: it looks like the others with that name, as when it's drawn)
+    const name = nameOf(r);
+    const like = name ? takeNewest(r.kind, name) : null;
+    if (like) for (const k of [...styleKeysFor(type), 'layer', 'volUnit', 'hideLabel']) if (like[k] !== undefined) m[k] = clone(like[k]);
+    if (!like || r.picked) { m.color = r.color; if (m.fill) m.fill = r.color; }
+    delete m.slope; // (a slope kept as the tool's default isn't this trace's)
+    if (!m.layer && it.layer) m.layer = it.layer;
+    Object.assign(m, g, { type });
+    if (name) m.subject = name;
+    if (r.pay) {
+      m.payItem = r.pay;
+      const month = monthOf(it);
+      if (month) m.payPeriod = month;
+    }
+    return m;
+  };
+  // What a row comes to: { text } or { error, need }, and a note when its pay item can't count it.
+  const sums = (made) => {
+    const by = new Map();
+    for (const m of made) { const i = measureInfo(state.items, m); by.set(i.unit, (by.get(i.unit) || 0) + i.value); }
+    return [...by].map(([u, v]) => `${v.toLocaleString(undefined, { minimumFractionDigits: unitDigits(u), maximumFractionDigits: unitDigits(u) })} ${u}`).join(' + ');
+  };
+  const result = (r) => {
+    const made = src.map((it) => make(r, it));
+    const bad = made.find((m) => m.error);
+    if (bad) return bad;
+    const q = r.pay ? made.map((m) => payQty(m)) : [];
+    const off = q.find((x) => x?.mismatch);
+    return { made, text: sums(made), pay: q.length && q.every((x) => x?.qty != null) ? `${fmtQty(q.reduce((t, x) => t + x.qty, 0))} ${q[0].unit}` : '', note: off ? `Item ${off.item.no} is paid in ${off.item.unit}, so this ${r.kind} won't count in it.` : '' };
+  };
+
+  const body = $('#ruRows');
+  $('#ruHelp').textContent = from === 'line' ? 'An area is the line with a width. A volume is that area with a depth. The line stays as it is.' : 'A length is the distance around the outline. A volume is the area with a depth. The shape stays as it is.';
+  for (const th of document.querySelectorAll('#reuseDlg .ru-w')) th.hidden = from !== 'line';
+  // What the window shows, worked out from the traces and pay items as they are now. In a live session
+  // someone can change those while it's open: `said` is all that what's shown came from, so that Add never
+  // adds something else (see ruOk).
+  const workOut = () => rows.map((r) => result(r));
+  const sayAll = (res) => JSON.stringify([src, res.map((x) => [x.error, x.text, x.pay, x.note, x.made?.map((m) => ({ ...m, id: '' }))]), list.map((p) => [p.no, p.desc, p.unit])]);
+  let said = '';
+  let res = [];
+  let ready = false;
+  const check = () => {
+    ready = rows.length > 0;
+    const notes = [];
+    res = workOut();
+    said = sayAll(res);
+    $('#ruFrom').textContent = `From ${src.length > 1 ? `${src.length} ${from === 'line' ? 'lengths' : 'shapes'}` : `“${shortLabel(subjectOf(src[0]))}”`}: ${sums(src)}`;
+    const months = [...new Set(src.map(monthOf))];
+    $('#ruMonth').textContent = rows.some((r) => r.pay) ? `Installed: ${months.map((m) => (m ? fmtMonth(m) : 'no month (takeoff only)')).join(', ')}. You can change it in Details.` : '';
+    rows.forEach((r, i) => {
+      const x = res[i];
+      const td = body.children[i].querySelector('.ru-q');
+      // (with no name typed: the name it gets)
+      if (!r.name.trim()) body.children[i].querySelector('[data-k="name"]').placeholder = nameOf(r) || [...new Set(x.made ? x.made.map(subjectOf) : src.map((it) => TYPE_NAMES[typeOf(r, it)]))].join(' / ');
+      // (the color it gets: with a name already used, that one's)
+      r.shown = x.made?.[0].color || r.color;
+      const sw = body.children[i].querySelector('.pcolor');
+      if (sw.dataset.c !== r.shown) { sw.insertAdjacentHTML('afterend', colorBtn(`ruColor${i}`, r.shown)); sw.nextElementSibling.dataset.c = r.shown; sw.remove(); }
+      td.textContent = x.error ? (x.need ? x.error : 'Can\'t make this') : x.text;
+      td.classList.toggle('muted', !!x.error);
+      if (x.pay && x.pay !== x.text) td.append(Object.assign(document.createElement('div'), { className: 'muted small', textContent: x.pay }));
+      if (x.error && !x.need) notes.push(x.error);
+      if (x.note) notes.push(x.note);
+      if (x.error) ready = false;
+    });
+    $('#ruNote').textContent = [...new Set(notes)].join(' ');
+    $('#ruOk').disabled = !ready;
+    const n = rows.length * src.length;
+    $('#ruOk').textContent = n > 1 ? `Add ${n} markups` : 'Add markup';
+  };
+  const draw = () => {
+    body.innerHTML = rows.map((r, i) => `<tr>
+      <td><select data-k="kind" aria-label="Measure as">${Object.entries(REUSE_KINDS).map(([k, l]) => `<option value="${k}" ${k === r.kind ? 'selected' : ''}>${l}</option>`).join('')}</select></td>
+      ${from === 'line' ? `<td>${r.kind === 'length' ? '' : `<input data-k="width" aria-label="Width" value="${r.width > 0 ? esc(formatLength(r.width, disp, true)) : ''}">`}</td>` : ''}
+      <td>${r.kind === 'volume' ? `<input data-k="depth" aria-label="Depth" value="${r.depth > 0 ? esc(formatLength(r.depth, disp, true)) : ''}">` : ''}</td>
+      <td><input data-k="name" aria-label="Name" value="${esc(r.name)}"></td>
+      <td><select data-k="pay" aria-label="Pay item"><option value="">None</option>${list.map((p) => `<option value="${esc(p.no)}" ${String(p.no) === r.pay ? 'selected' : ''}>${esc(`${p.no} ${p.desc || ''} (${p.unit || '?'})`)}</option>`).join('')}</select></td>
+      <td>${colorBtn(`ruColor${i}`, r.color)}</td>
+      <td class="ru-q"></td>
+      <td><button type="button" class="small ru-x" aria-label="Remove" title="Remove" ${rows.length > 1 ? '' : 'disabled'}>×</button></td></tr>`).join('');
+    check();
+  };
+  const rowAt = (e) => rows[[...body.children].indexOf(e.target.closest('tr'))];
+  body.oninput = (e) => {
+    const r = rowAt(e); const k = e.target.dataset.k;
+    if (!r || !k) return;
+    if (k === 'width' || k === 'depth') { const v = parseLength(e.target.value, disp); r[k] = v > 0 ? v : null; } else r[k] = e.target.value;
+    if (k === 'kind' || k === 'pay') {
+      if (k === 'kind') r.color = colorFor(r.kind, rows.filter((x) => x !== r));
+      const i = rows.indexOf(r);
+      draw();
+      body.children[i].querySelector(`[data-k="${k}"]`).focus();
+    } else check();
+  };
+  body.onclick = (e) => {
+    const b = e.target.closest('button');
+    const r = b && rowAt(e);
+    if (!r) return;
+    if (b.classList.contains('ru-x')) { rows = rows.filter((x) => x !== r); draw(); } else openColorMenu(b, { value: r.shown, onPick: (c, final) => { r.color = c; r.picked = true; if (final !== false) draw(); } });
+  };
+  $('#ruAdd').onclick = () => {
+    rows.push(rowOf(from === 'line' && rows[rows.length - 1].kind === 'area' ? 'volume' : 'area', rows));
+    draw();
+    body.lastElementChild.querySelector('select').focus();
+  };
+  // What's shown is what's added, in the same moment it's checked: once the window has closed, someone in a
+  // live session could have changed the line or the scale again.
+  const add = () => {
+    const sets = res;
+    reuseLast[from] = rows.map((r) => ({ ...r, payDesc: list.find((p) => String(p.no) === r.pay)?.desc || '' }));
+    begin();
+    // (under their trace, so the line can still be clicked)
+    src.forEach((it, i) => sets.forEach((x) => {
+      const m = x.made[i];
+      state.items.splice(state.items.findIndex((o) => o.id === it.id), 0, m);
+    }));
+    // (words where they can be read: the line's own step aside for a new edge, if it can be changed)
+    src.forEach((it, i) => {
+      const pg = state.pages[it.page];
+      const to = placeLabels(state.items, it, sets.map((x) => x.made[i]), pg.rotate, { still: !takeEditable(it), auto: reuseMoved.get(it.id) === JSON.stringify(it.lblOff), page: pg.pdfPage.view });
+      if (to) { it.lblOff = to; it.modified = nowIso(); reuseMoved.set(it.id, JSON.stringify(to)); }
+    });
+    commit();
+    const made = sets.flatMap((x) => x.made);
+    setSelection(made.map((m) => m.id));
+    $('#hint').textContent = `Added ${made.length} markup${made.length === 1 ? '' : 's'}: ${sets.map((x) => x.text).join(', ')}.`;
+  };
+  $('#ruOk').onclick = (e) => {
+    const now = src.map((it) => find(it.id));
+    if (now.some((it) => traceKind(it) !== from)) {
+      e.preventDefault();
+      ready = false;
+      $('#ruOk').disabled = true;
+      $('#ruNote').textContent = 'That markup was changed or deleted while this was open, so nothing was added. Cancel and start again.';
+      return;
+    }
+    src = now;
+    list = sortedPayItems();
+    if (sayAll(workOut()) === said) { add(); return; } // (and the window closes)
+    e.preventDefault();
+    for (const r of rows) if (!list.some((p) => String(p.no) === r.pay)) r.pay = '';
+    draw();
+    $('#ruNote').textContent = `Something changed while this was open, so the quantities were worked out again. Check them, then press Add again. ${$('#ruNote').textContent}`.trim();
+  };
+  draw();
+  const shown = showDialog($('#reuseDlg'));
+  (body.querySelector('input[data-k="width"], input[data-k="depth"]') || body.querySelector('select')).focus();
+  await shown;
+  closeColorMenu();
+}
+
 // The Details panel for a multiple selection.
 function multiPropsHtml(items) {
   const counts = {};
@@ -42308,6 +42507,7 @@ function hostCmds() {
     verifyScale: () => state.pdf && setTool('verifyscale'),
     checkTakeoff: () => openCheck(),
     takeMeasurements: () => takeAllForeign(),
+    reuseTrace: () => openReuse(selectedItems()),
     fadeDrawing: () => setFade(!fadeOn),
     hideDrawing: () => setHideDrawing(!hideDwg),
     thinLines: () => setThin(!thinOn),
@@ -42391,7 +42591,7 @@ var MENU_EXTRAS = { // var: the Tools menu can be built before this line runs
 // the Tools menu now (ids as planmarkHost.command takes them, after "tool:"). Not in MENU_EXTRAS, which
 // command search lists too: these are in it already.
 var MENU_MOVED = {
-  measure: [['cmd:payItems', 'Pay Items…'], ['cmd:payEstimate', 'Pay Estimate…'], ['cmd:planChange', 'Plan Change…'], ['cmd:takeMeasurements', 'Make Other Apps\' Measurements Editable']],
+  measure: [['cmd:payItems', 'Pay Items…'], ['cmd:payEstimate', 'Pay Estimate…'], ['cmd:planChange', 'Plan Change…'], ['cmd:reuseTrace', 'Use for Other Items…'], ['cmd:takeMeasurements', 'Make Other Apps\' Measurements Editable']],
   // ("Selected": the Copy content and Cut content tools are in the same submenu)
   content: [['cmd:contentRotl', 'Turn Selected Content Left'], ['cmd:contentRotr', 'Turn Selected Content Right'], ['cmd:contentFlipH', 'Flip Selected Content Across'], ['cmd:contentFlipV', 'Flip Selected Content Up/Down'],
     ['cmd:contentCopy', 'Copy Selected Content'], ['cmd:contentCut', 'Cut Selected Content'], ['cmd:contentDelete', 'Delete Selected Content'], ['cmd:contentMarkups', 'Make Markups from Selected Content'],
@@ -42668,7 +42868,7 @@ const MENU_COMMANDS = [
   ['closeTab', 'Close Tab', '⌘W'], ['reopenTab', 'Reopen Closed Tab', '⇧⌘T'], ['reveal', IS_WIN ? 'Show in File Explorer' : 'Show in Finder'], ['undo', 'Undo', '⌘Z'], ['redo', 'Redo', '⇧⌘Z'], ['pasteInPlace', 'Paste in Place', '⇧⌘V'], ['copyBase', 'Copy with Base Point', '⌥⌘C'],
   ['duplicate', 'Duplicate', '⌘D'], ['multiply', 'Multiply'], ['selectAll', 'Select All', '⌘A'], ['find', 'Find text', '⌘F'],
   ['zoomIn', 'Zoom In', '⌘='], ['zoomOut', 'Zoom Out', '⌘−'], ['fitPage', 'Fit Page', '⌘9'], ['fit', 'Fit Width', '⌘0'],
-  ['rulers', 'Rulers (show / hide)', '⌘R'], ['split', 'Split View', '⌘2'], ['toggleSync', 'Sync Split View (on / off)'], ['toggleRibbon', 'Ribbon toolbar (on / off)'], ['present', 'Present (full screen)', '⌘↩'], ['fadeDrawing', 'Fade Drawing (on / off)'], ['thinLines', 'Thin Lines (on / off)'], ['countLabels', 'Count Labels (show / hide)'], ['checkTakeoff', 'Check Takeoff'], ['takeMeasurements', 'Make measurements from other apps editable'], ['presentStart', 'Present from First Page', '⇧⌘↩'], ['singlePage', 'Single Page view', '⌘4'], ['continuous', 'Continuous view', '⌘5'],
+  ['rulers', 'Rulers (show / hide)', '⌘R'], ['split', 'Split View', '⌘2'], ['toggleSync', 'Sync Split View (on / off)'], ['toggleRibbon', 'Ribbon toolbar (on / off)'], ['present', 'Present (full screen)', '⌘↩'], ['fadeDrawing', 'Fade Drawing (on / off)'], ['thinLines', 'Thin Lines (on / off)'], ['countLabels', 'Count Labels (show / hide)'], ['checkTakeoff', 'Check Takeoff'], ['reuseTrace', 'Use for Other Items (selected length, area or volume)'], ['takeMeasurements', 'Make measurements from other apps editable'], ['presentStart', 'Present from First Page', '⇧⌘↩'], ['singlePage', 'Single Page view', '⌘4'], ['continuous', 'Continuous view', '⌘5'],
   ['nextPage', 'Next Page', '⌘→'], ['prevPage', 'Previous Page', '⌘←'], ['goBack', 'Back (previous view)', '⌥←'], ['bookmarks', 'Bookmarks', '⌥B'], ['addBookmark', 'Add Bookmark', '⌘B'],
   ['markupsTable', 'Markups Table', '⌥L'], ['goToPage', 'Go to Page', '⌘L'], ['headerFooter', 'Headers & Footers'], ['batesNumbers', 'Bates Numbering'], ['uncrop', 'Uncrop Pages'], ['reduceSize', 'Reduce File Size'], ['security', 'Security (Passwords and Permissions)'], ['mergeMarkups', 'Merge Markups from Copies'], ['importBax', 'Import Markups (.bax or .fdf file)'], ['exportFdf', 'Export Markups (.fdf file)'], ['assemblies', 'Assemblies (takeoff recipes)'], ['assemblyTakeoff', 'Assembly Takeoff (materials and cost)'], ['estimate', 'Estimate (priced bid)'], ['issues', 'Issues'], ['exportSet', 'Export Set as One PDF'], ['asBuilt', 'As-built Closeout (stamp a drawing set and list what is missing)'], ['payItems', 'Pay Items'], ['payEstimate', 'Pay Estimate'], ['planChange', 'Plan Change'], ['cropPreset', 'Crop with a Preset'], ['legend', 'Place a Legend'], ['batchLink', 'Batch Link'], ['shortcuts', 'Keyboard Shortcuts', '⌘/'], ['nextSheet', 'Next Sheet in Set', '⌥⌘]'], ['prevSheet', 'Previous Sheet in Set', '⌥⌘['],
   ['setPageScale', 'Page Scale (this page, all pages or a range)'], ['actualSize', 'Actual Size (100%)', '⌘8'], ['unsplit', 'Unsplit', '⇧⌘2'], ['splitSide', 'Split View: side by side'], ['splitStack', 'Split View: one above the other'],

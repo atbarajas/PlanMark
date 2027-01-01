@@ -166,6 +166,18 @@ measurement shows the true length or area along the slope ("894.43 sq ft (6/12 s
 plan value underneath; an area's perimeter stays in plan. Legends, totals, CSV and assemblies use
 the sloped amount. **Set as default** keeps a slope for the next ones.
 
+**Use one trace for several items:** right-click a length, polylength, area or volume › **Use for Other
+Items…** (also in Details, and Tools › Measure). One trench line becomes its pavement (type a width) and its
+excavation (a width and a depth); an outline becomes the length around it, or a volume. Each row has its own
+name, color and pay item, and shows its quantity as you type. **+ Add another** makes several at once, and one
+Undo takes them all away. Select several lines to do them together.
+- The trace isn't changed, and what's made doesn't follow it: move or reshape the line, and the others stay.
+  (Only the line's label steps aside when a new edge would run through it, unless you've placed it yourself.)
+- An area made from a line is the line's length times the width, at corners and curves too.
+- A slope on a line carries over to its areas and lengths. Volumes are measured in plan.
+- On a pay item, each gets the trace's **Installed** month, or this month if the trace isn't on an item.
+- **Check takeoff** still asks about areas on the same ground (“Counted twice?”): that's expected for these.
+
 **Curves:** select a line, arrow, polyline, polylength, polygon, area or volume and drag the small
 square in the middle of any side to bend it into a true arc (drag it back to straighten). Lengths
 and areas follow the arc, so curb returns and cul-de-sacs measure correctly.
@@ -760,9 +772,9 @@ Tab `180` Enter, then double-click to close. It reads 1,000 sq ft.
   if it moved on the sheet. Markups made in Bluebeam or Foxit come along too. Bookmarks, page labels
   and links that pointed at an old sheet point at its new revision. It's one undo step.
 - **Totals count the new sheet only.** An old sheet kept behind it still has its markups, but they're left
-  out of the pay estimate, the Estimate, legends that count every page, and the totals of the Markups List
-  and the summary report, which say so where some are left out. The report marks their rows **Superseded sheet**. Filter the Markups List to the old sheet to
-  see its own totals. The Excel link's Totals still add up both.
+  out of the pay estimate, the Estimate, legends that count every page, and the totals of the Markups List,
+  the summary report and the Excel link, which say so where some are left out. The report marks their rows
+  **Superseded sheet**. Filter the Markups List to the old sheet to see its own totals.
 - For a drawing set whose sheets are separate files, use the Sets panel's **Add drawings** instead.
 
 ## Search the whole set
@@ -853,6 +865,11 @@ and one of its sheets showing, the estimate is kept with the set; otherwise it's
   A **Takeoff** sheet has one row per length, polylength, area, volume and count (ID, page, type,
   subject, label, quantity, unit, perimeter, depth, layer, status, assigned to, comment, and your
   markup columns), and a **Totals** sheet adds them up by subject and unit with live formulas.
+  A markup on an old sheet that Slip Sheet kept stays in Takeoff with your notes, but its unit says
+  **(superseded)**, so Totals don't count it again. A formula of your own that adds up the whole
+  Quantity column still does.
+  Excel takes **Pipe** and **PIPE** for the same, so they're one line in Totals. A workbook that already had a
+  line for each keeps both, with the second at 0.
 - **PlanMark → Excel**: when markups change (drawn, moved, edited, undone), the workbook is written
   again a moment later. Excel can't take outside changes into a workbook it has open, so while it's
   open there PlanMark waits (the chip at the bottom says **Excel: close to update**) and writes it
@@ -2741,6 +2758,7 @@ wording you can change).
 - `src/tsa.js`: trusted time stamps (RFC 3161): the request, adding a server's time stamp to a signature, and reading and checking time stamps (the apps send the request and say whether the time stamp authority is trusted)
 - `tests/`: regression tests (`tests/index.html`) and their sample files (`node tests/suite.js` runs them from the command line); `tests/icons.html` shows every icon
 - `src/pagescale.js`: scales that measure other than they're called, and scales following a page that's resized or stitched
+- `src/reuse.js`: one trace made into other measurements (Use for Other Items)
 - `src/measure.js`, `src/units.js`, `src/geometry.js`, `src/fonts.js`: measurement math and helpers
 - `vendor/fonts/`: Arimo, Tinos and Cousine (SIL Open Font License 1.1, `LICENSE-*.txt` beside them), the fonts review stamps are drawn in as outlines (src/stampfonts.js)
 - `vendor/`: PDF.js 4.10 (Apache-2.0) and pdf-lib 1.17 (MIT); `LICENSE-tabler.txt` covers the Tabler Icons 3.24 drawings copied into `src/icons.js` (MIT)
