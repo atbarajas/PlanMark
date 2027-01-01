@@ -11,6 +11,7 @@
 //   set      a set's Add drawings keeps them too; one that fails to save leaves everything as it was;
 //            an edit the set can't save isn't kept
 //   race     files that read or save slowly, another change or set picked meanwhile, saves that fail
+//   queued   edits still being saved when Add drawings starts, and it fails: the set is as its PDFs are
 //   insert   a PDF's own plan changes follow their sheets when a set puts a new one in that PDF
 //   locked   certified and protected PDFs, a live session
 //   unread   plan changes this version can't read are left alone
@@ -139,7 +140,7 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
       // Undo, one step at a time, back to before the slip sheet, and forward again.
       let n = 0;
       while ((await t.plan()) && n++ < 20) { await t.run('undo'); await p.waitForTimeout(150); }
-      check(n < 20 && await p.evaluate(() => window.planmark.state.pages.length) === 3, 'undone with the slip sheet', n);
+      check(n < 20 && await p.waitForFunction(() => window.planmark.state.pages.length === 3, null, { timeout: 10000 }).then(() => true, () => false), 'undone with the slip sheet', n);
       for (let i = 0; i < n; i++) { await t.run('redo'); await p.waitForTimeout(150); }
       await p.waitForTimeout(400);
       check(same(await t.plan(), { ...c, list: [{ ...c.list[0], extra: (await t.plan())?.list[0].extra }] }) && (await t.plan()).list[0].extra[0]?.price === 1250, 'and back with redo', await t.plan());
@@ -413,6 +414,51 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
       await p.waitForTimeout(6500); hold.read = 0; hold.save = 0;
       c = onDisk(other).planChanges.list[0];
       check(c.ok && same(before(other), [['A', 'A', [60]]]), 'approved while it\'s measured again: the approved quantities stay', [c.ok, before(other)]);
+    },
+    // Edits wait to be saved while Add drawings puts a page in, and its PDF can't be saved.
+    queued: async () => {
+      const t = await start('queued'); const { p, check, said } = t;
+      const dir = path.join(root, 'q'); fs.mkdirSync(dir);
+      const job = path.join(dir, 'Job.pdf'); const file = path.join(dir, 'Q.planmarkset'); const rev = path.join(dir, 'C-102 Rev 1.pdf');
+      fs.writeFileSync(job, Buffer.from(await t.make(JOB))); const was = fs.readFileSync(job);
+      const sheets = [1, 2].map((n) => ({ id: `s${n}`, number: `C-10${n + 1}`, title: '', versions: [{ id: `v${n}`, file: 'Job.pdf', page: n, rev: '0' }] }));
+      const change = { id: 'A', no: 1, at: '2027-01-01T00:00:00Z', how: 'now', title: 'A', reason: '', ok: null, sheets: [{ id: 'x', name: 'C-103', from: '', to: '', sheet: 's2', ver: 'v2', oldVer: null }], before: [{ id: 'z', s: 'x', no: '1', name: 'Pipe', k: 'len', v: 70, u: 'ft' }], after: null, work: {}, extra: [] };
+      fs.writeFileSync(file, JSON.stringify({ planmarkSet: 1, name: 'Q', payItems: PAY, sheets, planChanges: { v: 1, limit: null, list: [change] } }));
+      const onDisk = () => JSON.parse(fs.readFileSync(file, 'utf8'));
+      const places = () => onDisk().sheets.map((s) => [s.id, s.versions.map((v) => [v.id, v.file, v.page])]);
+      const there = places();
+      fs.writeFileSync(rev, Buffer.from(await p.evaluate(async (b) => { const { PDFDocument } = await import('/vendor/pdf-lib.esm.min.js'); const d = await PDFDocument.load(new Uint8Array(b)); const o = await PDFDocument.create(); o.addPage((await o.copyPages(d, [1]))[0]); return [...await o.save()]; }, [...OLD])));
+      const hold = { save: 0, pdf: 0 }; const seen = [];
+      await p.route('**/__host', async (route) => {
+        const m = JSON.parse(route.request().postData() || '{}');
+        if (m.cmd === 'saveFile' && /planmarkset$/.test(m.path || '')) { const n = hold.save; hold.save = 0; seen.push('set'); if (n) await new Promise((r) => setTimeout(r, n)); }
+        if (hold.pdf && m.path && /Job\.pdf$/.test(m.path) && m.cmd === 'save') { seen.push('pdf'); await new Promise((r) => setTimeout(r, hold.pdf)); await route.fulfill({ json: { error: 'The disk is full.' } }); return; }
+        await route.continue();
+      });
+      await p.evaluate((f) => localStorage.setItem('planmark.recentSets', JSON.stringify([f])), file);
+      await p.goto(URL); await t.later(); await p.evaluate((f) => { window.__devSetPath = f; }, file);
+      if (!await p.isVisible('#dsRecent')) await p.click('[data-ltab="sets"]');
+      await p.click('#dsRecent li[data-path] .rcn'); await p.waitForSelector('#dsList li.sheet');
+      const add = async () => {
+        await p.evaluate((f) => { window.__devPick = () => [f]; document.querySelector('#hint').textContent = ''; }, rev);
+        await p.click('#dsAdd'); await p.waitForSelector('#addDlg[open]'); await p.uncheck('#daReport', { force: true }).catch(() => {});
+        await p.check('#addDlg input[value=merge]', { force: true });
+        await p.selectOption('#daRows tr [data-f="sheetId"]', 's1').catch(() => {}); await p.fill('#daRows tr [data-f="rev"]', '1'); await p.press('#daRows tr [data-f="rev"]', 'Tab');
+        const n = said.length; await p.click('#addDlg button[value="ok"]');
+        for (let i = 0; i < 300 && said.length === n && !/^Added/.test(await p.textContent('#hint')); i++) await p.waitForTimeout(50);
+        await p.waitForTimeout(600);
+      };
+      await t.look(true); hold.save = 4000; hold.pdf = 4500;
+      await p.evaluate(() => { for (const [id, v] of [['#pcTitle', 'First'], ['#pcReason', 'Second'], ['#pcLimit', '20']]) { const e = document.querySelector(id); e.value = v; e.dispatchEvent(new Event('change')); } });
+      await t.close(); await add();
+      check(seen.includes('pdf') && /disk is full/.test(said.at(-1)) && /Nothing was added/.test(said.at(-1)), 'the PDF can\'t be saved: nothing added', [seen, said]);
+      check(same(places(), there) && fs.readFileSync(job).equals(was), 'the set on the disk still fits its PDF: no new revision, no moved pages', places());
+      let d = onDisk().planChanges;
+      check(same([d.list[0].title, d.list[0].reason, d.limit, d.list[0].before.map((r) => r.v)], ['First', 'Second', 20, [70]]), 'and the edits before it are all in it', d);
+      hold.pdf = 0; await add();
+      check(same(places().map((s) => s[1].map((v) => v[2])), [[2, 1], [3]]), 'added again, it works', [places(), said.at(-1)]);
+      await t.look(true); await t.type('#pcTitle', 'After'); await p.waitForTimeout(500);
+      check(onDisk().planChanges.list.some((c) => c.title === 'After') && onDisk().sheets[0].versions.length === 2, 'and edits are saved as before');
     },
     // A plan change kept in a PDF, and the set puts a new sheet into that PDF before its page.
     insert: async () => {

@@ -32698,15 +32698,27 @@ async function setChangedElsewhere(path, set = dset) {
 // time: two at once would take each other for a change made somewhere else.
 let setSaving = Promise.resolve();
 function saveSet(set = dset) {
-  const mine = setSaving.then(async () => {
-    if ((await setChangedElsewhere(set?.path, set)) === 'reloaded') return false;
-    const went = set.planChanges; // (as it goes in: an edit made while it's being written waits for its own save)
-    const ok = await writeSet(set);
-    if (ok) pcOnDisk.set(set, went);
-    return ok;
-  });
+  const mine = setSaving.then(() => saveSetNow(set));
   setSaving = mine.catch(() => {});
   return mine;
+}
+// For a job that changes the set and its PDFs together: waits for the saves before it, and holds back the ones
+// asked for after, so that none writes the set half changed. Gives what lets them go on. The job's own
+// save is saveSetNow (saveSet would wait for the job itself).
+async function holdSetSaves() {
+  const before = setSaving;
+  let done;
+  const held = new Promise((r) => { done = r; });
+  setSaving = before.then(() => held);
+  await before;
+  return done;
+}
+async function saveSetNow(set) {
+  if ((await setChangedElsewhere(set?.path, set)) === 'reloaded') return false;
+  const went = set.planChanges; // (as it goes in: an edit made while it's being written waits for its own save)
+  const ok = await writeSet(set);
+  if (ok) pcOnDisk.set(set, went);
+  return ok;
 }
 async function writeSet(set) {
   const { path, bexRaw, stamp: _stamp, ...data } = set;
@@ -34620,6 +34632,17 @@ async function stampOldRevisions() {
 
 async function applyDrawings(rows, opts) {
   if (!rows.length) return;
+  const set = dset;
+  busy('Saving the set…');
+  const letGo = await holdSetSaves();
+  busy(null);
+  try {
+    if (dset !== set) { alert('The drawings weren\'t added, as the set was opened again or another one was opened meanwhile. Add them again.'); return; }
+    await applyDrawingsHeld(rows, opts, letGo);
+  } finally { letGo(); }
+}
+// (letGo: called once the set is saved, or put back)
+async function applyDrawingsHeld(rows, opts, letGo) {
   // Documents we'll rewrite: stop if one is open with unsaved changes, and reload open ones after.
   const docs = new Map(); // path -> what loadSetPdf gives
   const touched = new Set();
@@ -34807,13 +34830,14 @@ async function applyDrawings(rows, opts) {
     for (const path of touched) outs.push([path, await setPdfBytes(docs.get(path))]);
     for (const [path, out] of outs) { await writePath(path, out); written.push(path); }
     const planned = planNow?.finish(planTo);
-    if (!(await saveSet())) { // (someone else changed the set, and you opened theirs instead)
+    if (!(await saveSetNow(set0))) { // (someone else changed the set, and you opened theirs instead)
       const note = await undoAll();
       busy(null);
       alert(`The drawings weren't added, as the set wasn't saved.${note}`);
       return;
     }
     saved = true;
+    letGo();
     const reportPath = opts.report && report.length ? await writeRevisionReport(report, date) : null;
     // Reload tabs showing files we changed.
     await reloadOpen(touched);
