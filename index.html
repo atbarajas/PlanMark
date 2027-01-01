@@ -2283,6 +2283,7 @@
   </dialog>
   <dialog id="asBuiltDlg" class="wide">
     <form method="dialog">
+      <fieldset id="abForm">
       <h3 id="abTitle">As-built closeout</h3>
       <div class="ab-row">
         <label>Contract number <input id="abContract" autocomplete="off"></label>
@@ -2298,6 +2299,8 @@
       </table></div>
       <p id="abNote" class="muted small" role="status">PlanMark checks the stamps and the issues. It can't tell if the field changes were drawn correctly, so look at each sheet.</p>
       <menu><button type="button" id="abList">Save list as PDF…</button><button type="button" id="abExport">Combine into one PDF…</button><button type="button" id="abRemove">Remove stamps…</button><span class="spacer"></span><button type="button" id="abClose">Close</button><button type="button" id="abStamp" class="primary">Stamp</button></menu>
+      </fieldset>
+      <div id="abWork" hidden><span id="abWorkText" role="status"></span><button type="button" id="abStop">Stop</button></div>
     </form>
   </dialog>
   <dialog id="issuesDlg" class="wide">

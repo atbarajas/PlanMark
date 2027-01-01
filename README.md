@@ -1365,7 +1365,8 @@ right-click › Open With › PlanMark, or make PlanMark the default in Get Info
     stamps and markups drawn into the sheets.
   - PlanMark can't tell if the field changes were drawn correctly, and agencies differ in what they want
     on an as-built: check yours. A signed sheet keeps its signature, but PDF apps then show that
-    something was added after signing.
+    something was added after signing. One that's certified or locked against markups is left alone.
+  - If a PDF or the set changes while the window is open, PlanMark leaves it alone and asks you to look again.
 - **Arranging the list** (saved in the set):
   - **Group:** by **Category** (your own: Layout, Electrical, Details…), by **Discipline** (the
     sheet number's letters), or **None**. Click a group's heading to fold it.

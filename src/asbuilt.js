@@ -63,8 +63,8 @@ export const answerOnStamp = (it) => {
 
 // What one sheet still needs. stamps: the as-built stamps on it; plain: it has one without the details;
 // before: the older revision that has one ('' if it has no name, null if none has); issues: how many are
-// open, and the first one's words.
-export function sheetNeeds({ info, answer = '', stamps = [], plain = false, before = null, rev = '', issues = 0, issue = '', error = '' }) {
+// open, and the first one's words; changed: its PDF changed while the window was open.
+export function sheetNeeds({ info, answer = '', stamps = [], plain = false, before = null, rev = '', issues = 0, issue = '', error = '', changed = false }) {
   if (error) return { stamp: 'unknown', needs: [`Couldn't be read: ${error}`] };
   const needs = [];
   let stamp = 'yes';
@@ -82,6 +82,8 @@ export function sheetNeeds({ info, answer = '', stamps = [], plain = false, befo
       else needs.push(`The stamp ${says ? `has a different ${label.toLowerCase()} (${says})` : `has no ${label.toLowerCase()}`}`);
     }
   }
+  if (stamps.length && plain) needs.push('There\'s another as-built stamp too, without these details: keep or delete it on the sheet');
+  if (changed) needs.push('The PDF changed since this window read it: look at it again');
   if (!answer) needs.push('Not marked as having changes or not');
   if (issues) needs.push(`${issues} open issue${issues === 1 ? '' : 's'}${issue ? `: ${issue}` : ''}`);
   return { stamp, needs };
