@@ -203,6 +203,31 @@ const same = (a, b, what) => { const ok = JSON.stringify(a) === JSON.stringify(b
       await t.add(add);
       same((await t.state()).map((x) => x[3]), [1, 1, 0], 'adding them again then works');
     },
+    // A PDF whose page was copied in another app: two markups came with one id. Each way the set itself saves it
+    // gives them their own, and says so in the PDF (live sessions go by that: see PMIdsGiven in pdfio.js).
+    copies: async () => {
+      for (const way of ['add', 'scale']) {
+        const t = await open(`copies-${way}`, { planmarkSet: 1, name: 'S', sheets: [{ id: 's1', number: 'C-101', title: '', versions: [{ id: 'v1', file: 'Old.pdf', page: 0, rev: '0' }] }] }, { 'Old.pdf': [['C-101', 0]] });
+        const f = path.join(t.dir, 'Old.pdf');
+        fs.writeFileSync(f, Buffer.from(await t.page.evaluate(async (b) => {
+          const { exportPdf } = await import('/src/pdfio.js');
+          const { PDFDocument } = await import('/vendor/pdf-lib.esm.min.js');
+          const d = await PDFDocument.load(await exportPdf(new Uint8Array(b), [{ id: 'box', type: 'rect', page: 0, rect: [100, 100, 200, 160], color: '#e03131', width: 1, opacity: 1 }]));
+          d.addPage((await d.copyPages(d, [0]))[0]);
+          return [...await d.save()];
+        }, [...fs.readFileSync(f)])));
+        const was = fs.readFileSync(f);
+        if (way === 'add') await t.add(r('C-101', 1));
+        else {
+          await t.page.click('#dsMore'); await t.page.getByText('Set scale for all sheets…', { exact: true }).click();
+          await t.page.waitForSelector('#setScaleDlg[open]'); await t.page.selectOption('#ssPreset', { label: '1" = 20\'' }); await t.page.click('#setScaleDlg button[value="ok"]');
+        }
+        for (let i = 0; i < 100 && fs.readFileSync(f).equals(was); i++) await t.page.waitForTimeout(50);
+        await t.page.waitForTimeout(200);
+        const got = await t.page.evaluate(async (b) => { const q = await (await import('/src/pdfio.js')).importPdf(new Uint8Array(b), () => '#000'); return [q.items.filter((i) => i.type === 'rect').map((i) => i.id), q.renamed.size, q.idsGiven]; }, [...fs.readFileSync(f)]);
+        same(got, [['box', 'box~copy2'], 0, true], `repeated markups, ${way === 'add' ? 'a revision added' : 'the set\'s scale set'}: each has its own id, and the PDF says so`);
+      }
+    },
   };
   try {
     const only = process.argv.slice(2);
