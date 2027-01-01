@@ -16811,6 +16811,19 @@ test('plan change: a measurement with only one side that counts is in the breakd
   const text = (await (await pdf.getPage(pdf.numPages)).getTextContent()).items.map((i) => i.str);
   eq(text.filter((t) => t === 'not counted').length, 2, 'the side that\'s missing is said');
 });
+test('plan change: a typed quantity whose pay item was deleted is in no total, and not in the breakdown either', async () => {
+  const P = await import('../src/planchange.js');
+  const typed = (v) => prow('c', '77', v, { u: '', pay: 1, k: '', name: 'Cloud' });
+  const c = pchange({ before: [typed(2), prow('b', '12', 50)] });
+  const rows = [typed(5), prow('b', '12', 80)];
+  const item = (no, unit) => ({ no, desc: 'Work', unit, price: 10, qty: 1000 });
+  const go = (list) => P.planFigures(c, rows, list, { limit: null, list: [c] });
+  const gone = go([item('12', 'LF')]);
+  eq([gone.total, gone.work.length], [300, 0], 'not priced');
+  eq(gone.measured.s.map((r) => [r.no, r.change]), [['12', 30]], 'not listed');
+  const there = go([item('12', 'LF'), item('77', '')]);
+  eq([there.total, there.measured.s.map((r) => [r.no, r.change])], [330, [['12', 30], ['77', 3]]], 'with its pay item (no unit on it): both');
+});
 test('plan change: saved in the PDF and read back; damaged ones are left as they are; none is none', async () => {
   const doc = await PDFDocument.create();
   doc.addPage([600, 800]);

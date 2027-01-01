@@ -246,7 +246,9 @@ function measuredOf(change, S) {
     const line = (row) => {
       const e = key(row.no) && S.items.get(key(row.no));
       const unit = e ? e.item.unit : S.unitOf(row);
-      return { no: row.no, unit, q: qtyIn(row, unit) };
+      // (only what's added up above: not a typed quantity whose pay item is gone, or one with no unit)
+      const inSums = e || (unit && !(row.pay && !row.k));
+      return { no: row.no, unit, q: inSums ? qtyIn(row, unit) : null };
     };
     // (moved to another pay item: gone from the one, new on the other)
     const parts = b && a && key(b.no) !== key(a.no) ? [[b, null], [null, a]] : [[b, a]];
