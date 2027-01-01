@@ -358,16 +358,18 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
   await run('L-shaped area', {}, () => polygon(L), { ...lOut, vector: true, same: [word(0.2, 0.8), [0.12, 0.12, 0.38, 0.58]], blankAt: [word(0.66, 0.3), word(0.47, 0.5)] });
   await run('L-shaped area, turned page', { rotate: 90 }, () => polygon(L), { keep: [], keepImg: false, out: OUT, vector: true });
   await run('L-shaped area, page box at 100, 200', { origin: [100, 200] }, () => polygon(L), { ...lOut, vector: true });
-  // Slanted outlines (a triangle; a concave arrow shape): a picture cut to the outline.
+  // Slanted outlines (a triangle; a concave arrow shape): cut exactly along their sides, as the drawing.
   const tri = [[0.1, 0.1], [0.9, 0.1], [0.1, 0.9]];
-  const slanted = { keep: [], keepImg: false, out: [...OUT, 'DIAGSECRET', 'DIAGKEEP', 'SECRETPOLY', 'INSIDEKEEP'], picture: true };
+  const slanted = { keep: ['DIAGKEEP'], keepImg: false, out: [...OUT, 'DIAGSECRET', 'SECRETPOLY', 'INSIDEKEEP'], vector: true };
   await run('slanted triangle', {}, () => polygon(tri), { ...slanted, same: [word(0.25, 0.3), [0.12, 0.12, 0.45, 0.45]], blankAt: [word(0.7, 0.75), word(0.48, 0.8)] });
-  await run('concave slanted shape', {}, () => polygon([[0.1, 0.1], [0.9, 0.1], [0.9, 0.9], [0.5, 0.45], [0.1, 0.9]]), { ...slanted, same: [word(0.25, 0.3)], blankAt: [word(0.48, 0.8)] });
-  await run('slanted triangle, turned page', { rotate: 90 }, () => polygon(tri), slanted);
+  await run('concave slanted shape', {}, () => polygon([[0.1, 0.1], [0.9, 0.1], [0.9, 0.9], [0.5, 0.45], [0.1, 0.9]]), { ...slanted, keep: ['DIAGKEEP', 'SECRETPOLY'], out: [...OUT, 'DIAGSECRET'], same: [word(0.25, 0.3), word(0.66, 0.3)], blankAt: [word(0.48, 0.8)] });
+  await run('slanted triangle, turned page', { rotate: 90 }, () => polygon(tri), { ...slanted, keep: ['DIAGKEEP', 'DIAGSECRET'], out: [...OUT, 'INSIDEKEEP'] }); // (turned, other words are in it)
   await run('slanted triangle, page box at 100, 200', { origin: [100, 200] }, () => polygon(tri), slanted);
   // A small picture written into the drawing (inline) across the outline's box: what shows of it
-  // inside the outline is kept (the picture is made from the page as it shows, not cut first).
-  await run('slanted triangle, inline picture across its box', { inline: true }, () => polygon(tri), { ...slanted, blankAt: [word(0.7, 0.75)], same: [[0.2, 0.1, 0.214, 0.106]] });
+  // inside the outline is kept (made a picture of its own, its outside part white).
+  await run('slanted triangle, inline picture across its box', { inline: true }, () => polygon(tri), { ...slanted, blankAt: [word(0.7, 0.75)], same: [[0.201, 0.102, 0.214, 0.108]] });
+  // An outline that crosses itself can't be cut exactly: a picture of what's inside it.
+  await run('slanted outline that crosses itself', {}, () => polygon([[0.1, 0.1], [0.9, 0.9], [0.9, 0.1], [0.1, 0.9]]), { keep: [], keepImg: false, out: [...OUT, 'DIAGSECRET', 'DIAGKEEP', 'SECRETPOLY', 'INSIDEKEEP'], picture: true });
   // ...and across a box's side: made a picture of its own with its outside part white (the rest
   // stays the drawing).
   {
@@ -388,8 +390,9 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
   // Stencil masks painted with a pattern: still show (as a picture: where the tile shows can't be told).
   for (const fmt of ['pdf', 'flat']) await run(`pattern-painted masks${fmt === 'flat' ? ', flattened' : ''}`, { maskPat: true }, () => box(0.15, 0.15, 0.85, 0.85), { saveFormat: fmt, keep: [], keepImg: false, picture: true, out: [...OUT, 'TILESECRET'], same: [[0.302, 0.352, 0.328, 0.398], [0.362, 0.352, 0.388, 0.398], [0.422, 0.352, 0.448, 0.398], [0.482, 0.352, 0.508, 0.398]] });
   // Shapes that only look like boxes by their points (triangle, bow tie, repeated point, triangle clip)
-  // painted with a pattern: still show (as a picture), tile text never kept.
-  for (const fmt of ['pdf', 'flat']) await run(`pattern-painted non-box shapes${fmt === 'flat' ? ', flattened' : ''}`, { shapePat: true }, () => box(0.15, 0.15, 0.85, 0.85), { saveFormat: fmt, keep: [], keepImg: false, picture: true, out: [...OUT, 'TILESECRET'], same: [0.30, 0.38, 0.46, 0.54].map((fx) => [fx + 0.002, 0.552, fx + 0.031, 0.598]) });
+  // painted with a pattern, big enough to show its whole tile: kept as the drawing (the tile's text
+  // shows there, so it's kept too). Ones too small for that: see the patterns below.
+  for (const fmt of ['pdf', 'flat']) await run(`pattern-painted non-box shapes${fmt === 'flat' ? ', flattened' : ''}`, { shapePat: true }, () => box(0.15, 0.15, 0.85, 0.85), { saveFormat: fmt, vector: true, same: [0.30, 0.38, 0.46, 0.54].map((fx) => [fx + 0.002, 0.552, fx + 0.031, 0.598]) });
   // Flattened copy of the 49% case (Save As › flattened).
   await run('49%, flattened copy', {}, () => box(0.15, 0.15, 0.85, 0.85), { saveFormat: 'flat' });
 
