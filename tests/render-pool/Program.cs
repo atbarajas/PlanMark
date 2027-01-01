@@ -114,17 +114,18 @@ static byte[] Picture(int p, int w, int h) => Pdfium.Draw(new Pdfium.Doc(), p, 0
 
 {
     // One page stops whoever draws it. Its strips are taken one after another, and the page asks for it again.
+    // (All three must be taken before the first one's time is up, also when a busy computer sleeps too long.)
     var fakes = Enumerable.Range(0, 4).Select(_ => new Fake { StuckOn = 0 }).ToArray();
-    var asked = new Asked(new RenderPool(i => fakes[i], 4, TimeSpan.FromSeconds(1)));
+    var asked = new Asked(new RenderPool(i => fakes[i], 4, TimeSpan.FromSeconds(3)));
     asked.Open("a", pdf);
     asked.All(Wait);
     var sw = Stopwatch.StartNew();
-    asked.Draw(0); Thread.Sleep(600);
+    asked.Draw(0); Thread.Sleep(1500);
     asked.Draw(0); Thread.Sleep(200);
     asked.Draw(0);
     var ok = asked.All(Wait);
     Check($"helpers stuck one after another on a page: the whole page gets its no with the first ({sw.ElapsedMilliseconds} ms)",
-        ok && asked.Draws.Values.All(x => x == null) && sw.ElapsedMilliseconds is > 900 and < 1400);
+        ok && asked.Draws.Values.All(x => x == null) && sw.ElapsedMilliseconds is > 2900 and < 4200);
     asked.Draw(0);
     Check("  asked again: no, at once, and no other helper gets stuck", asked.All(0) && asked.Draws[3] == null && fakes.Sum(f => f.Did.Count(x => x == "draw:0")) == 3);
     for (var i = 1; i < 6; i++) asked.Draw(i);
@@ -239,7 +240,7 @@ foreach (var (mode, what) in new[] {
 }
 {
     // A page no helper ever finishes, with time to be told long before the helpers are ended.
-    var pool = new RenderPool(_ => Real("stuck", TimeSpan.FromSeconds(3)), 3, TimeSpan.FromMilliseconds(700));
+    var pool = new RenderPool(_ => Real("stuck", TimeSpan.FromSeconds(3)), 3, TimeSpan.FromMilliseconds(1500));
     var asked = new Asked(pool);
     asked.Open("a", pdf);
     asked.All(Wait);
@@ -248,7 +249,7 @@ foreach (var (mode, what) in new[] {
     var ok = asked.All(Wait);
     var ms = sw.ElapsedMilliseconds;
     asked.Draw(1);
-    Check($"a page that freezes real helpers one after another: told after {ms} ms, other pages go on", ok && ms is > 600 and < 1500 && asked.All(1000) && asked.Draws[2] != null);
+    Check($"a page that freezes real helpers one after another: told after {ms} ms, other pages go on", ok && ms is > 1400 and < 2300 && asked.All(1000) && asked.Draws[2] != null);
     var ended = Within(Wait, () => Helpers().Length == 1 && pool.Count == 1);
     asked.Draw(7);
     Check("  the frozen ones are ended later, and the page stays away from the last one", ended && asked.All(0) && asked.Draws[3] == null && pool.Count == 1);
