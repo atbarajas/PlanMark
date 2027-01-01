@@ -43219,8 +43219,10 @@ async function saveFront(saveAs, set) {
     return false;
   }
   if (state.live && !state.live.host && !saveAs) { $('#hint').textContent = `In a live session ${state.live.info.host} saves the PDF: your changes are already in the session. (Save As makes your own copy.)`; return false; }
-  // What the save changes: markups need the author's leave to annotate; a form filled in, only to fill forms.
-  if (!(await allowed(markupsChanged() ? 'annotate' : 'forms'))) return false;
+  // What the save changes: markups need the author's leave to annotate; a form filled in, only to fill forms; its
+  // pages by themselves, only to change those.
+  const pagesOnly = !state.sigLock && !!state.crypt?.perms.modify && !Object.keys(state.formValues || {}).length;
+  if (!(await allowed(markupsChanged() ? 'annotate' : pagesOnly ? 'modify' : 'forms'))) return false;
   if (!wordsAllIn()) { $('#hint').textContent = WORDS_WAITING; return false; } // (nothing saved without them)
   endFlows();
   const lk = state.sigLock;

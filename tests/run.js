@@ -6368,6 +6368,23 @@ test('a password that allows page changes but no markups: the pages change, and 
     const r = b.length > signed.length ? await open(b, 'Reader 1') : await read(b);
     eq([r.order.includes('theirs'), r.order.includes('vol')], [false, true], 'a recovery copy has it as it is');
   }
+  // Leave to change pages, but not to fill in the form: the pages change, and a filled-in field is refused.
+  const noForm = await signFile(await encryptPdf(await d.save(), await newSecurity({ openPassword: 'Reader 1', ownerPassword: 'Owner 2', P: permissionBits({ changes: 'none' }) | 8 })), { password: 'Owner 2' });
+  const nc = (await decryptPdf(noForm, 'Reader 1')).crypt;
+  eq([nc.owner, nc.perms.annotate, nc.perms.forms, nc.perms.modify], [false, false, false, true]);
+  const wasNo = await open(noForm, 'Reader 1');
+  const pagesOnly = { turned: [turn(90), [size, [600, 90]]], ...other };
+  for (const [what, [change, now]] of Object.entries(pagesOnly)) {
+    const out = await appendChanges(noForm, await build(noForm, 'Reader 1', change), 'Reader 1', { markups: false, pages: true });
+    const r = await open(out, 'Reader 1');
+    ok(noForm.every((b, i) => b === out[i]), `${what}, no form fill-in: added at the end`);
+    eq([await sheets(out), r.refs, deep(r), filledIn(r), r.tuc('vol'), r.live], [now, wasNo.refs, deep(wasNo), filledIn(wasNo), false, false], `${what}, no form fill-in: only the pages`);
+    eq([(await checks(out, 'Reader 1')).map((g) => g.ok), (await decryptPdf(out, 'Reader 1')).crypt.perms], [[true], nc.perms], `${what}, no form fill-in: signed and protected as before`);
+  }
+  const noFill = /security settings don't allow form fill-in/;
+  for (const [change, pages] of [[turn(90), true], [undefined, false]]) ok(noFill.test(await msg(noForm, await build(noForm, 'Reader 1', change, fill('Filled in')), 'Reader 1', { markups: false, pages })), 'no form fill-in: a filled-in field is refused');
+  ok(why.test(await msg(noForm, await build(noForm, 'Reader 1', turn(90), { add: [{ ...RECT, id: 'later' }] }), 'Reader 1', { pages: true })), 'no form fill-in: nor a new markup');
+  eq(await appendChanges(noForm, await build(noForm, 'Reader 1'), 'Reader 1', { markups: false }) === noForm, true, 'no form fill-in: nothing changed, nothing written');
   // With the permissions password the markups are brought up to date as well.
   const owner = await open(await appendChanges(signed, await build(signed, 'Owner 2', turn(90)), 'Owner 2', { markups: false, pages: true }), 'Owner 2');
   eq([owner.tuc('vol'), owner.live], [true, true], 'the owner');

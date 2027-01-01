@@ -657,7 +657,11 @@ export async function appendChanges(prev, built, password = '', { markups, break
     throw no('markup changes');
   }
   const out = incrementalUpdate(prev, prevDoc, again, crypt, { ifAny: true });
-  if ((p === 1 || (may && !may.annotate && !may.forms)) && !breaks && out !== prev) throw no('changes');
+  if (!breaks && out !== prev) {
+    // (changing its pages and content, and filling in its form, are allowed each by itself)
+    if (p === 1 || (may && !may.forms && (locked || !may.modify))) throw no('changes');
+    if (may && !may.forms && formFilled(prevDoc, again)) throw no('form fill-in');
+  }
   return out;
 }
 // The same for a PDF whose password doesn't allow markups (not signed, so written whole): `prev` with only what
@@ -686,6 +690,15 @@ function dropUnused(doc) {
     else if (v?.dict instanceof PDFDict) todo.push(v.dict);
   }
   for (const [ref] of ctx.enumerateIndirectObjects()) if (!used.has(String(ref))) ctx.delete(ref);
+}
+// Whether a form field the file has says something else in `doc` (read from the same file, then changed).
+function formFilled(prevDoc, doc) {
+  const { same } = comparer(doc.context, prevDoc.context);
+  return prevDoc.context.enumerateIndirectObjects().some(([ref, was]) => {
+    if (!(was instanceof PDFDict) || !(inherited(was, 'FT') instanceof PDFName)) return false;
+    const now = doc.context.lookup(ref);
+    return now instanceof PDFDict && ['V', 'AS', 'I', 'RV'].some((k) => !same(now.get(N(k)), was.get(N(k))));
+  });
 }
 // Whether `doc` has a markup of PlanMark's that the file doesn't.
 function newMarkups(prevDoc, doc) {

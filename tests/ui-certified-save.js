@@ -45,7 +45,7 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
       }
       if (kind.includes('password')) {
         const C = await import('/src/crypt.js');
-        from = await C.encryptPdf(from, await C.newSecurity({ ownerPassword: 'Owner 2', P: C.permissionBits({ changes: 'forms' }) | (kind.includes('pages') ? 8 : 0) }));
+        from = await C.encryptPdf(from, await C.newSecurity({ ownerPassword: 'Owner 2', P: C.permissionBits({ changes: kind.includes('only') ? 'none' : 'forms' }) | (kind.includes('pages') ? 8 : 0) }));
         if (kind === 'password') return [...from];
         password = 'Owner 2';
       }
@@ -165,6 +165,32 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
     await t.save();
     await same('turn undone');
     check(await t.saves() === 3 && await turn() === '0', 'undone and saved again: it\'s turned back', JSON.stringify([await t.saves(), await turn(), t.said]));
+    await t.p.close();
+  }
+  // And one that allows page changes only: the turned page is saved, a filled-in field isn't.
+  {
+    const t = await start('none password pages only');
+    const was = await t.look(t.file);
+    await t.p.evaluate(() => { window.planmark.state.currentPage = 1; window.planmark.rotateForTest(90); });
+    await t.p.waitForTimeout(1500);
+    await t.save();
+    const n = await t.saves();
+    const now = n ? await t.look(await t.last()) : {};
+    const angle = n && await t.p.evaluate(async (bytes) => {
+      const L = await import('/vendor/pdf-lib.esm.min.js');
+      const C = await import('/src/crypt.js');
+      return (await L.PDFDocument.load((await C.decryptPdf(new Uint8Array(bytes))).bytes)).getPages()[1].getRotation().angle;
+    }, [...await t.last()]);
+    check(n === 1 && angle === 90 && now.refs === was.refs && now.says === was.says && !now.filled, 'only page changes allowed: the turned page is saved, with every markup as it was', JSON.stringify([n, angle, t.said]));
+    for (let k = 0; k < 4 && await t.p.evaluate(() => window.planmark.state.pages[1].rotate) % 360; k++) { await t.p.evaluate(() => document.activeElement?.blur()); await t.p.keyboard.press('Control+z'); await t.p.waitForTimeout(1500); }
+    await t.save();
+    const back = await t.look(await t.last());
+    check(await t.saves() === n + 1 && back.refs === was.refs && back.says === was.says, 'only page changes allowed: the turn undone is saved too', JSON.stringify(t.said));
+    await t.p.click('#pgFirst');
+    await t.p.waitForTimeout(800);
+    await t.fill('Filled in');
+    await t.save();
+    check(await t.saves() === n + 1 && /don't allow filling in its form/.test(await t.p.locator('#pwDlg').innerText()) && await t.p.locator('#pwDlg[open]').count() === 1, 'only page changes allowed: with a field filled in, saving asks for the permissions password', JSON.stringify(t.said));
     await t.p.close();
   }
   await b.close();
