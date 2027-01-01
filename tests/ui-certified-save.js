@@ -141,7 +141,7 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
     check(await t.saves() === n && await t.p.locator('dialog[open]').count() === 1, `${kind}: a new markup asks for the permissions password, and nothing is saved`, t.said.at(-1));
     await t.p.close();
   }
-  // Its password allows page changes but no markups: a page turned, saved, turned back and saved again is as asked.
+  // Its password allows page changes but no markups: a page turned, saved, undone and saved again: it\'s turned back is as asked.
   {
     const t = await start('none password pages');
     const turn = async () => JSON.stringify(await t.p.evaluate(async (bytes) => {
@@ -149,13 +149,22 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
       const C = await import('/src/crypt.js');
       return (await L.PDFDocument.load((await C.decryptPdf(new Uint8Array(bytes))).bytes)).getPages()[1].getRotation().angle;
     }, [...await t.last()]));
+    const was = await t.look(t.file);
+    const same = async (what) => { const now = await t.look(await t.last()); check(now.refs === was.refs && now.says === was.says && !now.conv && !now.live, `${what}: the markups and legend are the same objects, unchanged`, JSON.stringify([now.conv, now.live])); return now; };
     await t.p.evaluate(() => { window.planmark.state.currentPage = 1; window.planmark.rotateForTest(90); });
     await t.p.waitForTimeout(1500);
     await t.save();
     check(await t.saves() === 1 && await turn() === '90', 'pages may change, markups may not: the turned page is saved', JSON.stringify([await turn(), t.said]));
-    await t.save('Control+z');
+    await same('turned');
+    await t.p.click('#pgFirst');
+    await t.p.waitForTimeout(800);
+    await t.fill('Filled in');
     await t.save();
-    check(await t.saves() === 2 && await turn() === '0', 'undone and saved again: it\'s turned back', JSON.stringify([await t.saves(), await turn(), t.said]));
+    check((await same('the form after it')).filled === 'Filled in' && await turn() === '90', 'the form is saved, and the page stays turned', await turn());
+    for (let k = 0; k < 4 && await t.p.evaluate(() => window.planmark.state.pages[1].rotate) % 360; k++) { await t.p.evaluate(() => document.activeElement?.blur()); await t.p.keyboard.press('Control+z'); await t.p.waitForTimeout(1500); }
+    await t.save();
+    await same('turn undone');
+    check(await t.saves() === 3 && await turn() === '0', 'undone and saved again: it\'s turned back', JSON.stringify([await t.saves(), await turn(), t.said]));
     await t.p.close();
   }
   await b.close();

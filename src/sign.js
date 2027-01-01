@@ -416,7 +416,10 @@ async function allowedAfter(bytes, password) {
 // legend and picture stays the file's own object, in its order, also where PlanMark would write it
 // differently today (an older PDF's volumes and legends).
 // Objects are compared by what they hold: a save from scratch can give an old number to something new.
-function keepMarkups(prevDoc, doc, built) {
+// `pages`: the pages themselves were changed too (turned, added, moved, edited), which the password can allow
+// while it doesn't allow markups: those changes are written as well, see keepPages. Answers false when a markup
+// of another app's went with them, so this can't be done.
+function keepMarkups(prevDoc, doc, built, { pages = false } = {}) {
   const pc = prevDoc.context, bc = built.context, ctx = doc.context;
   const { same, fixed } = comparer(bc, pc, (k) => fields.has(k));
   // The form's fields and their boxes in the file, by number.
@@ -453,8 +456,9 @@ function keepMarkups(prevDoc, doc, built) {
     if (v?.dict instanceof PDFDict) { const c = v.clone(ctx); for (const [k, x] of v.dict.entries()) c.dict.set(k, copy(x)); return c; }
     return v;
   };
-  // (an object of the same number that's no longer that field is something else)
-  const isField = (b, p) => b instanceof PDFDict && !p.has(N('PMData')) && ['T', 'Parent', 'Subtype', 'FT'].every((k) => same(b.get(N(k)), p.get(N(k))));
+  if (pages && !keepPages(prevDoc, doc, built, { same, bring, added })) return false;
+  // (an object of the same number that's no longer that field is something else; with the pages, its name and place can be changed too)
+  const isField = (b, p) => b instanceof PDFDict && !p.has(N('PMData')) && (pages ? ['Subtype', 'FT'] : ['T', 'Parent', 'Subtype', 'FT']).every((k) => same(b.get(N(k)), p.get(N(k))));
   let filled = false;
   for (const k of fields) {
     const [n, g] = k.split(' ').map(Number);
@@ -463,11 +467,12 @@ function keepMarkups(prevDoc, doc, built) {
     if (!isField(b, p)) continue;
     const d = ctx.lookup(ref);
     for (const key of new Set([...b.keys(), ...p.keys()])) {
-      if (['Kids', 'Parent', 'P', 'Rect'].some((x) => N(x) === key)) continue;
+      if (!pages && ['Kids', 'Parent', 'P', 'Rect'].some((x) => N(x) === key)) continue;
       if (!b.has(key)) { d.delete(key); filled = true; } else if (!p.has(key) || !same(b.get(key), p.get(key))) { d.set(key, bring(b.get(key))); filled = true; }
     }
   }
   const [form, was, now] = [acro(doc), acro(prevDoc), acro(built)];
+  if (pages && form && now && !same(now.get(N('Fields')), was.get(N('Fields')))) { form.set(N('Fields'), bring(now.get(N('Fields')))); filled = true; }
   if (filled && form && now) {
     const empty = (v) => v instanceof PDFDict && v.values().every((x) => empty(x instanceof PDFRef ? bc.lookup(x) : x)); // (pdf-lib adds /DR << /Font << >> >>)
     for (const key of now.keys()) {
@@ -477,10 +482,78 @@ function keepMarkups(prevDoc, doc, built) {
     for (const key of was.keys()) if (!now.has(key)) form.delete(key);
   }
   for (const key of new Set([...built.catalog.keys(), ...prevDoc.catalog.keys()])) {
-    if (['Pages', 'AcroForm', 'Perms'].some((x) => N(x) === key)) continue;
+    if (['Pages', 'Perms'].some((x) => N(x) === key) || (key === N('AcroForm') && !(pages && !form !== !now))) continue;
     if (!built.catalog.has(key)) doc.catalog.delete(key);
     else if (!prevDoc.catalog.has(key) || !same(built.catalog.get(key), prevDoc.catalog.get(key))) doc.catalog.set(key, bring(built.catalog.get(key)));
   }
+  return true;
+}
+// For keepMarkups: the pages of `doc` as they are in `built`, each with the markups the file has on it, as they
+// are there. (Nobody changed a markup, so none of them moved, or went with a page.)
+function keepPages(prevDoc, doc, built, { same, bring, added }) {
+  const pc = prevDoc.context, bc = built.context, ctx = doc.context;
+  undoPageWraps(prevDoc, built);
+  const listOf = (node) => node.lookupMaybe(N('Annots'), PDFArray)?.asArray() || [];
+  const isMarkup = (a) => a instanceof PDFDict && (a.has(N('PMData')) || a.has(N('PMReply')) || !['/Widget', '/Link'].includes(String(a.get(N('Subtype')))));
+  const was = prevDoc.getPages(), now = built.getPages();
+  const had = new Map(was.map((p) => [String(p.ref), p]));
+  // A new page gets its number first: its annotations, and bookmarks, name it.
+  const refs = now.map((p) => {
+    if (had.has(String(p.ref))) return p.ref;
+    const ref = ctx.nextRef();
+    ctx.assign(ref, ctx.obj({}));
+    added.set(String(p.ref), ref);
+    return ref;
+  });
+  const lists = now.map((p) => {
+    const old = had.get(String(p.ref));
+    const list = listOf(p.node), olds = old ? listOf(old.node) : [];
+    const marks = olds.filter((r) => isMarkup(pc.lookup(r)));
+    const byName = new Map(marks.map((r) => [nameOf(pc, r), r]));
+    const names = new Set(list.map((r) => nameOf(bc, r)));
+    for (const r of list) { const o = byName.get(nameOf(bc, r)); if (o instanceof PDFRef && r instanceof PDFRef && nameOf(bc, r) !== null) added.set(String(r), o); }
+    // Another app's that's no longer there (flattened into the page, say), or one on a page brought in.
+    const middle = (d, c) => { const q = d.lookup(N('Rect'), PDFArray).asArray().map((v) => c.lookup(v).asNumber()); return [(q[0] + q[2]) / 2, (q[1] + q[3]) / 2]; };
+    const there = (r) => {
+      const a = pc.lookup(r), nm = nameOf(pc, r), kind = String(a.get(N('Subtype')));
+      if (nm !== null && names.has(nm)) return true;
+      return list.some((x) => {
+        const b = bc.lookup(x);
+        if (!(b instanceof PDFDict) || String(b.get(N('Subtype'))) !== kind) return false;
+        const [m, n] = [middle(a, pc), middle(b, bc)]; // (one PlanMark has made its own gets a name, and can get a little more room)
+        return String(x) === String(r) || Math.hypot(m[0] - n[0], m[1] - n[1]) < 3;
+      });
+    };
+    const gone = old ? marks.some((r) => { const a = pc.lookup(r); return !a.has(N('PMData')) && !a.has(N('PMReply')) && String(a.get(N('Subtype'))) !== '/Popup' && !there(r); })
+      : list.some((r) => isMarkup(bc.lookup(r)));
+    return gone ? null : { olds, marks, list };
+  });
+  const lost = was.filter((p) => !now.some((x) => String(x.ref) === String(p.ref)));
+  if (lists.includes(null) || lost.some((p) => listOf(p.node).some((r) => { const a = pc.lookup(r); return isMarkup(a) && String(a.get(N('Subtype'))) !== '/Popup'; }))) return false;
+  const moved = was.length !== now.length || now.some((p, i) => String(p.ref) !== String(was[i].ref));
+  now.forEach((p, i) => {
+    const node = ctx.lookup(refs[i]);
+    const old = had.get(String(p.ref))?.node;
+    for (const key of new Set([...p.node.keys(), ...(old?.keys() || [])])) {
+      if (['Annots', 'Parent'].some((x) => N(x) === key) || (old && key === N('VP'))) continue; // (a scale is a markup of PlanMark's)
+      if (!p.node.has(key)) node.delete(key);
+      else if (!old?.has(key) || !same(p.node.get(key), old.get(key))) node.set(key, bring(p.node.get(key)));
+    }
+    const { olds, marks, list } = lists[i];
+    const rest = list.filter((r) => !isMarkup(bc.lookup(r)));
+    const stays = (r) => rest.find((x) => String(x) === String(r));
+    const out = [...olds.filter((r) => marks.includes(r) || stays(r)), ...rest.filter((r) => !olds.some((x) => String(x) === String(r))).map(bring)];
+    if (out.map(String).join() !== olds.map(String).join()) node.set(N('Annots'), ctx.obj(out));
+    if (!moved) return;
+    for (const key of ['Resources', 'MediaBox', 'CropBox', 'Rotate']) { if (node.has(N(key))) continue; const v = old ? inherited(node, key) : inherited(p.node, key); if (v) node.set(N(key), old ? v : bring(v)); }
+  });
+  if (moved) {
+    const root = doc.catalog.get(N('Pages'));
+    refs.forEach((ref) => ctx.lookup(ref).set(N('Parent'), root));
+    ctx.lookup(root).set(N('Kids'), ctx.obj(refs));
+    ctx.lookup(root).set(N('Count'), PDFNumber.of(refs.length));
+  }
+  return true;
 }
 
 // Appends to `prev` (the file as it is now) every object of `doc` that's new or different from
@@ -568,7 +641,7 @@ function writeUpdate(prev, prevDoc, doc, changed, prevXref, stream, prevSize, cr
 // allows only form fill-in), only the form and what's kept with the document itself are written (keepMarkups).
 // `markups`: whether the person changed any. true there is refused (an error), and so are new ones when
 // it isn't said. `breaks`: write them even so (a separate copy the person agreed to, or a recovery copy).
-// `pages`: its pages were changed, where its password allows that but no markups: written as it is now.
+// `pages`: its pages were changed: written too where the password allows that, with the markups left as they were.
 export async function appendChanges(prev, built, password = '', { markups, breaks = false, pages = false } = {}) {
   const [[prevDoc, again, crypt], doc, p] = await Promise.all([openTwice(prev, password), load(built), allowedAfter(prev, password)]);
   const locked = p !== null && p < 3;
@@ -579,18 +652,40 @@ export async function appendChanges(prev, built, password = '', { markups, break
     ? `This PDF's signature allows ${p === 1 ? 'no changes' : 'only form fill-in and signing'}, so ${what} can't be saved into it: that would break the signature.`
     : `This PDF's security settings don't allow ${what}. To save them, enter the permissions password (click the padlock at the top).`);
   if (markups || (markups === undefined && !breaks && newMarkups(prevDoc, doc))) throw no('markup changes');
-  if (pages && !locked && may.modify) return incrementalUpdate(prev, prevDoc, doc, crypt); // (as with one that isn't signed)
-  keepMarkups(prevDoc, again, doc);
+  if (!keepMarkups(prevDoc, again, doc, { pages: pages && !locked && may.modify })) {
+    if (breaks) return incrementalUpdate(prev, prevDoc, doc, crypt);
+    throw no('markup changes');
+  }
   const out = incrementalUpdate(prev, prevDoc, again, crypt, { ifAny: true });
   if ((p === 1 || (may && !may.annotate && !may.forms)) && !breaks && out !== prev) throw no('changes');
   return out;
 }
 // The same for a PDF whose password doesn't allow markups (not signed, so written whole): `prev` with only what
-// was filled into the form in `built`. Answers it decrypted, to be protected again.
-export async function withMarkupsKept(prev, built, password = '') {
+// was filled into the form in `built`, and its changed `pages`. Answers it decrypted, to be protected again.
+export async function withMarkupsKept(prev, built, password = '', { pages = false, breaks = false } = {}) {
   const [[prevDoc, again], doc] = await Promise.all([openTwice(prev, password), load(built)]);
-  keepMarkups(prevDoc, again, doc);
+  if (!keepMarkups(prevDoc, again, doc, { pages })) {
+    if (breaks) return built; // (a recovery copy)
+    throw new Error("This PDF's security settings don't allow markup changes. To save them, enter the permissions password (click the padlock at the top).");
+  }
+  if (pages) dropUnused(again);
   return again.save();
+}
+// What nothing in the file uses any more (a deleted page, say) doesn't stay in it.
+function dropUnused(doc) {
+  const ctx = doc.context;
+  const used = new Set(), todo = Object.values(ctx.trailerInfo).filter(Boolean);
+  while (todo.length) {
+    const v = todo.pop();
+    if (v instanceof PDFRef) {
+      if (used.has(String(v))) continue;
+      used.add(String(v));
+      todo.push(ctx.lookup(v));
+    } else if (v instanceof PDFArray) todo.push(...v.asArray());
+    else if (v instanceof PDFDict) todo.push(...v.values());
+    else if (v?.dict instanceof PDFDict) todo.push(v.dict);
+  }
+  for (const [ref] of ctx.enumerateIndirectObjects()) if (!used.has(String(ref))) ctx.delete(ref);
 }
 // Whether `doc` has a markup of PlanMark's that the file doesn't.
 function newMarkups(prevDoc, doc) {

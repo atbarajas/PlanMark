@@ -6287,13 +6287,6 @@ test('signed, with a password that allows form fill-in but no markups: the stric
     const owner = await open(await appendChanges(file, await build(file, 'Owner 2', fill), 'Owner 2', { markups: false }), 'Owner 2');
     eq([owner.tuc('vol'), owner.live, filledIn(owner)], lock === 'certify2' ? [false, false, 'Filled in'] : [true, true, 'Filled in'], `${what}: the owner`);
   }
-  // A password that allows page changes but no markups: changed pages are written, a new markup isn't.
-  const sheets = await signFile(await encryptPdf(base, await newSecurity({ openPassword: 'Reader 1', ownerPassword: 'Owner 2', P: permissionBits({ changes: 'forms' }) | 8 })), { password: 'Owner 2' });
-  const turned = await PDFDocument.load(await build(sheets, 'Reader 1'), { updateMetadata: false });
-  turned.getPages()[0].setRotation(pdfLibAll.degrees(90));
-  const now = await decryptPdf(await appendChanges(sheets, await turned.save(), 'Reader 1', { markups: false, pages: true }), 'Reader 1');
-  eq((await PDFDocument.load(now.bytes)).getPages()[0].getRotation().angle, 90, 'a turned page');
-  ok(/don't allow markup changes/.test(await msg(sheets, await turned.save(), 'Reader 1', { markups: true, pages: true })), 'a markup with it');
   // A password that allows markups: as without one. One that allows no changes at all: not even the form.
   const marks = await signFile(await secured('comments'), { password: 'Owner 2' });
   const r = await open(await appendChanges(marks, await build(marks, 'Reader 1', fill), 'Reader 1', { markups: false }), 'Reader 1');
@@ -6301,6 +6294,83 @@ test('signed, with a password that allows form fill-in but no markups: the stric
   const none = await signFile(await secured('none'), { password: 'Owner 2' });
   ok(/security settings don't allow changes/.test(await msg(none, await build(none, 'Reader 1', fill), 'Reader 1', { markups: false })), 'no changes allowed');
   eq(await appendChanges(none, await build(none, 'Reader 1'), 'Reader 1', { markups: false }) === none, true, 'nothing filled in, nothing written');
+});
+
+// (leave to change pages isn't leave to change the markups on them)
+test('a password that allows page changes but no markups: the pages change, and no markup does', async () => {
+  const N = (k) => PDFName.of(k);
+  const { read, deep } = await olderVolumes(null);
+  const open = async (b, password) => read((await decryptPdf(b, password)).bytes);
+  const msg = async (...a) => { try { await appendChanges(...a); return 'written'; } catch (e) { return e.message; } };
+  const d = await PDFDocument.load(await fetchBytes('fixtures/volumes-before-2027.pdf'), { updateMetadata: false });
+  d.addPage([600, 800]).drawText('The second page');
+  const secured = async (bytes) => encryptPdf(bytes, await newSecurity({ openPassword: 'Reader 1', ownerPassword: 'Owner 2', P: permissionBits({ changes: 'forms' }) | 8 }));
+  const plain = await secured(await d.save());
+  const signed = await signFile(plain, { password: 'Owner 2' });
+  const build = async (bytes, password, change = (b) => b, { add = [], ...more } = {}) => {
+    const r = await importPdf(bytes, color, { password });
+    return exportPdf(await change(r.bytes), [...r.items, ...add], { looks: r.looks, idsGiven: r.idsGiven, ...more });
+  };
+  const turn = (by) => (b) => pageOps.rotatePages(b, [1], by);
+  const sheets = async (b, password = 'Reader 1') => (await PDFDocument.load((await decryptPdf(b, password)).bytes)).getPages().map((p) => [p.getWidth(), p.getRotation().angle]);
+  const c = (await decryptPdf(signed, 'Reader 1')).crypt;
+  eq([c.owner, c.perms.annotate, c.perms.forms, c.perms.modify], [false, false, true, true]);
+  const was = await open(signed, 'Reader 1');
+  const size = (await sheets(signed))[0];
+  const asWas = async (b, what, refs = true) => {
+    const r = await open(b, 'Reader 1');
+    eq([r.tuc('vol'), r.live], [false, false], `${what}: the volume and the legend aren't brought up to date`);
+    if (refs) eq(r.refs, was.refs, `${what}: the same objects in the same order`);
+    eq(deep(r), deep(was), `${what}: every markup as it was`);
+    return r;
+  };
+  // Signed: the second page turned with the form filled in, the form again, and the page turned back.
+  const fill = (t) => ({ formValues: { Inspector: t } });
+  const one = await appendChanges(signed, await build(signed, 'Reader 1', turn(90), fill('Filled in')), 'Reader 1', { markups: false, pages: true });
+  ok(signed.every((b, i) => b === one[i]), 'added at the end');
+  eq([filledIn(await asWas(one, 'turned')), await sheets(one)], ['Filled in', [size, [600, 90]]]);
+  const two = await appendChanges(one, await build(one, 'Reader 1', undefined, fill('And again')), 'Reader 1', { markups: false });
+  eq([filledIn(await asWas(two, 'the form again')), await sheets(two)], ['And again', [size, [600, 90]]]);
+  const three = await appendChanges(two, await build(two, 'Reader 1', turn(-90)), 'Reader 1', { markups: false, pages: true });
+  eq([filledIn(await asWas(three, 'turned back')), await sheets(three)], ['And again', [size, [600, 0]]]);
+  eq((await checks(three, 'Reader 1')).map((g) => g.ok), [true]);
+  eq((await decryptPdf(three, 'Reader 1')).crypt.perms, c.perms, 'protected as before');
+  // Other page changes: one added at the end, the second taken out, the first one's drawing changed.
+  const other = {
+    added: [(b) => pageOps.insertBlank(b, 2, [300, 400]), [size, [600, 0], [300, 0]]],
+    deleted: [(b) => pageOps.deletePages(b, [1]), [size]],
+    'with a header': [(b) => pageOps.applyHeaderFooter(b, [0], (slot) => (slot === 'hl' ? 'Header words' : ''), { size: 10, color: [0, 0, 0], margins: [36, 36, 36, 36] }), [size, [600, 0]]],
+  };
+  for (const [what, [change, now]] of Object.entries(other)) {
+    for (const [kind, out] of [['signed', await appendChanges(signed, await build(signed, 'Reader 1', change), 'Reader 1', { markups: false, pages: true })],
+      ['not signed', await encryptPdf(await withMarkupsKept(plain, await build(plain, 'Reader 1', change), 'Reader 1', { pages: true }), (await decryptPdf(plain, 'Reader 1')).crypt)]]) {
+      await asWas(out, `${what}, ${kind}`, kind === 'signed');
+      eq(await sheets(out), now, `${what}, ${kind}: the pages`);
+      const pdf = await pdfjsLib.getDocument({ data: (await decryptPdf(out, 'Reader 1')).bytes, isEvalSupported: false }).promise;
+      let t = '';
+      for (let n = 1; n <= pdf.numPages; n++) t += (await (await pdf.getPage(n)).getTextContent()).items.map((x) => x.str).join(' ');
+      await pdf.destroy();
+      eq([t.includes('Header words'), t.includes('The second page')], [what === 'with a header', what !== 'deleted'], `${what}, ${kind}: what they say`);
+      if (what === 'deleted' && kind === 'not signed') {
+        const left = await PDFDocument.load((await decryptPdf(out, 'Reader 1')).bytes);
+        eq(left.context.enumerateIndirectObjects().filter(([, o]) => o instanceof pdfLibAll.PDFDict && String(o.get(N('Type'))) === '/Page').length, 1, 'a deleted page doesn\'t stay in the file');
+      }
+    }
+  }
+  // A markup that changes with them is refused: a new one, and another app's flattened into the page.
+  const why = /security settings don't allow markup changes/;
+  for (const o of [{ pages: true }, { markups: true, pages: true }]) ok(why.test(await msg(signed, await build(signed, 'Reader 1', turn(90), { add: [{ ...RECT, id: 'later' }] }), 'Reader 1', o)), 'a new markup');
+  const gone = await PDFDocument.load(await build(signed, 'Reader 1'), { updateMetadata: false });
+  const list = gone.getPages()[0].node.lookup(N('Annots'));
+  list.remove(list.asArray().findIndex((r) => gone.context.lookup(r).get(N('NM'))?.decodeText?.() === 'theirs'));
+  ok(why.test(await msg(signed, await gone.save(), 'Reader 1', { markups: false, pages: true })), 'another app\'s markup gone');
+  for (const b of [await appendChanges(signed, await gone.save(), 'Reader 1', { markups: false, pages: true, breaks: true }), await withMarkupsKept(plain, await gone.save(), 'Reader 1', { pages: true, breaks: true })]) {
+    const r = b.length > signed.length ? await open(b, 'Reader 1') : await read(b);
+    eq([r.order.includes('theirs'), r.order.includes('vol')], [false, true], 'a recovery copy has it as it is');
+  }
+  // With the permissions password the markups are brought up to date as well.
+  const owner = await open(await appendChanges(signed, await build(signed, 'Owner 2', turn(90)), 'Owner 2', { markups: false, pages: true }), 'Owner 2');
+  eq([owner.tuc('vol'), owner.live], [true, true], 'the owner');
 });
 
 test('what each kind of signature allows is kept to when a file is written', async () => {

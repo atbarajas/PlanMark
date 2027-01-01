@@ -1095,7 +1095,7 @@ async function openBytesNow(bytes, name, handle, opts = {}) {
     delete rec.t0;
     openWatch = { rec, t0: T.t0, pdf: state.pdf }; // the first sharp page, timed in renderPage
     state.diskBytes = state.sigs.some((g) => g.signed) ? asOnDisk : null;
-    // (one whose password doesn't allow markups: filling its form keeps them exactly as they came. Not once its pages change.)
+    // (one whose password doesn't allow markups: filling its form or changing its pages keeps them exactly as they came)
     state.asOpened = res.crypt && !res.crypt.owner && !res.crypt.perms.annotate ? { bytes: asOnDisk, base: state.baseBytes } : null;
     if (state.sigs.length) { renderSigs(); showTab('sigs'); checkSignatures(active); }
     if (state.sigLock && state.sigLock.p < 3) alert(`“${name}” is ${sigLockText(state.sigLock)}.\n\nYou can view it${state.sigLock.p === 2 ? ', fill in its form and sign its signature fields' : ''}. ${state.sigLock.p === 2 ? 'Markups' : 'Changes'} can't be saved into it (that would break the signature); Save As makes a separate copy.`);
@@ -16772,6 +16772,7 @@ async function applyRedactionMarks(only = null) {
     result = await redactChecked(bytes, byPage, { overlayText, approxWidth: standardWidth, hidden, nameOf: pageName });
     const pinsGoing = new Set(alsoMarkups ? state.items.filter((it) => isPin(it) && near.touched.has(it.id)).map((it) => it.pin.id) : []);
     state.diskBytes = null; // (only now: a signed PDF that wasn't redacted keeps its signatures)
+    state.asOpened = null; // (nothing is taken from the file as it was: what's redacted is still in that)
     return {
       bytes: result.bytes,
       remap: (items) => items.filter((it) => !ids.has(it.id) && !(alsoMarkups && near.touched.has(it.id)))
@@ -41744,14 +41745,14 @@ async function buildPdfGently(snap, pace, set) {
 }
 // The bytes that go to disk: protected PDFs are encrypted again with their own settings.
 // (pace: made a little at a time; `d` is then a captureDoc)
-const asAllowed = (d, bytes, markups) => (d.asOpened && d.asOpened.base === d.baseBytes && !d.crypt.owner && markups === false
-  ? withMarkupsKept(d.asOpened.bytes, bytes, cryptPw(d.crypt)) : bytes);
+const asAllowed = (d, bytes, markups, breaks) => (d.asOpened && !d.crypt.owner && markups === false
+  ? withMarkupsKept(d.asOpened.bytes, bytes, cryptPw(d.crypt), { pages: d.asOpened.base !== d.baseBytes, breaks }) : bytes);
 // (breaks: also markup changes its signatures don't allow: a copy the person agreed to, or a recovery copy)
 const fileBytes = async (d = state, pace = null, set = dset, { breaks = false } = {}) => {
   const markups = d.itemsAtOpen === undefined ? undefined : withDoc(d, markupsChanged); // (as they are now: the build takes a while)
   const bytes = await (pace ? buildPdfGently(d, pace, set) : buildPdf(d, set));
   // signed: add the changes after the signatures; (what pay data went in comes along: see payBuiltOk)
-  const out = d.diskBytes ? await appendChanges(d.diskBytes, bytes, cryptPw(d.crypt), { markups, breaks, pages: d.asOpened?.base !== d.baseBytes }) : d.crypt ? await encryptPdf(await asAllowed(d, bytes, markups), d.crypt, pace) : bytes;
+  const out = d.diskBytes ? await appendChanges(d.diskBytes, bytes, cryptPw(d.crypt), { markups, breaks, pages: !!d.asOpened && d.asOpened.base !== d.baseBytes }) : d.crypt ? await encryptPdf(await asAllowed(d, bytes, markups, breaks), d.crypt, pace) : bytes;
   if (out !== bytes && bytes.payWritten) out.payWritten = bytes.payWritten;
   out.idsAsWere = !!bytes.idsAsWere;
   return out;
@@ -42101,9 +42102,9 @@ function savedClean(seq, bytes, asWere = bytes?.idsAsWere) {
 
 
 async function savedSigned(bytes, tab = active) {
-  // (its pages were changed, and the file has them so now: no longer as it was opened, see fileBytes)
+  // (changed pages are in the file now: the next save goes by these, see fileBytes)
   const was = tab === active ? state : tab;
-  if (was.asOpened?.base !== was.baseBytes) was.asOpened = null;
+  if (was.asOpened) was.asOpened = { bytes, base: was.baseBytes };
   if (tab !== active) {
     // Saved while another document is in front: that document's own record (its next save adds to
     // these bytes). Written wherever it lives by then (it may have come to the front meanwhile).
