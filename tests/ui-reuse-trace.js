@@ -141,6 +141,19 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
   await p.click('#ruOk'); await p.waitForTimeout(300);
   got = await items();
   check(!await p.$('#reuseDlg[open]') && got.length === n + 2 && got.some((i) => i.payPeriod === '2026-10' && i.type === 'area'), 'pressed again with nothing changed: added as shown', got.length - n);
+  // The scale changed in the moment between pressing Add and the window being gone: already added, as shown.
+  await menu([320, 300]);
+  const race = await p.evaluate(() => {
+    const s = window.planmark.state; const count = s.items.length;
+    document.querySelector('#ruOk').click();
+    const added = s.items.length - count;
+    const v = s.items.find((i) => i.id === 'vp'); v.scale = { ...v.scale, inchesPerPt: 480 / 72 };
+    return { added };
+  });
+  await p.waitForTimeout(300);
+  check(race.added === 2 && (await items()).length === n + 4 && !await p.$('#reuseDlg[open]'), 'added at once when Add is pressed, not after the window closes', race);
+  await during(() => { const v = window.planmark.state.items.find((i) => i.id === 'vp'); v.scale = { ...v.scale, inchesPerPt: 240 / 72 }; });
+  await p.keyboard.press('Control+z'); await p.waitForTimeout(300);
   await menu([320, 300]);
   await during(() => { const s = window.planmark.state; window.__pipe = s.items.find((i) => i.id === 'pipe'); s.items = s.items.filter((i) => i.id !== 'pipe'); });
   await p.click('#ruOk'); await p.waitForTimeout(200);

@@ -28339,7 +28339,24 @@ async function openReuse(picked) {
     draw();
     body.lastElementChild.querySelector('select').focus();
   };
-  let sets = null; // what was shown when Add was pressed: that's what's added
+  // What's shown is what's added, in the same moment it's checked: once the window has closed, someone in a
+  // live session could have changed the line or the scale again.
+  const add = () => {
+    const sets = res;
+    reuseLast[from] = rows.map((r) => ({ ...r, payDesc: list.find((p) => String(p.no) === r.pay)?.desc || '' }));
+    begin();
+    // (under their trace, so the line can still be clicked)
+    src.forEach((it, i) => sets.forEach((x) => {
+      const m = x.made[i];
+      const off = clearLabel(state.items, it, m, state.pages[it.page].rotate);
+      if (off) m.lblOff = off;
+      state.items.splice(state.items.findIndex((o) => o.id === it.id), 0, m);
+    }));
+    commit();
+    const made = sets.flatMap((x) => x.made);
+    setSelection(made.map((m) => m.id));
+    $('#hint').textContent = `Added ${made.length} markup${made.length === 1 ? '' : 's'}: ${sets.map((x) => x.text).join(', ')}.`;
+  };
   $('#ruOk').onclick = (e) => {
     const now = src.map((it) => find(it.id));
     if (now.some((it) => traceKind(it) !== from)) {
@@ -28351,7 +28368,7 @@ async function openReuse(picked) {
     }
     src = now;
     list = sortedPayItems();
-    if (sayAll(workOut()) === said) { sets = res; return; }
+    if (sayAll(workOut()) === said) { add(); return; } // (and the window closes)
     e.preventDefault();
     for (const r of rows) if (!list.some((p) => String(p.no) === r.pay)) r.pay = '';
     draw();
@@ -28360,23 +28377,8 @@ async function openReuse(picked) {
   draw();
   const shown = showDialog($('#reuseDlg'));
   (body.querySelector('input[data-k="width"], input[data-k="depth"]') || body.querySelector('select')).focus();
-  const how = await shown;
+  await shown;
   closeColorMenu();
-  if (how !== 'ok' || !sets) return;
-  if (src.some((it) => !find(it.id))) { alert('That markup was deleted meanwhile, so nothing was added.'); return; }
-  reuseLast[from] = rows.map((r) => ({ ...r, payDesc: list.find((p) => String(p.no) === r.pay)?.desc || '' }));
-  begin();
-  // (under their trace, so the line can still be clicked)
-  src.forEach((it, i) => sets.forEach((x) => {
-    const m = x.made[i];
-    const off = clearLabel(state.items, it, m, state.pages[it.page].rotate);
-    if (off) m.lblOff = off;
-    state.items.splice(state.items.findIndex((o) => o.id === it.id), 0, m);
-  }));
-  commit();
-  const made = sets.flatMap((x) => x.made);
-  setSelection(made.map((m) => m.id));
-  $('#hint').textContent = `Added ${made.length} markup${made.length === 1 ? '' : 's'}: ${sets.map((x) => x.text).join(', ')}.`;
 }
 
 // The Details panel for a multiple selection.
