@@ -362,7 +362,7 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
         return [...await d.save()];
       })));
       const job = await t.make(JOB); await t.open(job);
-      const state = () => p.evaluate(() => { const s = window.planmark.state; return JSON.stringify([s.pages.length, s.items, s.planChanges || null]); });
+      const state = () => p.evaluate(() => { const s = window.planmark.state; return JSON.stringify([s.pages.length, s.items, s.planChanges || null, s.dirty]); });
       const was = await state();
       t.no = ASK;
       await p.evaluate(() => window.planmarkHost.command('slipSheet')); await p.waitForSelector('#slipDlg[open]');

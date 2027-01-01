@@ -4,7 +4,7 @@
 import { axes, bendArc, bentPoints, dist } from './geometry.js';
 import { textWidth } from './fonts.js';
 import { labelSizeOf, primitives } from './shapes.js';
-import { viewportAt, viewportFor, measureInfo, ground } from './measure.js';
+import { viewportAt, viewportFor, ownCorners, measureInfo, ground } from './measure.js';
 
 const LINES = new Set(['measure', 'polylength']);
 const SHAPES = new Set(['area', 'volume']);
@@ -64,19 +64,22 @@ export function traceAs(items, it, want) {
   const vp = viewportFor(items, it);
   if (!vp?.scale) return { error: 'There\'s no scale here. Set the page\'s scale first.' };
   const g = {};
+  const own = ownCorners(it); // (see viewportFor: what it's made into goes by the same scale)
   const bend = it.type !== 'measure' && it.bend?.some((b) => b) ? it.bend.slice() : null;
   let expect = null; // the strip's area: its line's length times its width, in plan
   if (want.kind === 'length') {
     g.type = from === 'line' ? it.type : 'polylength';
     g.pts = copyPts(it.pts);
     if (bend) g.bend = bend;
+    if (own) g.corners = { of: it.pts.length, at: own.slice() };
     if (from === 'shape') { // (all the way around, back to its first point: one at the outline's own scale, or that
       // point counting twice could make another scale the one most of the points are in)
-      const k = Math.max(0, it.pts.findIndex((p) => viewportAt(items, it.page, p) === vp));
+      const k = Math.max(0, it.pts.findIndex((p, i) => (!own || own.includes(i)) && viewportAt(items, it.page, p) === vp));
       g.pts = [...g.pts.slice(k), ...g.pts.slice(0, k + 1)];
+      if (own) { const n = it.pts.length; g.corners = { of: n + 1, at: [...own.map((i) => (i - k + n) % n), n].sort((a, b) => a - b) }; }
       if (bend) g.bend = it.pts.map((_, i) => bend[(i + k) % it.pts.length] || 0);
       const m = measureInfo(items, { page: it.page, ...g });
-      const around = measureInfo(items, { type: 'area', page: it.page, pts: it.pts, bend: it.bend, lenUnit: 'in' })?.perim?.value;
+      const around = measureInfo(items, { type: 'area', page: it.page, pts: it.pts, bend: it.bend, corners: it.corners, lenUnit: 'in' })?.perim?.value;
       const same = m?.viewport === vp && Math.abs(m.inches - around) <= around * 1e-6;
       if (!same) return { error: 'This outline is on parts of the sheet with different scales, so the length around it would measure wrong.' };
     }
@@ -86,6 +89,7 @@ export function traceAs(items, it, want) {
     if (from === 'shape') {
       g.pts = copyPts(it.pts);
       if (bend) g.bend = bend;
+      if (own) g.corners = { of: it.pts.length, at: own.slice() };
       if (it.cutouts?.length) g.cutouts = it.cutouts.map(copyPts);
     } else {
       if (!(want.width > 0)) return { error: 'Type a width.', need: true };

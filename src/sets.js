@@ -405,14 +405,16 @@ export function pageMatrix(fromPage, toPage) {
 }
 
 // The other ways a drawing may have gone onto a sheet of another size, as matrices like pageMatrix's:
-// fitted evenly, and at the size it was. None for a sheet of the same size.
+// fitted evenly, and at the size it was. Only those that put some of it clearly elsewhere (so none for a sheet of
+// the same size), by how far that is: on a big sheet a small share is a lot.
 function otherFits(fromPage, toPage) {
   const a = fromPage.getViewport({ scale: 1, rotation: 0 });
   const b = toPage.getViewport({ scale: 1, rotation: 0 });
   const [kx, ky] = [b.width / a.width, b.height / a.height];
-  if (Math.abs(kx - 1) < 0.01 && Math.abs(ky - 1) < 0.01) return [];
   const at = (k) => mul(inv(b.transform), mul([k, 0, 0, k, 0, 0], a.transform));
-  return [...(Math.abs(kx / ky - 1) > 0.005 ? [at(Math.min(kx, ky))] : []), at(1)];
+  const out = [];
+  for (const M of [at(Math.min(kx, ky)), at(1)]) if ([pageMatrix(fromPage, toPage), ...out].every((O) => farApart(fromPage, M, O))) out.push(M);
+  return out;
 }
 
 // Lines up a new revision with the old one when the drawing itself moved on the sheet (or was
@@ -462,19 +464,22 @@ export async function alignSheets(oldPage, newPage) {
       for (const M of ways) { const m = await alignByImage(oldPage, newPage, M); if (m) found.push(m); }
       found.sort((x, y) => y.s - x.s);
       const [m] = found;
-      if (found.length === ways.length && m.s >= 0.6 && !found.some((q) => q.s > m.s * 0.85 && farApart(oldPage, q.T, m.T))) return out(m.T, 'image');
+      // (closer together than about two dots of the picture, it can't tell them apart: the better one is near enough)
+      const v = newPage.getViewport({ scale: 1, rotation: 0 });
+      const far = Math.max(3, 2.5 * Math.max(v.width, v.height) / 1440);
+      if (found.length === ways.length && m.s >= 0.6 && !found.some((q) => q.s > m.s * 0.85 && farApart(oldPage, q.T, m.T, far))) return out(m.T, 'image');
     }
   } catch { /* couldn't render */ }
   return { T: base, how: null, dx: 0, dy: 0, scale: 1, ...(others.length ? { unsure: true } : {}) };
 }
 
 // Whether two ways of placing a page put any part of it in clearly different spots.
-function farApart(page, A, B) {
+function farApart(page, A, B, far = 3) {
   const v = page.getViewport({ scale: 1, rotation: 0 });
   return [[0, 0], [v.width, 0], [0, v.height], [v.width, v.height]].some(([x, y]) => {
     const p = v.convertToPdfPoint(x, y);
     const [a, b] = [apply(A, p), apply(B, p)];
-    return Math.hypot(a[0] - b[0], a[1] - b[1]) > 3;
+    return Math.hypot(a[0] - b[0], a[1] - b[1]) > far;
   });
 }
 
@@ -540,14 +545,16 @@ async function alignByImage(oldPage, newPage, base) {
     const h = Math.ceil(b.height * k);
     const dev = mul([k, 0, 0, k, 0, 0], b.transform);
     const [cn, co] = await Promise.all([renderMapped(newPage, w, h, dev), renderMapped(oldPage, w, h, mul(dev, base))]);
-    const ink = (c) => {
+    const ink = (c, dark) => {
       const d = c.getContext('2d').getImageData(0, 0, w, h).data;
       const m = new Uint8Array(w * h);
-      for (let i = 0, j = 0; j < m.length; i += 4, j++) m[j] = d[i] + d[i + 1] + d[i + 2] < 400 ? 1 : 0;
+      m.n = 0;
+      for (let i = 0, j = 0; j < m.length; i += 4, j++) if (d[i] + d[i + 1] + d[i + 2] < dark) { m[j] = 1; m.n++; }
       return m;
     };
-    const mn = ink(cn);
-    const mo = ink(co);
+    let mn = ink(cn, 400);
+    let mo = ink(co, 400);
+    if (Math.min(mn.n, mo.n) < 400) { mn = ink(cn, 690); mo = ink(co, 690); } // (thin or faint lines, pale at this size)
     const wide = new Uint8Array(w * h); // the new linework, a pixel thicker
     for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
       const i = y * w + x;

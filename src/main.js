@@ -26,7 +26,7 @@ import {
 import {
   uid, normRect, rectCorners, rectContains, dist, frame, frameRect, axes, bbox, expand, bendMid, bendThrough, bentPoints, FINE_ARC,
 } from './geometry.js';
-import { splitCounts, countTotals, countIndex, countPass, countPassEnd, setCountShown, viewportAt, viewportFor, measureInfo, SLOPE_KINDS, TYPE_NAMES, setRotationLookup, setUnitLookup, setPageCountLookup, paperUnit, withRotations, realLength, profileAt, formatStation, parseStation, profileUnit, stationOf, pointAtStation, formatStaOff, coordTransform, formatNE, netArea, setUnitPrefs, oldSheets, outlineOf as measuredLine } from './measure.js';
+import { splitCounts, countTotals, countIndex, countPass, countPassEnd, setCountShown, viewportAt, viewportFor, addPoint, removePoint, measureInfo, SLOPE_KINDS, TYPE_NAMES, setRotationLookup, setUnitLookup, setPageCountLookup, paperUnit, withRotations, realLength, profileAt, formatStation, parseStation, profileUnit, stationOf, pointAtStation, formatStaOff, coordTransform, formatNE, netArea, setUnitPrefs, oldSheets, outlineOf as measuredLine } from './measure.js';
 import {
   cloudNames, cloudNameOff, cloudNameAdded, measureEnds, setMeasureEnds,
   primitives, primPoints, textFont, setDefaultLooks, stampFrame, dimPlace, draftPoints, turnPoint, LINE_TYPES, LEGEND_GROUPS, setLegendGroupNamer, lineTypeById, textBoxGeometry, textBoxLeaders, turnedTextBox, BOX_SHAPES, textBoxHeightShare, padOf, textRuns, setTextRuns, legendLayout, legendAllRows, legendRows, legendSubjectsOf, newLegendScope, subjectOf, legendKey, legendCountable, setLegendColumnSource, legendExtraColumns, legendColumnKeys, LEGEND_BASE_COLS, setRedactPreview, setCountLabelsOff, isTextBox, RECT_TYPES, CLOSED_TYPES, PAD, LH, lineHeightOf, LINE_STYLES, NO_BORDER_TYPES, LINE_ENDS, replaceNotePrims, primsTouch, FILL_PATTERNS, symbolPieces, symbolFromPieces,
@@ -8855,22 +8855,14 @@ function vertexHit(e, it) {
 }
 function addVertex(it, seg, at) {
   begin();
-  it.pts.splice(seg + 1, 0, [...at]);
-  if (it.bend) { it.bend.splice(seg, 1, 0, 0); if (!it.bend.some((x) => x)) delete it.bend; } // the side split in two goes straight
+  addPoint(it, seg, at);
   commit();
   renderAll();
 }
 function deleteVertex(it, vi) {
-  const closed = CLOSED_TYPES.has(it.type);
-  if (it.pts.length <= (closed ? 3 : 2)) return;
+  if (it.pts.length <= (CLOSED_TYPES.has(it.type) ? 3 : 2)) return;
   begin();
-  it.pts.splice(vi, 1);
-  if (it.bend) { // the two sides that met there become one straight side
-    const b = it.pts.map((_, k) => it.bend[k >= vi ? k + 1 : k] || 0);
-    if (closed || vi > 0) b[(vi - 1 + b.length) % b.length] = 0;
-    it.bend = b;
-    if (!it.bend.some((x) => x)) delete it.bend;
-  }
+  removePoint(it, vi);
   commit();
   renderAll();
 }
@@ -14992,6 +14984,28 @@ async function runSlipSheet(files, rows, opts) {
   for (const r of rows) if (r.target?.under) r.target = { under: copies.get(r.target.under) };
   if (!rows.length) return;
   const targets = new Set(rows.filter((r) => Number.isInteger(r.target)).map((r) => r.target));
+  // Where each old sheet's drawing is on its new one, before anything is changed: it may have to ask.
+  const unsure = []; // new sheets where that couldn't be told
+  if (opts.carry && opts.align) {
+    const { pdf } = state;
+    const comes = (pg) => state.items.some((it) => it.page === pg && !it.superseded && it.type !== 'link' && it.type !== 'field') || (state.foreign?.[pg] || []).some((f) => f.convertible);
+    try {
+      for (let s = 0; s < files.length; s++) {
+        const mine = rows.filter((r) => r.src === s && Number.isInteger(r.target) && comes(r.target));
+        if (!mine.length) continue;
+        const doc = await pdfjsLib.getDocument({ data: files[s].bytes.slice(), isEvalSupported: false }).promise;
+        try {
+          for (const r of mine) {
+            busy(`Slip sheeting: lining up ${r.number || `page ${r.target + 1}`}…`);
+            r.al = await alignSheets(state.pages[r.target].pdfPage, await doc.getPage(r.page + 1)).catch(() => null);
+            if (!r.al || r.al.unsure) unsure.push(r.number || slipPageName(r.target));
+          }
+        } finally { doc.destroy(); }
+      }
+    } catch (err) { alert(`Couldn't read the new sheets.\n\n${err.message || err}`); return; } finally { busy(null); }
+    if (state.pdf !== pdf) { $('#hint').textContent = 'Not done: another PDF came to the front first. Try again.'; return; }
+    if (unsure.length && !confirm(unsureText(unsure))) return;
+  }
   // Markups other apps made on the old sheets: the ones PlanMark can edit come along as its own.
   let leftBehind = 0;
   if (opts.carry) {
@@ -15004,13 +15018,12 @@ async function runSlipSheet(files, rows, opts) {
   const date = today();
   let carried = 0;
   let lined = 0;
-  const unsure = []; // new sheets where the drawing's place couldn't be told
   const resized = new Map(); // new sheet -> its scales that changed with the drawing's size
   const opened = [];
   const planTo = new Map(); // each carried markup's copy on the new sheet, by that page and its id
   let plan = null; // the plan change this starts, with the quantities before it
   const ok = await pageOp('Slip sheeting…', async (bytes) => {
-    carried = 0; lined = 0; unsure.length = 0; resized.clear(); planTo.clear();
+    carried = 0; lined = 0; resized.clear(); planTo.clear();
     let out = bytes;
     let count = n;
     const imp = [];
@@ -15044,16 +15057,13 @@ async function runSlipSheet(files, rows, opts) {
       r.oldPage = oldPage;
       let T = pageMatrix(oldPage, newPage);
       if (opts.carry && opts.align) {
-        busy(`Slip sheeting: lining up ${r.number || `page ${r.target + 1}`}…`);
-        const al = await alignSheets(oldPage, newPage).catch(() => null);
+        const al = r.al;
         if (al) { T = al.T; if (al.how && al.how !== 'same') lined++; }
-        if ((!al || al.unsure) && state.items.some((it) => it.page === r.target && !it.superseded && it.type !== 'link' && it.type !== 'field')) unsure.push(r.number || slipPageName(r.target));
       }
       r.map = pageMapper(oldPage, newPage, T);
       r.T = T;
       r.from = `${slipPageName(r.target)} (before slip sheet ${date})`;
     }
-    if (unsure.length) { busy(null); if (!confirm(unsureText(unsure))) return null; busy('Slip sheeting…'); }
     const extras = () => {
       const add = [];
       for (const r of rows) add.push(...r.own.map((it) => normalizeItem({ ...clone(it), id: uid(), page: r.final })));

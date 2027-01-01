@@ -9289,6 +9289,33 @@ test('a curved takeoff carried onto a stretched sheet still goes by the scale it
   }
 });
 
+test('a curved takeoff carried onto a stretched sheet, then edited, still goes by the scale it was drawn in', async () => {
+  const { addPoint, removePoint, viewportFor } = await import('../src/measure.js');
+  const at = (id, inches, rect) => ({ id, type: 'viewport', page: 0, rect, scale: { inchesPerPt: inches, display: 'ft', label: 'x' } });
+  const T = [1, 0, 0, 2, 0, 0];
+  const map = (p) => [+p[0].toFixed(3), +(p[1] * 2).toFixed(3)];
+  const views = [at('big', 1, [0, 0, 600, 600]), at('small', 2, [90, 125, 310, 210])];
+  const moved = views.map((v) => ({ ...sets.moveItem(v, map, 0), ...carriedScale(v, T, {}, {}), id: v.id }));
+  const value = (it) => measureInfo(moved, it).value;
+  for (const src of [base('polylength', { pts: [[100, 100], [300, 100]], bend: [0.5] }), base('area', { pts: [[100, 100], [300, 100], [300, 20], [100, 20]], bend: [0.5, 0, 0, 0] })]) {
+    const c = sets.moveItem(src, map, 0);
+    const was = value(c);
+    const mid = (i) => [(c.pts[i][0] + c.pts[i + 1][0]) / 2, (c.pts[i][1] + c.pts[i + 1][1]) / 2];
+    addPoint(c, 100, mid(100));
+    near(value(c) / was, 1, 1e-9, `${src.type}: a point added on a side`);
+    const back = (await roundTrip(await fetchBytes('../samples/sample-plan.pdf'), [c])).items[0];
+    near(value(back) / was, 1, 1e-7, 'saved and opened again');
+    near(value({ ...sets.moveItem(c, (p) => p, 0) }) / was, 1, 1e-7, 'carried again');
+    removePoint(c, 101);
+    near(value(c) / was, 1, 1e-9, 'and taken out again');
+    removePoint(c, 0); // (the end, or a corner)
+    eq(viewportFor(moved, c).id, 'big', 'its end taken off');
+    const cut = { ...c, pts: c.pts.slice(0, -40) }; // (cut by something that doesn't know of the list)
+    eq(viewportFor(moved, cut).id, 'big', 'cut short');
+    for (const kind of ['length', 'area']) { const g = traceAs(moved, { ...sets.moveItem(src, map, 0) }, { kind, width: 12 }); if (src.type === 'area') eq([g.error, viewportFor(moved, { page: 0, ...g }).id], [undefined, 'big'], `used for another item's ${kind}`); else if (kind === 'length') eq(viewportFor(moved, { page: 0, ...g }).id, 'big'); }
+  }
+});
+
 test('lining up on another paper size: fitted evenly, or the size it was', async () => {
   const onto = async (size, k, dx = 0, dy = 0) => {
     const src = await PDFDocument.create();
@@ -9340,6 +9367,16 @@ test('another paper size: words in a row, or close together, don\'t decide by th
   // Scans: the size it was on bigger paper.
   al = await sets.alignSheets(await sheet([600, 400], { thick: 4 }), await sheet([720, 400], { thick: 4 }));
   eq(al.how, 'image'); lands(al, 1, 0, 0, [[400, 280]]);
+  // Big paper only a little wider (under 1%): 20 points is still a lot. Faint lines too.
+  const big = async (w, thick) => { const pg = { words: [], thick, k: 4.3 }; return sheet([w, 1728], pg); };
+  for (const thick of [4, 0.2]) {
+    al = await sets.alignSheets(await big(2592, thick), await big(2612, thick));
+    if (!al.unsure) al.T && [[100, 200], [20, 300], [560, 390]].forEach((p) => { const q = [p[0] * 4.3, p[1] * 4.3]; const r = sets.pageMapper(null, null, al.T)(q); near(r[0], q[0], 3, `x, ${thick}`); near(r[1], q[1], 3, `y, ${thick}`); });
+    ok(thick < 1 || !al.unsure, 'the lines tell');
+  }
+  // Scans a few points apart in size: near enough, and not worth asking about.
+  al = await sets.alignSheets(await big(2592, 4), await big(2595, 4));
+  ok(!al.unsure, 'a few points apart');
 });
 
 test('carried Cloud Callouts keep every cloud, bend and joined leg', async () => {
