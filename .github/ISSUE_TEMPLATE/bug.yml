@@ -18,7 +18,7 @@ body:
     attributes:
       label: PlanMark version
       description: PlanMark › About PlanMark (Mac) or Help › About PlanMark (Windows).
-      placeholder: 2026.12.25
+      placeholder: 2027.01.01
   - type: dropdown
     id: computer
     attributes:
