@@ -2403,6 +2403,37 @@ function strokeParts(subs, op, gs, inv, keeps) {
   return { text: s, cutAny };
 }
 
+// A dashed line's dashes, each a line of its own (a dash of no length: a dot), where it was.
+function dashesOf(sp, op, gs, inv) {
+  const pts = apartPoints(sp, op);
+  const u = (isClosed(sp, op) ? [...pts, pts[0]] : pts).map((p) => apply(inv, p));
+  const list = gs.dash.list.length % 2 ? [...gs.dash.list, ...gs.dash.list] : gs.dash.list;
+  const all = list.reduce((x, y) => x + y, 0);
+  const long = u.slice(1).reduce((n, b, i) => n + Math.hypot(b[0] - u[i][0], b[1] - u[i][1]), 0);
+  if (long / all > 20000) throw new Error('A dashed line on this page has too many dashes to go through.');
+  let k = 0;
+  let left = ((gs.dash.from % all) + all) % all;
+  while (left >= list[k]) { left -= list[k]; k = (k + 1) % list.length; }
+  left = list[k] - left;
+  const out = [];
+  let now = u.length && k % 2 === 0 ? [u[0]] : null;
+  const end = () => { if (now) out.push({ pts: now.map((p) => apply(gs.ctm, p)), closed: false }); now = null; };
+  u.slice(1).forEach((b, i) => {
+    const a = u[i];
+    const l = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    for (let at = 0; at < l - 1e-9;) {
+      const go = Math.min(left, l - at);
+      at += go;
+      left -= go;
+      const q = [a[0] + ((b[0] - a[0]) * at) / l, a[1] + ((b[1] - a[1]) * at) / l];
+      now?.push(q);
+      while (left <= 1e-9) { end(); k = (k + 1) % list.length; left = list[k]; if (k % 2 === 0) now = left > 1e-9 ? [q] : [q, q]; }
+    }
+  });
+  end();
+  return out;
+}
+
 // Corners and ends of a line reach further than the line does: if some of one shows where the line beside
 // it doesn't, a hair of the line stays there, to draw it. parts: what stays of each piece of it; dir, u:
 // those pieces' directions and lengths, and its points (in the space its width is in); h: half its
@@ -2491,15 +2522,36 @@ function strokesOutside(job, subs, op, inv, { gs, privateRes, here }) {
   const asDrawn = (list) => `${list.map((sp) => `${pt(sp.pts[0])} m ${sp.pts.slice(1).map((p) => `${pt(p)} l`).join(' ')}${isClosed(sp, op) ? ' h' : ''}`).join(' ')} S `;
   const pt = (p) => { const q = apply(inv, p); return `${fmt(q[0])} ${fmt(q[1])}`; };
   if (!job.sanitize && h <= 0.5) return thin(subs);
+  // (a Snapshot's: a part with no length draws a dot if its ends are round or square, or else nothing)
+  const dot = (sp) => apartPoints(sp, op).length < 2;
+  if (job.sanitize) subs = subs.filter((sp) => !dot(sp) || (gs.cap && (sp.pts.length > 1 || isClosed(sp, op))));
+  if (!subs.length) return '';
   // (a Snapshot's: one whose middle is all outside the boxes loses nothing, and stays as it is)
   const still = job.sanitize ? subs.filter((sp) => lineOf(sp, op).every((b, i, l) => { if (!i && l.length > 1) return true; const k = outsideRanges(l[Math.max(0, i - 1)], b, job.boxes); return k.length === 1 && k[0][0] === 0 && k[0][1] === 1; })) : [];
   if (still.length === subs.length) return asDrawn(subs);
-  // (and a thin line with a long sharp corner, or a dot, is as a thick one)
-  let fine = job.sanitize && h <= 0.5 ? subs.filter((sp) => apartPoints(sp, op).length > 1 && reachOf({ ...sp, pts: toPage ? sp.pts.map((p) => apply(toPage, p)) : sp.pts }, op, onPage) <= 1) : [];
   // See-through (or blended) lines painted at once must stay so, or they'd be darker where they cross:
   // all of them as lines, or all of them as one shape.
   const once = job.sanitize && (gs.seen < 1 || gs.blend || gs.maybeHidden);
-  if (fine.length === subs.length && (!once || !gs.dash || h < 0.05)) return fineText(subs);
+  // The thinnest lines (0 wide is as thin as a screen or printer can draw) have to stay lines: a shape
+  // that thin is next to nothing, or nothing.
+  if (job.sanitize && h < 0.05) {
+    // (dashes cut one by one are painted one by one, so they're made lines without dashes first)
+    if (once && gs.dash) {
+      const text = strokesOutside(job, subs.flatMap((sp) => (dot(sp) ? [sp] : dashesOf(sp, op, gs, inv))), 'S', inv, { gs: { ...gs, dash: null }, privateRes, here });
+      return text && `[] 0 d ${text}[${gs.dash.list.map(fmt).join(' ')}] ${fmt(gs.dash.from)} d `;
+    }
+    const dots = subs.filter(dot);
+    if (dots.length) {
+      subs = subs.filter((sp) => !dot(sp));
+      const shown = dots.map((sp) => sp.pts[0]).filter(([x, y]) => !job.boxes.some((b) => x >= b[0] && x <= b[2] && y >= b[1] && y <= b[3]));
+      const text = subs.length ? strokesOutside(job, subs, op, inv, { gs, privateRes, here }) : '';
+      const at = shown.map((p) => `${pt(p)} m ${pt(p)} l `).join('');
+      return at && !(once && /^[-.\d]/.test(text)) ? `${at}S ${text}` : at + text; // (painted at once, where it's lines)
+    }
+  }
+  // (and a thin line with a long sharp corner, or a dot, is as a thick one)
+  let fine = job.sanitize && h <= 0.5 ? subs.filter((sp) => apartPoints(sp, op).length > 1 && reachOf({ ...sp, pts: toPage ? sp.pts.map((p) => apply(toPage, p)) : sp.pts }, op, onPage) <= 1) : [];
+  if (fine.length === subs.length && (!once || !gs.dash)) return fineText(subs);
   if (once) fine = [];
   const plain = [];
   let s = '';
