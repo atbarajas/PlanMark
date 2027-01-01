@@ -16842,8 +16842,31 @@ test('pins: a log\'s row for an item that\'s only on a pin, or in a PDF\'s own l
   eq(m.log.list.filter((e) => e.k === 'rfi').map((e) => [e.id === 'fromPdf', e.n, e.st, e.t, e.text]), [[true, '1', 'Answered', 'Curb', 'mine'], [false, '5', 'Open', '', '']]);
   eq([m.added, m.changed, m.log.list[0].link, m.log.list.some((e) => e.id === 'co')], [1, 1, 'co', true], 'with the change order it led to');
   const two = P.mergePinLog(pinL(pinE('set', 'rfi', '1')), rows.slice(0, 1), 'rfi', [pinE('fromPdf', 'rfi', '1')]);
-  eq(two.log.list.map((e) => [e.id, e.st]), [['set', 'Answered'], ['fromPdf', 'Answered']], 'two of one number never say different things');
+  eq([two.log.list.map((e) => [e.id, e.st]), two.changed, two.unsure], [[['set', 'Draft']], 0, ['RFI 1']], 'two of one number: neither is guessed at');
   eq(P.mergePinLog({ ...pinL(), gone: ['x'] }, rows.slice(0, 1), 'rfi', [pinE('x', 'rfi', '1')]).log.list[0].id === 'x', false, 'a deleted one isn\'t brought back');
+});
+test('pins: a log\'s row for a number two items have changes neither, unless its title says which', async () => {
+  const P = await import('../src/pins.js');
+  const had = pinL(pinE('a', 'rfi', '12', { t: 'Drainage', st: 'Waiting for answer', text: 'A' }), pinE('b', 'rfi', '12', { t: 'Electrical feeder', text: 'B' }), pinE('co1', 'co', '3', { t: 'X' }), pinE('co2', 'co', '3', { t: 'Y' }), pinE('c', 'rfi', '13'));
+  const bring = (...rows) => P.mergePinLog(had, P.readPinLog([['RFI No.', 'Subject', 'Status', 'CO No.'], ...rows]).rows);
+  const m = bring(['12', 'Drainage response', 'Answered', ''], ['13', '', 'Answered', '3']);
+  eq(m.log.list.filter((e) => e.n === '12'), had.list.slice(0, 2));
+  eq([m.added, m.changed, m.same, m.unsure, m.log.list[4].link], [0, 1, 0, ['RFI 12', 'CO 3'], null], 'named, and counted right; no guess at which change order either');
+  const t = bring(['12', 'drainage ', 'Answered', '']);
+  eq([t.log.list.slice(0, 2).map((e) => [e.st, e.text]), t.changed, t.unsure], [[['Answered', 'A'], ['Draft', 'B']], 1, []], 'the title says which');
+  eq(P.mergePinLog(pinL(pinE('a', 'rfi', '1', { t: 'Electrical' })), P.readPinLog([['RFI No.', 'Subject'], ['1', 'Drainage']]).rows).titles, ['RFI 1'], 'a title it replaces is named');
+});
+test('pins: a change that waited its turn is made to the item as it is by then', async () => {
+  const P = await import('../src/pins.js');
+  const throws = (fn, word) => { let err = null; try { fn(); } catch (e) { err = e; } ok(err && err.message.includes(word), `throws: ${word}`); };
+  const old = pinE('a', 'rfi', '1', { st: 'Draft', text: 'old' });
+  const now = pinL({ ...old, st: 'Answered', text: 'new notes' });
+  eq(P.changeEntry(now, old).list[0], now.list[0], 'only pinned: nothing else');
+  eq(P.changeEntry(now, old, { who: 'County' }).list[0], { ...now.list[0], who: 'County' }, 'only what was changed');
+  throws(() => P.changeEntry({ ...pinL(), gone: ['a'] }, old, { st: 'Void' }), 'deleted');
+  throws(() => P.changeEntry(now, pinE('b', 'rfi', 'RFI-001'), {}, true), 'number');
+  throws(() => P.changeEntry(pinL(old, pinE('b', 'rfi', '2')), old, { n: '02' }), 'number');
+  eq(P.changeEntry(now, pinE('b', 'rfi', '1', { t: 'From a PDF' }), { st: 'Void' }).list.length, 2, 'one that came with its number already is taken in as it is');
 });
 test('pins: a PDF\'s own list follows its set\'s, without its notes or redacted words', async () => {
   const P = await import('../src/pins.js');

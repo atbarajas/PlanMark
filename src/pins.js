@@ -54,6 +54,20 @@ export const withoutEntry = (log, id) => ({
   ...log, gone: [...log.gone.filter((x) => x !== id), id], list: log.list.filter((x) => x.id !== id).map((x) => (x.link === id ? { ...x, link: null } : x)),
 });
 
+// One item changed (patch: only what was changed), pinned (no patch) or made, in the list as it is by now: a save
+// ahead of this one may have changed it since `e` was read. e itself goes in only when the list doesn't have it
+// (isNew, or known from a pin or a PDF's own list). Throws rather than bring back a deleted item, or (PinTaken)
+// give two the same number.
+export class PinTaken extends Error {}
+export function changeEntry(log, e, patch = {}, isNew = false) {
+  const was = log.list.find((x) => x.id === e.id);
+  if (!was && log.gone.includes(e.id)) throw new Error(`${pinName(e)} was deleted meanwhile.`);
+  const now = { ...(was || { ...newEntry(e.k), ...e }), ...patch };
+  const same = (isNew || 'n' in patch) && log.list.find((x) => x.id !== e.id && pinKey(x.k, x.n) === pinKey(now.k, now.n));
+  if (same) throw new PinTaken(`The number ${pinLabel(now)} was taken meanwhile${same.t ? `, by “${same.t}”` : ''}.`);
+  return withEntry(log, now);
+}
+
 // A PDF's own list, brought up to date with its set's: an item both have says what the set's does (so the PDF
 // opened without its set doesn't go back to an old status), and one deleted from the set is gone. Notes, amounts
 // and documents aren't copied into the PDF, nor words redacted from it. The same list when nothing changes.
@@ -304,39 +318,45 @@ export function readPinLog(cells) {
 // Puts a log's rows in the list: a number that's there already is brought up to date (an empty cell changes
 // nothing), others are added. k: the kind of rows that don't say. known: items that are only on pins or in a
 // PDF's own list so far: a row for one updates it (and takes it into this list) rather than make it again.
-// → { log, added, changed, same, twice: numbers the log has more than once, notes: items whose notes it replaces }
+// A number that two different items have is left alone, unless the row's title is that of just one of them.
+// → { log, added, changed, same, twice: numbers the log has more than once, unsure: ones two items here have,
+//   notes, titles: items whose notes or title it replaces }
 export function mergePinLog(log, rows, k = 'rfi', known = []) {
   let out = log || emptyPins();
-  const by = new Map(); // number → its items (two, when a PDF came with one of its own)
+  const by = new Map(); // number → its items (two, when a PDF came with one of its own, say)
   const have = new Set(out.list.map((e) => e.id));
   for (const e of [...out.list, ...known.filter((e) => !have.has(e.id) && !out.gone.includes(e.id)).map((e) => newEntry(e.k, e))]) { const key = pinKey(e.k, e.n); by.set(key, [...(by.get(key) || []), e]); }
-  const notes = new Set();
+  const notes = new Set(); const titles = new Set(); const unsure = new Set(); let skipped = 0;
   const seen = new Set(); const twice = new Set(); const fresh = new Set(); const edited = new Set(); const links = [];
   for (const r of rows) {
     const kind = r.k || k;
     const key = pinKey(kind, r.n);
     if (seen.has(key)) { twice.add(pinLabel({ k: kind, n: r.n })); continue; } // (the first one counts)
     seen.add(key);
-    const had = by.get(key);
-    const now = (had || [newEntry(kind, { n: r.n, st: r.st || undefined })]).map((was) => {
-      const e = { ...was };
-      for (const f of ['t', 'st', 'who', 'text', ...DATES]) if (r[f]) e[f] = r[f];
-      for (const s of r.said || []) if (!e.text.split('\n').includes(s)) e.text = [e.text, s].filter(Boolean).join('\n');
-      if (r.amt != null) e.amt = r.amt;
-      if (!had) { if (!e.st) e.st = PIN_KINDS[kind].st[0][0]; } else if (JSON.stringify(was) === JSON.stringify(e)) return was;
-      else edited.add(key);
-      if (was.text && !e.text.includes(was.text)) notes.add(pinLabel(e));
-      out = withEntry(out, e);
-      return e;
-    });
-    if (!had) fresh.add(key);
-    if (r.led && kind !== 'co') links.push([key, pinKey('co', r.led)]);
-    by.set(key, now);
+    const had = by.get(key) || [];
+    const named = had.filter((x) => r.t && flat(x.t).toLowerCase() === flat(r.t).toLowerCase());
+    const was = had.length > 1 ? (named.length === 1 ? named[0] : null) : had[0];
+    if (had.length > 1 && !was) { unsure.add(pinLabel(had[0])); skipped++; continue; }
+    const e = was ? { ...was } : newEntry(kind, { n: r.n, st: r.st || undefined });
+    for (const f of ['t', 'st', 'who', 'text', ...DATES]) if (r[f]) e[f] = r[f];
+    for (const s of r.said || []) if (!e.text.split('\n').includes(s)) e.text = [e.text, s].filter(Boolean).join('\n');
+    if (r.amt != null) e.amt = r.amt;
+    if (r.led && kind !== 'co') links.push([e.id, pinKey('co', r.led)]);
+    if (was && JSON.stringify(was) === JSON.stringify(e)) continue;
+    if (was) edited.add(e.id); else { if (!e.st) e.st = PIN_KINDS[kind].st[0][0]; fresh.add(e.id); }
+    if (was?.text && !e.text.includes(was.text)) notes.add(pinLabel(e));
+    if (was?.t && flat(was.t) !== flat(e.t)) titles.add(pinLabel(e));
+    by.set(key, was ? had.map((x) => (x === was ? e : x)) : [e]);
+    out = withEntry(out, e);
   }
-  for (const [key, led] of links) {
-    const to = by.get(led)?.[0];
-    if (!to) continue;
-    for (const e of by.get(key)) if (e.link !== to.id) { out = withEntry(withEntry(out, out.list.find((x) => x.id === to.id) || to), { ...(out.list.find((x) => x.id === e.id) || e), link: to.id }); if (!fresh.has(key)) edited.add(key); }
+  const all = (id) => out.list.find((x) => x.id === id) || [...by.values()].flat().find((x) => x.id === id);
+  for (const [id, led] of links) {
+    const to = by.get(led) || [];
+    if (to.length > 1) { unsure.add(pinLabel(to[0])); continue; }
+    const e = all(id);
+    if (!to[0] || e.link === to[0].id) continue;
+    out = withEntry(withEntry(out, all(to[0].id)), { ...e, link: to[0].id });
+    if (!fresh.has(id)) edited.add(id);
   }
-  return { log: out, added: fresh.size, changed: edited.size, same: seen.size - fresh.size - edited.size, twice: [...twice], notes: [...notes] };
+  return { log: out, added: fresh.size, changed: edited.size, same: Math.max(0, seen.size - fresh.size - edited.size - skipped), twice: [...twice], unsure: [...unsure], notes: [...notes], titles: [...titles] };
 }

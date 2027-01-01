@@ -15,7 +15,7 @@ import { sheetChanges, markupsToCheck, revisionReportPdf } from './revreport.js'
 import { ocrPage, ocrRegion } from './ocr.js';
 import { summaryPdf } from './summary.js';
 import { emptyPlan, cleanPlan, nextPlanNo, withChange, withoutChange, planFigures, planChangePdf, planName, revText, limitText, workKey, redactPlan, followPages, signedQty, signedMoney, COLORS as PLAN_COLORS } from './planchange.js';
-import { followSet, pinTold, pinTwice, PIN_KINDS, PIN_COLUMNS, emptyPins, cleanPins, newEntry, withEntry, withoutEntry, pinClosed, pinLate, pinLabel, pinName, pinDay, pinSize, refreshPin, newPinMarkup, pinStale, isPin, pinKey, nextPinNo, pinRows, filterPins, pinSummary, pinPlaces, pinCells, redactPins, readPinLog, mergePinLog } from './pins.js';
+import { changeEntry, PinTaken, followSet, pinTold, pinTwice, PIN_KINDS, PIN_COLUMNS, emptyPins, cleanPins, newEntry, withEntry, withoutEntry, pinClosed, pinLate, pinLabel, pinName, pinDay, pinSize, refreshPin, newPinMarkup, pinStale, isPin, pinKey, nextPinNo, pinRows, filterPins, pinSummary, pinPlaces, pinCells, redactPins, readPinLog, mergePinLog } from './pins.js';
 import { letterPdf, LETTER_KINDS } from './letter.js';
 import { peekText, replaceText, inQuad, standardFontFor } from './textedit.js';
 import { textLineAt, textParagraphAt } from './textblocks.js';
@@ -11347,6 +11347,8 @@ function withPinsNow(items) {
 // Puts a changed list in its place and keeps it. make(list) gives the new one; add(list): a pin to put on the
 // sheet with it. Gives the list kept, or null when it couldn't be (nothing is changed then).
 // A set's list changes here only once the set is saved: until then everything shows, and saves, the old one.
+// So make() may be given a later list than the one on screen when this was asked for: it must change only what
+// was asked (see changeEntry). Throws PinTaken when a number was taken meanwhile.
 async function keepPins(make, add = null) {
   if (state.live) { alert('RFIs, submittals and change orders can be looked at, but not added or changed, during a live session. End or leave the session first.'); return null; }
   const was = pinLogNow();
@@ -11355,8 +11357,9 @@ async function keepPins(make, add = null) {
   const noMarks = () => { const lk = state.sigLock; if (!lk || lk.p > 2) return false; alert(`This PDF is ${sigLockText(lk)}, so ${add ? 'a pin can\'t be added' : 'its list can\'t be changed'} without breaking the signature.`); return true; };
   if (!pinsOnSet()) {
     if (noMarks() || !(await allowed('annotate')) || tab !== active) return null;
+    let log;
+    try { log = make(state.pinLog || emptyPins()); } catch (err) { if (err instanceof PinTaken) throw err; alert(`That wasn't kept.\n\n${err.message || err}`); return null; }
     begin();
-    const log = make(state.pinLog || emptyPins());
     state.pinLog = log;
     if (add) state.items.push(add(log));
     syncPins();
@@ -11374,7 +11377,7 @@ async function keepPins(make, add = null) {
     log = { ...log, list: log.list.map(({ set: _from, ...e }) => e) }; // (an item taken in from a PDF's list is this set's now)
     return log;
   };
-  try { ok = await saveSet(set, { pins }); } catch (err) { why = err.message || String(err); }
+  try { ok = await saveSet(set, { pins }); } catch (err) { if (err instanceof PinTaken && dset === set) throw err; why = err.message || String(err); }
   if (!ok) {
     if (dset !== set) { $('#hint').textContent = 'That wasn\'t kept: the set was opened again, or another one was opened, meanwhile.'; return null; }
     alert(`That couldn't be saved in the set, so it wasn't kept.${why ? `\n\n${why}` : ''}`);
@@ -11401,23 +11404,31 @@ function putPin(tab, pdf, mark) {
 
 // -- placing a pin --
 let pinToPlace = null; // the item whose pin the next click places (from the list); else the click asks
-async function pinAt(pv, p, id = null) {
+async function pinAt(pv, p, id = null, again = {}) { // (again: what was typed, when its number was taken meanwhile)
   if (state.live) { alert('Pins for RFIs, submittals and change orders can\'t be added during a live session. End or leave the session first.'); return; }
   if (pinLogNow() === undefined) { alert(PIN_LIST_BAD); return; }
   const tab = active; const pdf = state.pdf; const page = pv.index;
   let e = id && (pinLogNow()?.list.find((x) => x.id === id) || state.items.find((it) => isPin(it) && it.pin.id === id)?.pin);
+  let patch = {}; let isNew = false;
   if (!e) {
-    const r = await pinDialog(null, { placing: true, found: pinsFound() });
+    const r = await pinDialog(null, { placing: true, found: pinsFound(), ...again });
     if (r?.act !== 'save') return;
-    e = r.e;
+    ({ e, isNew } = r);
+    if (!isNew) { e = r.was; patch = pinPatch(r.was, r.e); }
   }
   if (tab !== active || pdf !== state.pdf) { $('#hint').textContent = 'No pin was placed: another PDF came to the front.'; return; }
   const vp = pv.pdfPage.getViewport({ scale: 1 });
   let mark = null;
-  const log = await keepPins((l) => withEntry(l, { ...newEntry(e.k), ...e }), (l) => {
+  let log = null;
+  try { log = await keepPins((l) => changeEntry(l, e, patch, isNew), (l) => {
     mark = newItem('flag', page, newPinMarkup(l.list.find((x) => x.id === e.id), l, p, pinSize(vp.width, vp.height), pv.rotate || 0, textWidth));
     return mark;
-  });
+  }); } catch (err) {
+    if (!(err instanceof PinTaken)) throw err;
+    if (tab === active && pdf === state.pdf && isNew) await pinAt(pv, p, null, { draft: { ...e, n: '' }, say: `${err.message} This is the next one.` });
+    else alert(`No pin was placed.\n\n${err.message}${e.t ? `\n\n“${e.t}” wasn't added to the list.` : ''}`);
+    return;
+  }
   if (!log || !mark || !find(mark.id)) return;
   select(mark.id);
   $('#hint').textContent = `${pinName(e)} is pinned here. Double-click the pin to see it; drag it to move it.`;
@@ -11466,10 +11477,20 @@ const pinElsewhere = (e, pin) => {
 };
 // Items the list here doesn't have, as far as they're known: on this PDF's pins and in its own list, and (log:
 // the list window's rows) in the set's other PDFs.
-const pinsFound = () => pinRows(pinLogNow(), state.items.filter(isPin).map((it) => ({ it, where: '' })), [...(state.pinLog?.list || []), ...($('#pinsDlg').open ? pinRowsNow.map((r) => r.e) : [])]).filter((r) => r.found).map((r) => r.e);
+const pinsFound = () => pinRows(pinLogNow(), state.items.filter(isPin).map((it) => ({ it, where: '' })), [...(pinsOnSet() ? pinsOfPdf(state.pinLog, state.fileHandle?.path) : state.pinLog?.list || []), ...($('#pinsDlg').open ? pinRowsNow.map((r) => r.e) : [])]).filter((r) => r.found).map((r) => r.e);
 async function changePin(e, patch, pin = null) {
   if (pinElsewhere(e, pin) && !confirm(`${pinName(e)} is kept in another list (a drawing set's, or another PDF's), which isn't open.\n\nIt's best to open that set and change it there. What you change here is only in this PDF, and the set's list replaces it the next time this PDF is opened with the set.\n\nChange it here anyway?`)) return false;
-  return !!(await keepPins((log) => withEntry(log, { ...newEntry(e.k), ...(log.list.find((x) => x.id === e.id) || e), ...patch })));
+  return !!(await keepPins((log) => changeEntry(log, e, patch)));
+}
+const pinPatch = (was, now) => Object.fromEntries(Object.entries(now).filter(([k, v]) => JSON.stringify(v) !== JSON.stringify(was[k])));
+// The items in a PDF's own list, with their documents as found from the set's folder (they're kept as found from
+// the PDF's: from another folder that's another file, or none).
+function pinsOfPdf(log, path) {
+  return (log?.list || []).filter((e) => !log.gone.includes(e.id)).map((e) => {
+    if (!e.doc) return e;
+    const abs = path && resolvePath(path, e.doc);
+    return { ...e, doc: abs ? relativePath(dset.path, abs) : '' };
+  });
 }
 
 // -- its document --
@@ -11490,14 +11511,14 @@ async function openPinDoc(e) {
 // id's item, or a new one. placing: it's for a pin on the sheet, so one already in the list can be picked.
 // → null, or { act: 'save' | 'place' | 'delete' | 'doc' | 'plan' | 'go', e, pin }
 let pinRowsNow = []; // (the rows of the list window, so an item's sheets can be shown)
-async function pinDialog(e, { placing = false, pins = [], found = [] } = {}) {
+async function pinDialog(e, { placing = false, pins = [], found = [], draft = null, say = '' } = {}) {
   const dlg = $('#pinDlg');
   if (dlg.open) return null;
   const log = pinLogNow();
   const mine = log?.list || [];
   const list = [...mine, ...found.filter((x) => x.id !== e?.id)];
   const plans = (pinsOnSet() ? cleanPlan(dset.planChanges) : state.planChanges)?.list || [];
-  let cur = e || newEntry(store.get('pinKind', 'rfi'));
+  let cur = draft || e || newEntry(store.get('pinKind', 'rfi'));
   let doc = '';
   const fill = () => {
     const isNew = !e && !list.some((x) => x.id === cur.id);
@@ -11554,10 +11575,11 @@ async function pinDialog(e, { placing = false, pins = [], found = [] } = {}) {
   const finish = (act, more = {}) => {
     const x = read();
     if (!x.n) { err('Type its number.', $('#pneNo')); return; }
-    const same = list.find((y) => y.id !== x.id && pinKey(y.k, y.n) === pinKey(x.k, x.n));
+    const had = e || list.find((y) => y.id === x.id); // (two that came with one number can each still be changed)
+    const same = (!had || had.n !== x.n) && list.find((y) => y.id !== x.id && pinKey(y.k, y.n) === pinKey(x.k, x.n));
     if (same) { err(`${pinName(same)} is in the list already${same.t ? `: ${same.t}` : ''}. Use another number${placing ? ', or pick it under Item' : ''}.`, $('#pneNo')); return; }
     if (x.amt !== null && x.amt !== undefined && !Number.isFinite(x.amt)) { err('The amount isn\'t a number.', $('#pneAmt')); return; }
-    out = { act, e: x, ...more };
+    out = { act, e: x, was: had ? { ...newEntry(had.k), ...had } : null, isNew: !had, ...more };
     dlg.close('ok');
   };
   let out = null;
@@ -11582,6 +11604,7 @@ async function pinDialog(e, { placing = false, pins = [], found = [] } = {}) {
     doc = rel; docShown();
   };
   fill();
+  if (say) err(say);
   const shown = showDialog(dlg);
   (e ? $('#pneStatus') : $('#pneTitle')).focus();
   await shown;
@@ -11591,7 +11614,7 @@ async function pinDialog(e, { placing = false, pins = [], found = [] } = {}) {
 $('#pinDlg').addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.matches('input, select') && !e.isComposing) { e.preventDefault(); $('#pneSave').click(); } });
 
 // Opens an item, and does what's picked there. rows: the list window's, when it's open.
-async function editPin(id) {
+async function editPin(id, again = {}) {
   const log = pinLogNow();
   if (log === undefined) { alert(PIN_LIST_BAD); return; }
   const onSheet = state.items.filter((it) => isPin(it) && it.pin.id === id);
@@ -11600,12 +11623,16 @@ async function editPin(id) {
   if (!was) return;
   const e = { ...newEntry(was.k), ...was };
   const pins = row?.pins || onSheet.map((it) => ({ it, where: hasLabels() ? pageLabel(it.page) : `p.${it.page + 1}` }));
-  const r = await pinDialog(e, { pins, found: pinsFound() });
+  const r = await pinDialog(e, { pins, found: pinsFound(), ...again });
   if (!r) return;
   if (r.act === 'delete') { await deletePin(e, pins); return; }
   // (only what was changed here: another change to it may have been saved while the window was open)
-  const patch = Object.fromEntries(Object.entries(r.e).filter(([k, v]) => JSON.stringify(v) !== JSON.stringify(e[k])));
-  if (Object.keys(patch).length && !(await changePin(e, patch, onSheet[0]?.pin))) return;
+  const patch = pinPatch(e, r.e);
+  try { if (Object.keys(patch).length && !(await changePin(e, patch, onSheet[0]?.pin))) return; } catch (err) {
+    if (!(err instanceof PinTaken)) throw err;
+    await editPin(id, { draft: { ...r.e, n: e.n }, say: err.message });
+    return;
+  }
   if (r.act === 'save') { if ($('#pinsDlg').open) await loadPins(); return; }
   $('#pinsDlg').close();
   if (r.act === 'place') startPin(e.id);
@@ -11664,7 +11691,7 @@ async function collectPins(scope) {
     for (const [path, sheets] of byPath) {
       let f;
       try { f = await readPinFile(path); } catch (err) { console.warn('Pins', path, err); unread.push(baseName(path)); continue; }
-      if (f.log) more.push(...f.log.list.filter((e) => !f.log.gone.includes(e.id)));
+      more.push(...pinsOfPdf(f.log, path));
       for (const it of f.pins) {
         const hit = sheets.find((x) => (x.ver.page || 0) === it.page);
         if (hit) pins.push({ it, path, ...hit, where: hit.sheet.number || baseName(path) });
@@ -11731,8 +11758,15 @@ $('#pnlBody').onclick = async (ev) => {
 $('#pnlBody').onkeydown = (ev) => { if (ev.key === 'Enter' && ev.target.matches('tr')) { ev.preventDefault(); ev.target.click(); } };
 $('#pinsDlg form').onsubmit = (ev) => { if (ev.submitter?.value !== 'cancel') ev.preventDefault(); };
 $('#pnlNew').onclick = async () => {
-  const r = await pinDialog(null, { found: pinsFound() });
-  if (r?.act === 'save' && await keepPins((log) => withEntry(log, r.e))) await loadPins();
+  for (let again = {}; again;) {
+    const r = await pinDialog(null, { found: pinsFound(), ...again });
+    again = null;
+    if (r?.act !== 'save') return;
+    try { if (await keepPins((log) => changeEntry(log, r.e, {}, true))) await loadPins(); } catch (err) {
+      if (!(err instanceof PinTaken)) throw err;
+      again = { draft: { ...r.e, n: '' }, say: `${err.message} This is the next one.` };
+    }
+  }
 };
 
 // Writes the pins in the set's PDFs that aren't open as the list has them now. One PDF at a time, each only if
@@ -11837,14 +11871,21 @@ $('#pnlImport').onclick = async () => {
   const m = mergePinLog(pinLogNow(), got.rows, k, known);
   const words = [...new Map(got.rows.filter((r) => r.st && !PIN_KINDS[r.k || k].st.some(([s]) => s.toLowerCase() === r.st.toLowerCase())).map((r) => [r.st.toLowerCase(), r.st])).values()];
   const quoted = (shut) => words.filter((st) => pinClosed({ k: 'rfi', st }) === shut).slice(0, 8).map((s) => `“${s.slice(0, 40)}”`).join(', ');
+  const few = (l) => `${l.slice(0, 8).join(', ')}${l.length > 8 ? ` and ${l.length - 8} more` : ''}`;
+  const unsure = m.unsure.length ? `More than one item here has the number ${few(m.unsure)}, so the log's rows for ${m.unsure.length === 1 ? 'it' : 'them'} are left out. Delete or renumber the one that isn't right, then bring the log in again.` : '';
   const more = [
-    m.notes.length ? `The log's notes take the place of the ones here for ${m.notes.slice(0, 8).join(', ')}${m.notes.length > 8 ? ` and ${m.notes.length - 8} more` : ''}.` : '',
+    unsure,
+    m.titles.length ? `The log has another title, which takes the place of the one here, for ${few(m.titles)}. Check that they're the same items.` : '',
+    m.notes.length ? `The log's notes take the place of the ones here for ${few(m.notes)}.` : '',
     quoted(true) ? `Counted as closed: ${quoted(true)}.` : '', quoted(false) ? `Counted as still open: ${quoted(false)}.` : '',
     now.unread.length ? `${plural(now.unread.length, 'PDF')} couldn't be read. An item that's only in there may come in a second time.` : '',
   ].filter(Boolean).map((s) => `\n\n${s}`).join('');
-  if (!m.added && !m.changed) { alert(`Everything in ${name} is in the list already.`); return; }
+  if (!m.added && !m.changed) { alert(unsure ? `Nothing in ${name} was brought in.\n\n${unsure}` : `Everything in ${name} is in the list already.`); return; }
   if (!confirm(`Bring in ${name}?\n\n${m.added} new, ${m.changed} changed, ${m.same} the same. Items are matched by kind and number, and an empty cell changes nothing.${m.twice.length ? `\n\nIn the log more than once (the first row is used): ${m.twice.slice(0, 8).join(', ')}.` : ''}${got.odd ? `\n\n${plural(got.odd, 'date')} couldn't be read. What the cell says is added to the item's notes.` : ''}${more}`)) return;
-  if (await keepPins((log) => mergePinLog(log, got.rows, k, known).log)) { await loadPins(); $('#pnlNote').textContent = `${m.added} added and ${m.changed} changed from ${name}.`; }
+  // (worked out again on the list as it is when it's saved. If that would do something else than was just said, it stops.)
+  const told = (x) => JSON.stringify([x.added, x.changed, x.unsure, x.titles, x.notes]);
+  const kept = await keepPins((log) => { const x = mergePinLog(log, got.rows, k, known); if (told(x) !== told(m)) throw new Error('The list was changed meanwhile. Bring the log in again.'); return x.log; });
+  if (kept) { await loadPins(); $('#pnlNote').textContent = `${m.added} added and ${m.changed} changed from ${name}. ${$('#pnlNote').textContent}`.trim(); }
 };
 
 // -- for the as-built closeout --

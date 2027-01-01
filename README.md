@@ -932,7 +932,8 @@ has its own.
 - **New revisions:** pins are copied to the same spots with the other markups (Slip Sheet, or a set's Add drawings). You
   can also copy only the pins. Check them on the new sheet.
 - **Import log…** brings in the log you keep in Excel (.xlsx with the log on its first sheet, or .csv). Items are matched
-  by kind and number, so the same log can come in again. Empty cells change nothing. A date that can't be read is added
+  by kind and number, so the same log can come in again. If two items have that number, neither is
+  changed unless the title says which, and PlanMark names them. Empty cells change nothing. A date that can't be read is added
   to the item's notes. Before anything goes in, PlanMark names the items whose notes the log replaces, and says which of
   the log's own statuses it counts as closed. One that only partly says so ("Approved, resubmit") counts as open. **Export Excel** and **Export PDF**
   save the list as it's shown.
