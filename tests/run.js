@@ -10440,6 +10440,59 @@ function xlTypeIn(parts, ref, text) {
   parts.set(path, new XMLSerializer().serializeToString(d));
 }
 
+test('Excel link: a markup on a superseded sheet keeps its row and notes, and Totals leave it out', async () => {
+  const w = await writeLinked(null, { pdf: 'Plan.pdf', columns: xlCols, rows: [xlRow('a1', 'Slab', 100)] });
+  const parts = await xlParts(w.bytes);
+  xlTypeIn(parts, 'Q4', 'my own note'); // (the person's own column, beside PlanMark's)
+  // Slip-sheeted: a1 is on the old sheet now, its copy b1 on the new one.
+  const rows = [{ ...xlRow('a1', 'Slab', 100, { unit: 'SF (superseded)', comment: 'typed note' }), old: true }, { ...xlRow('a2', 'Gone', 5, { unit: 'SF (superseded)' }), old: true }, xlRow('b1', 'Slab', 100)];
+  const w2 = await writeLinked(xlZip(parts), { pdf: 'Plan.pdf', columns: xlCols, rows });
+  const r = await readLinked(w2.bytes);
+  eq([r.rows.get('a1').type, r.rows.get('a1').comment, r.rows.get('a1').unit], ['Area', 'typed note', 'SF (superseded)'], 'not marked as deleted');
+  const first = await readXlsx(w2.bytes);
+  eq([first[3][0], first[3][16]], ['a1', 'my own note'], 'on the same row, beside the person\'s own note');
+  const t = (await xlParts(w2.bytes)).get('xl/worksheets/sheet2.xml');
+  eq((t.match(/SUMIFS/g) || []).length, 1, 'one total, Slab in SF: none for superseded rows');
+  ok(/aren't added/.test(t), 'and Totals says so');
+});
+
+// (Excel's SUMIFS takes Pipe and PIPE for the same)
+test('Excel link: one total for a subject spelled in capitals or not, also in a workbook that had two', async () => {
+  const go = async (old, rows) => {
+    const w = await writeLinked(old, { pdf: 'Plan.pdf', columns: xlCols, rows });
+    ok(!w.problem, w.problem);
+    const d = new DOMParser().parseFromString((await xlParts(w.bytes)).get('xl/worksheets/sheet2.xml'), 'application/xml');
+    return { bytes: w.bytes, rows: [...d.getElementsByTagName('row')].slice(3).map((r) => [...r.getElementsByTagName('c')].map((c) => (c.getElementsByTagName('f')[0] ? 'sum' : c.textContent))) };
+  };
+  let t = await go(null, [xlRow('a', 'Pipe', 50), xlRow('b', 'PIPE', 25), xlRow('c', 'Curb', 5)]);
+  eq(t.rows, [['Curb', 'SF', 'sum', 'sum'], ['Pipe', 'SF', 'sum', 'sum']]);
+  t = await go(t.bytes, [xlRow('a', 'PIPE', 50), xlRow('c', 'Curb', 5)]);
+  eq(t.rows, [['Curb', 'SF', 'sum', 'sum'], ['PIPE', 'SF', 'sum', 'sum']], 'renamed: the same row, so formulas pointing at it still work');
+  // As an older PlanMark left it: a row for each spelling.
+  const two = await go(null, [xlRow('a', 'Pipe', 50), xlRow('b', 'Pope', 25)]);
+  const was = new Map([...await xlParts(two.bytes)].map(([n, x]) => [n, x.replaceAll('Pope', 'PIPE')]));
+  t = await go(xlZip(was), [xlRow('a', 'Pipe', 50), xlRow('b', 'PIPE', 25)]);
+  eq(t.rows, [['Pipe', 'SF', 'sum', 'sum'], ['PIPE', 'SF', '0', '0']], 'the second stays where it is, at zero');
+  eq((await go(t.bytes, [xlRow('b', 'PIPE', 25)])).rows, t.rows, 'and stays so');
+  // Sorted in Excel with the zero first: the total stays on its own row, for what points at it.
+  const parts = await xlParts(t.bytes);
+  const d = new DOMParser().parseFromString(parts.get('xl/worksheets/sheet2.xml'), 'application/xml');
+  const [one, other] = [...d.getElementsByTagName('row')].slice(3);
+  const at = [one.getAttribute('r'), other.getAttribute('r')];
+  const put = (row, n) => { row.setAttribute('r', n); for (const c of row.getElementsByTagName('c')) c.setAttribute('r', c.getAttribute('r').replace(/\d+/, n)); };
+  put(other, at[0]); put(one, at[1]); one.parentNode.insertBefore(other, one);
+  parts.set('xl/worksheets/sheet2.xml', new XMLSerializer().serializeToString(d));
+  const sorted = [['PIPE', 'SF', '0', '0'], ['Pipe', 'SF', 'sum', 'sum']];
+  t = await go(xlZip(parts), [xlRow('a', 'Pipe', 50), xlRow('b', 'PIPE', 25)]);
+  eq(t.rows, sorted, 'sorted: the same row has the total');
+  eq((await go(t.bytes, [xlRow('a', 'PIPE', 50), xlRow('b', 'PIPE', 25)])).rows, sorted, 'again, and with the spelling changed');
+});
+test('Excel link: a subject with * ? or < in it is looked for as it is written', async () => {
+  const w = await writeLinked(null, { pdf: 'Plan.pdf', columns: xlCols, rows: [xlRow('a', 'Pipe*', 50), xlRow('b', 'Pipe A', 25)] });
+  const x = (await xlParts(w.bytes)).get('xl/worksheets/sheet2.xml');
+  eq([(x.match(/SUMIFS/g) || []).length, (x.match(/SUBSTITUTE/g) || []).length], [2, 6], 'only the one that needs it');
+});
+
 test('Excel link: a new workbook reads back, and Excel edits are told from PlanMark\'s values', async () => {
   const rows = [xlRow('a1', 'Slab', 1200.5), xlRow('a2', 'Walk', 300, { status: 'Open', 'c:x2': '5' })];
   const w = await writeLinked(null, { pdf: 'Plan.pdf', columns: xlCols, rows });

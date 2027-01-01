@@ -13233,16 +13233,20 @@ function xlHold(cols = xlColumns()) {
 }
 const sameHold = (a, b) => !!a && !!b && a.pdf === b.pdf && a.key === b.key;
 
-// The measurements, one row each (AI markups waiting for review are left out, as from the totals).
+// The measurements, one row each (AI markups waiting for review are left out, as from the totals). One on an
+// old sheet kept behind its new revision keeps its row, and what's typed there, but its unit says
+// "ft (superseded)", so Totals, which add up by subject and unit, don't count it again (old: true).
 function xlRows(cols, only = () => true, items = state.items) {
+  const olds = oldSheets(items, state.pages.length);
   return items.filter((it) => xlHas(it) && only(it)).map((it) => {
+    const old = olds.has(it.page);
     const count = it.type === 'count';
     const info = count ? null : measureInfo(items, it);
     const cells = {
       id: it.id, page: pageLabel(it.page), type: TYPE_NAMES[it.type] || it.type, subject: subjectOf(it),
       label: count ? '' : it.label || '',
       qty: count ? it.pts?.length || 1 : info && Number.isFinite(info.value) ? info.value : '',
-      unit: count ? 'ea' : info?.unit ?? '',
+      unit: `${count ? 'ea' : info?.unit ?? ''}${old ? ' (superseded)' : ''}`.trim(),
       perim: info?.perim && Number.isFinite(info.perim.value) ? info.perim.value : '', perimUnit: info?.perim?.unit ?? '',
       depth: it.type === 'volume' ? info?.depthLabel || formatLength(it.depth || 0, info?.viewport?.scale.display || 'ft-in', true) : '',
       layer: it.layer || '', status: it.status ? statusInfo(it.status)[1] : '', assignee: it.assignee || '', comment: it.comment || '',
@@ -13252,7 +13256,7 @@ function xlRows(cols, only = () => true, items = state.items) {
       const v = it.cols?.[c.col.id];
       cells[c.k] = c.col.type === 'formula' ? colNumber(c.col, it) : c.col.type === 'yesno' ? (v ? 'Yes' : '') : v ?? '';
     }
-    return { id: it.id, cells };
+    return { id: it.id, cells, ...(old ? { old } : {}) };
   });
 }
 
