@@ -85,3 +85,53 @@ jobs:
             --property:PlacementOnly=true --source "$RUNNER_TEMP/no-packages" \
             --output "$RUNNER_TEMP/placement-check"
           dotnet "$RUNNER_TEMP/placement-check/pdfium-check.dll" --place
+      # These two tests freeze and end page-drawing helpers on purpose. So each keeps all it makes in a folder of its
+      # own, whose random name is in the command line of every program it starts: however the step ends, what still
+      # runs from that folder is ended for good (a frozen program doesn't act on less), and nothing else is. "wait" is
+      # there because bash only acts on being stopped once the command it's waiting on itself is done.
+      - name: Does Windows cope with page-drawing helpers that freeze or quit?
+        timeout-minutes: 6
+        run: |
+          dir="$(mktemp -d "$RUNNER_TEMP/render-pool.XXXXXXXX")"
+          cleanup() {
+            status=$?
+            trap '' INT TERM
+            for _ in 1 2 3 4 5; do pkill -KILL -f "$dir/" || break; sleep 0.2; done
+            rm -rf "$dir" || true
+            exit "$status"
+          }
+          trap cleanup EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          # The .NET above, and no packages: as for the printed sheets.
+          mkdir "$dir/no-packages"
+          export NUGET_PACKAGES="$dir/nuget" NUGET_HTTP_CACHE_PATH="$dir/nuget-http"
+          dotnet build tests/render-pool/render-pool.csproj --configuration Release --disable-build-servers \
+            --source "$dir/no-packages" --property:BaseIntermediateOutputPath="$dir/obj/" --output "$dir/out" &
+          wait $!
+          dotnet "$dir/out/render-pool.dll" &
+          wait $!
+      - name: Does the Mac cope with page-drawing helpers that freeze or quit?
+        timeout-minutes: 5
+        run: |
+          # (The test's made-up PDFs go in macOS's own folder for temporary files, whatever TMPDIR says: in one with the
+          # test's process number in its name. It clears that away itself, but not when it's stopped.)
+          own="" temp="$(getconf DARWIN_USER_TEMP_DIR)"
+          dir="$(mktemp -d "$RUNNER_TEMP/render-helpers.XXXXXXXX")"
+          cleanup() {
+            status=$?
+            trap '' INT TERM
+            for _ in 1 2 3 4 5; do pkill -KILL -f "$dir/" || break; sleep 0.2; done
+            rm -rf "$dir" ${own:+"$own"} || true
+            exit "$status"
+          }
+          trap cleanup EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          export TMPDIR="$dir/" # (for the compiler)
+          xcrun swiftc -parse-as-library -swift-version 5 mac/pdfium.swift mac/tests/render-helpers.swift \
+            -o "$dir/render-helpers" &
+          wait $!
+          "$dir/render-helpers" &
+          own="${temp%/}/PlanMark-render-test-$!"
+          wait $!
