@@ -1082,6 +1082,7 @@ async function openBytesNow(bytes, name, handle, opts = {}) {
     // Signed files are never rewritten (that would break the signatures): saves are added at the end.
     state.sigs = saveDir === null ? await readSignatures(asOnDisk, cryptPw(res.crypt)) : [];
     computeSigLock();
+    renderSigs(); // (also with none: the panel may be open)
     syncPins();
     state.itemsAtOpen = JSON.stringify(state.items);
     state.planAtOpen = state.planChanges;
@@ -38024,6 +38025,7 @@ function newTabSession() {
   const s = newBlankSession(curPane);
   showInPane(curPane, s);
   activate(s);
+  renderSigs(); // (the Signatures panel lets go of the PDF left behind)
 }
 
 // The same file: on Windows whatever the letter case or slashes ("Sheet A.pdf" is "sheet a.PDF").
