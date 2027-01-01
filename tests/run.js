@@ -24,7 +24,7 @@ import * as pageOps from '../src/pages.js';
 import { batesSettings, formatBates, batesPlan, batesRange, withBatesSlot, withoutBates, usesBates, batesFileOrder } from '../src/bates.js';
 import { imageToPdf } from '../src/imagepdf.js';
 import { markupsDigest, signedText, initialsOf } from '../src/mysigs.js';
-import { readSignatures, prepareSignature, prepareDocTimestamp, fillSignature, appendChanges, signedVersion, xrefLooksRight, STAMPED_BYTES } from '../src/sign.js';
+import { readSignatures, prepareSignature, prepareDocTimestamp, fillSignature, appendChanges, withMarkupsKept, signedVersion, xrefLooksRight, STAMPED_BYTES } from '../src/sign.js';
 import { padesSign } from '../src/cms.js';
 import { addSignatureTimestamp, getTimestamp, signatureTimestamp, documentTimestamp, checkToken, tokenFromResponse } from '../src/tsa.js';
 import { peekText, replaceText, fontInfo, glyphNameText, originalCode, tokenize, tokenizeAsync } from '../src/textedit.js';
@@ -372,6 +372,44 @@ test('page scales: Bluebeam\'s are read, and PlanMark writes its own the way Blu
   p3.node.set(PDFName.of('VP'), c3.obj([c3.obj({ Type: 'Viewport', BBox: [0, 0, 2592, 1728], Measure: c3.obj({ Type: 'Measure', Subtype: 'RL', R: PDFString.of('1/4 in = 1 ft\' in"'), X: [c3.obj({ Type: 'NumberFormat', U: PDFString.of("'"), C: 4 / 72 / 12 * 12 })], D: [c3.obj({ Type: 'NumberFormat', U: PDFString.of("'"), C: 1 }), c3.obj({ Type: 'NumberFormat', U: PDFString.of('"'), C: 12 })] }) })]));
   const v3 = (await importPdf(await d3.save(), () => '#ff0000')).items.filter((i) => i.type === 'viewport');
   eq(v3[0]?.scale?.label, '1/4" = 1\'-0"', 'named as PlanMark names it');
+});
+
+// Bluebeam's own measurements all say how points turn into their unit (/TargetUnitConversion). Its legend adds up
+// a volume from it: for one without, 864 times the volume (found in Revu 21).
+test('measurements: each says how points turn into its unit, as Bluebeam\'s own do, and an older PDF\'s get it when saved again', async () => {
+  const N = (k) => PDFName.of(k);
+  const blank = await PDFDocument.create();
+  blank.addPage([600, 800]);
+  const sq = [[100, 200], [172, 200], [172, 272], [100, 272]];
+  const ln = [[100, 100], [172, 100]];
+  const v3 = [[100, 100], [172, 100], [172, 172]];
+  const items = [
+    { id: 'vp', type: 'viewport', page: 0, rect: [0, 0, 600, 800], color: '#1c62b9', scale: SCALE_20, name: 'Sheet' },
+    base('measure', { id: 'len', pts: ln }), base('measure', { id: 'ftin', pts: ln, lenUnit: 'ft-in' }), base('measure', { id: 'len-m', pts: ln, lenUnit: 'm' }),
+    base('measure', { id: 'len-in', pts: ln, lenUnit: 'in' }), base('dim', { id: 'dim', pts: [...ln, [100, 120]] }), base('polylength', { id: 'poly', pts: v3 }),
+    base('area', { id: 'area', pts: sq }), base('volume', { id: 'vol', pts: sq, depth: 54 }), base('volume', { id: 'vol-cy', pts: sq, depth: 54, volUnit: 'cy' }),
+    base('volume', { id: 'vol-m', pts: sq, depth: 54, lenUnit: 'm' }), base('angle', { id: 'ang', pts: v3 }), base('grade', { id: 'grade', pts: ln }),
+    base('radius', { id: 'rad', pts: ln }), base('radius', { id: 'dia', pts: ln, asDiameter: true }), base('count', { id: 'count', pts: ln, name: 'Hydrant' }),
+  ];
+  const measures = (od) => od.getPage(0).node.Annots().asArray().map((r) => od.context.lookup(r)).filter((d) => d.get(N('NM')))
+    .map((d) => [d.get(N('NM')).decodeText(), d.lookup(N('Measure')) || d.lookup(N('BBMeasure'))]).filter(([, m]) => m);
+  const IN = { ft: 12, "'": 12, in: 1, '"': 1, m: 39.37007874 };
+  const check = (od, what) => {
+    const all = measures(od);
+    eq([...new Set(all.map(([id]) => id.replace(/(-n)?-?\d+$/, '')))].sort(), items.slice(1).map((i) => i.id).filter((id) => id !== 'ang').sort(), `${what}: every kind`); // (an angle has no scale of its own)
+    for (const [id, m] of all) {
+      const unit = m.lookup(N('X')).lookup(0).lookup(N('U')).decodeText();
+      near(m.lookup(N('TargetUnitConversion'))?.asNumber() ?? 0, 1 / 72 / IN[unit], 1e-9, `${what}: ${id}, in ${unit}`);
+    }
+  };
+  const od = await PDFDocument.load(await exportPdf(await blank.save(), items));
+  check(od, 'new');
+  // As older versions saved them: none has it. Opening changes nothing, and saving again gives it to each.
+  for (const [, m] of measures(od)) m.delete(N('TargetUnitConversion'));
+  const older = await importPdf(await od.save(), color);
+  const told = (list) => list.filter((i) => i.type !== 'viewport').map((i) => [i.type, measureInfo(list, i)?.label, i.depth]);
+  eq(told(older.items).sort(), told(items).sort(), 'the same measurements, none changed');
+  check(await PDFDocument.load(await exportPdf(older.bytes, older.items)), 'saved again');
 });
 
 test('separate vertical scales: read as Bluebeam writes them, and written with both in the wording', async () => {
@@ -3718,12 +3756,12 @@ test('a page copied in another app, then certified for form fill-in only: saving
     return d.getPages().map((p, n) => p.node.lookup(PDFName.of('Annots')).asArray().map((r) => [n ? '' : String(r), ...['NM', 'GroupNesting', 'PMOf', 'PMData', 'PMSig', 'T', 'Contents', 'RC'].map((k) => say(d.context.lookup(r).get(PDFName.of(k))))].join(' ')).sort());
   };
   const scales = async (bytes) => (await PDFDocument.load(bytes, { updateMetadata: false })).getPages().map((p) => p.node.lookup(PDFName.of('VP')).asArray().map((_, n) => { const d = p.node.lookup(PDFName.of('VP')).lookup(n); return ['NM', 'PMData', 'Name'].map((k) => d.get(PDFName.of(k))?.decodeText()).join(' '); }).join());
-  const save = async (more) => appendChanges(file, await exportPdf(r.bytes, r.items, { looks: r.looks, formValues: { Inspector: 'Filled in' }, ...more }));
+  const save = async (more, how) => appendChanges(file, await exportPdf(r.bytes, r.items, { looks: r.looks, formValues: { Inspector: 'Filled in' }, ...more }), '', how);
   const kept = await save({ idsAsWere: r.renamed });
   eq(await annots(kept), await annots(file), 'every markup is as the file has it, on both pages');
   eq(await scales(kept), await scales(file), 'and so is every viewport');
   eq((await PDFDocument.load(kept)).getForm().getTextField('Inspector').getText(), 'Filled in');
-  ok((await annots(await save({})))[1].join() !== (await annots(file))[1].join(), '(with the new ids they would be changed)');
+  ok((await annots(await save({}, { markups: true, breaks: true })))[1].join() !== (await annots(file))[1].join(), '(with the new ids they would be changed)');
   eq((await checks(kept)).map((g) => g.ok), [true]);
   const now = (await importPdf(kept, color)).items;
   eq(now.map((i) => i.id), r.items.map((i) => i.id), 'opened again: the same ids as now');
@@ -6080,6 +6118,341 @@ test('markups saved after signing are added at the end; the signature stays vali
   eq(String(p1.lookup(PDFName.of('Resources'))), String(p0.lookup(PDFName.of('Resources'))), 'and so are its resources');
 });
 
+// (a measurement says how points turn into its unit only since 2027: a PDF signed before that has none)
+test('saving after an older signature writes only its volumes again, not every measurement', async () => {
+  const N = (k) => PDFName.of(k);
+  const base0 = await importPdf(await fetchBytes('../samples/sample-plan.pdf'), color);
+  const made = { created: '2026-12-01T10:00:00Z' };
+  const sq = [[300, 300], [372, 300], [372, 372], [300, 372]];
+  const list = [{ id: 'vp', type: 'viewport', page: 0, rect: [0, 0, 1000, 700], color: '#1c62b9', scale: SCALE_20, name: 'Sheet' },
+    base('measure', { ...made, id: 'len', pts: [[100, 100], [172, 100]] }), base('area', { ...made, id: 'area', pts: sq }),
+    base('count', { ...made, id: 'count', name: 'Hydrant', pts: [[200, 200]] }), base('volume', { ...made, id: 'vol', pts: sq, depth: 54 })];
+  const annots = (d) => d.getPages()[0].node.lookup(N('Annots')).asArray().map((r) => [String(r), d.context.lookup(r)]);
+  const measureOf = (a) => a.lookup(N('Measure')) || a.lookup(N('BBMeasure'));
+  const d = await PDFDocument.load(await exportPdf(base0.bytes, list));
+  for (const [, a] of annots(d)) measureOf(a)?.delete(N('TargetUnitConversion'));
+  const signed = await signFile(await d.save({ useObjectStreams: false }));
+  const res = await importPdf(signed, color);
+  const after = await appendChanges(signed, await exportPdf(res.bytes, [...res.items, { ...RECT, ...made }], { looks: res.looks }));
+  const [was, now] = [annots(await PDFDocument.load(signed, { updateMetadata: false })), annots(await PDFDocument.load(after, { updateMetadata: false }))];
+  const fresh = now.filter(([r, a]) => !was.some(([x, b]) => x === r && String(a) === String(b))).map(([, a]) => String(a.get(N('IT')) || a.get(N('Subtype'))));
+  eq(fresh.sort(), ['/PolygonVolume', '/Square'], 'the new markup and the volume');
+  eq(now.filter(([r]) => !was.some(([x]) => x === r)).length, 1, 'the volume under the number it had');
+  ok(measureOf(now.find(([, a]) => String(a.get(N('IT'))) === '/PolygonVolume')[1]).has(N('TargetUnitConversion')), 'the volume has it now');
+  eq((await checks(after)).map((g) => g.ok), [true], 'the signature stays valid');
+});
+
+// fixtures/volumes-before-2027.pdf: a form and markups as PlanMark saved them before measurements said how points
+// turn into their unit, and before volumes could be in a live legend. A red volume lies under another app's box and a blue one.
+async function olderVolumes(lock) {
+  const N = (k) => PDFName.of(k);
+  const plain = await fetchBytes('fixtures/volumes-before-2027.pdf');
+  const file = lock === null ? plain : await signFile(plain, lock ? { lock } : {});
+  const read = async (bytes) => {
+    const d = await PDFDocument.load(bytes, { updateMetadata: false });
+    const all = d.getPages()[0].node.lookup(N('Annots')).asArray().map((r) => ({ ref: String(r), d: d.context.lookup(r) })).map((a) => ({ ...a, nm: a.d.get(N('NM'))?.decodeText?.() || String(a.d.get(N('Subtype'))) }));
+    const at = (nm) => all.find((a) => a.nm === nm)?.d;
+    return { doc: d, all, at, order: all.map((a) => a.nm), refs: all.map((a) => a.ref), tuc: (nm) => !!(at(nm).lookup(N('Measure')) || at(nm).lookup(N('BBMeasure'))).has(N('TargetUnitConversion')), live: at('lg')?.has(N('BSILegend')) };
+  };
+  // Every object each markup leads to, as it is in the file (not the form's).
+  const deep = (r) => r.all.filter((a) => a.nm !== '/Widget').map((a) => {
+    const seen = new Set(), out = [];
+    const go = (v) => {
+      if (v instanceof PDFRef) { if (seen.has(String(v)) || ['/Page', '/Pages'].includes(String(r.doc.context.lookup(v)?.get?.(N('Type'))))) return; seen.add(String(v)); const o = r.doc.context.lookup(v); out.push(`${v} ${o}${o?.contents ? [...o.contents].join() : ''}`); go(o?.dict || o); return; }
+      if (v?.entries) { for (const [, x] of v.entries()) go(x); } else if (v instanceof PDFArray) v.asArray().forEach(go);
+    };
+    go(a.d); return `${a.ref} ${a.d} ${out.join()}`;
+  });
+  const build = async (bytes, { add = [], change = (x) => x, ...more } = {}) => {
+    const r = await importPdf(bytes, color);
+    return exportPdf(r.bytes, change([...r.items]).concat(add), { looks: r.looks, idsGiven: r.idsGiven, ...more });
+  };
+  return { N, file, read, deep, build };
+}
+const filledIn = (r) => r.doc.getForm().getTextField('Inspector').getText();
+
+test('certified for form fill-in only: filling the form writes no markup or legend again, an older PDF\'s volumes included', async () => {
+  const { N, file, read, deep, build } = await olderVolumes('certify2');
+  const was = await read(file);
+  eq([was.tuc('vol'), was.live], [false, false], 'an older PDF');
+  let now = file;
+  for (const words of ['Filled in', 'And again', 'And again']) { // (repeated saves)
+    const before = now;
+    now = await appendChanges(now, await build(now, { formValues: { Inspector: words } }), '', { markups: false });
+    ok(before.every((b, i) => b === now[i]), 'added at the end');
+    const r = await read(now);
+    eq(filledIn(r), words);
+    eq(r.refs, was.refs, 'the same objects in the same order');
+    eq(deep(r), deep(was), 'each markup and its picture as they were');
+    eq(String(r.doc.getPages()[0].node), String(was.doc.getPages()[0].node), 'and the page');
+    eq(r.doc.catalog.keys().map(String).sort(), was.doc.catalog.keys().map(String).sort(), 'nothing new beside them');
+    eq((await checks(now)).map((g) => g.ok), [true]);
+  }
+  // Not said whether markups changed: as if they hadn't. Nothing changed at all: the same bytes.
+  eq(deep(await read(await appendChanges(file, await build(file, { formValues: { Inspector: 'x' } })))), deep(was));
+  eq(await appendChanges(file, await build(file), '', { markups: false }) === file, true, 'nothing to write');
+  // A save of changed markups is refused here too, not only by the window; a copy agreed to, or a recovery copy, has them.
+  const msg = async (...a) => { try { await appendChanges(...a); return 'written'; } catch (e) { return e.message; } };
+  const more = await build(file, { add: [{ ...RECT, id: 'later' }] });
+  ok(/only form fill-in and signing/.test(await msg(file, more)), 'a new markup');
+  ok(/only form fill-in and signing/.test(await msg(file, more, '', { markups: true })), 'said to be changed');
+  ok((await read(await appendChanges(file, more, '', { markups: true, breaks: true }))).order.includes('later'), 'a copy of its own');
+  ok(N);
+});
+
+test('certified for form fill-in only: signing one of its empty fields, and time stamping, leave the markups alone', async () => {
+  const { N, read, deep, build } = await olderVolumes(null);
+  // (a PDF with an empty signature field, then certified)
+  const d = await PDFDocument.load(await fetchBytes('fixtures/volumes-before-2027.pdf'), { updateMetadata: false });
+  const page = d.getPages()[0];
+  const field = d.context.register(d.context.obj({ Type: 'Annot', Subtype: 'Widget', FT: 'Sig', T: PDFString.of('Approval'), Rect: [60, 300, 260, 350], F: 4, P: page.ref }));
+  page.node.addAnnot(field);
+  d.catalog.lookup(N('AcroForm')).lookup(N('Fields')).push(field);
+  const file = await signFile(await d.save(), { lock: 'certify2' });
+  const was = await read(file);
+  const saved = await appendChanges(file, await build(file, { formValues: { Inspector: 'Filled in' } }), '', { markups: false });
+  const at = (await readSignatures(saved)).find((g) => g.name === 'Approval');
+  const signed = await signFile(saved, { field: 'Approval', page: at.page, rect: at.rect });
+  const r = await read(signed);
+  eq(deep(r), deep(was), 'the same markups');
+  eq(r.refs, was.refs);
+  eq(filledIn(r), 'Filled in');
+  eq((await checks(signed)).map((g) => g.ok), [true, true]);
+  eq(deep(await read((await prepareDocTimestamp(signed)).bytes)), deep(was), 'a document time stamp');
+});
+
+test('a password that allows form fill-in but no markups: filling the form keeps an older PDF\'s markups and legend', async () => {
+  const { read, deep, build } = await olderVolumes(null);
+  const plain = await fetchBytes('fixtures/volumes-before-2027.pdf');
+  const file = await encryptPdf(plain, await newSecurity({ ownerPassword: 'Owner 2', P: permissionBits({ changes: 'forms' }) }));
+  const res = await importPdf(file, color);
+  eq([res.crypt.owner, res.crypt.perms.annotate, res.crypt.perms.forms], [false, false, true]);
+  const built = await build(file, { formValues: { Inspector: 'Filled in' } });
+  const out = await encryptPdf(await withMarkupsKept(file, built), res.crypt);
+  const [was, now] = await Promise.all([file, out].map(async (b) => read((await decryptPdf(b)).bytes)));
+  eq(now.order, was.order);
+  eq(deep(now).length, deep(was).length);
+  eq([now.tuc('vol'), now.live, filledIn(now)], [false, false, 'Filled in']);
+  eq((await importPdf(out, color)).crypt.perms, res.crypt.perms, 'protected as before');
+});
+
+// (a signature that allows markups doesn't give what the password's permissions don't)
+test('signed, with a password that allows form fill-in but no markups: the stricter of the two is kept to', async () => {
+  const plain = await fetchBytes('fixtures/volumes-before-2027.pdf');
+  const { read, deep } = await olderVolumes(null);
+  const open = async (b, password) => read((await decryptPdf(b, password)).bytes);
+  const msg = async (...a) => { try { await appendChanges(...a); return 'written'; } catch (e) { return e.message; } };
+  const build = async (bytes, password, { add = [], ...more } = {}) => {
+    const r = await importPdf(bytes, color, { password });
+    return exportPdf(r.bytes, [...r.items, ...add], { looks: r.looks, idsGiven: r.idsGiven, ...more });
+  };
+  // (an empty signature field, to sign afterwards)
+  const d = await PDFDocument.load(plain, { updateMetadata: false });
+  const N = (k) => PDFName.of(k), page = d.getPages()[0];
+  const field = d.context.register(d.context.obj({ Type: 'Annot', Subtype: 'Widget', FT: 'Sig', T: PDFString.of('Approval'), Rect: [60, 300, 260, 350], F: 4, P: page.ref }));
+  page.node.addAnnot(field);
+  d.catalog.lookup(N('AcroForm')).lookup(N('Fields')).push(field);
+  const base = await d.save();
+  const secured = async (changes) => encryptPdf(base, await newSecurity({ openPassword: 'Reader 1', ownerPassword: 'Owner 2', P: permissionBits({ changes }) }));
+  const fill = { formValues: { Inspector: 'Filled in' } };
+  for (const lock of [undefined, 'certify3', 'certify2']) {
+    const what = lock || 'an ordinary signature';
+    const file = await signFile(await secured('forms'), { password: 'Owner 2', ...(lock ? { lock } : {}) });
+    const c = (await decryptPdf(file, 'Reader 1')).crypt;
+    eq([c.owner, c.perms.annotate, c.perms.forms, c.perms.modify], [false, false, true, false]);
+    const was = await open(file, 'Reader 1');
+    let now = file;
+    for (const words of ['Filled in', 'And again']) {
+      const before = now;
+      now = await appendChanges(now, await build(now, 'Reader 1', { formValues: { Inspector: words } }), 'Reader 1', { markups: false });
+      ok(before.every((b, i) => b === now[i]), `${what}: added at the end`);
+      const r = await open(now, 'Reader 1');
+      eq([filledIn(r), r.tuc('vol'), r.live], [words, false, false], `${what}: the form, and nothing else`);
+      eq(r.refs, was.refs, `${what}: the same objects in the same order`);
+      eq(deep(r), deep(was), `${what}: the volume, the legend and all the others as they were`);
+      eq((await checks(now, 'Reader 1')).map((g) => g.ok), [true]);
+    }
+    eq((await decryptPdf(now, 'Reader 1')).crypt.perms, c.perms, `${what}: protected as before`);
+    // A markup is refused, said to be one or not; a recovery copy has it.
+    const more = await build(file, 'Reader 1', { add: [{ ...RECT, id: 'later' }] });
+    const why = lock === 'certify2' ? /only form fill-in and signing/ : /security settings don't allow markup changes/;
+    for (const o of [undefined, { markups: true }]) ok(why.test(await msg(file, more, 'Reader 1', o)), `${what}: a new markup`);
+    ok((await open(await appendChanges(file, more, 'Reader 1', { markups: true, breaks: true }), 'Reader 1')).order.includes('later'), `${what}: a recovery copy`);
+    // Signing the empty field and time stamping afterwards leave them alone too.
+    const at = (await readSignatures(now, 'Reader 1')).find((g) => g.name === 'Approval');
+    const signed = await signFile(now, { field: 'Approval', page: at.page, rect: at.rect, password: 'Reader 1' });
+    eq(deep(await open(signed, 'Reader 1')), deep(was), `${what}: signed`);
+    eq(deep(await open((await prepareDocTimestamp(signed, { password: 'Reader 1' })).bytes, 'Reader 1')), deep(was), `${what}: time stamped`);
+    // With the permissions password, only the signature counts.
+    const owner = await open(await appendChanges(file, await build(file, 'Owner 2', fill), 'Owner 2', { markups: false }), 'Owner 2');
+    eq([owner.tuc('vol'), owner.live, filledIn(owner)], lock === 'certify2' ? [false, false, 'Filled in'] : [true, true, 'Filled in'], `${what}: the owner`);
+  }
+  // A password that allows markups: as without one. One that allows no changes at all: not even the form.
+  const marks = await signFile(await secured('comments'), { password: 'Owner 2' });
+  const r = await open(await appendChanges(marks, await build(marks, 'Reader 1', fill), 'Reader 1', { markups: false }), 'Reader 1');
+  eq([r.tuc('vol'), r.live, filledIn(r)], [true, true, 'Filled in'], 'markups allowed');
+  const none = await signFile(await secured('none'), { password: 'Owner 2' });
+  ok(/security settings don't allow changes/.test(await msg(none, await build(none, 'Reader 1', fill), 'Reader 1', { markups: false })), 'no changes allowed');
+  eq(await appendChanges(none, await build(none, 'Reader 1'), 'Reader 1', { markups: false }) === none, true, 'nothing filled in, nothing written');
+});
+
+// (leave to change pages isn't leave to change the markups on them)
+test('a password that allows page changes but no markups: the pages change, and no markup does', async () => {
+  const N = (k) => PDFName.of(k);
+  const { read, deep } = await olderVolumes(null);
+  const open = async (b, password) => read((await decryptPdf(b, password)).bytes);
+  const msg = async (...a) => { try { await appendChanges(...a); return 'written'; } catch (e) { return e.message; } };
+  const d = await PDFDocument.load(await fetchBytes('fixtures/volumes-before-2027.pdf'), { updateMetadata: false });
+  d.addPage([600, 800]).drawText('The second page');
+  const secured = async (bytes) => encryptPdf(bytes, await newSecurity({ openPassword: 'Reader 1', ownerPassword: 'Owner 2', P: permissionBits({ changes: 'forms' }) | 8 }));
+  const plain = await secured(await d.save());
+  const signed = await signFile(plain, { password: 'Owner 2' });
+  const build = async (bytes, password, change = (b) => b, { add = [], ...more } = {}) => {
+    const r = await importPdf(bytes, color, { password });
+    return exportPdf(await change(r.bytes), [...r.items, ...add], { looks: r.looks, idsGiven: r.idsGiven, ...more });
+  };
+  const turn = (by) => (b) => pageOps.rotatePages(b, [1], by);
+  const sheets = async (b, password = 'Reader 1') => (await PDFDocument.load((await decryptPdf(b, password)).bytes)).getPages().map((p) => [p.getWidth(), p.getRotation().angle]);
+  const c = (await decryptPdf(signed, 'Reader 1')).crypt;
+  eq([c.owner, c.perms.annotate, c.perms.forms, c.perms.modify], [false, false, true, true]);
+  const was = await open(signed, 'Reader 1');
+  const size = (await sheets(signed))[0];
+  const asWas = async (b, what, refs = true) => {
+    const r = await open(b, 'Reader 1');
+    eq([r.tuc('vol'), r.live], [false, false], `${what}: the volume and the legend aren't brought up to date`);
+    if (refs) eq(r.refs, was.refs, `${what}: the same objects in the same order`);
+    eq(deep(r), deep(was), `${what}: every markup as it was`);
+    return r;
+  };
+  // Signed: the second page turned with the form filled in, the form again, and the page turned back.
+  const fill = (t) => ({ formValues: { Inspector: t } });
+  const one = await appendChanges(signed, await build(signed, 'Reader 1', turn(90), fill('Filled in')), 'Reader 1', { markups: false, pages: true });
+  ok(signed.every((b, i) => b === one[i]), 'added at the end');
+  eq([filledIn(await asWas(one, 'turned')), await sheets(one)], ['Filled in', [size, [600, 90]]]);
+  const two = await appendChanges(one, await build(one, 'Reader 1', undefined, fill('And again')), 'Reader 1', { markups: false });
+  eq([filledIn(await asWas(two, 'the form again')), await sheets(two)], ['And again', [size, [600, 90]]]);
+  const three = await appendChanges(two, await build(two, 'Reader 1', turn(-90)), 'Reader 1', { markups: false, pages: true });
+  eq([filledIn(await asWas(three, 'turned back')), await sheets(three)], ['And again', [size, [600, 0]]]);
+  eq((await checks(three, 'Reader 1')).map((g) => g.ok), [true]);
+  eq((await decryptPdf(three, 'Reader 1')).crypt.perms, c.perms, 'protected as before');
+  // Other page changes: one added at the end, the second taken out, the first one's drawing changed.
+  const other = {
+    added: [(b) => pageOps.insertBlank(b, 2, [300, 400]), [size, [600, 0], [300, 0]]],
+    deleted: [(b) => pageOps.deletePages(b, [1]), [size]],
+    'with a header': [(b) => pageOps.applyHeaderFooter(b, [0], (slot) => (slot === 'hl' ? 'Header words' : ''), { size: 10, color: [0, 0, 0], margins: [36, 36, 36, 36] }), [size, [600, 0]]],
+  };
+  for (const [what, [change, now]] of Object.entries(other)) {
+    for (const [kind, out] of [['signed', await appendChanges(signed, await build(signed, 'Reader 1', change), 'Reader 1', { markups: false, pages: true })],
+      ['not signed', await encryptPdf(await withMarkupsKept(plain, await build(plain, 'Reader 1', change), 'Reader 1', { pages: true }), (await decryptPdf(plain, 'Reader 1')).crypt)]]) {
+      await asWas(out, `${what}, ${kind}`, kind === 'signed');
+      eq(await sheets(out), now, `${what}, ${kind}: the pages`);
+      const pdf = await pdfjsLib.getDocument({ data: (await decryptPdf(out, 'Reader 1')).bytes, isEvalSupported: false }).promise;
+      let t = '';
+      for (let n = 1; n <= pdf.numPages; n++) t += (await (await pdf.getPage(n)).getTextContent()).items.map((x) => x.str).join(' ');
+      await pdf.destroy();
+      eq([t.includes('Header words'), t.includes('The second page')], [what === 'with a header', what !== 'deleted'], `${what}, ${kind}: what they say`);
+      if (what === 'deleted' && kind === 'not signed') {
+        const left = await PDFDocument.load((await decryptPdf(out, 'Reader 1')).bytes);
+        eq(left.context.enumerateIndirectObjects().filter(([, o]) => o instanceof pdfLibAll.PDFDict && String(o.get(N('Type'))) === '/Page').length, 1, 'a deleted page doesn\'t stay in the file');
+      }
+    }
+  }
+  // A markup that changes with them is refused: a new one, and another app's flattened into the page.
+  const why = /security settings don't allow markup changes/;
+  for (const o of [{ pages: true }, { markups: true, pages: true }]) ok(why.test(await msg(signed, await build(signed, 'Reader 1', turn(90), { add: [{ ...RECT, id: 'later' }] }), 'Reader 1', o)), 'a new markup');
+  const gone = await PDFDocument.load(await build(signed, 'Reader 1'), { updateMetadata: false });
+  const list = gone.getPages()[0].node.lookup(N('Annots'));
+  list.remove(list.asArray().findIndex((r) => gone.context.lookup(r).get(N('NM'))?.decodeText?.() === 'theirs'));
+  ok(why.test(await msg(signed, await gone.save(), 'Reader 1', { markups: false, pages: true })), 'another app\'s markup gone');
+  for (const b of [await appendChanges(signed, await gone.save(), 'Reader 1', { markups: false, pages: true, breaks: true }), await withMarkupsKept(plain, await gone.save(), 'Reader 1', { pages: true, breaks: true })]) {
+    const r = b.length > signed.length ? await open(b, 'Reader 1') : await read(b);
+    eq([r.order.includes('theirs'), r.order.includes('vol')], [false, true], 'a recovery copy has it as it is');
+  }
+  // Leave to change pages, but not to fill in the form: the pages change, and a filled-in field is refused.
+  const noForm = await signFile(await encryptPdf(await d.save(), await newSecurity({ openPassword: 'Reader 1', ownerPassword: 'Owner 2', P: permissionBits({ changes: 'none' }) | 8 })), { password: 'Owner 2' });
+  const nc = (await decryptPdf(noForm, 'Reader 1')).crypt;
+  eq([nc.owner, nc.perms.annotate, nc.perms.forms, nc.perms.modify], [false, false, false, true]);
+  const wasNo = await open(noForm, 'Reader 1');
+  const pagesOnly = { turned: [turn(90), [size, [600, 90]]], ...other };
+  for (const [what, [change, now]] of Object.entries(pagesOnly)) {
+    const out = await appendChanges(noForm, await build(noForm, 'Reader 1', change), 'Reader 1', { markups: false, pages: true });
+    const r = await open(out, 'Reader 1');
+    ok(noForm.every((b, i) => b === out[i]), `${what}, no form fill-in: added at the end`);
+    eq([await sheets(out), r.refs, deep(r), filledIn(r), r.tuc('vol'), r.live], [now, wasNo.refs, deep(wasNo), filledIn(wasNo), false, false], `${what}, no form fill-in: only the pages`);
+    eq([(await checks(out, 'Reader 1')).map((g) => g.ok), (await decryptPdf(out, 'Reader 1')).crypt.perms], [[true], nc.perms], `${what}, no form fill-in: signed and protected as before`);
+  }
+  const noFill = /security settings don't allow form fill-in/;
+  for (const [change, pages] of [[turn(90), true], [undefined, false]]) ok(noFill.test(await msg(noForm, await build(noForm, 'Reader 1', change, fill('Filled in')), 'Reader 1', { markups: false, pages })), 'no form fill-in: a filled-in field is refused');
+  ok(why.test(await msg(noForm, await build(noForm, 'Reader 1', turn(90), { add: [{ ...RECT, id: 'later' }] }), 'Reader 1', { pages: true })), 'no form fill-in: nor a new markup');
+  eq(await appendChanges(noForm, await build(noForm, 'Reader 1'), 'Reader 1', { markups: false }) === noForm, true, 'no form fill-in: nothing changed, nothing written');
+  // With the permissions password the markups are brought up to date as well.
+  const owner = await open(await appendChanges(signed, await build(signed, 'Owner 2', turn(90)), 'Owner 2', { markups: false, pages: true }), 'Owner 2');
+  eq([owner.tuc('vol'), owner.live], [true, true], 'the owner');
+});
+
+test('what each kind of signature allows is kept to when a file is written', async () => {
+  const fill = { formValues: { Inspector: 'Filled in' } };
+  const msg = async (...a) => { try { await appendChanges(...a); return 'written'; } catch (e) { return e.message; } };
+  for (const lock of ['certify1', 'lock']) {
+    const { file, build } = await olderVolumes(lock);
+    ok(/allows no changes/.test(await msg(file, await build(file, fill), '', { markups: false })), `${lock}: no form fill-in`);
+    eq(await appendChanges(file, await build(file), '', { markups: false }) === file, true, `${lock}: an older PDF isn't brought up to date`);
+  }
+  for (const lock of ['certify3', undefined]) { // (markups allowed: brought up to date, whatever else was saved)
+    const { file, build, read, deep } = await olderVolumes(lock);
+    const was = await read(file);
+    let now = await appendChanges(file, await build(file, fill), '', { markups: false });
+    const r = await read(now);
+    eq([r.tuc('vol'), r.tuc('len'), r.tuc('area'), r.live, filledIn(r)], [true, false, false, true, 'Filled in'], `${lock}: the volume and its legend, which counts it now`);
+    eq(r.order, was.order, `${lock}: in the same order`);
+    eq(r.refs, was.refs, `${lock}: each under the number it had`);
+    const [a, b] = [deep(was), deep(r)];
+    eq(was.all.filter((m) => m.nm !== '/Widget').filter((m, i) => a[i] !== b[i]).map((m) => m.nm), ['vol', 'lg'], `${lock}: nothing else written again`);
+    for (let i = 0; i < 2; i++) { now = await appendChanges(now, await build(now)); eq(deep(await read(now)), b, `${lock}: saved again, nothing more`); }
+    eq((await checks(now)).map((g) => g.ok), [true]);
+  }
+  const { file, build, read } = await olderVolumes(null);
+  const r = await read(await build(file));
+  eq([r.tuc('vol'), r.tuc('len'), r.live], [true, true, true], 'not signed: everything');
+});
+
+test('saving after a signature: a markup written again stays under what was over it; reordering and new ones still work', async () => {
+  const { file, build, read } = await olderVolumes(undefined);
+  const was = await read(file);
+  const own = (r) => r.order.filter((n) => !['/Widget', 'hyd-n1', 'hyd-n2'].includes(n));
+  eq(own(was), ['len', 'vol', 'theirs', 'box', 'area', 'hyd', 'lg'], '(the other app\'s box is between two of ours)');
+  const save = async (o, from = file) => appendChanges(from, await build(from, o));
+  // What's seen where the red volume, the green box and the blue one overlap.
+  const seen = async (bytes) => {
+    const pdf = await pdfjsLib.getDocument({ data: bytes.slice(), isEvalSupported: false }).promise;
+    const page = await pdf.getPage(1);
+    const vp = page.getViewport({ scale: 1 });
+    const c = document.createElement('canvas'); c.width = vp.width; c.height = vp.height;
+    await page.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise;
+    await pdf.destroy();
+    const px = (x, y) => [...c.getContext('2d').getImageData(...vp.convertToViewportPoint(x, y).map(Math.round), 1, 1).data].slice(0, 3);
+    return [px(225, 105), px(205, 148)];
+  };
+  eq(await seen(file), [[0, 0, 255], [255, 0, 0]], 'blue over red');
+  eq(await seen(await save()), [[0, 0, 255], [255, 0, 0]], 'and still after saving');
+  eq((await read(await save())).order, was.order);
+  const recolor = await save({ change: (l) => l.map((i) => (i.id === 'vol' ? { ...i, color: '#00aa00', modified: '2026-12-02T10:00:00Z' } : i)) });
+  eq((await read(recolor)).order, was.order, 'one changed by hand too');
+  const top = await save({ change: (l) => [...l.filter((i) => i.id !== 'vol'), l.find((i) => i.id === 'vol')] });
+  eq(own(await read(top)).filter((n) => n !== 'theirs'), ['len', 'box', 'area', 'hyd', 'lg', 'vol'], 'brought to the front on purpose');
+  eq((await seen(top))[0], [255, 0, 0]);
+  const made = { created: '2026-12-01T10:00:00Z' };
+  eq(own(await read(await save({ add: [{ ...RECT, ...made, id: 'new' }] }))), [...own(was), 'new'], 'a new one on top');
+  const under = await save({ change: (l) => l.flatMap((i) => (i.id === 'box' ? [{ ...RECT, ...made, id: 'new' }, i] : [i])) });
+  eq(own(await read(under)), ['len', 'vol', 'theirs', 'new', 'box', 'area', 'hyd', 'lg'], 'a new one sent under another');
+  eq(own(await read(await save({ change: (l) => l.filter((i) => i.id !== 'box') }))), own(was).filter((n) => n !== 'box'), 'one deleted');
+  // Saved again and again, with a markup added each time.
+  let now = file;
+  for (const id of ['n1', 'n2', 'n3']) { now = await save({ add: [{ ...RECT, ...made, id }] }, now); }
+  eq(own(await read(now)), [...own(was), 'n1', 'n2', 'n3']);
+  eq((await checks(now)).map((g) => g.ok), [true]);
+});
+
 test('saving after a signature keeps unchanged markups as they were (Bluebeam and Foxit list only what changed)', async () => {
   const base = await importPdf(await fetchBytes('../samples/sample-plan.pdf'), color);
   // (as made in PlanMark: each markup has its time; without one, each save would date it anew)
@@ -6089,6 +6462,10 @@ test('saving after a signature keeps unchanged markups as they were (Bluebeam an
     const plain = password == null ? bytes : (await decryptPdf(bytes, password)).bytes;
     const d = await PDFDocument.load(plain, { updateMetadata: false });
     return d.getPages()[0].node.lookup(PDFName.of('Annots')).asArray().map(String);
+  };
+  const looksOf = async (bytes, password) => { // (each annotation itself, as it is in the file)
+    const d = await PDFDocument.load(password == null ? bytes : (await decryptPdf(bytes, password)).bytes, { updateMetadata: false });
+    return d.getPages()[0].node.lookup(PDFName.of('Annots')).asArray().map((r) => String(d.context.lookup(r)));
   };
   for (const pw of [null, 'Open 1']) {
     let file = await exportPdf(base.bytes, two);
@@ -6105,9 +6482,50 @@ test('saving after a signature keeps unchanged markups as they were (Bluebeam an
     const res2 = await importPdf(after, color, { password: pw || '' });
     const changed = res2.items.map((it) => (it.id === 'r1' ? { ...it, color: '#2f9e44', modified: '2026-12-02T10:00:00Z' } : it));
     const after2 = await appendChanges(after, await exportPdf(res2.bytes, changed), pw || '');
-    const now2 = await refsOf(after2, pw);
-    eq(now2.filter((r) => !now.includes(r)).length, 1, 'a changed markup is written again; the rest stay');
+    eq((await refsOf(after2, pw)).sort(), [...now].sort(), 'a changed markup is written again under the number it had: not removed and added');
+    const [then, later] = [await looksOf(after, pw), await looksOf(after2, pw)];
+    eq(later.filter((x) => !then.includes(x)).length, 1, 'and the rest stay');
     eq((await checks(after2, pw || '')).map((g) => g.ok), [true], 'the signature stays valid');
+  }
+});
+
+// Bluebeam calls a signature invalid when a page's scale was written again after it, even if it's the same scale.
+test('saving after a signature: a page\'s scale is left as the file has it, another app\'s too, unless it was changed', async () => {
+  const N = (k) => PDFName.of(k);
+  const vpOf = async (bytes) => { const d = await PDFDocument.load(bytes, { updateMetadata: false }); return String(d.context.lookup(d.getPages()[0].node.get(N('VP')))); };
+  const viewport = (name, rect, more = {}) => ({ Type: 'Viewport', BBox: rect, ...(name ? { Name: PDFString.of(name) } : {}), NM: PDFString.of('RLCMPGDDTREWHVKL'), ...more });
+  const measure = (ctx) => ctx.obj({ Type: 'Measure', Subtype: 'RL', R: PDFString.of("1 in = 20 ft' in\""),
+    X: [{ Type: 'NumberFormat', U: PDFString.of("'"), C: 20 / 72 }], D: [{ Type: 'NumberFormat', U: PDFString.of("'"), C: 1 }], A: [{ Type: 'NumberFormat', U: PDFString.of('sf'), C: 1 }] });
+  const files = {
+    'another app\'s page scale': (d) => [viewport('', [0, 0, 600, 800], { Measure: measure(d.context) })],
+    'another app\'s viewports': (d) => [viewport('Plan', [50, 50, 300, 300], { Measure: measure(d.context) }), viewport('Detail', [310, 50, 500, 300], { Measure: measure(d.context) })],
+    // (PlanMark saved a whole sheet's scale as a viewport with a name once)
+    'an older PlanMark\'s': (d) => [viewport('Sheet', [0, 0, 600, 800], { Measure: measure(d.context), PMData: PDFHexString.fromText(JSON.stringify({ id: 'vp0', type: 'viewport', rect: [0, 0, 600, 800], color: '#1c62b9', scale: { inchesPerPt: 240 / 72, display: 'ft', label: '1" = 20 ft' }, name: 'Sheet' })) })],
+  };
+  for (const [what, vps] of Object.entries(files)) {
+    const d = await PDFDocument.create();
+    d.addPage([600, 800]).node.set(N('VP'), d.context.obj(vps(d).map((v) => d.context.obj(v))));
+    const file = await signFile(await d.save());
+    const was = await vpOf(file);
+    const r = await importPdf(file, color);
+    ok(r.items.some((i) => i.type === 'viewport'), `${what}: read`);
+    const save = async (items) => appendChanges(file, await exportPdf(r.bytes, items, { looks: r.looks, idsGiven: r.idsGiven }));
+    const rect = { ...RECT, rect: [100, 100, 200, 200], created: '2026-12-01T10:00:00Z' };
+    const added = await save([...r.items, rect]);
+    eq(await vpOf(added), was, `${what}: a markup added, the scale as it was`);
+    eq((await importPdf(added, color)).items.length, r.items.length + 1);
+    // Changed on purpose: written.
+    const other = { inchesPerPt: 480 / 72, display: 'ft', label: '1" = 40 ft' };
+    const scaled = await importPdf(await save(r.items.map((i) => (i.type === 'viewport' ? { ...i, scale: other } : i))), color);
+    eq(scaled.items.find((i) => i.type === 'viewport').scale.inchesPerPt, other.inchesPerPt, `${what}: another scale`);
+    const gone = await importPdf(await save(r.items.slice(1)), color);
+    eq(gone.items.filter((i) => i.type === 'viewport').length, r.items.length - 1, `${what}: one deleted`);
+    if (r.items.length > 1) {
+      const named = await importPdf(await save(r.items.map((i, n) => (n ? i : { ...i, name: 'Site plan' }))), color);
+      eq(named.items.map((i) => i.name).sort(), ['Detail', 'Site plan'], `${what}: another name`);
+      const smaller = await importPdf(await save(r.items.map((i, n) => (n ? i : { ...i, rect: [50, 50, 250, 300] }))), color);
+      eq(smaller.items.find((i) => i.name === 'Plan').rect, [50, 50, 250, 300], `${what}: another area`);
+    }
   }
 });
 
@@ -11807,6 +12225,9 @@ test('legends: the rows PlanMark tells Bluebeam are the very ones Bluebeam write
     ['polygon', quad, 11, 'Count', 1, { ...C, BlendMode: 0, ...flat }],
     ['cloud', quad, 17, 'Count', 1, { ...C, BorderEffect: 1, BorderEffectIntensity: 2, BlendMode: 0, ...flat }],
     ['area', { ...quad, fill: '#74c0fc', fillOpacity: 0.3 }, 36, 'sf', 277.78, { ...C, FillColor: -9125636, BlendMode: 0, ...flat, OpacityFill: 0.3 }],
+    ['volume', { ...quad, depth: 2 }, 46, 'cu ft', 46.3, { ...C, BlendMode: 0, ...flat }],
+    ['volume', { ...quad, depth: 2, volUnit: 'cy' }, 46, 'cu yd', 1.71, { ...C, BlendMode: 0, ...flat }],
+    ['volume', { ...quad, depth: 2, fill: '#74c0fc', fillOpacity: 0.3 }, 46, 'cu ft', 46.3, { ...C, FillColor: -9125636, BlendMode: 0, ...flat, OpacityFill: 0.3 }],
     ['text', { ...words, width: 0 }, 2, 'Count', 1, { OpacityFill: 1, LineColor: red, TextColor: red, FreeTextType: 0, FreeTextShape: 0, FontSize: 10, Contents: 'WORDS' }],
     ['text', { ...words, width: 1, fill: '#ffffff', fillOpacity: 1, textColor: '#000000' }, 2, 'Count', 1, { Color: -1, FillColor: -1, BorderWidth: 1, OpacityFill: 1, LineColor: red, TextColor: -16777216, FreeTextType: 0, FreeTextShape: 0, FontSize: 10, Contents: 'WORDS' }],
     ['callout', call, 4, 'Count', 1, { Color: -1, FillColor: -1, BorderWidth: 1.5, EndLine: 4, LineEndColor: red, ...tip }],
@@ -11840,7 +12261,7 @@ test('legends: the rows PlanMark tells Bluebeam are the very ones Bluebeam write
   await pic('a dimension with words of its own (counted there, its length added up here)', base('dim', { pts: [[100, 100], [190, 100], [100, 120]], text: '12 ft' }));
   await pic('a length along a slope', base('measure', { ...line, slope: { v: 2, as: 'ratio' } }));
   await pic('an area on a gentle slope', base('area', { ...quad, slope: { v: 4, as: 'pct' } }));
-  await pic('a volume', base('volume', { ...quad, depth: 2 }));
+  await pic('a volume with no depth', base('volume', { ...quad, depth: 0 }));
   await pic('a callout with no box border (a group there)', base('callout', { ...call, noBox: true }));
   await pic('markups grouped by hand', base('line', { id: 'g1', ...line, group: 'g' }), base('line', { id: 'g2', ...line, group: 'g' }));
   await pic('text boxes that say different things (a row each there)', base('text', { id: 'a', ...words, width: 1, subject: 'T' }), base('text', { id: 'b', ...words, width: 1, subject: 'T', text: 'OTHER' }));
@@ -11864,6 +12285,12 @@ test('legends: the rows PlanMark tells Bluebeam are the very ones Bluebeam write
     eq(await totals(pipe({ lenUnit: 'm' }), pave({ areaUnit: 'sy' })), ['6.1 m', '44.44 sq yd'], 'units picked for the markup itself');
     eq((await totals(base('polylength', { pts: [[100, 100], [172, 100], [172, 172]], bend: [0.4, -0.3] }), pave({ bend: [0.3, 0, -0.2, 0] })))?.length, 2, 'curved sides, saved as points along them');
     eq(await totals(pave({ cutouts: [[[110, 210], [146, 210], [146, 246], [110, 246]]] })), ['300 sf'], 'less its cut-out');
+    // Volumes: in feet, whatever the cubic unit. Not along a slope, or in units not tried in Bluebeam.
+    const dig = (more = {}) => pave({ id: 'v', type: 'volume', subject: 'Trench', depth: 54, ...more });
+    eq(await totals(dig(), dig({ id: 'v2', depth: 6 })), ['2000 cu ft'], 'two volumes in one row');
+    eq(await totals(dig({ volUnit: 'cy', cutouts: [[[110, 210], [146, 210], [146, 246], [110, 246]]] })), ['50 cu yd'], 'less its cut-out');
+    eq(await totals(dig({ lenUnit: 'ft-in' })), ['1800 cu ft'], 'feet and inches');
+    eq([await totals(dig({ slope: { v: 4, as: 'pct' } })), await totals(dig({ lenUnit: 'm' })), await totals(dig({ lenUnit: 'yd' })), await totals(dig({ lenUnit: 'in' }))], [null, null, null, null], 'a slope, meters, yards, inches: a picture');
     // Left out of legends by hand, but Bluebeam would count it with the others: a picture, whatever its own
     // amount (a slope, no scale, words of its own…).
     const out = { noLegend: true, pts: [[100, 300], [172, 300]] };

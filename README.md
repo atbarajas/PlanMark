@@ -1773,7 +1773,8 @@ apps. They're standard PDF signatures (the kind Acrobat, Bluebeam and Foxit make
     *allow form fill-in, signing and markups*.
 - **Locked and certified files** (made in PlanMark or elsewhere) are respected: changes the signature
   doesn't allow can't be saved into the file (Save As makes a separate copy), page and content edits
-  are refused, and new signatures go only into existing empty signature fields. The Signatures panel
+  are refused, and new signatures go only into existing empty signature fields. Filling in the form and
+  saving, or signing, leaves every markup and legend exactly as it was. The Signatures panel
   shows what each signature allows.
 - **Digital IDs** live in your Mac's Keychain or the Windows certificate store (Personal), so an
   ID you already use in Acrobat or Bluebeam on that computer shows up too.
@@ -1797,9 +1798,12 @@ apps. They're standard PDF signatures (the kind Acrobat, Bluebeam and Foxit make
   exactly what was signed. Drawing sets that stamp or carry markups into a signed sheet do the same.
 - **Markups saved after signing** change only the page's list of markups, not its content, so
   Acrobat, Bluebeam and Foxit see a markup added rather than the page being changed (which a
-  certification allowing markups would count as breaking it).
+  certification allowing markups would count as breaking it). A page's scale stays as it was unless
+  you change it: Bluebeam calls the signature invalid when a scale is written after it.
 - **Password-protected PDFs** can be signed and time stamped, and markups saved after a signature,
   as in Acrobat: what's added is encrypted with the file's own passwords, so it stays protected.
+  If its password doesn't allow markups, saving its form or changed pages leaves every markup as it was, signed
+  or not.
 - **Not yet:** long-term validation (LTV: storing the certificate checks in the file), and signing with a
   smart card on the Mac.
 
@@ -2664,10 +2668,17 @@ panel under **From other apps**.
 - **Legends in Bluebeam** keep counting there, like its own: once a markup it counts is changed in
   Bluebeam, it redraws the legend in its own style. Some legends stay a picture there instead, so their
   numbers stay as PlanMark saved them: a tally by status, author or layer, markups picked or left out by hand,
-  and one with radius, volume or grade measurements, dimensions with words of their own, lengths along a slope,
-  measurements shown in other units (Preferences), symbols of your own, grouped markups, or looks Bluebeam
-  isn't known to count. So does one Bluebeam would add more to: another markup just like a listed one that
-  the legend doesn't count, or another app's markup with a listed subject.
+  and one with radius or grade measurements, volumes at a scale that isn't in feet, dimensions with words of
+  their own, lengths along a slope, measurements shown in other units (Preferences), symbols of your own,
+  grouped markups, or looks Bluebeam isn't known to count. So does one Bluebeam would add more to: another
+  markup just like a listed one that the legend doesn't count, or another app's markup with a listed subject.
+  PDFs saved by older versions of PlanMark leave out a setting Bluebeam needs to add up **volumes**: a legend
+  made in Bluebeam shows their total 864 times too big (each volume's own label is right). Open the PDF in
+  PlanMark and save it again, and the setting is there. A PlanMark legend with volumes, a picture until then,
+  can become one that Bluebeam keeps counting. In a signed PDF only its volumes, and the legends that count
+  them, are saved again, so other apps list those as changed after signing. In one certified or locked against
+  markups, or whose password doesn't allow them, nothing is brought up to date: its volumes and legends stay
+  exactly as they are, also when you fill in its form or sign it.
 
 ## Keeping your work safe
 
