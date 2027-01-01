@@ -16909,6 +16909,13 @@ test('pins: a status typed on a pin in another app is said to be that', async ()
   it.text = 'RFI 1: Depth? Status: Draft Ask'; it.comment = '';
   P.refreshPin(it, e, pinL(e), () => 1);
   eq([it.comment, P.pinTold(it)], ['Ask', false], 'its lines run together by the other app');
+  // A new line after PlanMark's own, which are as they were (Bluebeam and Foxit, on the Mac mini).
+  for (const [more, told] of [['\rStatus: Answered by phone', true], ['\n\nAsk the county\nDue: 2/1/2027', true], [' Ask. Status: Answered by phone', true], ['\nThe status is fine', false]]) {
+    it.text = `RFI 1: Depth?${more[0] === ' ' ? ' ' : '\n'}Status: Draft${more}`; it.comment = '';
+    ok(P.pinTold(it) === told, `${JSON.stringify(more)}: before it's opened`);
+    P.refreshPin(it, e, pinL(e), () => 1);
+    eq([it.text, it.comment, P.pinTold(it)], ['RFI 1: Depth?\nStatus: Draft', `${told ? `${P.TYPED}\n` : ''}${more.trim()}`, told]);
+  }
 });
 test('pins: Slip Sheet can bring the pins alone', async () => {
   const { slipRemap } = await import('../src/slipsheet.js');

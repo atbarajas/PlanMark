@@ -163,15 +163,19 @@ export function movePin(it, map) {
 // date…) isn't taken into the list, where others rely on it: it's said to be someone's words.
 export const TYPED = 'Typed on the pin in another app (the list wasn\'t changed):';
 const flat = (s) => str(s).replace(/\s+/g, ' ').trim();
+const LINE = /^\s*(status|who has it|due)\s*:/im;
+const toldLine = (typed, told = LINE.test(typed)) => (typed && told ? `${TYPED}\n${typed}` : typed);
 export function typedOn(it) {
   const mine = pinText(it.pin);
   if (!flat(it.text) || flat(it.text) === flat(mine)) return '';
-  if (begins(it.text, mine)) return it.text.slice(mine.length).trim();
-  if (flat(it.text).startsWith(`${flat(mine)} `)) return flat(it.text).slice(flat(mine).length).trim();
+  // (after PlanMark's own lines: a new "Status: …" line there is pointed out as well as a changed one. Where the
+  // other app ran the lines together, it can be anywhere in them.)
+  if (begins(it.text, mine)) return toldLine(it.text.slice(mine.length).trim());
+  if (flat(it.text).startsWith(`${flat(mine)} `)) { const more = flat(it.text).slice(flat(mine).length).trim(); return toldLine(more, /(^|\s)(status|who has it|due)\s*:/i.test(more)); }
   const had = mine.split('\n').map(flat);
   const lines = it.text.split(/\r\n?|\n/).filter((l) => flat(l));
   const typed = lines.filter((l) => !had.includes(flat(l))).join('\n').trim();
-  return typed && (/^(status|who has it|due)\s*:/im.test(typed) || !lines.some((l) => flat(l) === had[0])) ? `${TYPED}\n${typed}` : typed;
+  return toldLine(typed, LINE.test(typed) || !lines.some((l) => flat(l) === had[0]));
 }
 // Whether its words in another app say something else than the list (for the list to point it out).
 export const pinTold = (it) => `${str(it.comment)}\n${typedOn(it)}`.includes(TYPED);

@@ -917,17 +917,18 @@ and one of its sheets showing, the estimate is kept with the set; otherwise it's
 sheets it touches. With a drawing set open the list belongs to the set, for all its sheets. A PDF that isn't in the set
 has its own.
 
-- **Pin** (Markup tools, or right-click the page): click the spot, then make a new item or pick one that's in the list.
+- **RFI pin** (Markup tools, or right-click the page): click the spot, then make a new item or pick one that's in the list.
   One item can have pins on many sheets, or none. RFIs are blue, submittals green and change orders orange. A solid pin
   is still open. A white one with a check is closed.
 - **An item** has a number, title, status, who has it, dates, notes and a PDF of its own (the PDF stays in its folder,
   and PlanMark remembers where). An RFI or submittal can say which change order it led to. A change order has an amount,
   and can open its Plan change. Double-click a pin to see its item in Details.
+  **Open…** there shows the whole item, with every sheet it's on.
 - **The list** shows what's still open, closed, overdue or not on a sheet. Click a sheet to go to the pin.
 - **Change a status once** and every pin follows in PlanMark. Pins in PDFs that aren't open say the old status in other
   apps until you click **Update pins**. In Bluebeam and Foxit a pin is an ordinary markup whose note has its number,
   title, status, who has it and due date. Notes, amounts and documents stay in the list.
-- **A note changed in another app** doesn't change the list. What was typed becomes the pin's comment, and the list names
+- **A note changed in another app** (a new status line in it, say) doesn't change the list. What was typed becomes the pin's comment, and the list names
   the pin so you can set the status yourself.
 - **New revisions:** pins are copied to the same spots with the other markups (Slip Sheet, or a set's Add drawings). You
   can also copy only the pins. Check them on the new sheet.
@@ -936,7 +937,7 @@ has its own.
   changed unless the title says which, and PlanMark names them. Empty cells change nothing. A date that can't be read is added
   to the item's notes. Before anything goes in, PlanMark names the items whose notes the log replaces, and says which of
   the log's own statuses it counts as closed. One that only partly says so ("Approved, resubmit") counts as open. **Export Excel** and **Export PDF**
-  save the list as it's shown.
+  save the list as it's shown, and say so when that's only part of it.
 - **As-built closeout** names open items on their sheets. **Export set as one PDF** can add the list as its last pages.
 - **Where it's kept:** in the set file, or in the PDF that has no set. If a PDF with its own list is in the set, its items
   follow the set's. A PDF's own list goes along when you send that

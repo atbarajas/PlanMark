@@ -1355,6 +1355,8 @@ table.mt tr.mlgroup.d1 td.mlgtot { font-weight: 500; }
 #pinDlg { width: min(560px, calc(100vw - 40px)); }
 #pinDlg label { display: flex; flex-direction: column; align-items: stretch; gap: 3px; margin: 6px 0; font-size: 12px; min-width: 0; }
 #pinDlg :is(input, select, textarea) { width: 100%; min-width: 0; box-sizing: border-box; } #pinDlg textarea { min-height: 54px; resize: vertical; font: inherit; }
+/* (only WebKit: an empty date there is today's, in gray. Typing in it, or its calendar, works the same.) */
+@supports (font: -apple-system-body) { #pinDlg input.nodate:not(:focus, :focus-within)::-webkit-datetime-edit { opacity: 0; } }
 .pirow { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 8px 0; font-size: 13px; } .pirow > label { flex: 1; min-width: 0; }
 .pintitle { font-weight: 600; margin: 2px 0 8px; overflow-wrap: anywhere; } .pinnotes { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
 .pval.pinlate { color: #e03131; }

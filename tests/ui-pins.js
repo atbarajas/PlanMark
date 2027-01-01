@@ -11,6 +11,7 @@
 //   slow      a set that takes long to save: nothing shows before it's saved; another tab or sheet meanwhile
 //   ownlist   a PDF that came with its own list: it follows the set's; a log doesn't make its items twice
 //   folders   an item's document in another folder than its PDF's, once the item is in the set
+//   windows   an item's window names every sheet; what a saved list leaves out; another PDF opened meanwhile
 //   redact    a redacted pin's words are gone from the file
 // Run with serve.py running: node tests/ui-pins.js [case ...]  (SHOTS=folder saves pictures)
 const { chromium } = require('playwright');
@@ -281,6 +282,58 @@ const sheet = (n, title, file, page = 0) => ({ id: n, number: n, title, versions
       await t.P(() => { const pm = window.planmark; pm.editItemForTest(pm.state.items[0].id, { comment: 'x' }); });
       await t.save1();
       same((await t.disk('later.pdf')).log, { v: 2, later: 'KEEP' }, 'and stays in the PDF as it is');
+    },
+
+    windows: async () => {
+      const t = await open('windows');
+      await t.openSet();
+      await t.sheet('C-3');
+      await t.cmd('tool:pin'); await t.click([300, 300]);
+      same(await t.page.$$eval('#pneItem optgroup', (l) => l.length), 0, 'nothing in the list yet: no headings for it');
+      await t.item({ '#pneTitle': 'Depth?', '#pneDue': '2099-01-05' });
+      same(await t.page.$$eval('#pinDlg input[type=date]', (l) => l.map((d) => d.classList.contains('nodate'))), [true, false, true], 'the empty dates are marked (the Mac app would show today\'s in them)');
+      await t.save(); await t.save1();
+      const id = t.set().pinLog.list[0].id;
+      await t.sheet('C-1');
+      await t.cmd('tool:pin'); await t.click([400, 420]);
+      same(await t.page.$$eval('#pneItem optgroup', (l) => l.map((g) => g.label)), ['In the list: open'], 'nothing closed: no heading for it');
+      await t.item({ '#pneItem': id }); await t.save(); await t.save1();
+      // Opened from its pin: the sheets in the set's other PDFs too.
+      const on = () => t.page.textContent('#pneSheets');
+      await t.cmd('tool:select'); await t.page.waitForTimeout(200);
+      const q = await t.page.evaluate(() => { const r = document.querySelector('.overlay [data-id]').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 3]; });
+      await t.page.mouse.dblclick(...q);
+      await t.page.click('#pPinOpen'); await t.page.waitForSelector('#pinDlg[open]');
+      await t.page.waitForFunction(() => !/Looking/.test(document.querySelector('#pneSheets').textContent));
+      same(await on(), 'C-1 C-3', 'an item opened from its pin names every sheet it\'s on');
+      await t.page.click('#pneSheets [data-go="1"]'); await t.page.waitForTimeout(900);
+      same(await t.P(() => window.planmark.state.fileName), 'c3.pdf', 'and goes there');
+      // What a saved list leaves out.
+      await t.list();
+      await t.page.click('#pnlNew'); await t.item({ '#pneTitle': 'Curb', '#pneStatus': 'Answered' }); await t.save();
+      const saved = async (b) => { await t.P(() => { window.__out = null; }); await t.page.click(b); await t.page.waitForFunction(() => window.__out); return t.P(async (x) => { const u = new Uint8Array(window.__out.bytes); if (x) return (await (await import('/src/xlsx.js')).readXlsx(u)).flat().join(' '); const d = await window.pdfjsLib.getDocument({ data: u }).promise; return (await (await d.getPage(1)).getTextContent()).items.map((i) => i.str).join(' '); }, b === '#pnlXlsx'); };
+      same([/Only part/.test(await saved('#pnlPdf')), /Only part/.test(await saved('#pnlXlsx'))], [false, false], 'the whole list doesn\'t say it\'s a part');
+      await t.page.selectOption('#pnlShow', 'open');
+      const part = 'Only part of the list: 1 of its 2 items (Still open).';
+      const said = await saved('#pnlPdf');
+      same([said.includes(part), said.includes('In the whole list, 1 of 2 is still open.'), (await saved('#pnlXlsx')).includes(part)], [true, true, true], 'a list saved with only the open ones says so');
+      // Another PDF comes to the front (from Finder), with the list open, then with an item's window open.
+      fs.writeFileSync(t.file('other.pdf'), pdf([['X-1']]));
+      await t.page.selectOption('#pnlShow', 'all');
+      await t.load('other.pdf'); await t.page.waitForTimeout(500);
+      same([await t.page.textContent('#pnlScope'), await t.rows()], ['This PDF', []], 'the list window follows to the PDF in front');
+      await t.page.click('#pnlNew'); await t.item({ '#pneTitle': 'Only in other.pdf' });
+      await t.load('a.pdf'); await t.page.waitForTimeout(500);
+      await t.save();
+      same([await t.P(() => [window.planmark.state.fileName, window.planmark.state.pinLog?.list.map((e) => e.t)]), t.set().pinLog.list.map((e) => e.t)], [['other.pdf', ['Only in other.pdf']], ['Depth?', 'Curb']], 'an item being typed goes in the list it was opened for, not the one of a PDF opened meanwhile');
+      same((await t.rows()).map((r) => r[1]), ['Only in other.pdf'], 'and the window shows that list');
+      await t.page.click('#pnlBody tr[data-i="0"] td:nth-child(2)'); await t.item({ '#pneStatus': 'Answered' });
+      await t.load('c3.pdf'); await t.page.waitForTimeout(300);
+      await t.save();
+      same([await t.P(() => window.planmark.state.pinLog?.list.map((e) => e.st)), t.set().pinLog.list.length], [['Answered'], 2], 'the same for a change to an item');
+      await t.close();
+      // The pin tool's button has a short name.
+      same(await t.page.$$eval('[data-tool="pin"]', (l) => l.every((b) => b.textContent.length < 12)), true, 'the pin tool\'s button has a short name');
     },
 
     revision: async () => {
