@@ -741,6 +741,28 @@ function viewportDict(ctx, v, unit) {
   return ctx.obj(d);
 }
 
+// Whether a page's scale and viewports say the same in `page` as in `old` (the same page of the file it was made
+// from). PlanMark writes them all again in its own way, another app's page scale too, so what the file has is
+// written that way here as well, and compared.
+export function sameViewports(old, page) {
+  const [was, now] = [old, page].map((p) => p.node.lookupMaybe(VP, PDFArray));
+  if (!was || !now || was.size() !== now.size()) return false;
+  const ours = [], rest = []; // (as in exportPdf: what PlanMark can't read comes first, as it is)
+  for (let i = 0; i < was.size(); i++) {
+    const d = was.lookupMaybe(i, PDFDict);
+    const it = parseViewport(d, 0, () => '', pageUnit(old));
+    if (!it) { rest.push({ d, own: true }); continue; }
+    if (!it.pageScale && coversPage(it.rect, old)) { it.pageScale = true; it.name = 'Page scale'; }
+    ours.push({ d: viewportDict(old.node.context, it, pageUnit(old)), own: d.has(PM) });
+  }
+  // (the id, letters and color of another app's are made up on opening)
+  const text = (d, own) => JSON.stringify(d.entries().map(([k, v]) => {
+    if (k === PM) { const { id, nm, color, ...more } = JSON.parse(decode(v)); return [String(k), own ? { id, nm, color, ...more } : more]; }
+    return [String(k), !own && k === N('NM') ? '' : v instanceof PDFString || v instanceof PDFHexString ? v.decodeText() : String(v)];
+  }).sort(([a], [b]) => (a < b ? -1 : 1)));
+  try { return [...rest, ...ours].every(({ d, own }, i) => text(d, own) === text(now.lookup(i, PDFDict), own)); } catch { return false; }
+}
+
 // Appearance-stream operators for a primitive list.
 function primOps(prims, res, gstates) {
   const ops = [];

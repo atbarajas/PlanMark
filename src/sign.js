@@ -12,6 +12,7 @@ import {
   PDFDocument, PDFName, PDFDict, PDFArray, PDFRef, PDFNumber, PDFHexString, PDFString, StandardFonts, PDFRawStream, decodePDFRawStream,
 } from '../vendor/pdf-lib.esm.min.js';
 import { readDoc } from './pdfcache.js';
+import { sameViewports } from './pdfio.js';
 import { decryptPdf, sealObjects } from './crypt.js';
 
 const N = PDFName.of;
@@ -354,6 +355,47 @@ function keepSameMarkups(prevDoc, doc) {
     if (order.map(String).join() !== cur.map(String).join()) order.forEach((x, i) => annots.set(i, x));
   });
 }
+
+// A page's scale that nobody changed stays as the file has it. Written again in PlanMark's own way, even only
+// with another name, it makes Bluebeam call the signature before it invalid.
+function keepSameScales(prevDoc, doc) {
+  let pages;
+  try { pages = doc.getPages(); } catch { return; }
+  const old = new Map(prevDoc.getPages().map((p) => [String(p.ref), p]));
+  for (const page of pages) {
+    const was = old.get(String(page.ref));
+    if (was && sameViewports(was, page)) page.node.set(N('VP'), was.node.get(N('VP')));
+  }
+}
+
+// A markup that's written again (edited, or brought up to date by itself: an older PDF's volume or legend)
+// keeps the number it has in the file. Under a new number Bluebeam lists it as removed and added after the
+// signature.
+function keepMarkupNumbers(prevDoc, doc) {
+  const pc = prevDoc.context, dc = doc.context;
+  const map = new Map();
+  let pages, oldPages;
+  try { pages = doc.getPages(); oldPages = prevDoc.getPages(); } catch { return; }
+  // By name; null for one given twice, which can't be told apart.
+  const named = (list, c) => {
+    const out = new Map();
+    for (const p of list) {
+      for (const r of p.node.lookupMaybe(N('Annots'), PDFArray)?.asArray() || []) {
+        const nm = r instanceof PDFRef ? nameOf(c, r) : null;
+        if (nm !== null) out.set(nm, out.has(nm) ? null : r);
+      }
+    }
+    return out;
+  };
+  const then = named(oldPages, pc);
+  for (const [nm, r] of named(pages, { lookup: (x) => dc.lookup(x) ?? pc.lookup(x) })) { // (one kept is only in the file)
+    const old = then.get(nm);
+    const d = r && dc.lookup(r);
+    if (!old || !d || pc.lookup(r) !== undefined || dc.lookup(old) !== undefined) continue;
+    if (String(d.get(N('Subtype'))) === String(pc.lookup(old).get(N('Subtype')))) map.set(r, old);
+  }
+  renumber(doc, map);
+}
 const nameOf = (ctx, ref) => {
   const d = ctx.lookup(ref);
   const nm = d instanceof PDFDict ? d.lookup(N('NM')) : null;
@@ -446,8 +488,10 @@ function keepMarkups(prevDoc, doc, built) {
 export function incrementalUpdate(prev, prevDoc, doc, crypt = null, { ifAny = false } = {}) { // (ifAny: with nothing changed, the same bytes)
   const { at: prevXref, stream, size: prevSize } = lastXref(prev);
   undoPageWraps(prevDoc, doc);
+  keepSameScales(prevDoc, doc);
   freeOldNumbers(prevDoc, doc, Math.max(prevSize, prevDoc.context.largestObjectNumber + 1));
   keepSameMarkups(prevDoc, doc);
+  keepMarkupNumbers(prevDoc, doc);
   renumberNew(prevDoc, doc, Math.max(prevSize, prevDoc.context.largestObjectNumber + 1));
   const changed = [];
   for (const [ref, obj] of doc.context.enumerateIndirectObjects()) {

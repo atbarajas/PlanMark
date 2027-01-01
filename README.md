@@ -1797,7 +1797,8 @@ apps. They're standard PDF signatures (the kind Acrobat, Bluebeam and Foxit make
   exactly what was signed. Drawing sets that stamp or carry markups into a signed sheet do the same.
 - **Markups saved after signing** change only the page's list of markups, not its content, so
   Acrobat, Bluebeam and Foxit see a markup added rather than the page being changed (which a
-  certification allowing markups would count as breaking it).
+  certification allowing markups would count as breaking it). A page's scale stays as it was unless
+  you change it: Bluebeam calls the signature invalid when a scale is written after it.
 - **Password-protected PDFs** can be signed and time stamped, and markups saved after a signature,
   as in Acrobat: what's added is encrypted with the file's own passwords, so it stays protected.
 - **Not yet:** long-term validation (LTV: storing the certificate checks in the file), and signing with a

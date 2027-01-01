@@ -6135,8 +6135,9 @@ test('saving after an older signature writes only its volumes again, not every m
   const res = await importPdf(signed, color);
   const after = await appendChanges(signed, await exportPdf(res.bytes, [...res.items, { ...RECT, ...made }], { looks: res.looks }));
   const [was, now] = [annots(await PDFDocument.load(signed, { updateMetadata: false })), annots(await PDFDocument.load(after, { updateMetadata: false }))];
-  const fresh = now.filter(([r]) => !was.some(([x]) => x === r)).map(([, a]) => String(a.get(N('IT')) || a.get(N('Subtype'))));
+  const fresh = now.filter(([r, a]) => !was.some(([x, b]) => x === r && String(a) === String(b))).map(([, a]) => String(a.get(N('IT')) || a.get(N('Subtype'))));
   eq(fresh.sort(), ['/PolygonVolume', '/Square'], 'the new markup and the volume');
+  eq(now.filter(([r]) => !was.some(([x]) => x === r)).length, 1, 'the volume under the number it had');
   ok(measureOf(now.find(([, a]) => String(a.get(N('IT'))) === '/PolygonVolume')[1]).has(N('TargetUnitConversion')), 'the volume has it now');
   eq((await checks(after)).map((g) => g.ok), [true], 'the signature stays valid');
 });
@@ -6244,14 +6245,16 @@ test('what each kind of signature allows is kept to when a file is written', asy
     eq(await appendChanges(file, await build(file), '', { markups: false }) === file, true, `${lock}: an older PDF isn't brought up to date`);
   }
   for (const lock of ['certify3', undefined]) { // (markups allowed: brought up to date, whatever else was saved)
-    const { file, build, read } = await olderVolumes(lock);
+    const { file, build, read, deep } = await olderVolumes(lock);
     const was = await read(file);
     let now = await appendChanges(file, await build(file, fill), '', { markups: false });
     const r = await read(now);
     eq([r.tuc('vol'), r.tuc('len'), r.tuc('area'), r.live, filledIn(r)], [true, false, false, true, 'Filled in'], `${lock}: the volume and its legend, which counts it now`);
     eq(r.order, was.order, `${lock}: in the same order`);
-    eq(was.all.filter((a) => !r.refs.includes(a.ref)).map((a) => a.nm), ['vol', 'lg'], `${lock}: nothing else written again`);
-    for (let i = 0; i < 2; i++) { now = await appendChanges(now, await build(now)); eq((await read(now)).refs, r.refs, `${lock}: saved again, nothing more`); }
+    eq(r.refs, was.refs, `${lock}: each under the number it had`);
+    const [a, b] = [deep(was), deep(r)];
+    eq(was.all.filter((m) => m.nm !== '/Widget').filter((m, i) => a[i] !== b[i]).map((m) => m.nm), ['vol', 'lg'], `${lock}: nothing else written again`);
+    for (let i = 0; i < 2; i++) { now = await appendChanges(now, await build(now)); eq(deep(await read(now)), b, `${lock}: saved again, nothing more`); }
     eq((await checks(now)).map((g) => g.ok), [true]);
   }
   const { file, build, read } = await olderVolumes(null);
@@ -6306,6 +6309,10 @@ test('saving after a signature keeps unchanged markups as they were (Bluebeam an
     const d = await PDFDocument.load(plain, { updateMetadata: false });
     return d.getPages()[0].node.lookup(PDFName.of('Annots')).asArray().map(String);
   };
+  const looksOf = async (bytes, password) => { // (each annotation itself, as it is in the file)
+    const d = await PDFDocument.load(password == null ? bytes : (await decryptPdf(bytes, password)).bytes, { updateMetadata: false });
+    return d.getPages()[0].node.lookup(PDFName.of('Annots')).asArray().map((r) => String(d.context.lookup(r)));
+  };
   for (const pw of [null, 'Open 1']) {
     let file = await exportPdf(base.bytes, two);
     if (pw) file = await encryptPdf(file, await newSecurity({ openPassword: pw, ownerPassword: 'Owner 2' }));
@@ -6321,9 +6328,50 @@ test('saving after a signature keeps unchanged markups as they were (Bluebeam an
     const res2 = await importPdf(after, color, { password: pw || '' });
     const changed = res2.items.map((it) => (it.id === 'r1' ? { ...it, color: '#2f9e44', modified: '2026-12-02T10:00:00Z' } : it));
     const after2 = await appendChanges(after, await exportPdf(res2.bytes, changed), pw || '');
-    const now2 = await refsOf(after2, pw);
-    eq(now2.filter((r) => !now.includes(r)).length, 1, 'a changed markup is written again; the rest stay');
+    eq((await refsOf(after2, pw)).sort(), [...now].sort(), 'a changed markup is written again under the number it had: not removed and added');
+    const [then, later] = [await looksOf(after, pw), await looksOf(after2, pw)];
+    eq(later.filter((x) => !then.includes(x)).length, 1, 'and the rest stay');
     eq((await checks(after2, pw || '')).map((g) => g.ok), [true], 'the signature stays valid');
+  }
+});
+
+// Bluebeam calls a signature invalid when a page's scale was written again after it, even if it's the same scale.
+test('saving after a signature: a page\'s scale is left as the file has it, another app\'s too, unless it was changed', async () => {
+  const N = (k) => PDFName.of(k);
+  const vpOf = async (bytes) => { const d = await PDFDocument.load(bytes, { updateMetadata: false }); return String(d.context.lookup(d.getPages()[0].node.get(N('VP')))); };
+  const viewport = (name, rect, more = {}) => ({ Type: 'Viewport', BBox: rect, ...(name ? { Name: PDFString.of(name) } : {}), NM: PDFString.of('RLCMPGDDTREWHVKL'), ...more });
+  const measure = (ctx) => ctx.obj({ Type: 'Measure', Subtype: 'RL', R: PDFString.of("1 in = 20 ft' in\""),
+    X: [{ Type: 'NumberFormat', U: PDFString.of("'"), C: 20 / 72 }], D: [{ Type: 'NumberFormat', U: PDFString.of("'"), C: 1 }], A: [{ Type: 'NumberFormat', U: PDFString.of('sf'), C: 1 }] });
+  const files = {
+    'another app\'s page scale': (d) => [viewport('', [0, 0, 600, 800], { Measure: measure(d.context) })],
+    'another app\'s viewports': (d) => [viewport('Plan', [50, 50, 300, 300], { Measure: measure(d.context) }), viewport('Detail', [310, 50, 500, 300], { Measure: measure(d.context) })],
+    // (PlanMark saved a whole sheet's scale as a viewport with a name once)
+    'an older PlanMark\'s': (d) => [viewport('Sheet', [0, 0, 600, 800], { Measure: measure(d.context), PMData: PDFHexString.fromText(JSON.stringify({ id: 'vp0', type: 'viewport', rect: [0, 0, 600, 800], color: '#1c62b9', scale: { inchesPerPt: 240 / 72, display: 'ft', label: '1" = 20 ft' }, name: 'Sheet' })) })],
+  };
+  for (const [what, vps] of Object.entries(files)) {
+    const d = await PDFDocument.create();
+    d.addPage([600, 800]).node.set(N('VP'), d.context.obj(vps(d).map((v) => d.context.obj(v))));
+    const file = await signFile(await d.save());
+    const was = await vpOf(file);
+    const r = await importPdf(file, color);
+    ok(r.items.some((i) => i.type === 'viewport'), `${what}: read`);
+    const save = async (items) => appendChanges(file, await exportPdf(r.bytes, items, { looks: r.looks, idsGiven: r.idsGiven }));
+    const rect = { ...RECT, rect: [100, 100, 200, 200], created: '2026-12-01T10:00:00Z' };
+    const added = await save([...r.items, rect]);
+    eq(await vpOf(added), was, `${what}: a markup added, the scale as it was`);
+    eq((await importPdf(added, color)).items.length, r.items.length + 1);
+    // Changed on purpose: written.
+    const other = { inchesPerPt: 480 / 72, display: 'ft', label: '1" = 40 ft' };
+    const scaled = await importPdf(await save(r.items.map((i) => (i.type === 'viewport' ? { ...i, scale: other } : i))), color);
+    eq(scaled.items.find((i) => i.type === 'viewport').scale.inchesPerPt, other.inchesPerPt, `${what}: another scale`);
+    const gone = await importPdf(await save(r.items.slice(1)), color);
+    eq(gone.items.filter((i) => i.type === 'viewport').length, r.items.length - 1, `${what}: one deleted`);
+    if (r.items.length > 1) {
+      const named = await importPdf(await save(r.items.map((i, n) => (n ? i : { ...i, name: 'Site plan' }))), color);
+      eq(named.items.map((i) => i.name).sort(), ['Detail', 'Site plan'], `${what}: another name`);
+      const smaller = await importPdf(await save(r.items.map((i, n) => (n ? i : { ...i, rect: [50, 50, 250, 300] }))), color);
+      eq(smaller.items.find((i) => i.name === 'Plan').rect, [50, 50, 250, 300], `${what}: another area`);
+    }
   }
 });
 
