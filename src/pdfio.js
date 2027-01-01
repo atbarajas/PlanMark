@@ -20,7 +20,7 @@ import './pdfrepair.js'; // before any PDF is read: see pdfrepair.js
 import { UNIT_IN, displayBaseUnit, AREA_UNITS, VOLUME_UNITS, areaKey, SCALE_PRESETS, ratioToInchesPerPt, inchesPerPtToRatio, scaleLabel, FTIN_DENOMS } from './units.js';
 import { labelSizeOf, cloudSizeOf, cloudTipsAt, markerScale, cloudNames, measureEnds, setMeasureEnds, primitives, primPoints, stampFrame, borderDash, linePatternOf, patternLines, padOf, lineHeightOf, isTextBox, textFont, textRuns, setTextRuns, textBoxLeaders, textBoxLeaderLines, turnedTextBox, setKeptLookSource, setLineTypeReader, keptAssetOf, textTurns, legendRows, legendTotals, legendAllRows, linkVisible, subjectOf, dimGeom, symbolPieces, symbolFromPieces, PART_DROP, hatchId, FILL_PATTERNS, BLUEBEAM_SHAPES, LINE_FADES, ownBoxShape, boxShapePieces } from './shapes.js';
 import { BUILTIN_TILES, tilePattern, specFromTile, specId, cleanSpec, clipSpec } from './hatch.js';
-import { measureInfo, TYPE_NAMES, oldSheets, setPageCount } from './measure.js';
+import { measureInfo, polyArea, slopeFactor, TYPE_NAMES, oldSheets, setPageCount } from './measure.js';
 import { withPages } from './planchange.js';
 import { bbox, expand, normRect, uid, frameMatrix, applyM, bentPoints, bendArc, bendThrough, hasBends, FINE_ARC } from './geometry.js';
 import { sanitizeText, textWidth, FACE_NAMES, installedFontsReady, loadFace, markUnusable, coverageRuns, fontProblem, familyOfPs, installedFamily, loadFallback } from './fonts.js';
@@ -1562,67 +1562,183 @@ function writeBluebeamColumns(doc, columns, payCol = null) {
 
 // ---------- legends, as Bluebeam keeps its own ----------
 //
-// Bluebeam's legend is a snapshot stamp whose /BSILegend lists its keys (a kind of markup, by
-// Bluebeam's type number, and a subject, with the look its symbol is drawn in) and their totals;
-// Bluebeam keeps those totals current as markups change, as it does for its own. The type numbers
-// are Bluebeam's (as RedColumn read them from a Revu legend listing one of each tool), for each
-// PlanMark markup as PlanMark saves it. A legend that counts by something Bluebeam can't (status,
-// author, layer, a tool set) is written as a plain picture of the table instead.
-const BB_LEGEND_TYPE = {
-  note: 0, text: 2, callout: 4, cloudplus: 4, line: 6, arrow: 6, dim: 7, rect: 9, ellipse: 10, radius: 10, polygon: 11,
-  polyline: 12, angle: 12, cloud: 17, stamp: 22, flag: 22, symbol: 22, tsym: 22, area: 36, volume: 36, count: 38,
-  measure: 45, polylength: 55,
+// Bluebeam's legend is a snapshot stamp whose /BSILegend lists its keys and their totals; Bluebeam keeps
+// those totals current as markups change, as it does for its own. A key is a kind of markup (Bluebeam's
+// type number), its subject and its EXACT look: a markup whose look is any different isn't in that row,
+// and when none match Bluebeam rebuilds the legend without the row as soon as the PDF opens. So each key
+// is read from the markup as it's saved here, and only for looks a real Bluebeam (Revu 21) was seen to
+// write a key for. A legend with anything else, or that counts by something Bluebeam can't (status, author,
+// layer, a tool set), is saved as a plain picture of the table instead, which keeps its numbers.
+const BB_LEGEND_END = { Square: 0, Circle: 1, Diamond: 2, OpenArrow: 3, ClosedArrow: 4, None: 5, Butt: 6, ROpenArrow: 7, RClosedArrow: 8, Slash: 9 };
+const BB_LEGEND_MARK = { Square: 0, Circle: 1, Triangle: 2, Diamond: 3, Checkmark: 4 };
+const BB_LEGEND_TYPE = { // by /Subtype and /IT
+  Text: 0, FreeText: 2, FreeTextTypewriter: 3, FreeTextCallout: 4, Line: 6, LineArrow: 8, LineDimension: 45, Square: 9, Circle: 10,
+  Polygon: 11, PolyLine: 12, PolygonCloud: 17, Underline: 19, SquigglyUnderline: 20, StrikeOut: 21, StrikeOutTextEdit: 21, Stamp: 22, Ink: 24,
+  PolygonDimension: 36, PolygonCount: 38, PolyLineDimension: 39, PolyLineAngle: 40, CircleArc: 43, Highlight: 48,
 };
-const argb = (hex) => (0xff000000 | parseInt(String(hex || '#000000').replace('#', '').padEnd(6, '0').slice(0, 6), 16)) | 0;
-function bbLegendKey(type, subject, unit, m) {
-  const out = { Type: type, AdditionalData: [subject, '', unit] };
-  const w = m.width ?? 1;
-  const op = m.opacity ?? 1;
-  const ends = { StartLine: m.startEnd && m.startEnd !== 'none' ? 4 : 5, EndLine: (m.endEnd || (m.type === 'arrow' ? 'closed' : 'none')) !== 'none' ? 4 : 5, StartLineScale: 0, EndLineScale: 0 };
-  if ([9, 10, 11, 17, 36].includes(type)) Object.assign(out, { Color: argb(m.color), BorderWidth: w, ...(type === 17 ? { BorderEffect: 1, BorderEffectIntensity: 2 } : {}), BlendMode: 0, OpacityFill: op, HatchColor: argb(m.color), HatchScale: 1 });
-  else if ([12, 55].includes(type)) Object.assign(out, { Color: argb(m.color), FillColor: argb(m.fill || m.color), BorderWidth: w, BlendMode: 0, OpacityFill: op, HatchColor: argb(m.color), HatchScale: 1, ...ends });
-  else if ([6, 7, 45].includes(type)) Object.assign(out, { Color: argb(m.color), ...(type === 6 ? {} : { FillColor: argb(m.color) }), BorderWidth: w, BlendMode: 0, LineType: type === 6 ? 0 : 2, ...ends });
-  else if (type === 2) Object.assign(out, { OpacityFill: op, LineColor: argb(m.color), TextColor: argb(m.textColor || m.color), FreeTextType: 0, FreeTextShape: 0, FontSize: m.fontSize || 10 });
-  else if (type === 4) Object.assign(out, { OpacityFill: op, EndLine: 4, EndLineScale: 0, LineColor: argb(m.color), LineEndColor: 16777215, TextColor: argb(m.textColor || m.color), FreeTextType: 1, FontSize: m.fontSize || 10 });
-  else if (type === 38) Object.assign(out, { Color: argb(m.color), CountStyle: 4, CountScale: 1 }); // 4: a circle
-  else if (type === 0) Object.assign(out, { Color: argb(m.color), BorderWidth: w });
-  else Object.assign(out, { Color: argb(m.color) });
+const argbOf = (c) => (c?.length === 3 ? (0xff000000 | (Math.round(c[0] * 255) << 16) | (Math.round(c[1] * 255) << 8) | Math.round(c[2] * 255)) | 0 : null);
+const argbHex = (hex) => (0xff000000 | parseInt(hex, 16)) | 0;
+// A saved markup's key (d: its annotation, cloud: a Cloud+'s one cloud), or null for a look no key is known for.
+function bbLegendKey(d, unit, cloud = null) {
+  const nm = (k) => { const v = d.lookup(N(k)); return v instanceof PDFName ? v.decodeText() : ''; };
+  const num = (k) => d.lookupMaybe(N(k), PDFNumber)?.asNumber();
+  const sub = nm('Subtype');
+  const it = nm('IT');
+  const type = cloud ? 52 : d.has(N('ITEx')) && it === 'PolygonCloud' ? 53 : BB_LEGEND_TYPE[sub === 'Squiggly' ? sub + it : it || sub];
+  if (type === undefined || d.has(N('LineStyle')) || (d.has(N('BM')) && type !== 48) || d.has(N('PatternScale')) || (d.has(N('CountScale')) && num('CountScale') !== 1)) return null;
+  const bs = d.lookupMaybe(N('BS'), PDFDict);
+  const w = bs?.lookupMaybe(N('W'), PDFNumber)?.asNumber() ?? 1;
+  const dash = bs && String(bs.get(N('S')) || '') === '/D' ? nums(bs, 'D') || [] : null;
+  const ca = num('CA') ?? 1;
+  const color = argbOf(nums(d, 'C'));
+  const fill = argbOf(nums(d, 'IC'));
+  const out = { Type: type, AdditionalData: [text(d, 'Subj'), '', unit] };
+  const border = { ...(w ? { BorderWidth: w } : {}), ...(dash ? { BorderStyle: 1, BorderPattern: dash } : {}) };
+  const ends = (always) => {
+    const le = d.has(N('LE')) ? leNames(d).map((e) => BB_LEGEND_END[String(e).replace(/^\//, '')]) : always ? [5, 5] : [];
+    return le.length === 2 && le.every((e) => e !== undefined) ? { StartLine: le[0], EndLine: le[1], StartLineScale: 0, EndLineScale: 0 } : null;
+  };
+  if (sub === 'FreeText') {
+    // (the plain Helvetica PlanMark's own text has; a Bluebeam key says more about other fonts)
+    const ds = text(d, 'DS');
+    const size = /^font: ([\d.]+)pt Helvetica;/.exec(ds);
+    const ink = /(?:^|;)\s*color:#([0-9a-f]{6})\b/i.exec(ds);
+    const line = /^([\d.]+) ([\d.]+) ([\d.]+) rg /.exec(text(d, 'DA'));
+    if (!size || !ink || !line || ca !== 1 || dash || d.has(N('Shape')) || d.has(N('CLEx')) || d.has(N('Pattern'))) return null;
+    Object.assign(out, color === null ? {} : { Color: color, FillColor: color }, border, { OpacityFill: num('FillOpacity') ?? 1 });
+    const look = { LineColor: argbOf(line.slice(1).map(Number)), TextColor: argbHex(ink[1]) };
+    if (type === 2 || type === 3) {
+      const words = text(d, 'Contents');
+      if (/[\r\n]/.test(words)) return null; // (a text box's words are part of its key)
+      return { ...out, ...look, FreeTextType: type === 3 ? 2 : 0, FreeTextShape: 0, FontSize: +size[1], Contents: words };
+    }
+    const end = BB_LEGEND_END[nm('LE')];
+    if (end === undefined) return null;
+    // (what its end is filled with: /LEIC, none when that's empty, else the box's own fill)
+    const tip = d.has(N('LEIC')) ? argbOf(nums(d, 'LEIC')) ?? 16777215 : color;
+    if (tip === null) return null;
+    Object.assign(out, { EndLine: end, EndLineScale: 0, LineColor: look.LineColor, LineEndColor: tip, TextColor: look.TextColor, FreeTextType: cloud ? 4 : 1, FontSize: +size[1] });
+    if (!cloud) return out;
+    const part = bbLegendKey(cloud, 'Count');
+    return part && { ...out, Subkeys: [part] };
+  }
+  if (color === null) return null;
+  out.Color = color;
+  if (type === 38) { const mark = BB_LEGEND_MARK[nm('CountStyle')]; return mark === undefined || ca !== 1 ? null : { ...out, CountStyle: mark, CountScale: 1 }; }
+  if ([0, 19, 20, 21, 22, 48].includes(type)) return ca !== 1 || dash || fill !== null ? null : { ...out, ...border };
+  if (ca !== 1) out.Opacity = ca;
+  if (fill !== null) out.FillColor = fill;
+  Object.assign(out, border);
+  if (type === 24) return { ...out, BlendMode: 0 };
+  const be = d.lookupMaybe(N('BE'), PDFDict);
+  if (type === 17 || type === 53) Object.assign(out, { BorderEffect: 1, BorderEffectIntensity: be?.lookupMaybe(N('I'), PDFNumber)?.asNumber() ?? 1 });
+  else if (be) return null;
+  out.BlendMode = 0;
+  if ([6, 8, 45].includes(type)) { const e = ends(false); return e && { ...out, LineType: type === 45 ? 2 : type === 8 ? 1 : 0, ...e }; }
+  const hatch = d.has(N('Pattern'));
+  const tint = hatch ? argbOf(nums(d, 'PatternColor')) : argbHex('ff0000'); // (Bluebeam's own for no hatch)
+  if (tint === null) return null;
+  Object.assign(out, { OpacityFill: num('FillOpacity') ?? ca, HatchColor: tint, HatchScale: 1, ...(hatch ? { HatchName: text(d, 'PatternName') } : {}) });
+  if ([12, 39, 40].includes(type)) { const e = ends(true); return e && { ...out, ...e }; }
   return out;
 }
+// The subjects of markups already on the pages (had: each page's annotations), not replies or status notes: page -> [subject].
+function otherSubjects(pages, had) {
+  const out = new Map();
+  had.forEach((refs, i) => {
+    const list = refs.map((x) => pages[i].node.context.lookup(x)).filter((d) => d instanceof PDFDict && !['/Link', '/Widget', '/Popup'].includes(String(d.get(N('Subtype'))))
+      && !(d.has(N('IRT')) && String(d.get(N('RT'))) !== '/Group')).map((d) => { const s = d.lookup(N('Subj')); return s?.decodeText ? s.decodeText() : ''; });
+    if (list.length) out.set(i, list);
+  });
+  return out;
+}
+// A unit by one name, however it's worded ("sf", "sq ft"; "sq m", "m²").
+const unitName = (u) => { const t = String(u || '').trim().toLowerCase().replace(/^(\w+)²$/, 'sq $1'); return { "'": 'ft', '"': 'in', sf: 'sq ft', sy: 'sq yd', si: 'sq in' }[t] || t; };
+// What Bluebeam adds up for a length or area as it's saved, from its points and its own /Measure: { value, unit }.
+// null when that isn't known: no scale, a separate vertical scale, or two units at once (feet and inches).
+function savedAmount(d, area) {
+  const m = d.lookupMaybe(N('Measure'), PDFDict);
+  const f = (k) => { const a = m?.lookupMaybe(N(k), PDFArray); const x = a?.size() === 1 ? a.lookup(0, PDFDict) : null; return x && { unit: text(x, 'U'), c: x.lookupMaybe(N('C'), PDFNumber)?.asNumber() }; };
+  const x = f('X');
+  const u = f(area ? 'A' : 'D');
+  const pts = pairs(nums(d, area ? 'Vertices' : d.has(N('L')) ? 'L' : 'Vertices') || []);
+  if (!x || !u?.unit || m.has(N('Y')) || pts.length < 2) return null;
+  let paper = area ? polyArea(pts) : pts.slice(1).reduce((n, q, i) => n + Math.hypot(q[0] - pts[i][0], q[1] - pts[i][1]), 0);
+  if (area) for (let i = 0, holes = d.lookupMaybe(N('Cutouts'), PDFArray); i < (holes?.size() || 0); i++) paper -= polyArea(pairs(holes.lookup(i, PDFArray).asArray().map((n) => d.context.lookup(n).asNumber())));
+  const value = paper * x.c ** (area ? 2 : 1) * u.c;
+  return Number.isFinite(value) ? { value, unit: u.unit } : null;
+}
 // The legend's /BSILegend (as a plain object), or null when Bluebeam couldn't keep it current.
-function bsiLegend(it, items, pageCount) {
+// saved: each markup's annotation as written, by id ({ d, clouds }; absent: not written here).
+function bsiLegend(it, items, pageCount, saved, others = new Map()) {
   if (it.groupBy || it.source === 'toolset' || it.countLayer) return null; // (it.layer is only where the legend sits)
   // Markups picked by hand (a legend of chosen markups, or some left out): Bluebeam counts every
   // markup of a kind, so it would put them back. A picture keeps the legend as chosen.
   if (it.only || it.exclude?.length) return null;
   const all = legendAllRows(it, items);
-  if (all.some((x) => x.out?.length)) return null;
-  // A symbol of your own is a group of its parts in Bluebeam, which its legend doesn't count as one:
-  // a picture keeps the count right (Bluebeam would rebuild the legend with no rows).
-  if (all.some((x) => x.sample?.type === 'symbol' && x.sample.parts?.length)) return null;
-  // (nor a text box of a shape only PlanMark has, a group of its parts there too: shapeParts)
-  if (all.some((x) => [x.sample, ...(x.members || [])].some((m) => m && ownBoxShape(m)))) return null;
-  const keys = new Map(); // `${type}|${subject}` -> { key, quantity }
-  for (const r of all.filter((x) => !x.hidden)) {
-    const m = r.sample;
-    const type = m && BB_LEGEND_TYPE[m.type];
-    if (type === undefined) continue;
-    const subject = m.subject || (m.type === 'legend' ? 'Legend' : subjectOf(m));
-    const units = Object.keys(r.qty || {});
-    const unit = units.length === 1 ? units[0] : 'Count';
-    const quantity = units.length === 1 ? Math.round(r.qty[units[0]] * 100) / 100 : r.count;
-    const k = `${type}|${subject}`;
-    if (keys.has(k)) { keys.get(k).quantity += quantity; continue; }
-    keys.set(k, { key: bbLegendKey(type, subject, unit, m), quantity });
+  // (A row with all its markups left out isn't listed: an RFI pin's or an as-built stamp's, which no legend
+  // counts. Nor is a row unticked in this legend.)
+  const shown = (x) => !x.hidden && !(x.out?.length && !x.members.length);
+  // The row Bluebeam would put a markup in, whatever it adds up for it: null when that isn't known (a group
+  // is a row of its own there: a symbol of your own, a shape only PlanMark has, markups grouped by hand).
+  const keyOf = (m, unit = '') => {
+    const s = saved.get(m.id);
+    if (!s || m.group || s.grouped || (m.type === 'symbol' && m.parts?.length) || ownBoxShape(m)) return null;
+    return bbLegendKey(s.d, unit, s.cloud);
+  };
+  // What a counted markup adds to its row, { unit, quantity }: null when Bluebeam would add up anything else.
+  const amountOf = (m) => {
+    // (Bluebeam adds up a radius's length and a grade's, where PlanMark counts them, and its total for a volume hasn't matched)
+    if (m.type === 'radius' || m.type === 'grade' || m.type === 'volume') return null;
+    if (m.type === 'count') return { unit: 'Count', quantity: m.pts.length };
+    if (m.type === 'angle') return { unit: '°', quantity: 1 };
+    const info = measureInfo(items, m);
+    if (!info || !Number.isFinite(info.value)) return { unit: 'Count', quantity: 1 };
+    // A length or area: Bluebeam has to get PlanMark's own amount from it, in the same unit. So not with other
+    // units in Preferences, not along a slope, and not with words of its own (Bluebeam only counts those).
+    if (info.plan || slopeFactor(m.slope) !== 1 || (m.type === 'dim' && m.text)) return null;
+    const own = savedAmount(saved.get(m.id).d, m.type === 'area');
+    if (!own || unitName(own.unit) !== unitName(info.unit) || Math.abs(own.value - info.value) > Math.max(0.005, Math.abs(info.value) * 1e-4)) return null;
+    return { unit: own.unit, quantity: info.value };
+  };
+  const keys = new Map(); // the row, whatever its unit -> { key, unit, quantity }
+  const counted = new Set();
+  for (const r of all.filter(shown)) {
+    const words = new Set();
+    for (const m of r.members) {
+      const name = keyOf(m);
+      const a = name && amountOf(m);
+      if (!a) return null;
+      counted.add(m.id);
+      if (name.Contents !== undefined) words.add(name.Contents);
+      if (words.size > 1) return null; // (one row here, a row for each wording there)
+      const k = JSON.stringify(name);
+      const row = keys.get(k);
+      if (!row) keys.set(k, { key: keyOf(m, a.unit), ...a });
+      else if (row.unit !== a.unit) return null; // (one look in two units: not known to be two rows there)
+      else row.quantity += a.quantity;
+    }
   }
   if (!keys.size) return null;
   // (every page but old sheets kept behind their new revision, which PlanMark leaves out too)
   const old = it.scope === 'all' ? oldSheets(items, pageCount) : null;
   const pages = it.scope === 'all' ? Array.from({ length: pageCount }, (_, i) => i).filter((i) => !old.has(i)) : it.scope === 'pages' ? [...(it.pages || [])].sort((a, b) => a - b) : [it.page];
+  // Bluebeam counts every markup on those pages that belongs in a listed row, so any this legend doesn't count
+  // (left out by hand, unticked, not kept yet…) stands in the way, whatever its own amount. One whose row
+  // isn't known does too when it has a listed row's subject.
+  const subjects = new Set([...keys.values()].map((x) => x.key.AdditionalData[0]));
+  const on = new Set(pages);
+  for (const m of items) {
+    if (counted.has(m.id) || !on.has(m.page) || m.id === it.id || m.type === 'viewport' || m.type === 'field' || m.type === 'link') continue;
+    const name = keyOf(m);
+    if (name ? keys.has(JSON.stringify(name)) : subjects.has(annotSubject(m))) return null;
+  }
+  // (nor another app's markup, left in the PDF as it is: PlanMark's legends count only its own)
+  if (pages.some((i) => others.get(i)?.some((s) => subjects.has(s)))) return null;
   return {
     MajorVersion: 1, MinorVersion: 0, NameID: nmLetters(it.id), Title: 'Legend', DescriptionColumn: 'Subject',
     AdditionalColumns: ['DescriptionColumn', 'QuantityColumn', 'Units'], PageRangeType: 2, PageRange: pages,
-    Keys: [...keys.values()].map((x) => x.key), Sums: { QuantityColumn: [...keys.values()].map((x) => x.quantity) },
+    Keys: [...keys.values()].map((x) => x.key), Sums: { QuantityColumn: [...keys.values()].map((x) => Math.round(x.quantity * 100) / 100) },
   };
 }
 // A plain object as PDF objects: keys as names, strings as text.
@@ -2913,8 +3029,11 @@ export async function exportPdf(baseBytes, items, { getAsset, layers, layerState
 function writeMarkupAnnots(doc, res, list, layerRefs, { items = list, bbOrder = null, columnData = null, add }) {
   const ctx = doc.context;
   const pages = doc.getPages();
+  const had = pages.map((p) => p.node.lookupMaybe(ANNOTS, PDFArray)?.asArray().slice() || []); // (other apps' markups)
   const made = []; // grouped markups as written, for writeGroups
   const counts = new Map(); // a page's counts of one name, as written, for writeCounts
+  const legends = []; // written last, from the markups they count as saved
+  const saved = new Map(); // markup's id -> { d: its annotation, cloud: a Cloud+'s one cloud, grouped: with other parts }
   // (a symbol of your own goes in as its parts, grouped: see symbolAnnotItems)
   const toWrite = list.flatMap((it) => (it.type === 'symbol' && it.parts?.length && pages[it.page] ? symbolAnnotItems(it, pages[it.page].getRotation().angle) : [it]));
   for (const it of toWrite) {
@@ -2931,10 +3050,7 @@ function writeMarkupAnnots(doc, res, list, layerRefs, { items = list, bbOrder = 
     if (!annot) continue;
     if (pieces) { annot.set(PM, pmJson(it)); annot.set(PMSHAPE, N('words')); }
     if (bbOrder && columnData) annot.set(N('BSIColumnData'), columnData(it));
-    if (it.type === 'legend') { // a live legend in Bluebeam, where it can be one
-      const bsi = bsiLegend(it, items, pages.length);
-      if (bsi) { annot.set(N('BSILegend'), pdfValue(ctx, bsi)); annot.set(N('IT'), N('StampSnapshot')); annot.delete(N('Name')); }
-    }
+    if (it.type === 'legend') legends.push({ it, annot });
     annot.set(N('P'), page.ref); // (its page, as Bluebeam and Acrobat write it)
     const ref = ctx.register(annot);
     const clouds = cloudParts(ctx, it, page.getRotation().angle, items, ref, layerRefs, res);
@@ -2949,6 +3065,8 @@ function writeMarkupAnnots(doc, res, list, layerRefs, { items = list, bbOrder = 
     const counted = countParts(ctx, it, page.getRotation().angle, items, ref, layerRefs, res, annot);
     for (const p of counted) add(page, p.ref);
     const parts = [...clouds, ...counted];
+    const plus = hasCloudParts(it) && clouds.length === 1;
+    saved.set(it.id, { d: annot, cloud: plus ? ctx.lookup(clouds[0].ref) : null, grouped: clouds.length > 0 && !plus });
     if (it.type === 'count' && !it.group) { // grouped with the page's other counts of its name, below
       const key = `${it.page}|${it.name || 'Count'}`;
       if (!counts.has(key)) counts.set(key, []);
@@ -2963,6 +3081,11 @@ function writeMarkupAnnots(doc, res, list, layerRefs, { items = list, bbOrder = 
   writeGroups(ctx, made);
   writeTextFonts(doc, res);
   writeCounts(ctx, counts);
+  const others = legends.length ? otherSubjects(pages, had) : null;
+  for (const { it, annot } of legends) { // a live legend in Bluebeam, where it can be one
+    const bsi = bsiLegend(it, items, pages.length, saved, others);
+    if (bsi) { annot.set(N('BSILegend'), pdfValue(ctx, bsi)); annot.set(N('IT'), N('StampSnapshot')); annot.delete(N('Name')); }
+  }
   return toWrite;
 }
 

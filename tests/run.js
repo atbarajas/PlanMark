@@ -2201,12 +2201,12 @@ test('legends of chosen Subjects: count every markup with them, and still save a
   const od = await PDFDocument.load(out);
   const annot = od.getPage(0).node.Annots().asArray().map((r) => od.context.lookup(r)).find((d) => d.get(PDFName.of('NM'))?.decodeText?.() === 'lg');
   ok(annot.has(PDFName.of('BSILegend')), 'a legend of chosen Subjects keeps /BSILegend');
-  // What it tells Bluebeam: one key per kind and Subject (both looks of Curb ramp are Bluebeam's
-  // rectangle + "Curb ramp", one key), the unpicked Subject left out, the totals as PlanMark counts.
+  // What it tells Bluebeam: a key for each look (Bluebeam puts a markup in a row only when its look is
+  // exactly the row's, so both looks of Curb ramp need one), the unpicked Subject left out.
   const plainOf = (v) => (v instanceof PDFArray ? v.asArray().map((x) => plainOf(od.context.lookup(x) ?? x)) : v?.asNumber ? v.asNumber() : v?.decodeText ? v.decodeText() : v?.entries ? Object.fromEntries(v.entries().map(([k, x]) => [k.decodeText(), plainOf(x)])) : String(v));
   const B = plainOf(annot.lookup(PDFName.of('BSILegend')));
-  eq(B.Keys.map((k) => [k.Type, k.AdditionalData[0]]), [[9, 'Curb ramp'], [38, 'Hydrant']]);
-  eq(B.Sums.QuantityColumn, [2, 2]);
+  eq(B.Keys.map((k) => [k.Type, k.AdditionalData[0]]), [[9, 'Curb ramp'], [9, 'Curb ramp'], [38, 'Hydrant']]);
+  eq(B.Sums.QuantityColumn, [1, 1, 2]);
   eq(B.PageRange, [0], 'its own page');
   // Where a new one counts: the page its Subjects were picked from, even when placed on another.
   const { newLegendScope } = await import('../src/shapes.js');
@@ -11738,6 +11738,149 @@ test('legends with markups picked by hand stay a picture in Bluebeam (it would c
   const out2 = await exportPdf(plain, items.slice(0, 3).map((x) => ({ ...x, noLegend: undefined })));
   const od2 = await PDFDocument.load(out2);
   ok(od2.getPage(0).node.Annots().asArray().map((r) => od2.context.lookup(r)).find((d) => d.get(N('NM'))?.decodeText?.() === 'lg1').has(N('BSILegend')));
+});
+
+test('a legend stays live in Bluebeam beside RFI pins and stamps that no legend counts, and doesn\'t list them', async () => {
+  const N = (k) => PDFName.of(k);
+  const P = await import('../src/pins.js');
+  const blank = await PDFDocument.create();
+  for (let i = 0; i < 3; i++) blank.addPage([600, 800]);
+  const plain = await blank.save();
+  const log = P.emptyPins();
+  const rfi = P.newEntry('rfi', { n: '1', t: 'Depth?' });
+  const pin = (id, page, more = {}) => ({ id, page, ...P.newPinMarkup(rfi, log, [300, 300], 12, 0, (t, s) => t.length * s * 0.6), ...more });
+  const hyd = (id, page, more = {}) => base('count', { id, page, name: 'Hydrant', subject: 'Hydrant', pts: [[100, 100]], ...more });
+  const lg = { id: 'lg', type: 'legend', page: 0, rect: [400, 600, 580, 700], scope: 'all', color: '#000000' };
+  const live = async (items) => {
+    const od = await PDFDocument.load(await exportPdf(plain, [...items, lg]));
+    const a = od.getPage(0).node.Annots().asArray().map((r) => od.context.lookup(r)).find((d) => d.get(N('NM'))?.decodeText?.() === 'lg').lookup(N('BSILegend'));
+    return a && { keys: a.lookup(N('Keys')).asArray().map((k) => od.context.lookup(k).lookup(N('AdditionalData')).lookup(0).decodeText()), pages: a.lookup(N('PageRange')).asArray().map((n) => n.asNumber()), sums: a.lookup(N('Sums')).lookup(N('QuantityColumn')).asArray().map((n) => n.asNumber()) };
+  };
+  const stamp = base('stamp', { id: 'ab', subject: 'As-built', text: 'AS-BUILT', rect: [20, 20, 120, 60], noLegend: true });
+  eq(await live([hyd('a', 0), hyd('b', 2), pin('p', 2), stamp]), { keys: ['Hydrant'], pages: [0, 1, 2], sums: [2] });
+  // After a slip sheet that keeps the old sheet behind (page 3): it isn't in the legend's pages.
+  eq(await live([hyd('a', 0), hyd('b', 1), pin('p', 1), hyd('old', 2), pin('p2', 2), base('stamp', { id: 'ss', page: 2, text: 'SUPERSEDED', rect: [20, 20, 120, 60], superseded: true })]), { keys: ['Hydrant'], pages: [0, 1], sums: [2] });
+  // One left out that Bluebeam would count with a listed row: still a picture.
+  eq(await live([hyd('a', 0), hyd('b', 2, { noLegend: true }), pin('p', 2)]), undefined);
+  const like = pin('p', 2);
+  eq(await live([base('stamp', { id: 's', text: 'X', subject: like.subject, color: like.color, width: like.width ?? 0, rect: [20, 20, 120, 60] }), like]), undefined, 'a counted stamp with a pin\'s own name and look');
+});
+
+// Bluebeam rebuilds a legend when the PDF opens, and a row none of its markups match EXACTLY is gone (found
+// in Revu 21). These are the keys Revu 21 itself wrote for these same markups, saved by PlanMark.
+test('legends: the rows PlanMark tells Bluebeam are the very ones Bluebeam writes for the same markups', async () => {
+  const N = (k) => PDFName.of(k);
+  const blank = await PDFDocument.create();
+  blank.addPage([600, 800]);
+  const plain = await blank.save();
+  const red = (0xff000000 | 0xe03131) | 0;
+  const blue = (0xff000000 | 0x1c62b9) | 0;
+  const line = { pts: [[100, 100], [200, 120]] };
+  const box = { rect: [100, 100, 190, 145] };
+  const quad = { pts: [[100, 100], [180, 100], [180, 145], [100, 145]] };
+  const words = { rect: [140, 100, 230, 122], text: 'WORDS', fontSize: 10, leaders: [], fill: null };
+  const call = { ...words, fill: '#ffffff', fillOpacity: 1, leaders: [{ id: 'l1', tip: [100, 150] }] };
+  const ends = (a, b) => ({ StartLine: a, EndLine: b, StartLineScale: 0, EndLineScale: 0 });
+  const flat = { OpacityFill: 1, HatchColor: -65536, HatchScale: 1 }; // (Bluebeam's own red, whatever the color)
+  const C = { Color: red, BorderWidth: 1.5 };
+  const F = { ...C, FillColor: red };
+  const tip = { OpacityFill: 1, EndLineScale: 0, LineColor: red, TextColor: red, FreeTextType: 1, FontSize: 10 };
+  const cases = [
+    ['line', line, 6, 'Count', 1, { ...C, BlendMode: 0, LineType: 0, ...ends(5, 5) }],
+    ...[['closed', 4, 1], ['open', 3], ['rclosed', 8, 1], ['ropen', 7], ['dot', 1, 1], ['circle', 1], ['tick', 9], ['butt', 6], ['square', 0, 1], ['diamond', 2, 1]]
+      .map(([e, n, full]) => ['line', { ...line, endEnd: e }, 6, 'Count', 1, { ...(full ? F : C), BlendMode: 0, LineType: 0, ...ends(5, n) }]),
+    ['line', { ...line, lineStyle: 'dashed' }, 6, 'Count', 1, { ...C, BorderStyle: 1, BorderPattern: [8, 5.5], BlendMode: 0, LineType: 0, ...ends(5, 5) }],
+    ['line', { ...line, lineOpacity: 0.5 }, 6, 'Count', 1, { ...C, Opacity: 0.5, BlendMode: 0, LineType: 0, ...ends(5, 5) }],
+    ['arrow', line, 8, 'Count', 1, { ...F, BlendMode: 0, LineType: 1, ...ends(5, 4) }],
+    ['measure', line, 45, 'ft', 28.33, { ...C, BlendMode: 0, LineType: 2, ...ends(6, 6) }], // (ticks: no fill, and no "None")
+    ['measure', { ...line, endPair: ['arrow', 'slash'] }, 45, 'ft', 28.33, { ...F, BlendMode: 0, LineType: 2, ...ends(4, 9) }],
+    ['dim', { pts: [[100, 100], [190, 100], [100, 120]] }, 45, 'ft', 25, { ...F, BlendMode: 0, LineType: 2, ...ends(4, 4) }],
+    ['polyline', { pts: [[100, 100], [150, 130], [200, 100]] }, 12, 'Count', 1, { ...C, BlendMode: 0, ...flat, ...ends(5, 5) }],
+    ['polyline', { pts: [[100, 100], [150, 130], [200, 100]], freehand: true }, 24, 'Count', 1, { ...C, BlendMode: 0 }],
+    ['polylength', { pts: [[100, 100], [150, 130], [200, 100]] }, 39, 'ft', 32.39, { ...C, BlendMode: 0, ...flat, ...ends(5, 5) }],
+    ['angle', { pts: [[100, 100], [150, 130], [200, 100]] }, 40, '°', 1, { ...C, BlendMode: 0, ...flat, ...ends(5, 5) }],
+    ['rect', box, 9, 'Count', 1, { ...C, BlendMode: 0, ...flat }],
+    ['rect', { ...box, fill: '#ffec99', fillOpacity: 0.5 }, 9, 'Count', 1, { ...C, Opacity: 0.5, FillColor: -4967, BlendMode: 0, ...flat, OpacityFill: 0.5 }],
+    ['rect', { ...box, fill: '#1c62b9', fillOpacity: 1, fillPattern: 'cross' }, 9, 'Count', 1, { ...C, BlendMode: 0, ...flat, HatchColor: blue, HatchName: 'Crosshatch' }],
+    ['rect', { ...box, fill: '#ffec99', lineStyle: 'none' }, 9, 'Count', 1, { Color: red, FillColor: -4967, BlendMode: 0, ...flat }],
+    ['ellipse', box, 10, 'Count', 1, { ...C, BlendMode: 0, ...flat }],
+    ['polygon', quad, 11, 'Count', 1, { ...C, BlendMode: 0, ...flat }],
+    ['cloud', quad, 17, 'Count', 1, { ...C, BorderEffect: 1, BorderEffectIntensity: 2, BlendMode: 0, ...flat }],
+    ['area', { ...quad, fill: '#74c0fc', fillOpacity: 0.3 }, 36, 'sf', 277.78, { ...C, FillColor: -9125636, BlendMode: 0, ...flat, OpacityFill: 0.3 }],
+    ['text', { ...words, width: 0 }, 2, 'Count', 1, { OpacityFill: 1, LineColor: red, TextColor: red, FreeTextType: 0, FreeTextShape: 0, FontSize: 10, Contents: 'WORDS' }],
+    ['text', { ...words, width: 1, fill: '#ffffff', fillOpacity: 1, textColor: '#000000' }, 2, 'Count', 1, { Color: -1, FillColor: -1, BorderWidth: 1, OpacityFill: 1, LineColor: red, TextColor: -16777216, FreeTextType: 0, FreeTextShape: 0, FontSize: 10, Contents: 'WORDS' }],
+    ['callout', call, 4, 'Count', 1, { Color: -1, FillColor: -1, BorderWidth: 1.5, EndLine: 4, LineEndColor: red, ...tip }],
+    ['callout', { ...call, leaderEnd: 'circle' }, 4, 'Count', 1, { Color: -1, FillColor: -1, BorderWidth: 1.5, EndLine: 1, LineEndColor: 16777215, ...tip }],
+    ['cloudplus', { ...call, leaders: [], pts: [[40, 130], [100, 130], [100, 160], [40, 160]] }, 52, 'Count', 1, { Color: -1, FillColor: -1, BorderWidth: 1.5, EndLine: 5, LineEndColor: -1, ...tip, FreeTextType: 4,
+      Subkeys: [{ Type: 53, AdditionalData: ['Thing', '', 'Count'], ...C, BorderEffect: 1, BorderEffectIntensity: 2, BlendMode: 0, ...flat }] }],
+    ...[['highlight', 48], ['underline', 19], ['strikeout', 21]].map(([t, n]) => [t, { quads: [[[100, 100], [190, 100], [190, 112], [100, 112]]] }, n, 'Count', 1, C]),
+    ...[['', 1], ['Checkmark', 4], ['Square', 0], ['Triangle', 2], ['Diamond', 3]].map(([s, n]) => ['count', { pts: [[100, 120], [140, 120]], name: 'Thing', size: 6, ...(s ? { countStyle: s } : {}) }, 38, 'Count', 2, { Color: red, CountStyle: n, CountScale: 1 }]),
+    ['note', { rect: [100, 100, 120, 120], text: 'Check' }, 0, 'Count', 1, C],
+    ['flag', { rect: [100, 100, 116, 116], text: 'Review' }, 22, 'Count', 1, C],
+  ];
+  const vp = { id: 'vp', type: 'viewport', page: 0, rect: [0, 0, 600, 800], color: '#1c62b9', scale: SCALE_20, name: 'Sheet' };
+  const live = async (items, on = plain) => {
+    const lg = { id: 'lg', type: 'legend', page: 0, rect: [400, 600, 580, 700], scope: 'page', color: '#000000' };
+    const od = await PDFDocument.load(await exportPdf(on, [vp, ...items, lg]));
+    const plainOf = (v) => (v instanceof PDFArray ? v.asArray().map((x) => plainOf(od.context.lookup(x) ?? x)) : v?.asNumber ? v.asNumber() : v?.decodeText ? v.decodeText() : v?.entries ? Object.fromEntries(v.entries().map(([k, x]) => [k.decodeText(), plainOf(x)])) : String(v));
+    const a = od.getPage(0).node.Annots().asArray().map((r) => od.context.lookup(r)).find((d) => d.get(N('NM'))?.decodeText?.() === 'lg').lookup(N('BSILegend'));
+    return a ? plainOf(a) : null;
+  };
+  const sorted = (v) => (Array.isArray(v) ? v.map(sorted) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sorted(v[k])])) : v);
+  for (const [type, f, n, unit, total, look] of cases) {
+    const L = await live([base(type, { id: 'm', subject: 'Thing', ...f })]);
+    const what = `${type} ${JSON.stringify(f)}`;
+    ok(L, `a live legend: ${what}`);
+    eq(sorted(L.Keys), sorted([{ Type: n, AdditionalData: ['Thing', '', unit], ...look }]), what);
+    eq(L.Sums.QuantityColumn, [total], what);
+  }
+  // Looks whose Bluebeam key isn't known, or that it would count another way: a picture, never an empty legend.
+  const pic = async (why, ...items) => eq(await live([...items, base('rect', { id: 'also', subject: 'Curb', ...box })]), null, why);
+  await pic('a radius (Bluebeam adds up its length)', base('radius', { pts: [[100, 100], [120, 100]] }));
+  await pic('a dimension with words of its own (counted there, its length added up here)', base('dim', { pts: [[100, 100], [190, 100], [100, 120]], text: '12 ft' }));
+  await pic('a length along a slope', base('measure', { ...line, slope: { v: 2, as: 'ratio' } }));
+  await pic('an area on a gentle slope', base('area', { ...quad, slope: { v: 4, as: 'pct' } }));
+  await pic('a volume', base('volume', { ...quad, depth: 2 }));
+  await pic('a callout with no box border (a group there)', base('callout', { ...call, noBox: true }));
+  await pic('markups grouped by hand', base('line', { id: 'g1', ...line, group: 'g' }), base('line', { id: 'g2', ...line, group: 'g' }));
+  await pic('text boxes that say different things (a row each there)', base('text', { id: 'a', ...words, width: 1, subject: 'T' }), base('text', { id: 'b', ...words, width: 1, subject: 'T', text: 'OTHER' }));
+  // Another app's markup of the same subject, left in the PDF as it is: PlanMark's legend doesn't count it, Bluebeam would.
+  const withOther = async (subj) => {
+    const d = await PDFDocument.load(plain);
+    d.getPage(0).node.addAnnot(d.context.register(d.context.obj({ Type: 'Annot', Subtype: 'Square', Rect: [300, 300, 340, 340], F: 4, C: [1, 0, 0], Subj: PDFString.of(subj) })));
+    return d.save();
+  };
+  const curb = [base('rect', { id: 'c', subject: 'Curb', ...box })];
+  eq(await live(curb, await withOther('Curb')), null, "another app's markup of a listed subject");
+  ok(await live(curb, await withOther('Fence')), "another app's markup of another subject: live");
+  // Amounts and units always agree: live when Bluebeam's own amount is the one shown, whoever chose the unit,
+  // and a picture when Preferences shows it in another (Bluebeam goes by the markup's unit or its scale's).
+  const pipe = (more = {}) => base('measure', { id: 'p', subject: 'Pipe', pts: [[100, 100], [172, 100]], ...more });
+  const pave = (more = {}) => base('area', { id: 'a', subject: 'Paving', pts: [[100, 200], [172, 200], [172, 272], [100, 272]], ...more });
+  const totals = async (...items) => { const L = await live(items); return L && L.Keys.map((k, i) => `${L.Sums.QuantityColumn[i]} ${k.AdditionalData[2]}`); };
+  const { setUnitPrefs } = await import('../src/measure.js');
+  try {
+    eq(await totals(pipe(), pave()), ['20 ft', '400 sf']);
+    eq(await totals(pipe({ lenUnit: 'm' }), pave({ areaUnit: 'sy' })), ['6.1 m', '44.44 sq yd'], 'units picked for the markup itself');
+    eq((await totals(base('polylength', { pts: [[100, 100], [172, 100], [172, 172]], bend: [0.4, -0.3] }), pave({ bend: [0.3, 0, -0.2, 0] })))?.length, 2, 'curved sides, saved as points along them');
+    eq(await totals(pave({ cutouts: [[[110, 210], [146, 210], [146, 246], [110, 246]]] })), ['300 sf'], 'less its cut-out');
+    // Left out of legends by hand, but Bluebeam would count it with the others: a picture, whatever its own
+    // amount (a slope, no scale, words of its own…).
+    const out = { noLegend: true, pts: [[100, 300], [172, 300]] };
+    eq(await totals(pipe(), pipe({ id: 'p2', ...out, subject: 'Old pipe' })), ['20 ft'], 'left out, another subject: live');
+    eq(await totals(pipe(), pipe({ id: 'p2', ...out })), null, 'left out');
+    eq(await totals(pipe(), pipe({ id: 'p2', ...out, slope: { v: 10, as: 'pct' } })), null, 'left out, on a slope');
+    eq(await totals(pipe(), pipe({ id: 'p2', ...out, lenUnit: 'm' })), null, 'left out, in another unit');
+    eq(await totals(pipe(), pipe({ id: 'p2', ...out, group: 'g' }), base('line', { id: 'z', ...line, group: 'g' })), null, 'left out, in a group');
+    eq(await totals(pipe(), pipe({ id: 'p2', pts: [[100, 300], [172, 300]], unsure: true })), null, 'an AI markup not kept yet, which no legend counts');
+    eq(await totals(pipe(), pipe({ id: 'p2', pts: [[100, 300], [172, 300]], lenUnit: 'm' })), null, 'one look in two units');
+    setUnitPrefs({ len: 'm', area: 'sy' });
+    eq(await totals(pipe({ slope: { v: 0.32, as: 'ratio' } })), null, 'the same number in the other unit by chance');
+    eq(await totals(pipe({ lenUnit: 'ft' }), pipe({ id: 'p2', ...out })), null, 'left out, with other units in Preferences');
+    eq([await totals(pipe()), await totals(pave()), await totals(pipe(), pave())], [null, null, null], 'other units in Preferences: a picture');
+    eq(await totals(pipe({ lenUnit: 'm' }), pave({ areaUnit: 'sy' })), ['6.1 m', '44.44 sq yd'], 'the same units picked for the markup: live');
+    eq(await totals(pipe({ lenUnit: 'ft' })), ['20 ft'], 'the markup\'s own unit over Preferences');
+  } finally { setUnitPrefs({ len: null, area: null, vol: null }); }
 });
 
 section('Symbol search');
