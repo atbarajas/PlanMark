@@ -9280,6 +9280,22 @@ test('a trench line as pipe, pavement and excavation; an outline as its edge and
   eq(JSON.stringify(shape), was, 'the trace has nothing in common with what\'s made');
 });
 
+test('the length around an outline over two scales, or partly on none, is its own perimeter', () => {
+  const page = { ...RU({ inchesPerPt: 1 }), id: 'pg', rect: [0, 0, 1000, 1000] };
+  const detail = { ...RU({ inchesPerPt: 2 }), id: 'dt', rect: [0, 0, 50, 50] };
+  const tri = { id: 's', type: 'area', page: 0, pts: [[20, 20], [100, 20], [100, 100]] };
+  for (const [what, it] of [['straight', tri], ['curved', { ...tri, bend: [0.1, -0.2, 0] }]]) {
+    const own = measureInfo([page, detail], it);
+    eq(own.viewport.id, 'pg');
+    const { m, g } = (() => { const made = traceAs([page, detail, it], it, { kind: 'length' }); return { g: made, m: measureInfo([page, detail], { page: 0, ...made }) }; })();
+    near(m.value, own.perim.value, 1e-6, what); eq(m.viewport.id, 'pg');
+    eq(g.pts.length, 4); eq(g.pts[0], g.pts[3]);
+  }
+  const part = { ...page, rect: [60, 0, 1000, 1000] }; // the first corner is off any scale
+  const made = traceAs([part, tri], tri, { kind: 'length' });
+  near(measureInfo([part], { page: 0, ...made }).value, measureInfo([part], tri).perim.value, 1e-6);
+});
+
 test('words of markups on one trace don\'t sit on each other, or on the line', () => {
   const vp = RU();
   const boxes = (items, rot) => items.filter((x) => x.id !== 'vp').map((x) => {

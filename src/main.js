@@ -28208,14 +28208,14 @@ const REUSE_COLORS = ['#1c62b9', '#2f9e44', '#e8590c', '#9c36b5', '#0c8599', '#d
 const reuseLast = {}; // the rows used last, for a line and for a shape (until PlanMark closes)
 async function openReuse(picked) {
   endMod();
-  const src = picked.filter(traceKind);
+  let src = picked.filter(traceKind);
   if (!src.length) { alert('Select a length, area or volume first.'); return; }
   const from = traceKind(src[0]);
   if (src.some((it) => traceKind(it) !== from)) { alert('Select lengths, or areas and volumes, but not both at once.'); return; }
   const scale = src.map((it) => viewportFor(state.items, it)?.scale).find(Boolean);
   if (!scale) { alert('There\'s no scale here. Set the page\'s scale first.'); return; }
   const disp = scale.display;
-  const list = sortedPayItems();
+  let list = sortedPayItems();
   const typeOf = (r, it) => (r.kind === 'length' ? (from === 'line' ? it.type : 'polylength') : r.kind);
   const colorFor = (kind, rows) => {
     const usual = toolStyles[kind === 'length' ? 'polylength' : kind].color;
@@ -28228,6 +28228,7 @@ async function openReuse(picked) {
   if (!rows.length) rows.push(rowOf(from === 'line' ? 'area' : 'volume', rows));
 
   const nameOf = (r) => r.name.trim() || list.find((p) => String(p.no) === r.pay)?.desc || '';
+  const monthOf = (it) => (it.payItem ? it.payPeriod || '' : thisMonth()); // (the trace's own, if it's on an item)
   // The markup a row makes from one of the traces, or { error }.
   const make = (r, it) => {
     const g = traceAs(state.items, it, r);
@@ -28245,7 +28246,7 @@ async function openReuse(picked) {
     if (name) m.subject = name;
     if (r.pay) {
       m.payItem = r.pay;
-      const month = it.payItem ? it.payPeriod : thisMonth(); // (the trace's own, if it's on an item)
+      const month = monthOf(it);
       if (month) m.payPeriod = month;
     }
     return m;
@@ -28266,16 +28267,31 @@ async function openReuse(picked) {
   };
 
   const body = $('#ruRows');
-  $('#ruFrom').textContent = `From ${src.length > 1 ? `${src.length} ${from === 'line' ? 'lengths' : 'shapes'}` : `“${shortLabel(subjectOf(src[0]))}”`}: ${sums(src)}`;
   $('#ruHelp').textContent = from === 'line' ? 'An area is the line with a width. A volume is that area with a depth. The line stays as it is.' : 'A length is the distance around the outline. A volume is the area with a depth. The shape stays as it is.';
   for (const th of document.querySelectorAll('#reuseDlg .ru-w')) th.hidden = from !== 'line';
+  // What the window shows, worked out from the traces and pay items as they are now. In a live session
+  // someone can change those while it's open: `said` is all that what's shown came from, so that Add never
+  // adds something else (see ruOk).
+  const workOut = () => rows.map((r) => result(r));
+  const sayAll = (res) => JSON.stringify([src, res.map((x) => [x.error, x.text, x.pay, x.note, x.made?.map((m) => ({ ...m, id: '' }))]), list.map((p) => [p.no, p.desc, p.unit])]);
+  let said = '';
+  let res = [];
   let ready = false;
   const check = () => {
     ready = rows.length > 0;
     const notes = [];
+    res = workOut();
+    said = sayAll(res);
+    $('#ruFrom').textContent = `From ${src.length > 1 ? `${src.length} ${from === 'line' ? 'lengths' : 'shapes'}` : `“${shortLabel(subjectOf(src[0]))}”`}: ${sums(src)}`;
+    const months = [...new Set(src.map(monthOf))];
+    $('#ruMonth').textContent = rows.some((r) => r.pay) ? `Installed: ${months.map((m) => (m ? fmtMonth(m) : 'no month (takeoff only)')).join(', ')}. You can change it in Details.` : '';
     rows.forEach((r, i) => {
-      const x = result(r);
+      const x = res[i];
       const td = body.children[i].querySelector('.ru-q');
+      // (the color it gets: with a name already used, that one's)
+      r.shown = x.made?.[0].color || r.color;
+      const sw = body.children[i].querySelector('.pcolor');
+      if (sw.dataset.c !== r.shown) { sw.insertAdjacentHTML('afterend', colorBtn(`ruColor${i}`, r.shown)); sw.nextElementSibling.dataset.c = r.shown; sw.remove(); }
       td.textContent = x.error ? (x.need ? x.error : 'Can\'t make this') : x.text;
       td.classList.toggle('muted', !!x.error);
       if (x.pay && x.pay !== x.text) td.append(Object.assign(document.createElement('div'), { className: 'muted small', textContent: x.pay }));
@@ -28316,26 +28332,38 @@ async function openReuse(picked) {
     const b = e.target.closest('button');
     const r = b && rowAt(e);
     if (!r) return;
-    if (b.classList.contains('ru-x')) { rows = rows.filter((x) => x !== r); draw(); } else openColorMenu(b, { value: r.color, onPick: (c, final) => { r.color = c; r.picked = true; if (final !== false) draw(); } });
+    if (b.classList.contains('ru-x')) { rows = rows.filter((x) => x !== r); draw(); } else openColorMenu(b, { value: r.shown, onPick: (c, final) => { r.color = c; r.picked = true; if (final !== false) draw(); } });
   };
   $('#ruAdd').onclick = () => {
     rows.push(rowOf(from === 'line' && rows[rows.length - 1].kind === 'area' ? 'volume' : 'area', rows));
     draw();
     body.lastElementChild.querySelector('select').focus();
   };
+  let sets = null; // what was shown when Add was pressed: that's what's added
+  $('#ruOk').onclick = (e) => {
+    const now = src.map((it) => find(it.id));
+    if (now.some((it) => traceKind(it) !== from)) {
+      e.preventDefault();
+      ready = false;
+      $('#ruOk').disabled = true;
+      $('#ruNote').textContent = 'That markup was changed or deleted while this was open, so nothing was added. Cancel and start again.';
+      return;
+    }
+    src = now;
+    list = sortedPayItems();
+    if (sayAll(workOut()) === said) { sets = res; return; }
+    e.preventDefault();
+    for (const r of rows) if (!list.some((p) => String(p.no) === r.pay)) r.pay = '';
+    draw();
+    $('#ruNote').textContent = `Something changed while this was open, so the quantities were worked out again. Check them, then press Add again. ${$('#ruNote').textContent}`.trim();
+  };
   draw();
   const shown = showDialog($('#reuseDlg'));
   (body.querySelector('input[data-k="width"], input[data-k="depth"]') || body.querySelector('select')).focus();
   const how = await shown;
   closeColorMenu();
-  if (how !== 'ok' || !ready) return;
-  // (someone in a live session may have changed or deleted a trace meanwhile: what's there now counts)
-  const now = src.map((it) => find(it.id));
-  if (now.some((it) => traceKind(it) !== from)) { alert('That markup was changed or deleted meanwhile, so nothing was added.'); return; }
-  src.splice(0, src.length, ...now);
-  const sets = rows.map((r) => result(r));
-  const bad = sets.find((x) => x.error);
-  if (bad) { alert(bad.error); return; }
+  if (how !== 'ok' || !sets) return;
+  if (src.some((it) => !find(it.id))) { alert('That markup was deleted meanwhile, so nothing was added.'); return; }
   reuseLast[from] = rows.map((r) => ({ ...r, payDesc: list.find((p) => String(p.no) === r.pay)?.desc || '' }));
   begin();
   // (under their trace, so the line can still be clicked)
@@ -28343,7 +28371,7 @@ async function openReuse(picked) {
     const m = x.made[i];
     const off = clearLabel(state.items, it, m, state.pages[it.page].rotate);
     if (off) m.lblOff = off;
-    state.items.splice(state.items.indexOf(it), 0, m);
+    state.items.splice(state.items.findIndex((o) => o.id === it.id), 0, m);
   }));
   commit();
   const made = sets.flatMap((x) => x.made);

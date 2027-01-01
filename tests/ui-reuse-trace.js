@@ -115,6 +115,40 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
   check(/150\.00 ft/.test(await qty(1)), 'around a 50 by 25 ft pad: 150 ft', await qty(1));
   await cell(1, 'name').fill('Curb'); await p.click('#ruOk'); await p.waitForTimeout(300);
 
+  // The swatch is the color it gets: with a name already used, that one's, unless another is picked.
+  const swatch = (row) => p.$eval(`#ruRows tr:nth-child(${row}) .pcolor`, (x) => x.dataset.c);
+  await p.evaluate(() => window.planmark.editItemForTest('pad', { color: '#9c36b5', fill: '#9c36b5' }));
+  await menu([320, 300]);
+  await cell(1, 'pay').selectOption(''); await cell(1, 'name').fill('Pad');
+  check(await swatch(1) === '#9c36b5', 'a name already used: the swatch turns to its color', await swatch(1));
+
+  // Changed by someone else while the window is open: Add shows the new quantities first.
+  await cell(1, 'name').fill(''); await cell(1, 'pay').selectOption('20');
+  check(/Nov 2026/.test(await p.textContent('#ruMonth')), 'it says the installed month', await p.textContent('#ruMonth'));
+  const n = (await items()).length;
+  const during = (fn) => p.evaluate(fn);
+  await during(() => { const s = window.planmark.state; s.items = s.items.map((i) => (i.id === 'pipe' ? { ...i, pts: [[200, 300], [440, 300], [440, 780]] } : i)); });
+  await p.click('#ruOk'); await p.waitForTimeout(200);
+  check(await p.$('#reuseDlg[open]') && (await items()).length === n && /600\.00 sq ft/.test(await qty(1)) && /Something changed/.test(await p.textContent('#ruNote')), 'the line got longer: nothing added yet, 600 sq ft shown to check', [await qty(1), await p.textContent('#ruNote')]);
+  await during(() => { const s = window.planmark.state; s.items = s.items.map((i) => (i.id === 'pipe' ? { ...i, payPeriod: '2026-10' } : i)); });
+  await p.click('#ruOk'); await p.waitForTimeout(200);
+  check(await p.$('#reuseDlg[open]') && (await items()).length === n && /Oct 2026/.test(await p.textContent('#ruMonth')), 'another month: asked again', await p.textContent('#ruMonth'));
+  await during(() => { const v = window.planmark.state.items.find((i) => i.id === 'vp'); v.scale = { ...v.scale, inchesPerPt: 120 / 72 }; });
+  await p.click('#ruOk'); await p.waitForTimeout(200);
+  check(await p.$('#reuseDlg[open]') && (await items()).length === n && /300\.00 sq ft/.test(await qty(1)), 'another scale: asked again', await qty(1));
+  await during(() => { const v = window.planmark.state.items.find((i) => i.id === 'vp'); v.scale = { ...v.scale, inchesPerPt: 240 / 72 }; window.planmark.state.items.find((i) => i.id === 'pipe').pts = [[200, 300], [440, 300], [440, 420]]; });
+  await p.click('#ruOk'); await p.waitForTimeout(200);
+  await p.click('#ruOk'); await p.waitForTimeout(300);
+  got = await items();
+  check(!await p.$('#reuseDlg[open]') && got.length === n + 2 && got.some((i) => i.payPeriod === '2026-10' && i.type === 'area'), 'pressed again with nothing changed: added as shown', got.length - n);
+  await menu([320, 300]);
+  await during(() => { const s = window.planmark.state; window.__pipe = s.items.find((i) => i.id === 'pipe'); s.items = s.items.filter((i) => i.id !== 'pipe'); });
+  await p.click('#ruOk'); await p.waitForTimeout(200);
+  check((await items()).length === n + 1 && /nothing was added/.test(await p.textContent('#ruNote')), 'the line deleted: nothing added');
+  await p.click('#reuseDlg button[value=cancel]');
+  await during(() => { window.planmark.state.items.push(window.__pipe); });
+  await p.keyboard.press('Control+z'); await p.waitForTimeout(300);
+
   // Saved and opened again.
   const again = await p.evaluate(async () => {
     const pm = window.planmark;
