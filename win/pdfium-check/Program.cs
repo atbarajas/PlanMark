@@ -4,7 +4,7 @@ using PlanMark;
 // For each PDF: page 1 whole at 1.5× (PNG to look at), and a 300 × 200 tile from its middle, which must
 // match the same pixels of the whole page (tiles are how PlanMark asks for pages when zoomed in).
 if (args[0] == "--render-worker") { RenderWorker.Run(); return 0; }
-if (args[0] == "--pool") return PoolCheck(args[1]);
+if (args[0] == "--pool") return PoolCheck(args[1], args.Length > 2 ? int.Parse(args[2]) : 120);
 if (args[0] == "--place") return PlaceCheck();
 if (args[0] == "--forms") return FormsCheck(args[1]);
 var outDir = args[0];
@@ -97,18 +97,30 @@ static int PlaceCheck()
     return bad == 0 ? 0 : 1; // (not how many: a Mac keeps only the last 8 bits, so 256 would count as passed)
 }
 
-// Helpers in other processes, several at once: same pixels as drawing here, and how much faster.
-static int PoolCheck(string pdf)
+// Helpers in other processes, several at once: same pixels as drawing here, and how much faster. Stops with what
+// went wrong if a helper doesn't start, stops, or takes longer than "seconds" to open the PDF or draw the parts
+// (dotnet run -- --pool file.pdf [seconds]). The helpers are ended when this one ends (ProcessDrawer sees to that).
+static int PoolCheck(string pdf, int seconds)
 {
+    const int Helpers = 4;
+    static int Fail(string why) { Console.Error.WriteLine("FAIL pool: " + why); return 1; }
+    RenderPool.Log = m => Console.Error.WriteLine("  " + m);
+    var limit = TimeSpan.FromSeconds(seconds);
     var bytes = File.ReadAllBytes(pdf);
-    var dll = typeof(Pdfium).Assembly.Location;
-    var dotnet = Environment.ProcessPath;
     var local = new LocalDrawer();
-    local.Open("a", bytes);
-    var pool = new RenderPool(_ => new ProcessDrawer(new System.Diagnostics.ProcessStartInfo(dotnet!) { ArgumentList = { dll, "--render-worker" } }), 4);
+    var pages = local.Open("a", bytes);
+    if (pages < 1) return Fail("the PDF doesn't open here either");
+    // This same program again, as a helper. Started as "dotnet pdfium-check.dll", dotnet needs to be told which
+    // program; started by "dotnet run" or as pdfium-check, it's the program itself.
+    var exe = Environment.ProcessPath ?? throw new InvalidOperationException("no path to this program");
+    var start = Path.GetFileNameWithoutExtension(exe).Equals("dotnet", StringComparison.OrdinalIgnoreCase)
+        ? new[] { typeof(Pdfium).Assembly.Location, "--render-worker" } : new[] { "--render-worker" };
+    var pool = new RenderPool(_ => new ProcessDrawer(new System.Diagnostics.ProcessStartInfo(exe, start)), Helpers);
     var opened = new TaskCompletionSource<int>();
-    pool.Open("a", bytes, n => opened.SetResult(n));
+    pool.Open("a", bytes, n => opened.TrySetResult(n));
+    if (!opened.Task.Wait(limit)) return Fail($"no helper opened the PDF in {seconds} s ({pool.Count} of {Helpers} running)");
     Console.WriteLine($"pool: {pool.Count} helpers, pages {opened.Task.Result}");
+    if (opened.Task.Result != pages) return Fail($"the helpers see {opened.Task.Result} pages, not {pages}");
     // 16 tiles of 1024 × 1024 from the page drawn at 8× (a deep zoom on a sheet).
     const double S = 8;
     var sw = System.Diagnostics.Stopwatch.StartNew();
@@ -116,14 +128,21 @@ static int PoolCheck(string pdf)
     var mine = tiles.Select(t => local.Draw("a", 0, 2592 * S / 2, 1728 * S / 2, t.x, t.y, 1024, 1024)).ToList();
     var tLocal = sw.ElapsedMilliseconds;
     sw.Restart();
-    var results = new byte[16][];
-    using var left = new CountdownEvent(16);
-    for (var i = 0; i < 16; i++) { var k = i; pool.Draw("a", 0, 2592 * S / 2, 1728 * S / 2, tiles[k].x, tiles[k].y, 1024, 1024, px => { results[k] = px; left.Signal(); }); }
-    left.Wait();
+    var theirs = tiles.Select(t =>
+    {
+        var done = new TaskCompletionSource<byte[]>(); // (one each: an answer after the time is up does no harm)
+        pool.Draw("a", 0, 2592 * S / 2, 1728 * S / 2, t.x, t.y, 1024, 1024, px => done.TrySetResult(px));
+        return done.Task;
+    }).ToArray();
+    if (!Task.WaitAll(theirs, limit)) return Fail($"{theirs.Count(t => !t.IsCompleted)} of 16 tiles not drawn in {seconds} s ({pool.Count} of {Helpers} helpers running)");
     var tPool = sw.ElapsedMilliseconds;
-    var same = Enumerable.Range(0, 16).All(i => results[i] != null && results[i].AsSpan().SequenceEqual(mine[i]));
+    var missing = theirs.Count(t => t.Result == null);
+    var same = missing == 0 && theirs.Zip(mine).All(t => t.First.Result.AsSpan().SequenceEqual(t.Second));
     Console.WriteLine($"16 tiles: here {tLocal} ms, helpers {tPool} ms, identical {same}");
-    return same ? 0 : 1;
+    if (missing > 0) return Fail($"{missing} of 16 tiles came back empty");
+    if (!same) return Fail("the helpers' tiles aren't the same as those drawn here");
+    if (pool.Count != Helpers) return Fail($"{pool.Count} of {Helpers} helpers still running");
+    return 0;
 }
 
 static (double, double) Size(Pdfium.Doc doc, int p) => Pdfium.PageSize(doc, p);
