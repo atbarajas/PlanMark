@@ -5,6 +5,9 @@
 //   - pay estimate (this PDF, and a set whose sheet has both revisions in one PDF), priced estimate,
 //     legend for every page, Markups List and summary report: 100 ft, not 200, and they say
 //     what was left out; the old sheet by itself still shows what's on it
+//   - the summary report's rows say which ones its totals leave out, as a spreadsheet and as a PDF
+//   - an old sheet asked for by itself (the list's This page, an AI app's get_totals with a page) is added
+//     up, but a filter that finds only old markups, or a current sheet with nothing on it, doesn't bring them back
 //   - replaced instead of kept, and a PDF that's only old sheets: counted as always
 // Run with `python3 serve.py` going, then: node tests/ui-slip-totals.js
 const { chromium } = require('playwright');
@@ -103,6 +106,53 @@ const PAY = [{ no: '1', desc: 'Pipe', unit: 'LF', price: 10, qty: 500 }, { no: '
     const csv = await p.evaluate(() => { delete window.__exportSink; return window.__csv; });
     const line = (k) => csv.split('\r\n').filter((l) => l.startsWith(k)).join(' / ');
     check(/\b100,ft/.test(line('Pipe total')) && /\b100,ft/.test(line('Grand total')) && !/\b200,/.test(csv), 'summary report: Pipe total and grand total 100 ft', csv);
+
+    const rowsOut = csv.split('\r\n').filter((l) => /Superseded sheet/.test(l));
+    check(/Not in the totals/.test(csv.split('\r\n')[0]) && rowsOut.some((l) => /\b100,ft/.test(l)) && rowsOut.length < csv.split('\r\n').length / 2, 'and the old pipe\'s row says it is not in them', csv);
+    // The same as a PDF.
+    await run('summary'); await p.waitForSelector('#summaryDlg[open]');
+    await p.selectOption('#smFormat', 'pdf'); await p.selectOption('#smWhich', 'all'); await p.selectOption('#smGroup', 'type');
+    await p.evaluate(() => { window.__exportSink = (bytes) => { window.__pdf = new Uint8Array(bytes); }; document.querySelectorAll('#smCols input').forEach((c) => { c.checked = ['page', 'subject', 'measure'].includes(c.value); }); document.querySelector('#smTotals').checked = true; document.querySelector('#smSnaps').checked = false; });
+    await p.click('#summaryDlg button[value=ok]');
+    await p.waitForFunction(() => window.__pdf);
+    fs.writeFileSync(path.join(dir, 'summary.pdf'), Buffer.from(await p.evaluate(() => { delete window.__exportSink; return [...window.__pdf]; })));
+    const pdfText = await p.evaluate(async () => {
+      const lib = await import('/vendor/pdf.min.mjs').catch(() => window.pdfjsLib);
+      const d = await lib.getDocument({ data: window.__pdf.slice() }).promise;
+      let t = '';
+      for (let i = 1; i <= d.numPages; i++) t += (await (await d.getPage(i)).getTextContent()).items.map((x) => x.str).join(' ');
+      return t;
+    });
+    check(/Not in the totals/.test(pdfText) && /Superseded sheet/.test(pdfText), 'the PDF report says so too', pdfText.slice(0, 600));
+
+    // An AI app: the whole PDF, then the old sheet by its page number.
+    const ai = (args) => p.evaluate(async (a) => {
+      await window.planmarkMCP.handle(JSON.stringify({ jsonrpc: '2.0', id: 0, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '1' } } }), '1');
+      const o = JSON.parse(await window.planmarkMCP.handle(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'get_totals', arguments: a } }), '1'));
+      const t = JSON.parse(o.result.content.find((c) => c.type === 'text').text);
+      return [t.totals.find((x) => x.subject === 'Pipe')?.quantity ?? null, !!t.superseded_left_out];
+    }, args);
+    check(same(await ai({}), [100, true]), 'get_totals: 100, and that some were left out', await ai({}));
+    check(same(await ai({ page: 2 }), [100, false]) && same(await ai({ page: 3 }), [100, false]), 'get_totals of the new sheet, and of the old one: 100 each', [await ai({ page: 2 }), await ai({ page: 3 })]);
+
+    // The Markups List with only old takeoff left in it: nothing to add up, unless that page is picked.
+    const was = await p.evaluate(() => {
+      const s = window.planmark.state;
+      window.__all = s.items;
+      s.items = s.items.filter((i) => i.page === 2);
+      return s.items.length;
+    });
+    const footer = async () => { await p.evaluate(() => document.querySelector('#fPage').dispatchEvent(new Event('change', { bubbles: true }))); await p.waitForTimeout(500); return p.evaluate(() => [document.querySelector('#mtTotals').textContent + document.querySelector('#mtFoot').textContent, document.querySelector('#mtCount').textContent]); };
+    foot = await footer();
+    check(was > 0 && !/100/.test(foot[0]) && /on superseded sheets, not in the totals/.test(foot[1]), 'only old takeoff found on every page: not added up', foot);
+    r = await pay();
+    check(!/100/.test(r.rows[0][0]) && LEFT.test(r.note), 'pay estimate with nothing on the current sheets: the old pipe does not come back', r);
+    await p.evaluate(() => { const s = window.planmark.state; s.items = window.__all; s.currentPage = 2; });
+    await p.click('#mlFilterBtn');
+    await p.selectOption('select[data-filter=page]', { label: 'This page' }); await p.waitForTimeout(500);
+    foot = await footer();
+    check(/100\.00 ft/.test(foot[0]) && !/not in the totals/.test(foot[1]), 'the Page column filtered to the old sheet: its 100 ft', foot);
+    await p.selectOption('select[data-filter=page]', { label: 'All' });
 
     // The file as saved, for the set.
     const dl = p.waitForEvent('download'); await run('save');

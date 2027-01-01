@@ -14169,7 +14169,10 @@ test('slip sheet: an old sheet kept behind the new one is left out of totals and
   const items = [k('new', 0), k('old', 1), stamp, k('other', 2)];
   eq([...oldSheets(items)], [1]);
   eq([...oldSheets(items.filter((m) => !m.superseded))], [], 'no stamp: nothing is old');
-  eq([...oldSheets([k('old', 1), stamp])], [], 'only old sheets: they count');
+  eq([...oldSheets([{ ...stamp, page: 0 }, k('old', 0)])], [], 'only old sheets: they count');
+  eq([...oldSheets([{ ...stamp, page: 0 }, k('old', 0)], 1)], [], 'the same, with the page count given');
+  eq([...oldSheets([k('old', 1), stamp], 2)], [1], 'a current sheet with nothing on it is still the current one');
+  eq([...oldSheets([k('old', 1), stamp])], [1], 'also told from the page numbers');
   const lg = { id: 'lg', type: 'legend', page: 0, rect: [0, 0, 100, 100] };
   const ids = (more) => legendAllRows({ ...lg, ...more }, items).find((r) => r.name === 'Revision').members.map((m) => m.id);
   eq(ids({ scope: 'all' }), ['new', 'other']);

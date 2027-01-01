@@ -10115,7 +10115,7 @@ async function collectAsm(scope) {
     }
     busy(null);
   } else {
-    const old = oldSheets(state.items);
+    const old = oldSheets(state.items, state.pages.length);
     take(state.items.filter((m) => !old.has(m.page)), state.assemblies, '');
   }
   return { rows: out, noScale, unreadable, doubtful };
@@ -10554,7 +10554,7 @@ async function collectPay(scope) {
     }
     busy(null);
   } else {
-    const old = oldSheets(state.items);
+    const old = oldSheets(state.items, state.pages.length);
     for (const m of state.items) {
       if (!m.payItem || !canPay(m) || m.superseded) continue;
       if (old.has(m.page)) out.old++; else out.push({ m, items: state.items, list: payItems(), where: '' });
@@ -10702,12 +10702,12 @@ const companyInfo = () => store.get('company', {}) || {};
 
 // Everything measurable in the scope, as sources: grp key "kind|subject" -> { name, kind, metric,
 // parts: [{ value, unit, where }] }; asm id -> { asm, kind, metric, entries, where: [...] }.
-async function collectEstimate(scope) {
+async function collectEstimate(scope, page = null) {
   const grp = new Map();
   const asm = new Map();
   let noScale = 0;
   let doubtful = 0;
-  const old = scope === 'set' && dset ? new Set() : oldSheets(state.items);
+  const old = (scope === 'set' && dset) || page != null ? new Set() : oldSheets(state.items, state.pages.length); // (a page asked for by number: what's on it)
   const take = (items, assemblies, whereOf) => {
     for (const m of items) {
       const kind = EST_KIND[m.type];
@@ -10753,7 +10753,7 @@ async function collectEstimate(scope) {
       withRotations(rotOf(f), () => take(f.items.filter((m) => pages.has(m.page)), f.assemblies, (m) => pages.get(m.page)), unitsOf(f));
     }
     busy(null);
-  } else take(state.items.filter((m) => !old.has(m.page)), state.assemblies, (m) => (state.pages.length > 1 || hasLabels() ? `${hasLabels() ? '' : 'p.'}${pageLabel(m.page)}` : ''));
+  } else take(state.items.filter((m) => !old.has(m.page) && (page == null || m.page === page)), state.assemblies, (m) => (state.pages.length > 1 || hasLabels() ? `${hasLabels() ? '' : 'p.'}${pageLabel(m.page)}` : ''));
   return { grp, asm, noScale, unreadable, doubtful, old: left };
 }
 const estDefaultUnit = (kind, metric) => (metric ? { len: 'M', area: 'M2', vol: 'M3', count: 'EA' } : { len: 'LF', area: 'SF', vol: 'CY', count: 'EA' })[kind];
@@ -12037,12 +12037,11 @@ const mcpTools = {
   },
   get_totals: async (args) => {
     mcpDoc(args);
-    const src = await collectEstimate('doc');
+    const src = await collectEstimate('doc', args.page ? Math.round(args.page) - 1 : null);
     const totals = [];
     for (const g of src.grp.values()) {
       const unit = estDefaultUnit(g.kind, g.metric);
-      const parts = args.page ? g.parts.filter((p) => p.where === (hasLabels() ? pageLabel(args.page - 1) : `p.${args.page}`) || (state.pages.length === 1)) : g.parts;
-      if (!parts.length) continue;
+      const { parts } = g;
       totals.push({ subject: g.name, kind: EST_KIND_NAME[g.kind], markups: parts.length, quantity: r2(parts.reduce((a, p) => a + (toPayUnit(p.value, p.unit, unit) ?? 0), 0)), unit });
     }
     for (const s of src.asm.values()) {
@@ -15486,7 +15485,7 @@ function legendToSubjects(L) {
 // The markups with this Subject a legend could count (its pages and layer, not AI ones not kept yet,
 // not ones left out of every legend: those only Show This Markup in Legends puts back).
 function subjectCandidates(L, name) {
-  const old = oldSheets(state.items);
+  const old = oldSheets(state.items, state.pages.length);
   const pageOk = (m) => (L.scope === 'all' ? !old.has(m.page) : L.scope === 'pages' ? (L.pages || []).includes(m.page) : m.page === L.page);
   const layerOk = (m) => !(L.countLayer === '__none' ? !!m.layer : L.countLayer && m.layer !== L.countLayer);
   return state.items.filter((m) => legendCountable(m) && m.id !== 'draft' && !m.unsure && !m.noLegend && subjectOf(m) === name && pageOk(m) && layerOk(m));
@@ -15516,7 +15515,7 @@ function addToLegend(L, list) {
   const name = (L.title ?? 'Legend').trim() || 'the legend';
   // What no change here can fix is left alone (nothing changed for it): the legend counts only one
   // layer, or only its own page (a legend for one page), or the markup is an AI one not kept yet.
-  const old = L.scope === 'all' ? oldSheets(state.items) : new Set();
+  const old = L.scope === 'all' ? oldSheets(state.items, state.pages.length) : new Set();
   const why = (m) => (m.unsure || m.id === 'draft' ? 'unsure' : old.has(m.page) ? 'old'
     : (L.countLayer === '__none' ? !!m.layer : L.countLayer && m.layer !== L.countLayer) ? 'layer'
       : L.scope !== 'all' && L.scope !== 'pages' && m.page !== L.page ? 'page' : '');
@@ -29969,15 +29968,16 @@ function mlCell(c, it) {
 }
 
 // The markups of a list that its totals add up: not those on old sheets kept behind their new revision
-// (they're on the new sheet too), unless the list has nothing else (an old sheet being looked at).
-function addedUp(list) {
-  const old = oldSheets(state.items);
+// (they're on the new sheet too), unless the pages were picked (onPages) and only old ones have any: that
+// old sheet is what's being looked at. Any other filter that finds only old ones adds up nothing.
+function addedUp(list, onPages) {
+  const old = oldSheets(state.items, state.pages.length);
   const now = old.size ? list.filter((it) => !old.has(it.page)) : list;
-  return now.length ? now : list;
+  return now.length || !onPages ? now : list;
 }
 
 // used: what the whole list adds up, when these are one group of it (so the groups add up to its total).
-function mlTotals(cols, rows, used = new Set(addedUp(rows))) {
+function mlTotals(cols, rows, used) {
   const list = rows.filter((it) => used.has(it));
   return cols.map((c) => {
     if (c.key === 'measure' || c.unit) {
@@ -30159,7 +30159,7 @@ function renderTableNow() {
     return r;
   };
   let body = '';
-  const used = new Set(addedUp(list));
+  const used = new Set(addedUp(list, mlWant('page').length > 0));
   // Sorting by a column that names a kind of thing (Subject, Page, Layer, Status, Author, Color, a text
   // or choice column) groups by it, with a heading and totals for each value; the second sort groups
   // within. Number columns (Area, Length…) just sort.
@@ -30204,7 +30204,7 @@ function renderTableNow() {
     .map((c) => `<option value="${esc(c.key)}"${(tableSort.key || 'page') === c.key ? ' selected' : ''}>${esc(c.title || c.name)}</option>`).join('');
   $('#mlSortDir').innerHTML = icon((tableSort.key ? tableSort.dir : 1) > 0 ? 'arrow-up' : 'arrow-down', 'sm');
   const picked = selectedItems().filter((it) => !ML_SKIP.has(it.type));
-  const totOf = picked.length > 1 ? picked : addedUp(list);
+  const totOf = picked.length > 1 ? picked : list.filter((it) => used.has(it));
   const by = {};
   for (const it of totOf) {
     const i = measureInfo(state.items, it);
@@ -30680,7 +30680,10 @@ async function openSummary() {
     if (!groups.has(g)) groups.set(g, []);
     groups.get(g).push(it);
   }
-  const used = new Set(addedUp(list)); // (not those on old sheets kept behind the new ones)
+  // (not those on old sheets kept behind the new ones: still listed, and marked so beside the totals)
+  const used = new Set(addedUp(list, $('#smWhich').value !== 'all' && $('#fPage').value === 'current'));
+  const wantTotals = $('#smTotals').checked;
+  if (wantTotals && used.size < list.length) cols.push({ key: '_old', name: 'Not in the totals', get: (it) => (used.has(it) ? '' : 'Superseded sheet') });
   const totals = (rows) => {
     const items = rows.filter((it) => used.has(it));
     const t = {};
@@ -30699,7 +30702,6 @@ async function openSummary() {
     return t;
   };
   if (!quantitiesOk(doubtfulCount(list.map((m) => ({ m, items: state.items }))))) return;
-  const wantTotals = $('#smTotals').checked;
   const fileBase = (state.fileName || 'markups').replace(/\.pdf$/i, '');
   const title = $('#smTitle').value.trim() || 'Markup summary';
   if ($('#smFormat').value === 'csv') {
