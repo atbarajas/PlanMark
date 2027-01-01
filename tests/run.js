@@ -3695,8 +3695,9 @@ test('a page copied in another app, then certified for form fill-in only: saving
   const at = { created: '2026-12-01T10:00:00Z' };
   const part = { page: 0, color: '#000000', width: 1 };
   const items = [
-    base('measure', { ...at, id: 'pipe', pts: [[100, 300], [200, 300]], subject: 'Pipe' }),
-    base('callout', { ...at, id: 'note', rect: [300, 100, 400, 140], text: 'See detail', fontSize: 10, leaders: [{ id: 'a', tip: [250, 200] }] }),
+    { ...at, id: 'v', type: 'viewport', page: 0, rect: [20, 20, 200, 90], name: 'Plan', color: '#868e96', scale: { inchesPerPt: 300 / 72, display: 'ft', label: '1" = 25\'' } },
+    base('measure', { ...at, id: 'pipe', pts: [[100, 300], [200, 300]], subject: 'Pipe', comment: 'Pay pipe~copy2, not pipe~copy2-l0', author: 'pipe~copy2' }),
+    base('callout', { ...at, id: 'note', rect: [300, 100, 400, 140], text: 'See pipe~copy2', fontSize: 10, leaders: [{ id: 'a', tip: [250, 200] }] }),
     base('count', { ...at, id: 'hy', name: 'Hydrant', pts: [[50, 50], [80, 80]] }),
     base('cloudplus', { ...at, id: 'cl', rect: [300, 200, 400, 240], text: 'Revised', fontSize: 10, leaders: [], pts: [[100, 200], [200, 200], [200, 260], [100, 260]] }),
     { ...at, id: 'sy', type: 'symbol', page: 0, rect: [100, 100, 140, 120], box: [40, 20], from: [1, 0, 0, 1, 100, 120], fromRot: 0, opacity: 1, subject: 'Sign', parts: [{ ...part, type: 'rect', rect: [100, 100, 140, 120] }, { ...part, type: 'line', pts: [[100, 100], [140, 120]] }] },
@@ -3704,6 +3705,7 @@ test('a page copied in another app, then certified for form fill-in only: saving
   ];
   const two = await PDFDocument.load(await withPageCopied(await exportPdf(await fetchBytes('../samples/form-test.pdf'), items)));
   { const pg = two.getPages().at(-1); for (const a of pg.node.lookup(PDFName.of('Annots')).asArray()) two.context.lookup(a).set(PDFName.of('P'), pg.ref); } // (each on the page it's on, as other apps write it)
+  two.getPages()[0].node.addAnnot(two.context.register(two.context.obj({ Type: 'Annot', Subtype: 'Text', Rect: [10, 10, 30, 30], NM: PDFString.of('theirs'), T: PDFString.of('Pat'), Contents: PDFString.of('Reference pipe~copy2 for payment') }))); // (another app's note)
   const file = await signFile(await two.save(), { lock: 'certify2' });
   const r = await importPdf(file, color);
   ok(r.renamed.size >= 5, `repeats: ${[...r.renamed.keys()]}`);
@@ -3711,11 +3713,14 @@ test('a page copied in another app, then certified for form fill-in only: saving
   const annots = async (bytes) => {
     const d = await PDFDocument.load(bytes, { updateMetadata: false });
     const say = (v) => v?.decodeText?.() ?? String(v);
-    return d.getPages().map((p, n) => p.node.lookup(PDFName.of('Annots')).asArray().map((r) => [n ? '' : String(r), ...['NM', 'GroupNesting', 'PMData', 'PMSig'].map((k) => say(d.context.lookup(r).get(PDFName.of(k))))].join(' ')).sort());
+    return d.getPages().map((p, n) => p.node.lookup(PDFName.of('Annots')).asArray().map((r) => [n ? '' : String(r), ...['NM', 'GroupNesting', 'PMOf', 'PMData', 'PMSig', 'T', 'Contents', 'RC'].map((k) => say(d.context.lookup(r).get(PDFName.of(k))))].join(' ')).sort());
   };
-  const save = async (more) => appendChanges(file, await exportPdf(r.bytes, r.items, { looks: r.looks, ...more }));
+  const scales = async (bytes) => (await PDFDocument.load(bytes, { updateMetadata: false })).getPages().map((p) => p.node.lookup(PDFName.of('VP')).asArray().map((_, n) => { const d = p.node.lookup(PDFName.of('VP')).lookup(n); return ['NM', 'PMData', 'Name'].map((k) => d.get(PDFName.of(k))?.decodeText()).join(' '); }).join());
+  const save = async (more) => appendChanges(file, await exportPdf(r.bytes, r.items, { looks: r.looks, formValues: { Inspector: 'Filled in' }, ...more }));
   const kept = await save({ idsAsWere: r.renamed });
   eq(await annots(kept), await annots(file), 'every markup is as the file has it, on both pages');
+  eq(await scales(kept), await scales(file), 'and so is every viewport');
+  eq((await PDFDocument.load(kept)).getForm().getTextField('Inspector').getText(), 'Filled in');
   ok((await annots(await save({})))[1].join() !== (await annots(file))[1].join(), '(with the new ids they would be changed)');
   eq((await checks(kept)).map((g) => g.ok), [true]);
   eq((await importPdf(kept, color)).items.map((i) => i.id), r.items.map((i) => i.id), 'opened again: the same ids as now');

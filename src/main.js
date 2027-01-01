@@ -1,6 +1,6 @@
 import * as pdfjsLib from '../vendor/pdf.min.mjs';
 import {
-  importPdf, ownIds, exportPdf, rewritePdf, flattenItems, unflattenPages, countFlattened, addOcrText, contentLayerNames, flattenForm, printPdf, combinePdfs,
+  importPdf, ownIds, hadRepeats, exportPdf, rewritePdf, flattenItems, unflattenPages, countFlattened, addOcrText, contentLayerNames, flattenForm, printPdf, combinePdfs,
   listForeign, takeForeign, idsInUse, releaseLooks, editForeign, isoDate as pdfDateIso, readState,
   withLayerStates, readLayerProps, readLayerKeys, layerGroupShows, matchLayers, pageContentSizes, fieldsIntoPages, isPayColumn, payDataIn, pageUnit,
 } from './pdfio.js';
@@ -24043,9 +24043,10 @@ async function liveSavedFirst(path) {
   return false;
 }
 
-// How many sheets the session's PDF has. Where markups came with one id, "pages" is a number no PDF has: older
-// versions compare it with their own copy and then don't join (they'd mix those markups up); "sheets" has it.
-const liveSheets = () => (state.idsGiven ? { pages: -1, sheets: state.pages.length } : { pages: state.pages.length });
+// How many sheets the session's PDF has. Where markups came with one id (also in an earlier opening: someone can
+// still have the PDF open from before it was saved), "pages" is a number no PDF has: older versions compare it
+// with their own copy and then don't join (they'd mix those markups up); "sheets" has it.
+const liveSheets = () => (state.idsGiven || hadRepeats(state.items) ? { pages: -1, sheets: state.pages.length } : { pages: state.pages.length });
 const sheetsOf = (info) => (Number.isInteger(info.sheets) ? info.sheets : info.pages);
 
 async function startLive() {

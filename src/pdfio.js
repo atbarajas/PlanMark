@@ -569,40 +569,45 @@ export function ownIds(items) {
   return renamed;
 }
 
+// Whether this document has markups named by ownIds, now or since an earlier save.
+export const hadRepeats = (items) => items.some((it) => /~copy\d+~*$/.test(it.id));
+
 // The markups as the file had them, under the ids they came with (renamed: from ownIds), for a save that may not
-// change any markup: a saved signature's check then finds each of them as it was.
+// change any markup. Only where PlanMark writes an id, in annotations of its own: what people wrote is never looked
+// at, and other apps' annotations aren't touched. (Viewports: see viewportDict's caller.)
 function putBackIds(doc, renamed) {
   const back = (s) => {
-    if (!s.includes('~copy')) return s;
-    for (const [id, was] of renamed) {
-      for (let i = s.indexOf(id); i >= 0; i = s.indexOf(id, i + was.length)) {
-        // (a part's name goes on from its markup's: ab12~copy2-l0, ab12~copy2~0)
-        if (/^(\w|~(?!\d))/.test(s.slice(i + id.length, i + id.length + 2)) || /[\w~]/.test(s[i - 1] || '')) { i += id.length - was.length; continue; }
-        s = s.slice(0, i) + was + s.slice(i + id.length);
-      }
-    }
+    if (renamed.has(s)) return renamed.get(s);
+    for (const [id, was] of renamed) if (String(s).startsWith(id) && /^(-|~\d)/.test(s.slice(id.length))) return was + s.slice(id.length); // (a part's: ab12~copy2-l0, ab12~copy2~0)
     return s;
   };
-  const fix = (o) => {
-    for (const [k, v] of o instanceof PDFDict ? o.entries() : o.asArray().entries()) {
-      if (v instanceof PDFDict || v instanceof PDFArray) { fix(v); continue; }
-      if (v instanceof PDFName) { const s = v.decodeText(); const t = back(s); if (t !== s) o.set(k, N(t)); continue; } // (a group's list of its parts)
-      if (!(v instanceof PDFString || v instanceof PDFHexString)) continue;
-      const s = v.decodeText();
-      let t = s;
-      if (String(k) === '/PMData' && s.includes('~copy')) {
-        try { // (a legend's picked markups: the copies weren't on its lists)
-          const it = JSON.parse(s);
-          if (it.type === 'legend') { for (const l of ['only', 'onlyOut', 'exclude']) if (Array.isArray(it[l])) it[l] = it[l].filter((id) => !renamed.has(id)); t = JSON.stringify(it); }
-        } catch { /* not read: as it is */ }
-      }
-      t = back(t);
-      if (t !== s) o.set(k, hexText(t));
-    }
-  };
   for (const page of doc.getPages()) {
-    const a = page.node.lookupMaybe(ANNOTS, PDFArray);
-    if (a) for (let i = 0; i < a.size(); i++) { const d = a.lookupMaybe(i, PDFDict); if (d) fix(d); }
+    const annots = page.node.lookupMaybe(ANNOTS, PDFArray);
+    if (annots) for (let i = 0; i < annots.size(); i++) {
+      const d = annots.lookupMaybe(i, PDFDict);
+      if (!d || !(d.has(PM) || d.has(PMREPLY))) continue;
+      for (const k of [N('NM'), PMOF]) {
+        const v = d.lookup(k);
+        if (!(v instanceof PDFString || v instanceof PDFHexString)) continue;
+        const was = v.decodeText();
+        if (back(was) !== was) d.set(k, hexText(back(was)));
+      }
+      const group = d.lookupMaybe(N('GroupNesting'), PDFArray); // (its title, then its members' names)
+      if (group) for (let n = 1; n < group.size(); n++) { const v = group.get(n); if (v instanceof PDFName) { const was = v.decodeText(); if (back(was) !== was) group.set(n, N(back(was))); } }
+      if (!d.has(PM)) continue;
+      try {
+        const it = JSON.parse(decode(d.get(PM)));
+        const was = JSON.stringify(it);
+        if (it.id != null) it.id = back(it.id);
+        if (it.symPart?.of) { // (a part of a symbol of your own: symbolAnnotItems)
+          if (it.group === `sym-${it.symPart.of}`) it.group = `sym-${back(it.symPart.of)}`;
+          it.symPart.of = back(it.symPart.of);
+          if (it.symbol?.id) it.symbol.id = back(it.symbol.id);
+        }
+        if (it.type === 'legend') for (const l of ['only', 'onlyOut', 'exclude']) if (Array.isArray(it[l])) it[l] = it[l].filter((id) => !renamed.has(id)); // (the copies weren't on its lists)
+        if (JSON.stringify(it) !== was) d.set(PM, hexText(JSON.stringify(it)));
+      } catch { /* not read: as it is */ }
+    }
   }
 }
 
@@ -2834,7 +2839,7 @@ export async function exportPdf(baseBytes, items, { getAsset, layers, layerState
       const d = old.lookupMaybe(i, PDFDict);
       if (d && !d.has(PM) && !parseViewport(d, pi, () => '#000000')) theirs.push(old.get(i));
     }
-    const all = [...theirs, ...vps.map((v) => viewportDict(ctx, v, pageUnit(page)))];
+    const all = [...theirs, ...vps.map((v) => viewportDict(ctx, idsAsWere?.has(v.id) ? { ...v, id: idsAsWere.get(v.id) } : v, pageUnit(page)))];
     if (all.length) page.node.set(VP, ctx.obj(all));
     else page.node.delete(VP);
   });

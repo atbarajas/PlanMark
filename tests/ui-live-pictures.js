@@ -276,6 +276,14 @@ function sync() {
       check(await until(async () => (await pipes('A')) === '0:pipe:200,1:pipe~copy2:50'), 'the guest shortens the copy: the host has just that one shorter', await pipes('A'));
       await cut('A', 'pipe', 120);
       check(await until(async () => (await pipes('B')) === '0:pipe:120,1:pipe~copy2:50'), 'the host shortens the first one: the guest too', await pipes('B'));
+      // Saved, closed and opened again, then a new session: someone may still have it open from before.
+      await end(); await until(async () => !(await inSession('A')), 30000);
+      await page.A.context().close(); await start('A'); await open('A');
+      await page.A.evaluate(() => { window.planmarkHost.command('liveSession'); }); await name('A', 'Alex');
+      await until(() => inSession('A'));
+      const again = JSON.parse(fs.readFileSync(path.join(DIR.A, 'Plan.pdf.planmark-session/session.json'), 'utf8'));
+      check(!again.ended && again.id !== said1.id && again.sheets === 2 && again.pages === -1, 'saved and opened again: older versions are kept out of a new session too', JSON.stringify([again.pages, again.sheets]));
+      await until(() => JSON.parse(fs.readFileSync(path.join(DIR.B, 'Plan.pdf.planmark-session/session.json'), 'utf8')).id === again.id);
       // The session started by an older PlanMark, on the PDF as it was: not joined.
       await page.B.context().close(); page.B = null;
       on.A = on.B = false;
