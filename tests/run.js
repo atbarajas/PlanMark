@@ -9335,9 +9335,10 @@ test('lining up on another paper size: fitted evenly, or the size it was', async
 
 test('another paper size: words in a row, or close together, don\'t decide by themselves how the drawing was put on it', async () => {
   // The same drawing at k, its lower left at dx, dy; words where the list says; lines only if thick.
-  const sheet = async (size, { k = 1, dx = 0, dy = 0, words = [], thick = 2, wide = 1 } = {}) => {
+  const sheet = async (size, { k = 1, dx = 0, dy = 0, words = [], thick = 2, wide = 1, unit = 0 } = {}) => {
     const doc = await PDFDocument.create();
     const pg = doc.addPage(size);
+    if (unit) pg.node.set(PDFName.of('UserUnit'), doc.context.obj(unit));
     const font = await doc.embedFont(StandardFonts.Helvetica);
     const at = ([x, y]) => ({ x: x * k * wide + dx, y: y * k + dy });
     if (thick) for (const [a, b] of [[[100, 200], [100, 320]], [[100, 320], [260, 320]], [[300, 220], [400, 220]], [[400, 220], [400, 280]], [[440, 140], [520, 280]], [[150, 150], [420, 190]]]) pg.drawLine({ start: at(a), end: at(b), thickness: thick * k });
@@ -9373,6 +9374,14 @@ test('another paper size: words in a row, or close together, don\'t decide by th
     al = await sets.alignSheets(await big(2592, thick), await big(2612, thick));
     if (!al.unsure) al.T && [[100, 200], [20, 300], [560, 390]].forEach((p) => { const q = [p[0] * 4.3, p[1] * 4.3]; const r = sets.pageMapper(null, null, al.T)(q); near(r[0], q[0], 3, `x, ${thick}`); near(r[1], q[1], 3, `y, ${thick}`); });
     ok(thick < 1 || !al.unsure, 'the lines tell');
+  }
+  // The same paper, counted in units of 10 points: the new sheet, both, or the old one.
+  for (const [u0, u1] of [[1, 10], [10, 10], [10, 1]]) for (const words of [[], row]) {
+    const on = (w, u) => sheet([w / u, 1728 / u], { words, thick: 4, k: 4.3 / u, unit: u });
+    al = await sets.alignSheets(await on(2592, u0), await on(2612, u1));
+    ok(!al.unsure || words.length, `units ${u0} and ${u1}`);
+    if (al.unsure) continue; // (words in a row fit both, and the lines nearly: asked)
+    for (const p of [[100, 200], [20, 300], [560, 390]]) { const r = sets.pageMapper(null, null, al.T)([p[0] * 4.3 / u0, p[1] * 4.3 / u0]); near(r[0] * u1, p[0] * 4.3, 3, `x, units ${u0} and ${u1}`); near(r[1] * u1, p[1] * 4.3, 3, `y, units ${u0} and ${u1}`); }
   }
   // Scans a few points apart in size: near enough, and not worth asking about.
   al = await sets.alignSheets(await big(2592, 4), await big(2595, 4));

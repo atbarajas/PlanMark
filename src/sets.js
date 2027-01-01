@@ -413,7 +413,7 @@ function otherFits(fromPage, toPage) {
   const [kx, ky] = [b.width / a.width, b.height / a.height];
   const at = (k) => mul(inv(b.transform), mul([k, 0, 0, k, 0, 0], a.transform));
   const out = [];
-  for (const M of [at(Math.min(kx, ky)), at(1)]) if ([pageMatrix(fromPage, toPage), ...out].every((O) => farApart(fromPage, M, O))) out.push(M);
+  for (const M of [at(Math.min(kx, ky)), at(1)]) if ([pageMatrix(fromPage, toPage), ...out].every((O) => farApart(fromPage, toPage, M, O))) out.push(M);
   return out;
 }
 
@@ -449,7 +449,7 @@ export async function alignSheets(oldPage, newPage) {
       // Nearly the most words, then the closest to them: words near each other fit a wrong size too, but not exactly.
       const most = Math.max(...found.map((t) => t.n));
       const near = found.filter((t) => t.n >= most * 0.9).sort((x, y) => x.off - y.off);
-      const rivals = near.filter((t) => t.off <= near[0].off * 2 + 0.1 && farApart(oldPage, t.T, near[0].T));
+      const rivals = near.filter((t) => t.off <= near[0].off * 2 + 0.1 && farApart(oldPage, newPage, t.T, near[0].T));
       if (!rivals.length) return out(near[0].T, 'text');
       tied = [near[0], ...rivals].map((t) => t.T);
     }
@@ -467,18 +467,20 @@ export async function alignSheets(oldPage, newPage) {
       // (closer together than about two dots of the picture, it can't tell them apart: the better one is near enough)
       const v = newPage.getViewport({ scale: 1, rotation: 0 });
       const far = Math.max(3, 2.5 * Math.max(v.width, v.height) / 1440);
-      if (found.length === ways.length && m.s >= 0.6 && !found.some((q) => q.s > m.s * 0.85 && farApart(oldPage, q.T, m.T, far))) return out(m.T, 'image');
+      if (found.length === ways.length && m.s >= 0.6 && !found.some((q) => q.s > m.s * 0.85 && farApart(oldPage, newPage, q.T, m.T, far))) return out(m.T, 'image');
     }
   } catch { /* couldn't render */ }
   return { T: base, how: null, dx: 0, dy: 0, scale: 1, ...(others.length ? { unsure: true } : {}) };
 }
 
-// Whether two ways of placing a page put any part of it in clearly different spots.
-function farApart(page, A, B, far = 3) {
+// Whether two ways of placing a page on a new one put any part of it in clearly different spots: points on the
+// paper, whatever unit the new page counts in (its /UserUnit).
+function farApart(page, newPage, A, B, far = 3) {
   const v = page.getViewport({ scale: 1, rotation: 0 });
+  const to = newPage.getViewport({ scale: 1, rotation: 0 });
   return [[0, 0], [v.width, 0], [0, v.height], [v.width, v.height]].some(([x, y]) => {
     const p = v.convertToPdfPoint(x, y);
-    const [a, b] = [apply(A, p), apply(B, p)];
+    const [a, b] = [apply(mul(to.transform, A), p), apply(mul(to.transform, B), p)];
     return Math.hypot(a[0] - b[0], a[1] - b[1]) > far;
   });
 }
@@ -500,7 +502,8 @@ async function alignByText(oldPage, newPage, base) {
   const pairs = [];
   for (const [s, ps] of o) if (ps.length === 1 && n.get(s)?.length === 1) pairs.push([ps[0], n.get(s)[0]]);
   if (pairs.length < 4) return null;
-  const TOL = 3; // points
+  const unit = newPage.userUnit || 1; // (points on the paper in one of the page's own)
+  const TOL = 3 / unit; // points on the paper
   const inliers = (sc, tx, ty) => pairs.filter(([a, b]) => Math.hypot(sc * a[0] + tx - b[0], sc * a[1] + ty - b[1]) < TOL);
   let best = { n: 0 };
   const consider = (sc, tx, ty) => {
@@ -515,7 +518,7 @@ async function alignByText(oldPage, newPage, base) {
   for (let t = 0; t < 300; t++) {
     const [a, b] = [pairs[rnd(pairs.length)], pairs[rnd(pairs.length)]];
     const d0 = Math.hypot(a[0][0] - b[0][0], a[0][1] - b[0][1]);
-    if (d0 < 72) continue;
+    if (d0 < 72 / unit) continue;
     const sc = Math.hypot(a[1][0] - b[1][0], a[1][1] - b[1][1]) / d0;
     if (sc < 0.8 || sc > 1.25) continue;
     consider(sc, a[1][0] - sc * a[0][0], a[1][1] - sc * a[0][1]);
@@ -531,8 +534,8 @@ async function alignByText(oldPage, newPage, base) {
     const den = ins.reduce((s, [a]) => s + (a[0] - ox) ** 2 + (a[1] - oy) ** 2, 0);
     sc = den ? num / den : 1;
   }
-  // off: how far the words still are from where this puts them, on average.
-  const off = mean(ins, ([a, b]) => Math.hypot(sc * (a[0] - ox) + nx - b[0], sc * (a[1] - oy) + ny - b[1]));
+  // off: how far the words still are from where this puts them, on average (points on the paper).
+  const off = mean(ins, ([a, b]) => Math.hypot(sc * (a[0] - ox) + nx - b[0], sc * (a[1] - oy) + ny - b[1])) * unit;
   return { T: mul([sc, 0, 0, sc, nx - sc * ox, ny - sc * oy], base), n: best.n, off };
 }
 

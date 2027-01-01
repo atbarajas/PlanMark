@@ -14985,25 +14985,33 @@ async function runSlipSheet(files, rows, opts) {
   if (!rows.length) return;
   const targets = new Set(rows.filter((r) => Number.isInteger(r.target)).map((r) => r.target));
   // Where each old sheet's drawing is on its new one, before anything is changed: it may have to ask.
+  // (It goes by the pages as they are now, also if another tab is looked at meanwhile.)
+  const tab = active;
+  const n = state.pages.length;
+  const olds = new Map([...targets].map((pg) => [pg, state.pages[pg]?.pdfPage]));
+  const elsewhere = () => { if (active === tab && state.pages.length === n) return false; $('#hint').textContent = 'Not done: another PDF came to the front first, or its pages were changed. Try again.'; return true; };
   const unsure = []; // new sheets where that couldn't be told
   if (opts.carry && opts.align) {
-    const { pdf } = state;
+    const nameOf = (r) => r.number || names.get(r.target);
+    const names = new Map([...targets].map((pg) => [pg, slipPageName(pg)]));
     const comes = (pg) => state.items.some((it) => it.page === pg && !it.superseded && it.type !== 'link' && it.type !== 'field') || (state.foreign?.[pg] || []).some((f) => f.convertible);
     try {
+      const going = rows.filter((r) => Number.isInteger(r.target) && comes(r.target));
       for (let s = 0; s < files.length; s++) {
-        const mine = rows.filter((r) => r.src === s && Number.isInteger(r.target) && comes(r.target));
+        const mine = going.filter((r) => r.src === s);
         if (!mine.length) continue;
         const doc = await pdfjsLib.getDocument({ data: files[s].bytes.slice(), isEvalSupported: false }).promise;
         try {
           for (const r of mine) {
             busy(`Slip sheeting: lining up ${r.number || `page ${r.target + 1}`}…`);
-            r.al = await alignSheets(state.pages[r.target].pdfPage, await doc.getPage(r.page + 1)).catch(() => null);
-            if (!r.al || r.al.unsure) unsure.push(r.number || slipPageName(r.target));
+            r.al = await alignSheets(olds.get(r.target), await doc.getPage(r.page + 1)).catch(() => null) || { T: null, unsure: true };
+            r.alOf = olds.get(r.target);
+            if (r.al.unsure) unsure.push(nameOf(r));
           }
         } finally { doc.destroy(); }
       }
     } catch (err) { alert(`Couldn't read the new sheets.\n\n${err.message || err}`); return; } finally { busy(null); }
-    if (state.pdf !== pdf) { $('#hint').textContent = 'Not done: another PDF came to the front first. Try again.'; return; }
+    if (elsewhere()) return;
     if (unsure.length && !confirm(unsureText(unsure))) return;
   }
   // Markups other apps made on the old sheets: the ones PlanMark can edit come along as its own.
@@ -15013,8 +15021,8 @@ async function runSlipSheet(files, rows, opts) {
     const refs = on.filter((f) => f.convertible).map((f) => f.ref);
     if (refs.length) { busy('Getting the old sheets’ markups ready…'); try { await convertForeignMany(refs); } catch (err) { console.error(err); } finally { busy(null); } }
     if (!opts.keep) leftBehind = (state.foreign || []).flatMap((list, pg) => (targets.has(pg) ? list : [])).filter((f) => !f.hidden).length;
+    if (elsewhere()) return;
   }
-  const n = state.pages.length;
   const date = today();
   let carried = 0;
   let lined = 0;
@@ -15023,6 +15031,7 @@ async function runSlipSheet(files, rows, opts) {
   const planTo = new Map(); // each carried markup's copy on the new sheet, by that page and its id
   let plan = null; // the plan change this starts, with the quantities before it
   const ok = await pageOp('Slip sheeting…', async (bytes) => {
+    if (elsewhere()) return null;
     carried = 0; lined = 0; resized.clear(); planTo.clear();
     let out = bytes;
     let count = n;
@@ -15057,8 +15066,21 @@ async function runSlipSheet(files, rows, opts) {
       r.oldPage = oldPage;
       let T = pageMatrix(oldPage, newPage);
       if (opts.carry && opts.align) {
+        // (Lined up above, unless the PDF was read again since, or there was nothing on the sheet to take along.)
+        if (r.alOf !== oldPage) {
+          const asked = r.al?.unsure;
+          busy(`Slip sheeting: lining up ${r.number || `page ${r.target + 1}`}…`);
+          r.al = await alignSheets(oldPage, newPage).catch(() => null) || { T: null, unsure: true };
+          const name = r.number || slipPageName(r.target);
+          if (r.al.unsure && !asked && state.items.some((it) => it.page === r.target && !it.superseded && it.type !== 'link' && it.type !== 'field')) {
+            busy(null);
+            if (!confirm(unsureText([name]))) return null;
+            unsure.push(name);
+          }
+        }
         const al = r.al;
-        if (al) { T = al.T; if (al.how && al.how !== 'same') lined++; }
+        if (al.T) T = al.T;
+        if (al.how && al.how !== 'same') lined++;
       }
       r.map = pageMapper(oldPage, newPage, T);
       r.T = T;
