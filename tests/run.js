@@ -4,7 +4,7 @@
 // They exercise the file code directly (no clicking): opening and saving, every markup type,
 // measurements, password-protected PDFs, redaction, headers & footers and page changes.
 import * as pdfjsLib from '../vendor/pdf.min.mjs';
-import { applyOutsideEdits, collapseSymbols, backgroundFromAppearance, importPdf, exportPdf, editForeign, listForeign, takeForeign, measureScaleOf, combinePdfs, contentLayerNames, readState, readLayerProps, withLayerStates, statusState, isoDate as pdfDateIso, upgradeItem, flattenItems, unflattenPages, countFlattened, flattenForm, printPdf, contentUses, parentTreeWork, payDataIn, matchLayers } from '../src/pdfio.js';
+import { applyOutsideEdits, collapseSymbols, ownIds, backgroundFromAppearance, importPdf, exportPdf, editForeign, listForeign, takeForeign, measureScaleOf, combinePdfs, contentLayerNames, readState, readLayerProps, withLayerStates, statusState, isoDate as pdfDateIso, upgradeItem, flattenItems, unflattenPages, countFlattened, flattenForm, printPdf, contentUses, parentTreeWork, payDataIn, matchLayers } from '../src/pdfio.js';
 import { md5, rc4, aesCbc, decryptPdf, encryptPdf, protectPdf, checkOwnerPassword, newSecurity, permissionBits, permissionChoices } from '../src/crypt.js';
 import { calOfItems, pasteGeometry, realPasteAt, pasteMap } from '../src/pastecal.js';
 import { withRotations, paperUnit } from '../src/measure.js';
@@ -3663,6 +3663,39 @@ test('a file with a 24-point count reopens with the points in one markup (split 
   splitCounts(back, newId);
   eq(back.filter((i) => i.type === 'count').length, 24, 'split on opening');
   eq(JSON.stringify(countTotals(back)), JSON.stringify(before), 'total the same');
+});
+
+// A page copied in another app brings its markups' names along: the same ids twice in one PDF.
+const withPageCopied = async (bytes) => {
+  const doc = await PDFDocument.load(bytes);
+  const [pg] = await doc.copyPages(doc, [0]);
+  doc.addPage(pg);
+  return doc.save();
+};
+test('a page copied in another app: each markup gets an id of its own, the same every time, and keeps it when saved', async () => {
+  const box = (id, extra) => base('rect', { id, rect: [100, 100, 200, 160], ...extra });
+  const items = [
+    base('measure', { id: 'pipe', pts: [[100, 300], [200, 300]], subject: 'Pipe', comment: 'Mine' }), box('box'),
+    base('legend', { id: 'lg', rect: [300, 300, 400, 400], scope: 'all', only: ['pipe'], onlyOut: ['box'] }),
+  ];
+  const file = await withPageCopied(await exportPdf(await fetchBytes('../samples/form-test.pdf'), items));
+  const r = await importPdf(file, color);
+  const a = r.items;
+  const ids = a.map((i) => i.id);
+  eq(new Set(ids).size, ids.length, `all different: ${ids}`);
+  const pipes = a.filter((i) => i.subject === 'Pipe');
+  eq(pipes.map((i) => i.id), ['pipe', 'pipe~copy2'], 'the first in the file keeps it');
+  ok(pipes[0].page < pipes[1].page && pipes[1].comment === 'Mine', 'the copy is the one on the copied page, with all it had');
+  eq((await importPdf(file, color)).items.map((i) => i.id), ids, 'opened on another computer: the same ids');
+  for (const lg of a.filter((i) => i.type === 'legend')) eq([lg.only, lg.onlyOut], [['pipe', 'pipe~copy2'], ['box', 'box~copy2']], 'a legend of picked markups still has both');
+  const again = (await roundTrip(r.bytes, a)).items;
+  eq(again.map((i) => i.id).sort(), [...ids].sort(), 'saved and opened again: the same ids');
+});
+test('ids of their own: a name that\'s taken isn\'t given out, and a file without repeats is left as it is', () => {
+  const list = ['a', 'a~copy2', 'a', 'a', 'b'].map((id) => ({ id, type: 'rect' }));
+  eq([...ownIds(list)], [['a~copy2~', 'a'], ['a~copy3', 'a']]);
+  eq(list.map((i) => i.id), ['a', 'a~copy2', 'a~copy2~', 'a~copy3', 'b']);
+  eq(ownIds(list).size, 0, 'nothing left to name');
 });
 
 test('flattening with no layers given keeps a file\'s hidden markup layer hidden', async () => {

@@ -514,6 +514,7 @@ export async function importPdf(bytes, colorFor, { password = '' } = {}) {
     const one = collapseSymbols(items, (pi) => pageList[pi]?.getRotation().angle || 0);
     if (one !== items) items.splice(0, items.length, ...one);
   }
+  for (const [id, was] of ownIds(items)) if (looks.byId.has(was)) looks.byId.set(id, looks.byId.get(was)); // (its kept drawing: used only while it's the same)
   if (stripped) sweepUnused(doc); // the looks, pop-ups and replies of the markups taken out
   const out = stripped ? await doc.save({ objectsPerTick: 2000 }) : bytes;
   rememberDoc(out, doc); // the readers that run next (layers, other apps' markups…) reuse it
@@ -528,6 +529,39 @@ export async function importPdf(bytes, colorFor, { password = '' } = {}) {
   }
   assets.push(...await keptAssets(looks));
   return { bytes: out, items, readOnly, crypt, assets, columns, listView, payItems, estimate, assemblies, stitch, pageCount: doc.getPageCount(), foreignCount, looks };
+}
+
+// Pages copied or combined in another app bring the markups' names along, so one PDF can have two markups
+// of the same id. Everything here finds a markup by its id (the Excel link gives each id one row), so each
+// gets its own: the first in the file keeps it, the others are named from it (ab12 → ab12~copy2), the same
+// on every computer that opens the file, and saved that way from then on. A legend of picked markups goes on
+// counting every copy of one it picked. Returns { new id → the id it had }.
+export function ownIds(items) {
+  const taken = new Set(items.map((it) => it.id));
+  const seen = new Map(); // id → how many so far
+  const renamed = new Map();
+  const copies = new Map(); // id → its copies' new ids
+  for (const it of items) {
+    if (it.id == null) continue;
+    const was = it.id;
+    const n = (seen.get(was) || 0) + 1;
+    seen.set(was, n);
+    if (n === 1) continue;
+    let id = `${was}~copy${n}`;
+    while (taken.has(id)) id += '~';
+    taken.add(id);
+    it.id = id;
+    if (it.cloudNms?.of === was) delete it.cloudNms; // (a copy names its clouds afresh)
+    renamed.set(id, was);
+    if (!copies.has(was)) copies.set(was, []);
+    copies.get(was).push(id);
+  }
+  if (renamed.size) {
+    for (const it of items) for (const k of ['only', 'onlyOut', 'exclude']) {
+      if (it.type === 'legend' && Array.isArray(it[k])) it[k] = it[k].flatMap((id) => [id, ...(copies.get(id) || [])]);
+    }
+  }
+  return renamed;
 }
 
 // '#rrggbb' (or '#rgb') to PDF color numbers; anything else is black, never NaN in the file.

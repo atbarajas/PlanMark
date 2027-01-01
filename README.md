@@ -891,6 +891,8 @@ and one of its sheets showing, the estimate is kept with the set; otherwise it's
 - Kept as you left them: your own sheets, columns to the right of PlanMark's, formatting, column
   widths and a sort (each markup keeps its row; new ones go at the end; one deleted here stays,
   marked **Deleted in PlanMark**). Deleting a row in Excel doesn't delete the markup.
+- Pages copied or combined in another app can carry two markups of the same name (ID) in one PDF. PlanMark gives
+  the second one an ID of its own when the PDF opens, so each has its row and both are in Totals.
 - If PlanMark's columns are moved or renamed in Excel, it stops writing and says so (reading still
   works). **Link to an existing one…** picks up a workbook linked before (another computer, or after
   Unlink). Links are remembered per computer.
