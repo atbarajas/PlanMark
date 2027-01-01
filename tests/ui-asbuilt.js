@@ -257,6 +257,25 @@ const sheet = (n, title, ...versions) => ({ id: n, number: n, title, versions })
       await t.page.click('#abClose'); await t.window();
       same((await t.rows()).slice(0, 2).map((r) => r.slice(1, 3)), [['Missing', 'no'], ['Missing', 'yes']], 'opened again, its sheets are listed with the answers they had');
     },
+    // Leaving a field just typed in redraws nothing, so the click that left it isn't lost (in WebKit it was).
+    typed: async () => {
+      const t = await open('typed');
+      await t.window(); await t.fill(); await t.page.click('#abSuggest'); await t.stamp();
+      await t.page.click('#abContract'); await t.page.keyboard.type('9');
+      same(await t.page.evaluate(() => { const at = () => [document.querySelector('#abStamp').firstChild, document.querySelector('#abBody tr')]; const a = at(); document.querySelector('#abContract').blur(); const b = at(); return [a[0].data, a[0] === b[0], a[1] === b[1]]; }), ['Stamp 4 sheets', true, true], 'the list follows while typing, and stays as it is when the field is left');
+      await t.page.click('#abEngineer'); await t.page.keyboard.type('x');
+      await t.page.evaluate(() => { document.querySelector('#abNote').textContent = ''; });
+      await t.page.click('#abStamp'); await t.page.waitForFunction(() => /Stamped 4/.test(document.querySelector('#abNote').textContent)); await t.idle();
+      // An answer picked again after its PDF changed, not saved yet, outlives a newer set that still asks.
+      await t.theirs('c4.pdf', pdf([['C-4']]));
+      await t.page.fill('#abContract', 'SAMPLE-0500'); await t.stamp();
+      same((await t.rows())[3][2], '', 'C-4 is asked about again');
+      await t.page.selectOption('#abBody tr:nth-child(4) select', 'no');
+      const s = JSON.parse(fs.readFileSync(t.setPath, 'utf8'));
+      await t.theirs('S.planmarkset', JSON.stringify({ ...s, name: 'Renamed Ave' }));
+      await t.page.click('#abStamp'); await t.idle();
+      same([await t.page.textContent('#abTitle'), (await t.rows())[3][2]], ['As-built closeout: Renamed Ave', 'no'], 'the newer set is opened under its own name, with the answer just picked');
+    },
     // The set changes while its last PDF is being prepared, or while the set itself is being saved.
     during: async () => {
       const t = await open('during');

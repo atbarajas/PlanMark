@@ -30794,8 +30794,8 @@ async function openSummary() {
 const docDir = () => state.fileHandle?.path?.replace(/[\\/][^\\/]*$/, '') || state.saveDir || null;
 
 // Saves an exported file: a save panel in the Mac app, a download in the browser.
-async function saveExport(bytes, name, ext, mime) {
-  if (HOST) return host({ cmd: 'saveFile', data: await toBase64(bytes), name, ext, dir: docDir() });
+async function saveExport(bytes, name, ext, mime, dir = docDir()) {
+  if (HOST) return host({ cmd: 'saveFile', data: await toBase64(bytes), name, ext, dir });
   if (window.__exportSink) { window.__exportSink(bytes, name); return; } // used by tests
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([bytes], { type: mime }));
@@ -34129,13 +34129,16 @@ const abSetFresh = async () => abSameFile(dset.stamp, await diskStamp(dset.path)
 async function abReady(what) {
   if (!(await abSetFresh())) {
     const typed = dset.asBuilt;
+    const was = JSON.parse(ab.was)[1];
+    const picked = new Set(dset.sheets.filter((sh, i) => answerOf(currentVersion(sh)) && currentVersion(sh).asBuilt !== was[i]).map((sh) => `${currentVersion(sh).id}|${currentVersion(sh).file}|${currentVersion(sh).page || 0}`)); // (chosen in this window, not saved yet)
     const answers = new Map(dset.sheets.flatMap((sh) => sh.versions.map((v) => [`${v.id}|${v.file}|${v.page || 0}`, v.asBuilt])));
     const path = dset.path;
     try { await loadSet(path); } catch (err) { alert(`The set was changed or moved, and couldn't be read again. Nothing was ${what}.\n\n${err.message || err}`); return false; }
     alert(`This set was changed somewhere else since this window read it, so nothing was ${what}.\n\nThe newer set is open now, with the details you typed. Look over the list, then try again.`);
     ab.was = abKept(); // (what's on disk now: what's put back below still has to be saved)
     dset.asBuilt = { ...dset.asBuilt, ...typed };
-    for (const sh of dset.sheets) for (const v of sh.versions) { const a = answers.get(`${v.id}|${v.file}|${v.page || 0}`); if (a === ASK_AGAIN || (a && !v.asBuilt)) v.asBuilt = a; }
+    for (const sh of dset.sheets) for (const v of sh.versions) { const k = `${v.id}|${v.file}|${v.page || 0}`; const a = answers.get(k); if (a === ASK_AGAIN || (a && (!v.asBuilt || (v.asBuilt === ASK_AGAIN && picked.has(k))))) v.asBuilt = a; }
+    $('#abTitle').textContent = `As-built closeout: ${dset.name}`;
     const seen = ab.files;
     await abLoad();
     for (const [p, f] of ab.files) { const was = seen.get(p)?.disk; if (abOtherFile(was, f.disk)) abForget(p); else f.disk ||= was; }
@@ -34194,6 +34197,7 @@ async function openAsBuilt() {
   if (dlg.open) return;
   const info = asBuiltInfo(dset);
   $('#abTitle').textContent = `As-built closeout: ${dset.name}`;
+  $('#abNote').textContent = 'PlanMark checks the stamps and the issues. It can\'t tell if the field changes were drawn correctly, so look at each sheet.';
   $('#abContract').value = info.contract;
   $('#abEngineer').value = info.engineer;
   $('#abAccepted').value = info.accepted;
@@ -34222,7 +34226,10 @@ $('#abBody').onclick = async (e) => {
   if (!(await abClose())) return;
   await openVersion(r.sheet, r.ver);
 };
-['#abContract', '#abEngineer', '#abAccepted', '#abCorner', '#abScale'].forEach((id) => { $(id).onchange = () => { abTake(); renderAsBuilt(); }; });
+['#abContract', '#abEngineer', '#abAccepted', '#abCorner', '#abScale'].forEach((id) => {
+  // (the list follows while typing: redrawn as the field is left, it could take the click on Stamp that left it)
+  $(id).oninput = $(id).onchange = () => { const was = JSON.stringify(dset.asBuilt); abTake(); if (JSON.stringify(dset.asBuilt) !== was) renderAsBuilt(); };
+});
 $('#abSuggest').onclick = () => {
   for (const r of ab.rows) if (!r.answer && !r.error && !r.ask) r.ver.asBuilt = r.marks ? 'yes' : 'no';
   renderAsBuilt();
@@ -34429,7 +34436,7 @@ $('#abList').onclick = async () => {
       grand: null,
     });
     busy(null);
-    await saveExport(bytes, `${dset.name} - as-built closeout.pdf`, 'pdf', 'application/pdf');
+    await saveExport(bytes, `${dset.name} - as-built closeout.pdf`, 'pdf', 'application/pdf', dirOf(dset.path));
   } catch (err) { alert(`Couldn't make the list.\n\n${err.message || err}`); } finally { busy(null); }
 };
 
