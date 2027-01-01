@@ -223,10 +223,11 @@ final class PdfiumPool {
         let queue: DispatchQueue
         let priority: Bool
         // Main thread only: requests it hasn't finished, the drawings among them, and whether it's been busy
-        // with one for so long that it may be frozen.
+        // with one for so long that it may be frozen (and if that's a drawing, of which page).
         var pending = 0
         fileprivate var drawings: [Drawing] = []
         fileprivate(set) var slow = false
+        fileprivate var slowPage: String?
         private let input: FileHandle
         private let output: FileHandle
         private let limit: TimeInterval
@@ -267,7 +268,7 @@ final class PdfiumPool {
             guard alive, let line = try? JSONSerialization.data(withJSONObject: req) else { return nil }
             // (this clock stands still while the Mac sleeps, as the helper does)
             let deadline = DispatchTime.now().uptimeNanoseconds + UInt64(limit * 1e9)
-            if send(line + Data([10]), by: deadline), let answer = receive(by: deadline) { return answer }
+            if send(line + Data([10]), by: deadline), let answer = receive(by: deadline, picture: Self.bytes(req)) { return answer }
             // What comes next on these pipes can't be trusted.
             end()
             try? input.close()
@@ -287,7 +288,16 @@ final class PdfiumPool {
             }
         }
 
-        private func receive(by deadline: UInt64) -> (head: [String: Any], body: Data)? {
+        // How big the answer is if it goes well: a page's pixels, nothing for the rest.
+        private static func bytes(_ req: [String: Any]) -> Int {
+            guard req["op"] as? String == "page" else { return 0 }
+            let side = { (k: String) in (req[k] as? NSNumber)?.intValue ?? 0 }
+            let (n, over) = side("w").multipliedReportingOverflow(by: side("h"))
+            return over || n < 0 || n > mostBytes / 4 ? -1 : n * 4 // (-1: no picture is right)
+        }
+
+        // (one that says it drew but sends something else than that picture can't be trusted either)
+        private func receive(by deadline: UInt64, picture: Int) -> (head: [String: Any], body: Data)? {
             var head = Data()
             while true {
                 var c: UInt8 = 0
@@ -296,7 +306,7 @@ final class PdfiumPool {
                 head.append(c)
             }
             guard let h = (try? JSONSerialization.jsonObject(with: head)) as? [String: Any],
-                  let len = (h["len"] as? NSNumber)?.intValue, len >= 0, len <= Self.mostBytes else { return nil }
+                  let ok = h["ok"] as? Bool, let len = (h["len"] as? NSNumber)?.intValue, len == (ok ? picture : 0) else { return nil }
             var body = Data(count: len)
             guard len == 0 || body.withUnsafeMutableBytes({ fill($0.baseAddress!, len, by: deadline) }) else { return nil }
             return (h, body)
@@ -343,7 +353,7 @@ final class PdfiumPool {
     // A helper busy with one request this long may be frozen (a busy sheet takes seconds).
     static let patience: TimeInterval = 20
     private let patience: TimeInterval
-    private var stuck = Set<String>() // pages a helper froze or quit on: macOS draws those, or they'd stop them all
+    private var bad = Set<String>() // pages a helper was ended or quit on, until their PDF is closed
     private(set) var helpers: [Helper] = []
     private var files: [String: URL] = [:] // document id → its copy on disk, which the helpers open
     private let dir: URL
@@ -373,6 +383,7 @@ final class PdfiumPool {
     func end() { helpers.forEach { $0.end() } }
 
     var lanes: Int { max(1, free.filter(\.priority).count) }
+    var available: Bool { !free.isEmpty }
     private var free: [Helper] { helpers.filter { $0.alive && !$0.slow } }
     func has(_ id: String) -> Bool { files[id] != nil }
 
@@ -384,21 +395,31 @@ final class PdfiumPool {
         DispatchQueue.main.async {
             late.cancel()
             h.slow = false // (it answered after all, or it's been ended)
-            if let d { if res == nil { self.stuck.insert(d.page) } else { self.stuck.remove(d.page) } }
+            h.slowPage = nil
+            if let d, res == nil, self.has(d.id) { self.bad.insert(d.page); self.keepAway(d.page) }
             then(res)
         }
     }
 
     private func isSlow(_ h: Helper, with d: Drawing?) {
         h.slow = true
-        if let d { stuck.insert(d.page); d.late() }
+        h.slowPage = d?.page
+        d?.late()
         for m in h.drawings.compactMap({ $0.moved() }) { draw(m) }
+        if let d { keepAway(d.page) }
+    }
+
+    // A page that a helper is stuck on, or was stopped by, could stop them all: macOS draws it. (What another
+    // helper answers about the page meanwhile doesn't change that.)
+    private func mayStop(_ page: String) -> Bool { bad.contains(page) || helpers.contains { $0.slowPage == page } }
+    private func keepAway(_ page: String) {
+        for h in helpers { for m in h.drawings.filter({ $0.page == page }).compactMap({ $0.moved() }) { draw(m) } }
     }
 
     // Main thread. Each helper opens its own copy of the document (from one file on disk). False if there's no
     // helper to be had: macOS then gets as many copies of the document as it needs to draw on its own.
     func open(_ id: String, data: Data) -> Bool {
-        guard !free.isEmpty else { return false }
+        guard available else { return false }
         let url = dir.appendingPathComponent("\(id).pdf")
         do { try data.write(to: url) } catch { return false }
         files[id] = url
@@ -418,7 +439,7 @@ final class PdfiumPool {
 
     func close(_ id: String) {
         guard let url = files.removeValue(forKey: id) else { return }
-        stuck = stuck.filter { !$0.hasPrefix("\(id)#") }
+        bad = bad.filter { !$0.hasPrefix("\(id)#") }
         let group = DispatchGroup()
         for h in helpers { group.enter(); h.queue.async { self.ask(h, ["op": "close", "id": id]) { _ in group.leave() } } }
         group.notify(queue: .main) { try? FileManager.default.removeItem(at: url) }
@@ -432,7 +453,7 @@ final class PdfiumPool {
 
     private func draw(_ d: Drawing) {
         let lane = free.filter { $0.priority == d.priority }
-        guard !stuck.contains(d.page), let h = (lane.isEmpty ? free : lane).min(by: { $0.pending < $1.pending }) else { return d.done(nil) }
+        guard !mayStop(d.page), let h = (lane.isEmpty ? free : lane).min(by: { $0.pending < $1.pending }) else { return d.done(nil) }
         h.pending += 1
         h.drawings.append(d)
         var r = d.req
@@ -452,5 +473,45 @@ final class PdfiumPool {
                 d.done(res.flatMap { ($0.head["ok"] as? Bool) == true ? $0.body : nil })
             }
         }
+    }
+}
+
+// One piece of a page, drawn by a helper, by macOS if the helper couldn't, or by both if the helper is taking very
+// long. The first picture is the answer; "couldn't" (nil) only once neither can. Main thread only.
+final class TwoEngines {
+    private let cancelled: () -> Bool
+    private let mac: (@escaping (Data?) -> Void) -> Void
+    private var answer: ((Data?) -> Void)? // until it's been given
+    private var helperFailed = false, macAsked = false, macFailed = false
+
+    init(cancelled: @escaping () -> Bool, mac: @escaping (@escaping (Data?) -> Void) -> Void, answer: @escaping (Data?) -> Void) {
+        self.cancelled = cancelled
+        self.mac = mac
+        self.answer = answer
+    }
+
+    func late() { askMac() }
+
+    func helper(_ picture: Data?) {
+        if let picture { return give(picture) }
+        helperFailed = true
+        askMac()
+        if macFailed || !macAsked { give(nil) }
+    }
+
+    private func askMac() {
+        guard answer != nil, !macAsked, !cancelled() else { return }
+        macAsked = true
+        mac { picture in
+            if let picture { return self.give(picture) }
+            self.macFailed = true
+            if self.helperFailed { self.give(nil) }
+        }
+    }
+
+    private func give(_ picture: Data?) {
+        let a = answer
+        answer = nil
+        a?(picture)
     }
 }

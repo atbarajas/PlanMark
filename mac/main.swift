@@ -221,6 +221,7 @@ final class NativeRenderer {
         init(doc: PDFDocument, n: Int) { self.doc = doc; queue = DispatchQueue(label: "planmark.render.\(n)", qos: .userInitiated) }
     }
     private var docs: [String: [Worker]] = [:]   // main thread only
+    private var spares: [String: Data] = [:]      // PDFs the helpers draw, with one Worker as a spare (main thread only)
     private var live = Set<ObjectIdentifier>()    // tasks not stopped by WebKit (main thread only)
     // Set when the page gives up on a drawing (zoomed again, scrolled away): a drawing still waiting
     // its turn is then skipped, so a quick run of zooms doesn't leave a queue of whole-sheet drawings
@@ -247,34 +248,26 @@ final class NativeRenderer {
         case "/__render/open":
             guard let data = task.request.httpBody, let first = PDFDocument(data: data) else { return fail(task, "Couldn't open") }
             if first.isLocked { return fail(task, "Locked") }
-            // PLANMARK_RENDER_WORKERS (testing): pretend to be a Mac with fewer cores.
-            let n = Int(ProcessInfo.processInfo.environment["PLANMARK_RENDER_WORKERS"] ?? "") ?? max(1, min(4, ProcessInfo.processInfo.activeProcessorCount / 2))
-            var workers = [Worker(doc: first, n: 0)]
             // PDFium helpers draw when they're there (pdfium.swift); macOS's engine is then only a spare,
             // so one copy of the document is enough for it.
+            let worker = Worker(doc: first, n: 0)
+            worker.queue.async { Self.prepare(first) }
+            docs[id] = [worker]
             if let pool = PdfiumPool.shared, pool.open(id, data: data) {
-                workers[0].queue.async { Self.prepare(first) }
-                docs[id] = workers
+                spares[id] = data
                 reply(task, Data("{\"pages\":\(first.pageCount),\"lanes\":\(pool.lanes)}".utf8), type: "application/json")
                 return
             }
-            for k in 1..<n { if let d = PDFDocument(data: data) { workers.append(Worker(doc: d, n: k)) } }
-            // More copies only for the part on screen (pri=1), so it never waits behind a whole-page
-            // drawing. The page cuts it into strips ("lanes") that these draw side by side: dense hatching
-            // and dot patterns take the Mac seconds per screenful, much less in pieces at once.
-            let p = max(2, min(8, ProcessInfo.processInfo.activeProcessorCount / 2))
-            for k in 0..<p { if let d = PDFDocument(data: data) { let w = Worker(doc: d, n: n + k); w.priority = true; workers.append(w) } }
-            for w in workers { w.queue.async { Self.prepare(w.doc) } }
-            docs[id] = workers
-            reply(task, Data("{\"pages\":\(first.pageCount),\"lanes\":\(max(1, workers.filter { $0.priority }.count))}".utf8), type: "application/json")
+            addWorkers(id, data)
+            reply(task, Data("{\"pages\":\(first.pageCount),\"lanes\":\(max(1, docs[id]!.filter { $0.priority }.count))}".utf8), type: "application/json")
         case "/__render/close":
             docs[id] = nil
+            spares[id] = nil
             PdfiumPool.shared?.close(id)
             reply(task, Data("{}".utf8), type: "application/json")
         case "/__render/page":
             let pri = q["pri"] == "1"
-            // The part on screen goes to its own copy; whole pages share the others.
-            guard let workers = docs[id], let w = workers.filter({ $0.priority == pri }).min(by: { $0.pending < $1.pending }) ?? workers.first else { return fail(task, "Not open") }
+            guard docs[id] != nil else { return fail(task, "Not open") }
             // (numbers checked before they become whole numbers: NaN or a huge one would stop the app)
             let num = { (k: String) -> Double in let v = Double(q[k] ?? "") ?? 0; return v.isFinite ? v : 0 }
             let whole = { (v: Double) -> Int in v >= 0 && v <= 100_000 ? Int(v) : -1 }
@@ -284,44 +277,48 @@ final class NativeRenderer {
             let cancel = Cancel()
             let key = ObjectIdentifier(task)
             cancels[key] = cancel
-            let drawWithMac = {
-            w.pending += 1
-            w.queue.async {
-                let pixels = cancel.isSet ? nil : Self.draw(w.doc, page: p, W: W, H: H, x: x, y: y, w: pw, h: ph)
-                DispatchQueue.main.async {
-                    w.pending -= 1
-                    self.cancels[key] = nil
-                    guard let pixels else { return self.fail(task, "Couldn't draw") }
-                    self.reply(task, pixels, type: "application/octet-stream")
-                }
-            }
-            }
             // PDFium first (much faster on busy sheets); macOS if it couldn't, or as well if it's taking very
             // long: the first picture is shown.
+            let engines = TwoEngines(cancelled: { cancel.isSet }, mac: { done in
+                // No helper left to draw: macOS gets its full set of copies for this document too.
+                if PdfiumPool.shared?.available == false, let data = self.spares.removeValue(forKey: id) { self.addWorkers(id, data) }
+                // The part on screen goes to its own copy; whole pages share the others.
+                guard let workers = self.docs[id], let w = workers.filter({ $0.priority == pri }).min(by: { $0.pending < $1.pending }) ?? workers.first else { return done(nil) }
+                w.pending += 1
+                w.queue.async {
+                    let pixels = cancel.isSet ? nil : Self.draw(w.doc, page: p, W: W, H: H, x: x, y: y, w: pw, h: ph)
+                    DispatchQueue.main.async { w.pending -= 1; done(pixels) }
+                }
+            }) { pixels in
+                self.cancels[key] = nil
+                cancel.set() // (the other one needn't start on it any more)
+                if let pixels { self.reply(task, pixels, type: "application/octet-stream") } else { self.fail(task, "Couldn't draw") }
+            }
             if let pool = PdfiumPool.shared, pool.has(id) {
                 let req: [String: Any] = ["p": p, "W": W, "H": H, "x": x, "y": y, "w": pw, "h": ph]
-                var spare = false // macOS is drawing it
-                pool.page(id, req: req, priority: pri, skip: { cancel.isSet }, late: {
-                    if !cancel.isSet { spare = true; drawWithMac() }
-                }) { pixels in
-                    if let pixels, pixels.count == pw * ph * 4 {
-                        self.cancels[key] = nil
-                        cancel.set() // (macOS needn't start on it any more)
-                        self.reply(task, pixels, type: "application/octet-stream")
-                    } else if spare {
-                        // macOS answers
-                    } else if cancel.isSet {
-                        self.cancels[key] = nil
-                    } else {
-                        drawWithMac()
-                    }
-                }
+                pool.page(id, req: req, priority: pri, skip: { cancel.isSet }, late: engines.late, done: engines.helper)
             } else {
-                drawWithMac()
+                engines.helper(nil)
             }
         default:
             fail(task, "Unknown")
         }
+    }
+
+    // The rest of the copies for macOS's engine, when it does the drawing. (Main thread.)
+    private func addWorkers(_ id: String, _ data: Data) {
+        guard docs[id] != nil else { return }
+        // PLANMARK_RENDER_WORKERS (testing): pretend to be a Mac with fewer cores.
+        let n = Int(ProcessInfo.processInfo.environment["PLANMARK_RENDER_WORKERS"] ?? "") ?? max(1, min(4, ProcessInfo.processInfo.activeProcessorCount / 2))
+        var more: [Worker] = []
+        for k in 1..<max(1, n) { if let d = PDFDocument(data: data) { more.append(Worker(doc: d, n: k)) } }
+        // More copies only for the part on screen (pri=1), so it never waits behind a whole-page
+        // drawing. The page cuts it into strips ("lanes") that these draw side by side: dense hatching
+        // and dot patterns take the Mac seconds per screenful, much less in pieces at once.
+        let p = max(2, min(8, ProcessInfo.processInfo.activeProcessorCount / 2))
+        for k in 0..<p { if let d = PDFDocument(data: data) { let w = Worker(doc: d, n: n + k); w.priority = true; more.append(w) } }
+        for w in more { w.queue.async { Self.prepare(w.doc) } }
+        docs[id]! += more
     }
 
     // As the web engine shows them: no form fields (PlanMark lays its own over the page) except

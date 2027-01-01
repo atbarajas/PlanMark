@@ -14,7 +14,8 @@ private func picture(_ n: Int) -> Data {
     return d.prefix(n)
 }
 
-// The stand-in: does what the request's id says ("page:half picture" goes wrong at "page"), otherwise answers.
+// The stand-in: does what the request ("do") or its id says ("page:half a picture" goes wrong at "page"),
+// otherwise answers.
 private func standIn() -> Never {
     let out = FileHandle.standardOutput
     func say(_ s: String) { out.write(Data(s.utf8)) }
@@ -22,21 +23,24 @@ private func standIn() -> Never {
     while let line = readLine(strippingNewline: true) {
         guard let q = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any],
               let op = q["op"] as? String, let id = q["id"] as? String else { say("{\"ok\":false,\"len\":0}\n"); continue }
-        switch id.hasPrefix("\(op):") ? String(id.dropFirst(op.count + 1)) : "" {
+        let n = op == "page" ? (q["w"] as! NSNumber).intValue * (q["h"] as! NSNumber).intValue * 4 : 0
+        switch q["do"] as? String ?? (id.hasPrefix("\(op):") ? String(id.dropFirst(op.count + 1)) : "") {
         case "freezes": freeze()
         case "half a header": say("{\"ok\":tr"); freeze()
-        case "half a picture": say("{\"ok\":true,\"len\":4000}\n"); out.write(Data(count: 2000)); freeze()
-        case "trickles": say("{\"ok\":true,\"len\":4000}\n"); while true { out.write(Data(count: 1)); usleep(50_000) }
+        case "half a picture": say("{\"ok\":true,\"len\":\(n)}\n"); out.write(Data(count: n / 2)); freeze()
+        case "trickles": say("{\"ok\":true,\"len\":\(n)}\n"); while true { out.write(Data(count: 1)); usleep(50_000) }
         case "quits": exit(0)
-        case "quits halfway": say("{\"ok\":true,\"len\":4000}\n"); out.write(Data(count: 2000)); exit(0)
+        case "quits halfway": say("{\"ok\":true,\"len\":\(n)}\n"); out.write(Data(count: n / 2)); exit(0)
         case "nonsense": say("hello\n")
         case "endless header": while true { out.write(Data(repeating: 65, count: 4096)) }
         case "length below zero": say("{\"ok\":true,\"len\":-5}\n")
         case "length far too big": say("{\"ok\":true,\"len\":9000000000000}\n")
         case "can't": say("{\"ok\":false,\"len\":0}\n")
-        case "slow": usleep(600_000); say("{\"ok\":true,\"len\":0}\n")
-        default:
-            let n = op == "page" ? (q["w"] as! NSNumber).intValue * (q["h"] as! NSNumber).intValue * 4 : 0
+        case "can't, a bit later": usleep(350_000); say("{\"ok\":false,\"len\":0}\n")
+        case "no picture": say("{\"ok\":true,\"len\":0}\n")
+        case "no ok": say("{\"len\":0}\n")
+        case let how:
+            if how == "slow" { usleep(600_000) } else if how == "a bit slow" { usleep(350_000) }
             say("{\"ok\":true,\"len\":\(n)}\n")
             if n > 0 { out.write(picture(n)) }
         }
@@ -63,6 +67,7 @@ struct RenderHelpersTest {
         return true
     }
     static func gone(_ h: PdfiumPool.Helper) -> Bool { kill(h.proc.processIdentifier, 0) != 0 } // (also cleared away: no zombie)
+    static func idle(_ p: PdfiumPool) -> Bool { until(5) { p.helpers.allSatisfy { $0.pending == 0 } } }
     static func pool(limit: Double = limit) -> PdfiumPool { PdfiumPool(exe: exe, count: 4, dir: dir, limit: limit, patience: min(patience, limit / 3))! } // 3 for the part on screen, 1 for whole pages
 
     static func main() {
@@ -71,6 +76,8 @@ struct RenderHelpersTest {
         signal(SIGPIPE, SIG_IGN) // as main.swift does
         oneHelper()
         severalHelpers()
+        badPage()
+        twoEngines()
         try? FileManager.default.removeItem(at: dir)
         print(failed == 0 ? "All \(checks) passed" : "\(failed) of \(checks) failed")
         exit(failed == 0 ? 0 : 1)
@@ -113,6 +120,8 @@ struct RenderHelpersTest {
             ("quits halfway through a picture", page("page:quits halfway"), false),
             ("nonsense", page("page:nonsense"), false),
             ("a header without an end", page("page:endless header"), false),
+            ("says it drew, without a picture", page("page:no picture"), false),
+            ("doesn't say whether it drew", page("page:no ok"), false),
             ("a length below zero", page("page:length below zero"), false),
             ("a length far too big", page("page:length far too big"), false),
         ]
@@ -128,26 +137,26 @@ struct RenderHelpersTest {
         check(r?.size == -1 && until(2) { gone(deaf) }, "frozen before it read a long request: ended")
     }
 
+    // Drawings asked for, each of its own page unless said otherwise, and what became of them.
+    final class Asked {
+        var answers: [Int], late: [Int], pictures = 0
+        init(_ p: PdfiumPool, _ n: Int, id: String = "a", page: Int? = nil, first: Int = 0, priority: (Int) -> Bool = { _ in true }, skip: Bool = false, how: String = "") {
+            answers = [Int](repeating: 0, count: n); late = answers
+            for i in 0..<n {
+                p.page(id, req: ["w": 10, "h": 10, "p": page ?? first + i].merging(how.isEmpty ? [:] : ["do": how]) { $1 }, priority: priority(i), skip: { skip }, late: { self.late[i] += 1 }) {
+                    self.answers[i] += 1
+                    if $0?.count == 400 { self.pictures += 1 }
+                }
+            }
+        }
+        // Nobody waits for a helper: answered, or macOS was asked to draw it too.
+        var freed: Bool { zip(answers, late).allSatisfy { $0 + $1 > 0 } }
+        var once: Bool { answers.allSatisfy { $0 == 1 } && late.allSatisfy { $0 <= 1 } }
+    }
+
     static func severalHelpers() {
         func freeze(_ hs: [PdfiumPool.Helper]) { for h in hs { kill(h.proc.processIdentifier, SIGSTOP) } }
         func copy(_ id: String) -> Bool { FileManager.default.fileExists(atPath: dir.appendingPathComponent("\(id).pdf").path) }
-        func idle(_ p: PdfiumPool) -> Bool { until(5) { p.helpers.allSatisfy { $0.pending == 0 } } }
-        // Drawings asked for, each of its own page unless said otherwise, and what became of them.
-        final class Asked {
-            var answers: [Int], late: [Int], pictures = 0
-            init(_ p: PdfiumPool, _ n: Int, id: String = "a", page: Int? = nil, first: Int = 0, priority: (Int) -> Bool = { _ in true }, skip: Bool = false) {
-                answers = [Int](repeating: 0, count: n); late = answers
-                for i in 0..<n {
-                    p.page(id, req: ["w": 10, "h": 10, "p": page ?? first + i], priority: priority(i), skip: { skip }, late: { self.late[i] += 1 }) {
-                        self.answers[i] += 1
-                        if $0 != nil { self.pictures += 1 }
-                    }
-                }
-            }
-            // Nobody waits for a helper: answered, or macOS was asked to draw it too.
-            var freed: Bool { zip(answers, late).allSatisfy { $0 + $1 > 0 } }
-            var once: Bool { answers.allSatisfy { $0 == 1 } && late.allSatisfy { $0 <= 1 } }
-        }
 
         // All frozen: macOS is asked to draw everything, long before the helpers are ended.
         var p = pool()
@@ -237,5 +246,76 @@ struct RenderHelpersTest {
             if all, answers.allSatisfy({ $0 == 1 }), late.allSatisfy({ $0 <= 1 }), until(2, { p.helpers.allSatisfy(gone) }) { rounds += 1 }
         }
         check(rounds == 15, "stopping at any moment: each drawing answered once, copy cleared away, none left running (\(rounds) of 15)")
+    }
+
+    // A page that froze a helper stays away from the others, whatever they answer meanwhile.
+    static func badPage() {
+        for (other, what) in [("a bit slow", "draws"), ("can't, a bit later", "can't draw")] {
+            let p = pool()
+            _ = p.open("a", data: Data("x".utf8)); _ = idle(p)
+            let bad = Asked(p, 1, page: 1, how: "freezes")
+            _ = until(patience / 2) { false }
+            let piece = Asked(p, 1, page: 1, how: other) // (finishes after the page was found to be bad)
+            check(until(patience * 2) { piece.once && bad.late == [1] }, "bad page: another helper \(what) a piece of it")
+            let again = Asked(p, 2, page: 1)
+            check(again.answers == [1, 1] && again.pictures == 0, "bad page: still not given to the others")
+            p.end()
+        }
+
+        // Pieces of it already waiting for other helpers.
+        var p = pool()
+        _ = p.open("a", data: Data("x".utf8)); _ = idle(p)
+        let bad = Asked(p, 1, page: 1, how: "freezes")
+        _ = until(patience / 2) { false }
+        let busy = Asked(p, 2, first: 5, how: "a bit slow")
+        let waiting = Asked(p, 3, page: 1, how: "freezes")
+        check(until(patience * 0.8) { bad.late == [1] && waiting.once } && waiting.pictures == 0, "bad page: pieces waiting for other helpers go to macOS")
+        check(until(patience) { busy.pictures == 2 } && p.lanes == 2, "bad page: so those helpers aren't stopped by it")
+        // Closed before its helper is ended: nothing is remembered of it.
+        p.close("a")
+        check(until(limit + 1) { bad.once }, "bad page: its helper is ended after closing")
+        _ = p.open("a", data: Data("x".utf8))
+        let fresh = Asked(p, 1, page: 1)
+        check(until(1) { fresh.pictures == 1 }, "bad page: forgotten once the PDF is closed")
+        p.end()
+
+        // One it quits on, rather than freezes.
+        p = pool()
+        _ = p.open("a", data: Data("x".utf8)); _ = idle(p)
+        let quits = Asked(p, 1, page: 1, how: "quits")
+        check(until(patience / 2) { quits.once } && Asked(p, 1, page: 1).answers == [1] && p.lanes == 2, "a page a helper quit on isn't given to the others")
+        p.end()
+    }
+
+    // A helper and macOS drawing the same piece: the first picture counts, and a failure only once both failed.
+    static func twoEngines() {
+        let helper = Data([1]), mac = Data([2])
+        // What happens in turn, and the one answer expected: nil for "couldn't draw".
+        func run(_ what: String, _ steps: [String], _ want: Data?, macAsked: Int) {
+            var answers: [Data?] = [], asked = 0, cancelled = false
+            var macDone: (Data?) -> Void = { _ in }
+            let two = TwoEngines(cancelled: { cancelled }, mac: { asked += 1; macDone = $0 }) { answers.append($0) }
+            for s in steps {
+                switch s {
+                case "late": two.late()
+                case "helper": two.helper(helper)
+                case "helper fails": two.helper(nil)
+                case "mac": macDone(mac)
+                case "mac fails": macDone(nil)
+                default: cancelled = true
+                }
+            }
+            check(answers == [want] && asked == macAsked, "two engines: \(what)")
+        }
+        run("the helper draws it", ["helper"], helper, macAsked: 0)
+        run("the helper can't, macOS does", ["helper fails", "mac"], mac, macAsked: 1)
+        run("the helper first, then macOS", ["late", "helper", "mac"], helper, macAsked: 1)
+        run("macOS first, then the helper", ["late", "mac", "helper"], mac, macAsked: 1)
+        run("macOS fails, the helper still draws it", ["late", "mac fails", "helper"], helper, macAsked: 1)
+        run("the helper fails, macOS still draws it", ["late", "helper fails", "mac"], mac, macAsked: 1)
+        run("both fail, macOS last", ["late", "helper fails", "mac fails"], nil, macAsked: 1)
+        run("both fail, the helper last", ["late", "mac fails", "helper fails"], nil, macAsked: 1)
+        run("given up before macOS is asked", ["cancel", "late", "helper fails"], nil, macAsked: 0)
+        run("given up while both draw", ["late", "cancel", "mac fails", "helper fails"], nil, macAsked: 1)
     }
 }
