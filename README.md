@@ -1670,6 +1670,8 @@ Every open PDF gets its own tab above the drawing.
   out of the window, and let go. That document opens in a new PlanMark window where you let go, and
   leaves the old one. Unsaved changes go with it (still marked unsaved, and Save still saves over the
   original file); its undo history starts fresh.
+  A tab stays where it is until the other window has opened it, so its unsaved changes aren't lost if
+  you cancel its password there.
 - **Bring a tab back** (or move it to any other PlanMark window): drag it out of its window and let
   go over the other window. This works for a window's only tab too. The label next to the pointer says "move it to that window". If it was
   the window's last tab, that window closes. When windows sit on top of each other, use

@@ -198,20 +198,28 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
   }
   // Unsaved changes that come back after a crash, or go to another window with their tab: the PDF there still knows
   // what its signature doesn't allow. (A new window here, given what this one handed the app.)
-  for (const how of ['recovered', 'from an older version\'s copy', 'moved to another window']) for (const change of ['only filled in', 'a pay item', 'a markup']) {
+  for (const how of ['recovered', 'from an older version\'s copy', 'stopped halfway through a new copy', 'moved to another window']) for (const change of ['only filled in', 'a pay item', 'a markup']) {
     if (how.includes('older') && change === 'a markup') continue;
+    const half = how.includes('halfway'); // (the new PDF was written, and what it says of it wasn't: the copy before had only the form)
+    if (half && change !== 'a markup') continue;
     const t = await start('certify2');
     await t.p.evaluate(() => { window.planmark.state.fileHandle = { path: '/tmp/original.pdf' }; });
     await t.fill('Filled in');
+    const copied = async () => { await t.p.evaluate(async () => { const m = await import('/src/recovery.js'); m.COPY.latest = 3000; m.COPY.most = 3000; }); for (let i = 0; i < 150 && !await t.p.evaluate(() => !!window.__copy); i++) await t.p.waitForTimeout(200); return t.p.evaluate(() => { const c = window.__copy; window.__copy = null; return c; }); };
+    if (half) await t.p.evaluate(() => document.activeElement?.blur());
+    const before = half ? await copied() : null;
     await t.p.evaluate((change) => {
       const s = window.planmark.state;
       if (change === 'a pay item') { s.payItems = [{ no: '1', desc: 'Pipe', unit: 'LF', price: 10, qty: 5 }]; s.payItemsDirty = true; }
       document.activeElement?.blur();
     }, change);
-    if (change === 'a markup') await t.draw();
+    if (change === 'a markup') { await t.draw(); await t.p.evaluate(() => { window.planmark.state.editSeq++; }); } // (an edit, so a new copy is due)
     if (how.includes('moved')) await t.p.evaluate(() => window.planmarkHost.moveAllTo(2));
-    else for (let i = 0; i < 150 && !await t.p.evaluate(() => !!window.__copy); i++) await t.p.waitForTimeout(200);
-    const given = await t.p.evaluate(() => window.__moved || window.__copy);
+    const given = how.includes('moved') ? await t.p.evaluate(() => window.__moved) : await copied();
+    if (half) {
+      check(before.meta.notAllowed.length === 0 && given.meta.notAllowed.join() === 'markups' && before.data !== given.data, `${how}: the two copies differ in what they say`, JSON.stringify([before.meta, given.meta]));
+      given.meta = before.meta;
+    }
     await t.p.close();
     const p = await (await b.newContext({ viewport: { width: 1400, height: 900 } })).newPage();
     const said = [];
@@ -242,7 +250,7 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
     else {
       check(await saves() === 0 && /can('t)? be saved into it/.test(said.at(-1)) && await p.evaluate(() => window.planmark.state.dirty), `${name}: not saved over the signed PDF, and PlanMark says so`, JSON.stringify([await saves(), said.at(-1)]));
       await p.evaluate(() => window.planmarkHost.moveAllTo(2)); // (and on to one more window, which doesn't take it)
-      check(JSON.stringify(await p.evaluate(() => window.__moved.notAllowed)) === JSON.stringify([how.includes('older') ? 'contents' : change === 'a markup' ? 'markups' : 'pay items']), `${name}: and that goes on with the PDF`, JSON.stringify(await p.evaluate(() => window.__moved?.notAllowed)));
+      check(JSON.stringify(await p.evaluate(() => window.__moved.notAllowed)) === JSON.stringify([how.includes('older') || half ? 'contents' : change === 'a markup' ? 'markups' : 'pay items']), `${name}: and that goes on with the PDF`, JSON.stringify(await p.evaluate(() => window.__moved?.notAllowed)));
       await press('Control+Shift+s');
       check(await saves() === 1 && await p.evaluate(() => window.__asked.keep === '/tmp/original.pdf' && !window.__asked.path && !window.planmark.state.dirty), `${name}: Save As makes a copy`, said.at(-1));
       await press('Control+s');

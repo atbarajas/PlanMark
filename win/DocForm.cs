@@ -20,7 +20,7 @@ sealed class DocForm : Form
     public readonly WebView2 Web;
     public readonly MenuBar Menus;
     public bool Ready, Dirty;
-    public readonly List<JsonObject> Opens = new(); // documents to open once the page is ready (a moved tab)
+    public readonly List<(JsonObject f, TaskCompletionSource<bool> opened)> Opens = new(); // documents to open once the page is ready (a moved tab), and who hears whether they did
     readonly bool first;
     readonly Dictionary<int, TaskCompletionSource<JsonNode>> calls = new();
     int callSeq;
@@ -152,6 +152,8 @@ sealed class DocForm : Form
             Log.Write($"Web process failed: {e.ProcessFailedKind}");
             if (e.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited || e.ProcessFailedKind == CoreWebView2ProcessFailedKind.RenderProcessExited)
             {
+                Ready = false; // (until it has loaded again)
+                NoAnswers();
                 MessageBox.Show(this, "PlanMark's page stopped unexpectedly and will reload.\n\nUnsaved changes can be recovered from the copy PlanMark keeps.", "PlanMark");
                 try { Web.Reload(); } catch { }
             }
@@ -187,14 +189,33 @@ sealed class DocForm : Form
         return tcs.Task;
     }
 
-    public void Deliver(JsonObject f)
+    // A document handed over from another window (a moved tab). Whether it's open here in the end: the window it
+    // came from keeps it until then.
+    public Task<bool> Deliver(JsonObject f)
     {
-        if (!Ready) { Opens.Add(f); return; }
-        var temp = f["temp"]?.GetValue<string>();
-        _ = CallAsync($"planmarkHost.open({f.ToJsonString()})").ContinueWith(_ =>
-        {
-            if (temp != null) try { File.Delete(temp); } catch { }
-        });
+        var opened = new TaskCompletionSource<bool>();
+        if (Ready) _ = DeliverTo(f, opened); else Opens.Add((f, opened));
+        return opened.Task;
+    }
+
+    public async Task DeliverTo(JsonObject f, TaskCompletionSource<bool> opened)
+    {
+        var ok = false;
+        try { ok = await CallAsync($"planmarkHost.open({f.ToJsonString()})") is JsonValue v && v.TryGetValue<bool>(out var b) && b; }
+        finally { DropMoved(f); opened.TrySetResult(ok); }
+    }
+
+    static void DropMoved(JsonObject f)
+    {
+        if (f["temp"]?.GetValue<string>() is string temp) try { File.Delete(temp); } catch { }
+    }
+
+    // The page is gone, or starts again: what it was asked for gets no answer any more.
+    void NoAnswers()
+    {
+        var open = calls.Values.ToList();
+        calls.Clear();
+        foreach (var c in open) c.TrySetResult(null);
     }
 
     // ---------- messages from the page ----------
@@ -222,7 +243,7 @@ sealed class DocForm : Form
         }
         catch (HostError he) { error = he.Message; }
         catch (Exception ex) { error = ex.Message; Log.Write($"{body["cmd"]}: {ex}"); }
-        if (reqId == 0 || Web.CoreWebView2 == null) return;
+        if (reqId == 0 || IsDisposed || Web.CoreWebView2 == null) return;
         var reply = new JsonObject { ["__reply"] = reqId, ["result"] = result, ["error"] = error };
         try { Web.CoreWebView2.PostWebMessageAsJson(reply.ToJsonString()); } catch { /* window closed meanwhile */ }
     }
@@ -355,9 +376,10 @@ sealed class DocForm : Form
 
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
-        foreach (var c in calls.Values) c.TrySetResult(null);
+        NoAnswers();
+        foreach (var (f, opened) in Opens) { DropMoved(f); opened.TrySetResult(false); } // (they stay where they came from)
+        Opens.Clear();
         Renderer.Shared.Forget(this);
-        calls.Clear();
         base.OnFormClosed(e);
     }
 }

@@ -38358,6 +38358,8 @@ let tabDragEnded = 0;
 // window `to` names. The Mac app answers null when there was nowhere to put it.
 async function sendTab(s, where) {
   if (!HOST || !get(s, 'pdf')) return false;
+  // (The app answers once the other window has opened it: "stayed" if it couldn't, or its password wasn't entered.
+  // Until then it stays open here, with its recovery copy.)
   // A typing box left behind there: brought to the front so its words go in, and they travel with it.
   if (s !== active && hasStrayEditor(s)) { switchTo(s); if (active !== s) return false; }
   if (s === active) quiesce();
@@ -38369,10 +38371,12 @@ async function sendTab(s, where) {
   docJobStart('Moving…');
   busy('Moving to another window…');
   let r;
+  const seq = d.editSeq;
   try {
     // Unsaved changes travel with it, markups and all; a saved file is simply opened again.
     if (d.dirty || !path) Object.assign(msg, { notAllowed: beyondForm(d), data: await toBase64(await fileBytes(d, null, undefined, { breaks: true })), dirty: !!d.dirty, stamp: d.fileStamp || null });
-    r = await setHost(msg);
+    const kept = new Promise((done) => { busy('Moving to another window…', () => done('stayed'), 'Keep it here'); });
+    r = await Promise.race([setHost(msg), kept]);
   } catch (err) {
     alert(`Couldn't move “${d.fileName}” to another window.\n\n${err.message || err}`);
     return false;
@@ -38381,6 +38385,7 @@ async function sendTab(s, where) {
     busy('');
   }
   if (!r) return false;
+  if (r === 'stayed' || d.editSeq !== seq) { $('#hint').textContent = `“${d.fileName}” is still open here: it wasn't moved.`; return false; }
   if (d.dirty) discardRecovery(s); // the other window keeps its own recovery copy
   d.dirty = false;
   closeTab(s);
@@ -41671,25 +41676,43 @@ async function fetchHostFile({ token }) {
 function openFromHost(f) {
   // (after a rendering benchmark under way: opening a tab would take the window from it)
   return wnTrack((benchRun ? benchRun.done : Promise.resolve()).then(() => openFromHostNow(f)).then(
-    () => { if (f.path) reopenSettled(f.path, !!findOpen(f.path)); },
+    (opened) => { if (f.path) reopenSettled(f.path, !!findOpen(f.path)); return opened; },
     (err) => { if (f.path) reopenSettled(f.path, false); throw err; },
   ));
 }
+// Resolves to whether it's open here now: a tab moved from another window stays there until it is.
 async function openFromHostNow(f) {
   // A set file opened from Finder goes to the Sets panel instead of a tab.
   if (f.path && new RegExp(`\\.(${SET_EXT}|${BEX_EXT})$`, 'i').test(f.path)) {
     showLeftTab('sets');
     try { await loadSet(f.path); } catch (err) { alert(err.message); }
-    return;
+    return true;
   }
   const twice = f.dirty && f.path && findOpen(f.path);
-  await openBytes(await fetchHostFile(f), f.name, f.path ? { path: f.path } : null, { keepBoth: !!f.dirty, edited: !!f.dirty, notAllowed: f.notAllowed });
+  const bytes = await fetchHostFile(f);
+  const copy = f.dirty ? await copyOfMoved(f, bytes) : null;
+  let session = null;
+  try {
+    ({ session } = await openBytes(bytes, f.name, f.path ? { path: f.path } : null, { keepBoth: !!f.dirty, edited: !!f.dirty, notAllowed: f.notAllowed }));
+  } finally {
+    if (copy && session) Object.assign(session, { recoverId: copy, hasCopy: true });
+    else if (copy) setHost({ cmd: 'recoveryDelete', id: copy }).catch(() => {}); // (it's still open where it came from)
+  }
   if (twice) $('#hint').textContent = `“${f.name}” was open here already: the one brought over, with its unsaved changes, is the new tab.`;
   // A tab moved here from another window with its unsaved changes.
   if (f.dirty && state.pdf && state.fileName === f.name) {
     if (f.stamp) state.fileStamp = f.stamp; // the file as it was when first opened, to spot outside changes
     markDirty(true);
   }
+  return !!session;
+}
+// A moved tab's unsaved changes, in the recovery folder from the start: the window it came from deletes its own copy
+// once it's open here. Its id there, or null if it couldn't be written.
+async function copyOfMoved(f, bytes) {
+  const id = `moved-${crypto.randomUUID()}`;
+  const meta = { name: f.name, path: f.path || null, stamp: f.stamp || null, savedAt: Date.now() };
+  if (f.notAllowed) Object.assign(meta, { notAllowed: f.notAllowed, notAllowedIn: await sha256Hex(bytes) });
+  try { await setHost({ cmd: 'recoverySave', id, data: await toBase64(bytes), meta }); return id; } catch { return null; }
 }
 
 const PDF_TYPES = [{ description: 'PDF document', accept: { 'application/pdf': ['.pdf'] } }];
@@ -42009,6 +42032,7 @@ async function makeRecoveryCopy(s, latest) {
     while (wanted() && !autosaveMoment() && Date.now() < latest) await sleep(250);
     if (!wanted()) return;
     const data = await toBase64(bytes);
+    if (doc.sigLock?.p < 3) meta.notAllowedIn = await sha256Hex(bytes); // (which PDF that's said of: see offerRecovery)
     if (!wanted()) return;
     await setHost({ cmd: 'recoverySave', id: recoverId(s), data, meta });
     // (and if it was saved or closed while the copy was being written, the copy goes again)
@@ -42060,6 +42084,9 @@ async function offerRecovery() {
     const name = r.name || 'Recovered.pdf';
     try {
       const bytes = await fetchHostFile(r);
+      // The PDF and what's noted with it are two files. If PlanMark stopped after it had written only the first,
+      // the note is an older copy's: what this one has that its signature doesn't allow isn't known then.
+      if (r.notAllowed && (!r.notAllowedIn || await sha256Hex(bytes) !== r.notAllowedIn)) delete r.notAllowed;
       // The file is open already (PlanMark was opened by double-clicking it): the recovered copy opens
       // beside it, rather than being skipped, so the unsaved changes aren't lost.
       const res = await openBytes(bytes, name, r.path ? { path: r.path } : null, { keepBoth: true, recovered: r });
