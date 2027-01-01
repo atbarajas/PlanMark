@@ -820,7 +820,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
                     if let no = FileSafety.changed(url, since: body["expect"]) { return replyHandler(nil, no) }
                     return write(data, to: url, expect: body["expect"], replyHandler)
                 }
-                return write(data, to: url, replyHandler)
+                return write(data, to: url, expect: body["expect"], replyHandler) // (a drawing set says which version it may replace)
             }
             let ext = body["ext"] as? String ?? "csv"
             let link = (body["link"] as? Bool) == true
