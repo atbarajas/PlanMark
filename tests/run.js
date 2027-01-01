@@ -16699,6 +16699,7 @@ section('Plan changes');
 const PLIST = [{ no: '12', desc: 'Water main', unit: 'LF', price: 185, qty: 1240 }, { no: '13', desc: 'Bends', unit: 'EA', price: 650, qty: 8 }, { no: '14', desc: 'Valve', unit: 'EA', price: 2400, qty: 6 }, { no: '22', desc: 'Sidewalk', unit: 'SY', price: 90, qty: 100 }];
 const prow = (id, no, v, more = {}) => ({ id, s: 's', no, name: more.name || `Work ${no}`, k: 'len', v, u: 'ft', ...more });
 const pchange = (more) => ({ id: 'c1', no: 1, at: '2027-01-01T00:00:00Z', how: 'slip', title: '', reason: '', ok: null, sheets: [{ id: 's', name: 'U-3', page: 0, old: 1 }], before: [], after: null, work: {}, extra: [], ...more });
+const r2of = (v) => Math.round(v * 100) / 100;
 test('plan change: before, after, change and amount, in each item\'s own unit', async () => {
   const P = await import('../src/planchange.js');
   const c = pchange({ before: [prow('a', '12', 412, { to: 'A' }), prow('b', '13', 2, { k: 'count', u: 'ea' }), prow('v', '14', 2, { k: 'count', u: 'ea' }), prow('w', '22', 900, { k: 'area', u: 'sq ft', in: '2026-12' })] });
@@ -16737,7 +16738,7 @@ test('plan change: work with no bid item, its agreed price, and typed work', asy
   const P = await import('../src/planchange.js');
   const c = pchange({ before: [prow('e', '', 10, { name: 'Encase' })], extra: [{ id: 'x', desc: 'Traffic control', unit: 'LS', qty: 1, est: null, price: 500 }] });
   const rows = [prow('E', '', 30, { name: 'Encase' }), prow('p', '', 2, { k: 'count', u: 'ea', name: 'Pothole' }), prow('q', '99', 5, { name: 'Gone' })];
-  const k = 'count|EA|Pothole';
+  const k = 'count|Pothole';
   let f = P.planFigures({ ...c, work: { [k]: { price: 850 } } }, rows, PLIST, { limit: null, list: [c] });
   eq(f.work.map((w) => [w.desc, w.qty, w.amount]), [['Encase', 20, null], ['Pothole', 2, 1700], ['Item 99 (not in Pay Items): Gone', 5, null], ['Traffic control', 1, 500]]);
   eq(f.total, 2200);
@@ -16764,6 +16765,52 @@ test('plan change: old and new pairs, by copy, then alike, then the only one lef
   const pairs = P.pairRows([prow('a', '12', 5, { to: 'Z' }), prow('b', '12', 7), prow('c', '12', 9), prow('d', '13', 1)], [prow('N', '12', 100), prow('M', '12', 7), prow('Z', '12', 6), prow('O', '14', 1)]);
   eq(pairs.map(([x, y]) => [x?.id ?? null, y?.id ?? null]), [['a', 'Z'], ['b', 'M'], ['c', 'N'], ['d', null], [null, 'O']]);
 });
+test('plan change: two PDFs of a set with the same markup ids: each sheet\'s quantity counts', async () => {
+  const P = await import('../src/planchange.js');
+  const sheets = [{ id: 's', name: 'U-3' }, { id: 't', name: 'U-4' }];
+  const list = [{ no: '12', desc: 'Main', unit: 'LF', price: 10, qty: 1000 }];
+  const row = (id, s, v, more) => prow(id, '12', v, { s, name: 'Main', ...more });
+  const go = (before, rows) => { const c = pchange({ sheets, before }); return P.planFigures(c, rows, list, { limit: null, list: [c] }); };
+  let f = go([row('p', 's', 100), row('p', 't', 100)], [row('p', 't', 130), row('p', 's', 120)]);
+  eq(f.lines.map((l) => [l.before, l.after, l.change, l.amount]), [[200, 250, 50, 500]]);
+  eq(Object.values(f.measured).map((m) => m.map((r) => [r.before, r.after])), [[[100, 120]], [[100, 130]]], 'each on its own sheet');
+  f = go([row('p', 's', 100, { to: 'P' }), row('p', 't', 100, { to: 'P' })], [row('P', 's', 120), row('P', 't', 130)]);
+  eq([f.lines[0].change, f.pairs.map(([b, a]) => b.s === a.s)], [50, [true, true]], 'their copies too');
+  f = go([row('p', 's', 100), row('p', 't', 100)], [row('p', 't', 130), row('p', 't', 7)]);
+  eq([f.lines[0].after, f.pairs.length], [137, 2], 'twice on one sheet: both count');
+  f = go([row('p', 's', 100, { no: '' })], [row('p', 't', 100)]);
+  eq(f.lines.length, 0, 'one moved to the other sheet is still the same one');
+});
+test('plan change: priced work measured in another unit afterwards keeps its price', async () => {
+  const P = await import('../src/planchange.js');
+  const c = pchange({ before: [prow('a', '', 100, { name: 'Pipe' })] });
+  const go = (rows, work, ch = c) => P.planFigures({ ...ch, work }, rows, PLIST, { limit: null, list: [ch] });
+  const k = P.workKey(c.before[0]);
+  const m = [prow('a', '', 36.576, { name: 'Pipe', u: 'm' })];
+  let f = go(m, { [k]: { price: 10, unit: 'LF' } });
+  eq([f.work.map((w) => [w.unit, w.qty, w.amount]), f.total, f.open.length], [[['LF', 20, 200]], 200, 0]);
+  eq(f.measured.s.map((r) => [r.unit, r2of(r.before), r2of(r.after), r.change]), [['LF', 100, 120, 20]], 'in the breakdown too');
+  // Nothing before: the unit its price was typed for stays; with no price yet it's the one it's measured in.
+  const none = pchange({});
+  f = go(m, { [k]: { price: 10, unit: 'LF' } }, none);
+  eq(f.work.map((w) => [w.unit, w.qty, w.amount]), [['LF', 120, 1200]]);
+  eq(go(m, {}, none).work.map((w) => [w.unit, w.qty]), [['M', 36.58]]);
+  f = go([...m, prow('b', '', 10, { name: 'Pipe' })], {});
+  eq(f.work.map((w) => [w.unit, w.qty]), [['LF', 30]], 'feet on one sheet, meters on another: one kind of work');
+});
+test('plan change: a measurement with only one side that counts is in the breakdown', async () => {
+  const P = await import('../src/planchange.js');
+  const list = [{ no: '12', desc: 'Main', unit: 'LF', price: 10, qty: 1000 }];
+  const c = pchange({ before: [prow('a', '12', undefined, { x: 'noscale' }), prow('b', '12', 50)] });
+  const f = P.planFigures(c, [prow('a', '12', 80), prow('b', '12', undefined, { x: 'noscale' })], list, { limit: null, list: [c] });
+  eq([f.lines[0].before, f.lines[0].after], [50, 80]);
+  eq(f.measured.s.map((r) => [r.before, r.after, r.change, r.off.before, r.off.after]), [[null, 80, 80, true, false], [50, null, -50, false, true]]);
+  eq(f.measured.s.reduce((n, r) => n + r.change, 0), f.lines[0].change, 'it adds up to the change that\'s priced');
+  const bytes = await P.planChangePdf({ change: c, fig: f, pics: [{ sheet: c.sheets[0], before: null, after: null, overlay: null }], colors: {}, meta: { job: 'Job', by: '', date: 'today', okDate: '' } });
+  const pdf = await pdfjsLib.getDocument({ data: bytes }).promise;
+  const text = (await (await pdf.getPage(pdf.numPages)).getTextContent()).items.map((i) => i.str);
+  eq(text.filter((t) => t === 'not counted').length, 2, 'the side that\'s missing is said');
+});
 test('plan change: saved in the PDF and read back; damaged ones are left as they are; none is none', async () => {
   const doc = await PDFDocument.create();
   doc.addPage([600, 800]);
@@ -16781,6 +16828,27 @@ test('plan change: saved in the PDF and read back; damaged ones are left as they
   eq((await importPdf(await bad.save(), () => '#000')).planChanges, undefined);
   for (const p of [[], 'x', { list: 1 }, { ...plan, v: 2 }, { ...plan, list: [{ id: 7 }] }, { ...plan, list: [{ ...plan.list[0], before: [3] }] }]) eq(cleanPlan(p), undefined, `not as this version knows it: ${JSON.stringify(p).slice(0, 40)}`);
   eq(cleanPlan(null), null, 'none');
+});
+test('plan change: kept in a signed PDF, and in a set saved as Bluebeam\'s .bex', async () => {
+  const P = await import('../src/planchange.js');
+  const plan = (price) => ({ v: 1, limit: 25, list: [pchange({ title: 'A -- B', before: [prow('a', '', 412, { name: 'Main' })], work: { 'len|Main': { price, unit: 'LF' } }, sheets: [{ id: 's', name: 'U-3', page: 0, old: null }] })] });
+  const read = async (b) => { const r = await importPdf(b, () => '#000'); return P.followPages(P.cleanPlan(r.planChanges), r.items, r.pageCount); };
+  const doc = await PDFDocument.create(); doc.addPage([600, 800]);
+  for (const streams of [false, true]) { // (either way a PDF can list its objects)
+    const first = await exportPdf(await doc.save({ useObjectStreams: streams }), [RECT], { planChanges: plan(10) });
+    const signed = await signFile(first);
+    const r = await importPdf(signed, () => '#000');
+    const after = await appendChanges(signed, await exportPdf(r.bytes, r.items, { planChanges: plan(20) }));
+    ok(signed.every((x, i) => after[i] === x), 'added after the signed part');
+    eq([await read(signed), await read(after)], [plan(10), plan(20)], 'an edit after signing is in the file');
+    eq(await read(await appendChanges(after, await exportPdf((await importPdf(after, () => '#000')).bytes, [...r.items, { ...RECT, id: 'r9' }]))), plan(20), 'a save that knows nothing of them leaves them');
+  }
+  const set = { ...sets.newSet('Job'), planChanges: { ...plan(10), list: [{ ...plan(10).list[0], sheets: [{ id: 's', name: 'U-3', sheet: 'sh', ver: 'v2', oldVer: 'v1' }] }] }, sheets: [{ id: 'sh', number: 'U-3', title: '', versions: [{ id: 'v1', file: 'a.pdf', page: 0, rev: '0', superseded: true }, { id: 'v2', file: 'b.pdf', page: 0, rev: '1' }] }] };
+  const at = { setPath: '/p/t.bex', bexPath: '/p/t.bex' };
+  const text = sets.serializeBex(set, at);
+  const back = sets.parseBex(text, 'Job');
+  eq([back.planChanges, back.sheets[0].id, back.sheets[0].versions.map((v) => v.id)], [set.planChanges, 'sh', ['v1', 'v2']]);
+  eq(sets.parseBex(sets.serializeBex({ ...back, planChanges: plan(20) }, { ...at, original: text }), 'Job').planChanges, plan(20), 'saved back into it');
 });
 test('plan change: a redaction takes the names and shapes kept under it, not the quantities', async () => {
   const { redactPlan } = await import('../src/planchange.js');
@@ -16809,11 +16877,12 @@ test('plan change: pages moved by another app are found again by their markups',
   eq(then([], 3), [0, 1]);
   eq(followPages(withPages(plan, [{ id: 'A', page: 2 }, { id: 'n', page: 0 }], 3), [{ id: 'A', page: 2 }, { id: 'n', page: 0 }], 3).list[0].sheets[0].page, 0, 'a takeoff moved to another sheet doesn\'t take the change along');
   eq(followPages(saved, was, 3), plan, 'and it comes back as it was');
+  eq(then([...was, { id: 'n', page: 5 }], 6), [0, 1], 'a page copied elsewhere, with its markups: the first one stays the sheet');
 });
 test('plan change: a redaction takes the name out of what priced work goes by, and its price stays', async () => {
   const P = await import('../src/planchange.js');
   const g = (x) => ({ t: 'l', p: [[x, 10], [x + 20, 10]] });
-  const k = (n) => `len|LF|${n}`;
+  const k = (n) => `len|${n}`;
   const rows = [prow('A', '', 10, { name: 'Secret one', g: g(0) }), prow('B', '', 5, { name: 'Secret two', g: g(5) }), prow('C', '', 2, { name: 'Open', g: g(300) })];
   for (const day of ['2027-01-05', null]) {
     const c = pchange({ ok: day, after: { why: day ? 'ok' : 'redact', rows }, prices: PLIST, work: { [k('Secret one')]: { desc: 'Secret one, typed', price: 100, est: 90 }, [k('Secret two')]: { price: 10 }, [k('Open')]: { desc: 'Open work', price: 1 } } });

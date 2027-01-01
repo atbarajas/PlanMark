@@ -10,8 +10,8 @@
 //   change: { id, no, at, how: 'slip' | 'set' | 'old' | 'now', title, reason, ok: 'YYYY-MM-DD' or null,
 //     sheets: [{ id, name, from, to, page, old (pages; null: gone) } or { id, name, from, to, sheet, ver, oldVer }],
 //     before: [row], after: null or { at, why: 'ok' | 'rev' | 'gone', rows: [row] }, prices: the pay items when approved,
-//     work: { key: { desc, est, price, skip } } (new work measured, no bid item), extra: [{ id, desc, unit, qty, est, price }] }
-//   row (a markup): { id, s: its sheet's id, no: pay item or '', name, k: 'len' | 'area' | 'vol' | 'count' | '',
+//     work: { key: { desc, unit (est and price are per this), est, price, skip } } (new work measured, no bid item), extra: [{ id, desc, unit, qty, est, price }] }
+//   row (a markup): { id (two PDFs of a set can have the same one: s and id together tell it), s: its sheet's id, no: pay item or '', name, k: 'len' | 'area' | 'vol' | 'count' | '',
 //     v, u: measured value and unit (pay: 1: v was typed, u is its pay item's unit then), to: its copy on the new
 //     sheet, rd: 1 when its name was redacted, in: month installed, x: why it isn't counted, d: 1 at a doubtful scale, g: its shape }
 // Anything in it this version doesn't know is kept as it is. It's never changed in place (Undo keeps it).
@@ -43,11 +43,12 @@ export function withPages(plan, items, pageCount) {
 // of them are left and pages came or went, nobody knows which it is now: null, never a guess.
 export function followPages(plan, items, pageCount) {
   if (!plan) return plan;
-  const at = new Map(items.map((it) => [it.id, it.page]));
+  const at = new Map(); // a markup's id -> its pages (a page copied in another app has the same markups twice)
+  for (const it of items) { if (!at.has(it.id)) at.set(it.id, new Set()); at.get(it.id).add(it.page); }
   const { pages, ...rest } = plan;
   const find = (page, on, more) => {
     if (!Number.isInteger(page)) return page;
-    const places = (ids) => { const n = new Map(); for (const id of ids) if (at.has(id)) n.set(at.get(id), (n.get(at.get(id)) || 0) + 1); return n; };
+    const places = (ids) => { const n = new Map(); for (const id of ids) for (const pg of at.get(id) || []) n.set(pg, (n.get(pg) || 0) + 1); return n; };
     const top = (n) => [...n].sort((a, b) => b[1] - a[1])[0][0];
     const was = places(on || []);
     if (was.has(page)) return page;
@@ -82,34 +83,39 @@ const METRIC = /^(m|cm|mm|m²|cm²|mm²|m³|hectares)$/;
 const workUnit = (r) => ({ len: METRIC.test(r.u) ? 'M' : 'LF', area: METRIC.test(r.u) ? 'M2' : 'SF', vol: METRIC.test(r.u) ? 'M3' : 'CY', count: 'EA' })[r.k] || '';
 // Work with no bid item goes by its kind and name (on an item that isn't in the list: by that too).
 const workName = (r) => (key(r.no) ? `Item ${r.no} (not in Pay Items): ${r.name}` : r.name);
-export const workKey = (r) => `${r.k}|${workUnit(r)}|${workName(r)}`;
+// Not by its unit: a scale changed from feet to meters is still the same work, at the same price.
+export const workKey = (r) => `${r.k}|${workName(r)}`;
 const qtyIn = (r, unit) => (r.x ? null : r.pay ? betweenPayUnits(r.v, r.u, unit) : toPayUnit(r.v, r.u, unit)); // null: can't be counted there
 
 // Pairs the old sheets' rows with the new ones': [[before or null, after or null]]. By the copy each was
-// given, then (sheets matched later on) by the same item, name and quantity, then one left of a kind.
+// given on its own sheet, then one moved to another sheet, then (sheets matched later on) by the same item,
+// name and quantity, then one left of a kind. Every row is in it once, whatever ids they have: a PDF copied
+// with its markups has the same ids as the one it was copied from, and both can be in a set.
 export function pairRows(before, after) {
-  const left = new Map(after.map((r) => [r.id, r]));
+  const left = new Set(after);
   const out = [];
-  let open = [];
-  for (const b of before) {
-    const a = left.get(b.to ?? b.id);
-    if (a) { left.delete(a.id); out.push([b, a]); } else open.push(b);
-  }
+  let open = before;
   const like = (r) => `${r.s}|${key(r.no)}|${r.k}|${r.name}`;
   const close = (a, b) => a.u === b.u && Math.abs(a.v - b.v) <= 0.005 * Math.max(Math.abs(a.v), Math.abs(b.v));
-  const pass = (ok) => {
+  const pass = (find) => {
     const rest = [];
     for (const b of open) {
-      const a = [...left.values()].find((x) => like(x) === like(b) && ok(b, x));
-      if (a) { left.delete(a.id); out.push([b, a]); } else rest.push(b);
+      const a = find(b);
+      if (a) { left.delete(a); out.push([b, a]); } else rest.push(b);
     }
     open = rest;
   };
-  pass((b, a) => close(b, a));
+  const ids = new Map();
+  for (const a of after) { if (!ids.has(a.id)) ids.set(a.id, []); ids.get(a.id).push(a); }
+  const copyOf = (b, ok) => (ids.get(b.to ?? b.id) || []).find((a) => left.has(a) && ok(a));
+  pass((b) => copyOf(b, (a) => a.s === b.s));
+  pass((b) => copyOf(b, (a) => a.k === b.k && a.name === b.name));
+  const alike = (ok) => (b) => [...left].find((x) => like(x) === like(b) && ok(b, x));
+  pass(alike(close));
   const n = (rows) => rows.reduce((m, r) => m.set(like(r), (m.get(like(r)) || 0) + 1), new Map());
-  const nb = n(open); const na = n([...left.values()]);
-  pass((b) => nb.get(like(b)) === 1 && na.get(like(b)) === 1);
-  return [...out, ...open.map((b) => [b, null]), ...[...left.values()].map((a) => [null, a])];
+  const nb = n(open); const na = n([...left]);
+  pass(alike((b) => nb.get(like(b)) === 1 && na.get(like(b)) === 1));
+  return [...out, ...open.map((b) => [b, null]), ...[...left].map((a) => [null, a])];
 }
 // A markup put on a pay item only after the new sheet went in: its old one counts there too (it was the
 // same work, not on an item yet). One that had an item keeps it: moved to another, that's a change.
@@ -125,6 +131,11 @@ function sums(change, rows, list) {
   const items = new Map(list.map((p) => [key(p.no), { item: p, before: 0, after: 0, installed: 0, n: 0, off: 0 }]));
   const work = new Map();
   const skipped = { unsure: 0, noscale: 0, noqty: 0, unit: 0 };
+  // Work with no bid item is added up in one unit: the one its price was typed for, else the one it was
+  // measured in before the change (that never moves), else after.
+  const units = new Map();
+  for (const i of [0, 1]) for (const p of pairs) { const r = p[i]; if (r && !r.x && r.k && !units.has(workKey(r))) units.set(workKey(r), change.work?.[workKey(r)]?.unit || workUnit(r)); }
+  const unitOf = (r) => units.get(workKey(r)) || workUnit(r);
   const add = (r, side) => {
     if (r.x) { skipped[r.x] = (skipped[r.x] || 0) + 1; return; }
     const e = key(r.no) ? items.get(key(r.no)) : null;
@@ -136,7 +147,7 @@ function sums(change, rows, list) {
       return;
     }
     if (r.pay && !r.k) { skipped.noqty++; return; }
-    const unit = workUnit(r);
+    const unit = unitOf(r);
     if (!unit) { skipped.unit++; return; }
     const q = qtyIn(r, unit);
     if (q == null) { skipped.unit++; return; }
@@ -145,7 +156,7 @@ function sums(change, rows, list) {
     work.get(k)[side] += q;
   };
   for (const [b, a] of pairs) { if (b) add(b, 'before'); if (a) add(a, 'after'); }
-  return { pairs, items, work, skipped };
+  return { pairs, items, work, skipped, unitOf };
 }
 
 // change: with `rows`, what's on its new sheets (change.after.rows when that's been kept). list: the pay
@@ -222,7 +233,8 @@ export function planFigures(change, rows, list, plan) {
 const say = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
 // Each sheet's measurements, before and after: { sheetId: [{ no, name, unit, before, after, change }] }.
-// Count markers of one kind are one line.
+// Count markers of one kind are one line. off: { before, after }: true where the measurement is there but
+// isn't counted (no scale then, another unit…); the other side of it is still counted, so it's listed.
 function measuredOf(change, S) {
   const out = {};
   for (const x of change.sheets) out[x.id] = [];
@@ -230,23 +242,24 @@ function measuredOf(change, S) {
   for (const [b, a] of S.pairs) {
     const r = a || b;
     const list = out[r.s];
-    if (!list || (b?.x && a?.x) || (b || a).x) continue;
+    if (!list) continue;
     const line = (row) => {
       const e = key(row.no) && S.items.get(key(row.no));
-      const unit = e ? e.item.unit : workUnit(row);
+      const unit = e ? e.item.unit : S.unitOf(row);
       return { no: row.no, unit, q: qtyIn(row, unit) };
     };
     // (moved to another pay item: gone from the one, new on the other)
     const parts = b && a && key(b.no) !== key(a.no) ? [[b, null], [null, a]] : [[b, a]];
     for (const [pb, pa] of parts) {
-      const B = pb && !pb.x ? line(pb) : null; const A = pa && !pa.x ? line(pa) : null;
+      const ok = (row) => { const l = row && !row.x ? line(row) : null; return l?.q == null ? null : l; };
+      const B = ok(pb); const A = ok(pa);
       const one = A || B;
-      if (!one || (B && B.q == null) || (A && A.q == null)) continue;
-      const row = { no: one.no || '', key: S.items.has(key(one.no)) ? key(one.no) : workKey(pa || pb), name: r.name, unit: one.unit, before: B ? B.q : null, after: A ? A.q : null };
+      if (!one) continue;
+      const row = { no: one.no || '', key: S.items.has(key(one.no)) ? key(one.no) : workKey(pa || pb), name: r.name, unit: one.unit, before: B ? B.q : null, after: A ? A.q : null, off: { before: !!pb && !B, after: !!pa && !A } };
       if (r.k === 'count') {
         const k = `${r.s}|${key(row.no)}|${r.name}`;
         const was = counts.get(k);
-        if (was) { for (const f of ['before', 'after']) if (row[f] != null) was[f] = (was[f] || 0) + row[f]; continue; }
+        if (was) { for (const f of ['before', 'after']) { if (row[f] != null) was[f] = (was[f] || 0) + row[f]; if (row.off[f]) was.off[f] = true; } continue; }
         counts.set(k, row);
       }
       list.push(row);
@@ -404,7 +417,7 @@ export async function planChangePdf({ change, fig, meta, pics, colors }) {
     if (p.before || p.after) {
       page(`D. Before and after: ${x.name}`, 'The same area on both revisions, with the measured quantities. Only work that changed is shown.');
       const both = [['BEFORE', x.from, p.before, 'before'], ['AFTER', x.to, p.after, 'after']].filter((r) => r[2]);
-      const lineRows = fig.measured[x.id].reduce((m, r) => { const k = r.key; const e = m.get(k) || m.set(k, { ...r, before: 0, after: 0 }).get(k); e.before += r.before || 0; e.after += r.after || 0; return m; }, new Map());
+      const lineRows = fig.measured[x.id].reduce((m, r) => { const k = r.key; const e = m.get(k) || m.set(k, { ...r, before: 0, after: 0, off: {} }).get(k); for (const f of ['before', 'after']) { e[f] += r[f] || 0; if (r.off[f]) e.off[f] = true; } return m; }, new Map());
       const shown = [...lineRows.values()].filter((r) => r2(r.after - r.before)).filter((r) => colors[r.key]).map((r) => ({ ...r, desc: fig.items.get(r.key)?.item.desc || r.name }));
       const each = (y - 44) / both.length;
       for (const [label, rev, pic, side] of both) {
@@ -418,7 +431,7 @@ export async function planChangePdf({ change, fig, meta, pics, colors }) {
         y -= h + 22;
         let xx = M;
         for (const r of shown) {
-          const s = fit(`${r.no ? `${r.no}  ` : ''}${r.desc}: ${r2(r[side]) ? `${qtyText(r2(r[side]))} ${r.unit}` : 'none'}`, 8.5, 250);
+          const s = fit(`${r.no ? `${r.no}  ` : ''}${r.desc}: ${r2(r[side]) ? `${qtyText(r2(r[side]))} ${r.unit}` : r.off[side] ? 'not counted' : 'none'}`, 8.5, 250);
           const sw = 12 + width(s, 8.5) + 18;
           if (xx + sw > W - M && xx > M) { xx = M; y -= 12; }
           pg.drawRectangle({ x: xx, y: y - 1, width: 8, height: 8, color: key2(r) });
@@ -438,10 +451,10 @@ export async function planChangePdf({ change, fig, meta, pics, colors }) {
       x0 = 356;
     }
     t(x0 + 4, y, 'Each measurement behind the numbers', { z: 10.5, b: true }); y -= 20;
-    const q = (v, u) => (v == null ? 'none' : `${qtyText(r2(v)) || '0'} ${u}`);
+    const q = (r, f) => (r[f] == null ? (r.off[f] ? 'not counted' : 'none') : `${qtyText(r2(r[f])) || '0'} ${r.unit}`);
     const nameW = W - M - 200 - (x0 + 36);
     table([['Item', x0 + 4, 'l', 30], ['Measurement', x0 + 36, 'l', nameW], ['Before', W - M - 127, 'r', 72], ['After', W - M - 58, 'r', 66], ['Change', W - M - 4, 'r', 52]],
-      fig.measured[x.id].map((r) => [r.no, r.name, q(r.before, r.unit), q(r.after, r.unit), { s: signedQty(r.change) || '0', col: r.change > 0 ? GRN : r.change < 0 ? RED : SOFT }]), { x0, z: 8.5 });
+      fig.measured[x.id].map((r) => [r.no, r.name, q(r, 'before'), q(r, 'after'), { s: signedQty(r.change) || '0', col: r.change > 0 ? GRN : r.change < 0 ? RED : SOFT }]), { x0, z: 8.5 });
     y -= 4;
     para(x0 + 4, change.how === 'now' ? 'The quantities before the change were kept when this change was started, so they stay the same whatever is changed afterwards.' : 'The quantities before the change were kept from the old sheet, so they stay the same whatever is changed afterwards.', W - M - x0 - 4, { z: 8.5, col: SOFT, lead: 11.5 });
   }

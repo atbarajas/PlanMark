@@ -10827,11 +10827,13 @@ async function planForSet(plan, loadDoc) {
   busy('Updating the set…');
   return {
     finish(to) {
-      const last = (id) => { let n = id; while (to.has(n)) n = to.get(n); return n; };
+      // (by the sheet too: two of the set's PDFs can have markups with the same id)
+      const sheetOf = new Map(sheets.map((x) => [x.id, x.sheet]));
+      const last = (b) => { const at = (id) => `${sheetOf.get(b.s)}|${id}`; let n = b.id; while (to.has(at(n))) n = to.get(at(n)); return n; };
       if (before.length) {
         for (const x of sheets) { const v = currentVersion(set.sheets.find((s) => s.id === x.sheet)); x.ver = v.id; x.to = v.rev || ''; }
         for (const sh of set.sheets) if (!had.has(sh)) { const v = currentVersion(sh); sheets.push({ id: uid(), name: sh.number || '', from: '', to: v.rev || '', sheet: sh.id, ver: v.id, oldVer: null }); }
-        kept = withChange(kept, newPlanChange(kept, 'set', sheets, before.map((b) => (to.has(b.id) ? { ...b, to: last(b.id) } : b))));
+        kept = withChange(kept, newPlanChange(kept, 'set', sheets, before.map((b) => (last(b) !== b.id ? { ...b, to: last(b) } : b))));
       }
       if (kept) set.planChanges = kept;
       return !!before.length;
@@ -11042,7 +11044,8 @@ $('#pcWork').onchange = (e) => {
   const text = e.target.value.trim();
   const v = f === 'desc' || f === 'unit' ? text : Number.isFinite(num(text)) ? num(text) : null;
   if (v === null && text) $('#hint').textContent = 'That isn’t a number, so it was left empty.';
-  editPlan((c) => (k[0] === 'x' ? { ...c, extra: c.extra.map((x) => (x.id === id ? { ...x, [f]: v } : x)) } : { ...c, work: { ...c.work, [id]: { ...c.work[id], [f]: v } } }));
+  const unit = k[0] === 'w' && pcFigures()?.work.find((w) => w.key === id)?.unit; // (what the price typed is for: kept with it)
+  editPlan((c) => (k[0] === 'x' ? { ...c, extra: c.extra.map((x) => (x.id === id ? { ...x, [f]: v } : x)) } : { ...c, work: { ...c.work, [id]: { ...c.work[id], ...(unit ? { unit } : {}), [f]: v } } }));
 };
 $('#pcWork').onclick = (e) => {
   const k = e.target.closest('[data-drop]')?.dataset.drop;
@@ -11078,7 +11081,7 @@ $('#pcAgain').onclick = async () => {
   if (!c || c.ok) return;
   const read = planReader();
   const before = []; let can = 0;
-  const to = new Map(c.before.map((r) => [r.id, r.to]));
+  const to = new Map(c.before.map((r) => [`${r.s}|${r.id}`, r.to]));
   let sheets = c.sheets;
   for (const x of c.sheets) {
     let rows = null;
@@ -11086,7 +11089,7 @@ $('#pcAgain').onclick = async () => {
       if (n.scope === 'set') { const v = x.oldVer && setVersion(x, x.oldVer); if (v) rows = await planFileRows(v, x.id, read); } else if (hasPage(x.old)) rows = planRows(state.items, x.old, x.id, n.list);
     } catch { /* can't be read: as it was kept */ }
     if (rows) { can++; sheets = sheets.map((s) => (s === x ? (({ bad, ...rest }) => rest)(s) : s)); }
-    before.push(...(rows ? rows.map((r) => (to.get(r.id) ? { ...r, to: to.get(r.id) } : r)) : c.before.filter((r) => r.s === x.id)));
+    before.push(...(rows ? rows.map((r) => { const t = to.get(`${r.s}|${r.id}`); return t ? { ...r, to: t } : r; }) : c.before.filter((r) => r.s === x.id)));
   }
   busy(null);
   if (!pcStill(shown) || n.raw !== shown.raw) { $('#hint').textContent = 'Not measured again: the plan changes were edited, or another PDF or set came up, meanwhile.'; return; }
@@ -15002,7 +15005,7 @@ async function runSlipSheet(files, rows, opts) {
   let carried = 0;
   let lined = 0;
   const opened = [];
-  const planTo = new Map(); // each carried markup's copy on the new sheet
+  const planTo = new Map(); // each carried markup's copy on the new sheet, by that page and its id
   let plan = null; // the plan change this starts, with the quantities before it
   const ok = await pageOp('Slip sheeting…', async (bytes) => {
     carried = 0; lined = 0; planTo.clear();
@@ -15064,7 +15067,7 @@ async function runSlipSheet(files, rows, opts) {
     const copy = (it, r) => {
       if (it.type !== 'viewport' && it.type !== 'link') carried++;
       const c = moveItem(it, r.map, r.final, it.type === 'viewport' || it.type === 'link' ? {} : { carriedFrom: r.from });
-      planTo.set(it.id, c.id);
+      planTo.set(`${r.final}|${it.id}`, c.id);
       return c;
     };
     plan = await planForSlip(rows, oldAt);
@@ -15082,7 +15085,11 @@ async function runSlipSheet(files, rows, opts) {
       state.labelsDirty = true;
     };
     return { bytes: out, remap: slipRemap({ rows, newAt, oldAt, keep: opts.keep, carry: opts.carry, copy, extras }), after,
-      plan: { at: (p) => oldAt.get(p), over: targets, add: () => plan && { ...plan, before: plan.before.map((b) => (planTo.has(b.id) ? { ...b, to: planTo.get(b.id) } : b)) } } };
+      plan: { at: (p) => oldAt.get(p), over: targets, add: () => {
+        if (!plan) return plan;
+        const pageOf = new Map(plan.sheets.map((x) => [x.id, x.page]));
+        return { ...plan, before: plan.before.map((b) => { const to = planTo.get(`${pageOf.get(b.s)}|${b.id}`); return to ? { ...b, to } : b; }) };
+      } } };
   });
   for (const pdf of opened) pdf.destroy();
   if (!ok) return;
@@ -35332,7 +35339,7 @@ async function applyDrawingsHeld(rows, opts, letGo) {
     // The quantities before the change, and what earlier plan changes had on these sheets: read while the
     // old sheets are still the current ones.
     const planNow = await planForSet(plan, loadDoc);
-    const planTo = new Map(); // each carried markup's copy on the new sheet
+    const planTo = new Map(); // each carried markup's copy on the new sheet, by its sheet and id
     const made = new Map(); // new sheets, by the plan's key
     // Puts r's page into `old` (the PDF at `file`) as page `at`; everything from there on moves down.
     const putPage = async (old, file, at, r, ver, plan1) => {
@@ -35415,7 +35422,7 @@ async function applyDrawingsHeld(rows, opts, letGo) {
             if (it.page !== at + 1 || it.superseded || it.asBuilt || it.type === 'link' || it.type === 'field' || (it.type === 'viewport' && hasVp)) continue;
             const c = moveItem(it, map, at, it.type === 'viewport' ? {} : { carriedFrom: from });
             old.items.push(c);
-            planTo.set(it.id, c.id);
+            planTo.set(`${sheet.id}|${it.id}`, c.id);
             if (it.type !== 'viewport') { carried++; rep1.carried++; rep1.carriedItems.push(c); }
           }
         }
@@ -35435,7 +35442,7 @@ async function applyDrawingsHeld(rows, opts, letGo) {
             if (it.page !== prev.page || it.superseded || it.asBuilt || it.type === 'link' || it.type === 'field' || (it.type === 'viewport' && hasVp)) continue;
             const c = moveItem(it, map, r.page, it.type === 'viewport' ? {} : { carriedFrom: from });
             nd.items.push(c);
-            planTo.set(it.id, c.id);
+            planTo.set(`${sheet.id}|${it.id}`, c.id);
             over.push(c);
             if (it.type !== 'viewport') { carried++; rep1.carried++; rep1.carriedItems.push(c); }
           }

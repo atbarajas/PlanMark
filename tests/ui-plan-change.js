@@ -10,6 +10,7 @@
 //   old      a change made afterwards from old sheets still there, or started by hand; redaction
 //   set      a set's Add drawings keeps them too; one that fails to save leaves everything as it was;
 //            an edit the set can't save isn't kept
+//   twins    two sheets that were copies of one PDF (the same markup ids), and a scale changed to meters
 //   race     files that read or save slowly, another change or set picked meanwhile, saves that fail
 //   queued   edits still being saved when Add drawings starts, and it fails: the set is as its PDFs are
 //   insert   a PDF's own plan changes follow their sheets when a set puts a new one in that PDF
@@ -343,6 +344,57 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
       await p.click('#pcNew'); await p.waitForSelector('#pnDlg[open]');
       const offered = await p.locator('#pnList').innerText();
       check(/C-102, Rev 2 to Rev 3 \(in plan change 2\)/.test(offered) && !/C-103/.test(offered), 'New offers the sheets with an old revision', offered);
+    },
+    // Two sheets that were copies of one PDF: their markups have the same ids. Both get a new revision at once.
+    twins: async () => {
+      const t = await start('twins'); const { p, check, said } = t;
+      const dir = path.join(root, 'tw'); fs.mkdirSync(dir);
+      const file = path.join(dir, 'T.planmarkset');
+      const extra = { ...pipe, id: 'sleeve', pts: [[144, 400], [432, 400]], subject: 'Sleeve', payItem: undefined };
+      const bytes = Buffer.from(await t.make([...JOB, extra]));
+      for (const n of ['A', 'B']) fs.writeFileSync(path.join(dir, `${n}.pdf`), bytes);
+      fs.writeFileSync(file, JSON.stringify({ planmarkSet: 1, name: 'T', payItems: PAY, sheets: ['A', 'B'].map((n) => ({ id: `s${n}`, number: n === 'A' ? 'C-102' : 'C-202', title: '', versions: [{ id: `v${n}`, file: `${n}.pdf`, page: 1, rev: '0' }] })) }));
+      const onDisk = () => JSON.parse(fs.readFileSync(file, 'utf8'));
+      await p.evaluate((f) => localStorage.setItem('planmark.recentSets', JSON.stringify([f])), file);
+      await p.goto(URL); await t.later();
+      await p.evaluate((f) => { window.__devSetPath = f; }, file);
+      if (!await p.isVisible('#dsRecent')) await p.click('[data-ltab="sets"]');
+      await p.click('#dsRecent li[data-path] .rcn'); await p.waitForSelector('#dsList li.sheet');
+      const one = await p.evaluate(async (b) => { const { PDFDocument } = await import('/vendor/pdf-lib.esm.min.js'); const o = await PDFDocument.create(); o.addPage((await o.copyPages(await PDFDocument.load(new Uint8Array(b)), [1]))[0]); return [...await o.save()]; }, [...OLD]);
+      const revs = ['A', 'B'].map((n) => { const q = path.join(dir, `${n} Rev 1.pdf`); fs.writeFileSync(q, Buffer.from(one)); return q; });
+      await p.evaluate((f) => { window.__devPick = () => f; document.querySelector('#hint').textContent = ''; }, revs);
+      await p.click('#dsAdd'); await p.waitForSelector('#addDlg[open]'); await p.uncheck('#daReport', { force: true }).catch(() => {});
+      for (const [i, id] of ['sA', 'sB'].entries()) { const s = p.locator(`#daRows tr:nth-child(${i + 1}) [data-f="sheetId"]`); if (await s.inputValue() !== id) await s.selectOption(id); const v = p.locator(`#daRows tr:nth-child(${i + 1}) [data-f="rev"]`); await v.fill('1'); await v.press('Tab'); }
+      const n = said.length; await p.click('#addDlg button[value="ok"]');
+      for (let i = 0; i < 300 && said.length === n && !/^Added/.test(await p.textContent('#hint')); i++) await p.waitForTimeout(50);
+      await p.waitForTimeout(300);
+      const c = onDisk().planChanges?.list[0];
+      check(c?.sheets.length === 2 && new Set(c.before.map((b) => b.id)).size * 2 === c.before.length, 'one change for both sheets, with the same ids on each', [said, c]);
+      const ft = { A: 120, B: 130 };
+      for (const k of ['A', 'B']) {
+        const v = onDisk().sheets.find((s) => s.id === `s${k}`).versions.at(-1);
+        await p.locator('#dsList li.sheet').nth(k === 'A' ? 0 : 1).click(); await p.waitForFunction((f) => window.planmark.state.fileName === f, path.basename(v.file)); await p.waitForTimeout(400);
+        await t.pipe(v.page, ft[k]);
+        const ids = await p.evaluate(() => window.planmark.state.items.map((i) => i.id));
+        const s = c.sheets.find((x) => x.sheet === `s${k}`);
+        check(c.before.filter((b) => b.s === s.id).every((b) => ids.includes(b.to)), `sheet ${k}: each quantity kept points at its copy on that sheet`, [ids, c.before]);
+        if (k === 'B') await p.evaluate(() => { const st = window.planmark.state; const m = st.items.find((i) => i.subject === 'Sleeve'); m.pts = [m.pts[0], [m.pts[0][0] + 120 * 2.88, m.pts[0][1]]]; window.planmark.markDirty(); });
+        await t.run('save'); await p.waitForFunction(() => !window.planmark.state.dirty);
+      }
+      let r = await t.look(true);
+      check(same(r.items, [['1', '200', '250', '+50', '+$500.00']]), 'both counted: 200 to 250 ft, +$500', r);
+      // The other work, priced per foot; then that sheet's scale is shown in meters.
+      await t.type('#pcWork tr:first-child td:nth-child(5) input', '10');
+      r = await t.look();
+      check(r.total === 'Total: +$700.00', '20 ft more of work with no item, at $10', r);
+      await p.evaluate(() => { const v = window.planmark.state.items.find((i) => i.type === 'viewport'); v.scale = { ...v.scale, display: 'm' }; window.planmark.markDirty(); });
+      await t.run('save'); await p.waitForFunction(() => !window.planmark.state.dirty);
+      r = await t.look();
+      check(r.total === 'Total: +$700.00' && r.work.length === 1 && same(r.items, [['1', '200', '250', '+50', '+$500.00']]), 'shown in meters on that sheet: the same work at the same price', r);
+      // No PDF open, only the set: it's the set's that show.
+      for (let i = 0; i < 5 && await p.evaluate(() => !!window.planmark.state.pdf); i++) { await t.run('closeTab'); await p.waitForTimeout(300); }
+      r = await t.look(true);
+      check(await p.evaluate(() => !window.planmark.state.pdf && document.querySelector('#pcScope').value === 'set') && r.picks.length === 1 && r.total === 'Total: +$700.00', 'every PDF closed: the set\'s plan change still shows', r);
     },
     // Files that read and save slowly: what was read for one plan change never ends up in another.
     race: async () => {

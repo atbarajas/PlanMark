@@ -925,6 +925,7 @@ at the bid prices. It needs pay items, with takeoffs on them (see above).
 - **B. Work with no bid item:** takeoffs with no pay item show here by themselves. Type your estimate and
   the agreed price for each; work with no agreed price isn't in the total. **Add work** adds a line for
   something that isn't drawn. **Leave out** takes one out of the change.
+  It stays in the unit it was measured or priced in, also when a sheet's scale is changed to meters or feet later.
 - **C. Check against the bid quantities:** bid quantity + earlier approved changes + this one. Type your
   contract's limit (often 25%) and items past it are pointed out. Whether the price changes is up to the
   contract. Leave Contract quantity in Pay Items as it was bid: approved changes are added here.
@@ -934,6 +935,7 @@ at the bid prices. It needs pay items, with takeoffs on them (see above).
 - **Measure the old sheets again…**: after you put right a takeoff or a scale on the old sheet.
 - **Export PDF** makes the change order backup: the cost, the check, each sheet before and after with the
   changed work in color, what moved (red and green), and every measurement behind the numbers.
+  "Not counted" there means that side couldn't be measured (no scale on that sheet, say).
 - Saved in the PDF, or in the set for a set's sheets. In a PDF each edit can be undone. During a live session
   they can be looked at, not changed. Bluebeam and Foxit don't show them. **Export set as one PDF**
   doesn't carry them: they stay with the set.
