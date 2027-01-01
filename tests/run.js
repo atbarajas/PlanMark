@@ -32,7 +32,7 @@ import { bendMid } from '../src/geometry.js';
 import { textLineAt, textParagraphAt } from '../src/textblocks.js';
 import { editFormField, readFieldStyle, unlockAllFields } from '../src/formedit.js';
 import { reducePdf, hasSignature, inkThreshold, unpredict } from '../src/reduce.js';
-import { snapshotContent, eraseContent, polygonBoxes, eraseContentPoly, snapshotContentPoly, transformContent, recolorContent, recolorStream, flattenLayers, cropPage, pictureCopy, blankCopy, pdfPicture } from '../src/content.js';
+import { snapshotContent, outlineCuts, clipPageContent, eraseContent, polygonBoxes, eraseContentPoly, snapshotContentPoly, transformContent, recolorContent, recolorStream, flattenLayers, cropPage, pictureCopy, blankCopy, pdfPicture } from '../src/content.js';
 import { toPdfA, srgbProfile, cmykProfile, standInFor } from '../src/pdfa.js';
 import { parseBax, injectBax, exportBax, exportBtx, packRevuText } from '../src/bax.js';
 import { parseBtx, btxMarkups, parseBlx, plainText as revuText } from '../src/btx.js';
@@ -54,6 +54,7 @@ import * as sess from '../src/session.js';
 import { COPY, pickForCopy } from '../src/recovery.js';
 import { toPayUnit, payUnitKnown, payUnitKind, parseLength, ratioToInchesPerPt, scaleLabel, parseScaleLabel, SCALE_PRESETS } from '../src/units.js';
 import { carriedScale, scaleDoubt, doubtMatters, doubtLeft, scaleForPage, scaleItem, swapScale, stitchedScale, stitchMisfits, stitchedBox, scaleChanges } from '../src/pagescale.js';
+import { whiteBehind } from '../src/content.js';
 import { PDFDocument, StandardFonts, PDFName, PDFString, PDFHexString, PDFRef, PDFArray, PDFDict, PDFRawStream, decodePDFRawStream, PDFParser, PDFStreamWriter } from '../vendor/pdf-lib.esm.min.js';
 import * as pdfLibAll from '../vendor/pdf-lib.esm.min.js';
 import { layoutSheets, imposePdf } from '../src/printlayout.js';
@@ -63,7 +64,7 @@ import { makeXlsx, colName, readXlsx, zipStore, inflateCapped, unzip } from '../
 import { writeLinked, readLinked, excelEdits, norm as xlNorm, FIXED_COLUMNS } from '../src/excellink.js';
 import { handleMessage, TOOLS, PROMPTS, claudeConfig, claudeHas, clientName, otherAiSetup, OTHER_AI_APPS } from '../src/mcp.js';
 import { letterPdf, LETTER_KINDS } from '../src/letter.js';
-import { addAsset, prepareAsset, sharpAsset, beginSharpPass, releaseSharp, sharpStats, setSharpBudget } from '../src/stamps.js';
+import { addAsset, prepareAsset, sharpAsset, beginSharpPass, releaseSharp, sharpStats, setSharpBudget, setFastEngine } from '../src/stamps.js';
 import { wordsIn, makeChecker, rankSuggestions, replaceInRuns, editDistance } from '../src/spellcore.js';
 import * as spell from '../src/spell.js';
 import nspell from '../vendor/nspell.esm.min.js';
@@ -8831,6 +8832,341 @@ test('a PDF stamp shown far bigger than one picture can be settles on a sharp pi
   await wait();
   eq(sharpStats().pictures, n, 'nothing more is drawn for it');
   eq(sharpStats().waiting, 0, 'nor asked for');
+});
+
+test('a snapshot of nearly a whole sheet is as sharp deep in as a small one', async () => {
+  const a = addAsset({ id: 'sharpW', kind: 'pdf', name: 'Snapshot', bytes: await fetchBytes('../samples/sample-plan.pdf') });
+  await prepareAsset(a);
+  const key = {};
+  // (60 device pixels a point, 1400 × 900 of them on screen)
+  const s = 60 / (window.devicePixelRatio || 1);
+  const [u, v] = [1400 / 60 / a.w, 900 / 60 / a.h];
+  const ask = () => sharpAsset('sharpW', a.w * s, a.h * s, [0.43, 0.43, 0.43 + u, 0.43 + v], { key, no: beginSharpPass(key) });
+  eq(ask(), null, 'nothing sharp yet');
+  for (let i = 0; i < 100 && (i < 5 || sharpStats().waiting || sharpStats().working); i++) await new Promise((go) => setTimeout(go, 50));
+  ok(sharpStats('sharpW').s >= 60 * 0.98, `drawn at ${sharpStats('sharpW').s.toFixed(1)} dots a point, of 60`);
+  ok(ask()?.url, 'and it answers the same request');
+  releaseSharp(key);
+});
+
+test('a snapshot\'s close-ups by the apps\' own engine: before its trim is done, again after, cut to its outline, and by PDF.js if that fails', async () => {
+  const bytes = await fetchBytes('../samples/sample-plan.pdf');
+  const opens = []; const draws = [];
+  let broken = false;
+  setFastEngine((b) => {
+    opens.push(b);
+    return { close() {}, draw: async ({ w, h, x, y }) => {
+      if (broken) throw new Error('no helper');
+      draws.push({ b, x, y, w, h });
+      const px = (n) => { const u = new Uint8Array(w * n * 4); for (let i = 0; i < u.length; i += 4) { u[i] = 200; u[i + 1] = 100; u[i + 2] = 50; u[i + 3] = 255; } return u.buffer; };
+      const top = Math.ceil(h / 2);
+      return h > 1 ? [{ buf: px(top), h: top }, { buf: px(h - top), h: h - top }] : [{ buf: px(h), h }];
+    } };
+  });
+  try {
+    const quick = await cropPage(bytes, 0, DETAIL);
+    const white = await whiteBehind(quick, 0, DETAIL);
+    let trimmed;
+    const a = addAsset({ id: 'fastA', kind: 'pdf', name: 'Snapshot', bytes: null });
+    a.draft = white;
+    a.pending = new Promise((go) => { trimmed = go; });
+    await prepareAsset(a);
+    eq(a.solid, true, 'white behind it: nothing shows through');
+    const key = {};
+    const settle = async () => { for (let i = 0; i < 60 && (i < 5 || sharpStats().waiting || sharpStats().working); i++) await new Promise((go) => setTimeout(go, 50)); };
+    const ask = (id, k = key) => sharpAsset(id, 8000, 4000, [0.4, 0.4, 0.5, 0.5], { key: k, no: beginSharpPass(k) });
+    const dot = async (url, fx, fy) => { const im = new Image(); im.src = url; await im.decode(); const c = document.createElement('canvas'); c.width = im.naturalWidth; c.height = im.naturalHeight; const g = c.getContext('2d'); g.drawImage(im, 0, 0); return [...g.getImageData(Math.floor(fx * c.width), Math.floor(fy * c.height), 1, 1).data]; };
+    ask('fastA'); await settle();
+    const first = ask('fastA');
+    ok(first?.url, 'sharp while the trim is still going on');
+    eq(draws[0].b, white, 'from the quick copy, which is only shown');
+    eq(await dot(first.url, 0.5, 0.9), [200, 100, 50, 255], 'its colors the right way round');
+    a.bytes = await whiteBehind(await snapshotContent(bytes, 0, DETAIL, standardWidth), 0, DETAIL);
+    delete a.draft; a.pending = null; trimmed();
+    ask('fastA'); await settle();
+    eq(draws.at(-1).b, a.bytes, 'drawn again from the trimmed copy once that is there');
+    const n = draws.length;
+    ask('fastA'); await settle();
+    eq(draws.length, n, 'and then no more');
+    // An outline: see-through outside it.
+    const o = addAsset({ id: 'fastO', kind: 'pdf', name: 'Snapshot', bytes: await clipPageContent(a.bytes, 0, [[1000, 700], [1400, 700], [1000, 900]], 'inside') });
+    await prepareAsset(o);
+    eq(o.solid, false, 'see-through outside its outline');
+    const k2 = {};
+    const before = draws.length;
+    ask('fastO', k2); await settle();
+    eq(draws.length, before, 'so it is left to PDF.js when the outline is not known');
+    releaseSharp(k2);
+    const o2 = addAsset({ id: 'fastO2', kind: 'pdf', name: 'Snapshot', bytes: o.bytes });
+    o2.outline = [[0, 1], [1, 1], [0, 0]];
+    await prepareAsset(o2);
+    ask('fastO2', k2); await settle();
+    const cut = ask('fastO2', k2);
+    ok(draws.length > before && cut, 'drawn by the engine when it is');
+    const [u, v] = [cut.crop[2] - cut.crop[0], cut.crop[3] - cut.crop[1]];
+    eq((await dot(cut.url, (0.48 - cut.crop[0]) / u, (0.42 - cut.crop[1]) / v))[3], 0, 'see-through outside the outline');
+    eq((await dot(cut.url, (0.42 - cut.crop[0]) / u, (0.48 - cut.crop[1]) / v))[3], 255, 'drawn inside it');
+    releaseSharp(k2);
+    // It fails: PDF.js draws it.
+    broken = true;
+    const f = addAsset({ id: 'fastF', kind: 'pdf', name: 'Snapshot', bytes: await whiteBehind(await cropPage(bytes, 0, DETAIL), 0, DETAIL) });
+    await prepareAsset(f);
+    const k3 = {};
+    ask('fastF', k3); await settle();
+    ok(ask('fastF', k3)?.url && sharpStats('fastF').s >= 19, 'a sharp picture all the same');
+    releaseSharp(k3); releaseSharp(key);
+  } finally { setFastEngine(null); }
+});
+
+// Random numbers that are the same each time.
+const dice = (seed) => () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+const inRing = (poly, [x, y]) => { let c = false; for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) { const [a, b] = [poly[i], poly[j]]; if ((a[1] > y) !== (b[1] > y) && x < ((b[0] - a[0]) * (y - a[1])) / (b[1] - a[1]) + a[0]) c = !c; } return c; };
+const toRing = (poly, p) => Math.min(...poly.map((a, i) => { const b = poly[(i + 1) % poly.length]; const [dx, dy] = [b[0] - a[0], b[1] - a[1]]; const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / (dx * dx + dy * dy))); return Math.hypot(p[0] - a[0] - dx * t, p[1] - a[1] - dy * t); }));
+// (a shape with dents: corners at random distances around a middle, going round once)
+const starShape = (rnd, cx, cy, r, n) => Array.from({ length: n }, (_, i) => { const t = ((i + rnd() * 0.7) / n) * 2 * Math.PI; const d = r * (0.3 + 0.7 * rnd()); return [cx + d * Math.cos(t), cy + d * Math.sin(t)]; });
+
+test('a slanted outline: its cuts cover all that\'s outside it and nothing inside it', () => {
+  const rnd = dice(11);
+  const covered = (cuts, p) => cuts.some(({ m, box }) => { const u = m[0] * p[0] + m[2] * p[1] + m[4]; const v = m[1] * p[0] + m[3] * p[1] + m[5]; return u >= box[0] && u <= box[2] && v >= box[1] && v <= box[3]; });
+  const shapes = [
+    [[100, 100], [300, 120], [200, 280]], [[200, 280], [300, 120], [100, 100]], // (either way round)
+    [[100, 100], [300, 100], [300, 300], [200, 150], [100, 300]], // (an arrow)
+    [[100, 100], [300, 100], [300, 300], [100, 300], [100, 250], [250, 240], [240, 160], [100, 150]], // (a U on its side)
+    [[100, 100], [200, 100], [300, 100], [300, 200], [180, 200], [100, 200], [100, 200]], // (points on a side, one twice)
+    ...Array.from({ length: 60 }, (_, i) => starShape(rnd, 200, 200, 120, 3 + (i % 11))),
+  ];
+  let tried = 0;
+  for (const poly of shapes) {
+    const cuts = outlineCuts(poly);
+    for (let k = 0; k < 1500; k++) {
+      const p = [60 + rnd() * 280, 60 + rnd() * 280];
+      if (toRing(poly, p) < 0.005) continue;
+      tried++;
+      if (covered(cuts, p) === inRing(poly, p)) throw new Error(`${JSON.stringify(poly)} at ${p}: ${inRing(poly, p) ? 'inside, but cut' : 'outside, but kept'}`);
+    }
+    // (on a line right across a dent, from corner to corner: gone, however the numbers round)
+    for (let i = 0; i < poly.length; i++) for (let j = i + 2; j < poly.length; j++) for (const t of [0.3, 0.5]) {
+      const p = [poly[i][0] + (poly[j][0] - poly[i][0]) * t, poly[i][1] + (poly[j][1] - poly[i][1]) * t];
+      if (toRing(poly, p) > 0.01 && !inRing(poly, p)) ok(covered(cuts, p), `${JSON.stringify(poly)}: a line between corners ${i} and ${j}, outside`);
+    }
+  }
+  ok(tried > 50000, `${tried} points looked at`);
+  for (const [bad, what] of [[[[0, 0], [100, 100], [100, 0], [0, 100]], 'crosses itself'], [[[0, 0], [100, 0], [50, 0]], 'nothing in it'], [[[0, 0], [100, 0], [100, 80], [50, 0], [0, 80]], 'touches itself']]) {
+    let msg = '';
+    try { outlineCuts(bad); } catch (err) { msg = err.message; }
+    ok(msg, `one that ${what} is refused (${msg})`);
+  }
+});
+
+// A page of 300 × 300 with this drawing; patterns: { name: [content, step, matrix] }.
+async function drawingPage(ops, { patterns = {}, form = null, ca = 1 } = {}) {
+  const d = await PDFDocument.create();
+  const pg = d.addPage([300, 300]);
+  const f = await d.embedFont(StandardFonts.Helvetica);
+  const ctx = d.context;
+  const pats = ctx.obj({});
+  for (const [k, [c, step, m]] of Object.entries(patterns)) pats.set(PDFName.of(k), ctx.register(ctx.stream(c, { Type: 'Pattern', PatternType: 1, PaintType: 1, TilingType: 1, BBox: [0, 0, step, step], XStep: step, YStep: step, Matrix: m || [1, 0, 0, 1, 0, 0], Resources: { Font: { F1: f.ref } } })));
+  const px = new Uint8Array(60 * 60).map((_, i) => ((i % 60) * 4 + Math.floor(i / 60)) & 255);
+  const pic = ctx.register(ctx.stream(px, { Type: 'XObject', Subtype: 'Image', Width: 60, Height: 60, ColorSpace: 'DeviceGray', BitsPerComponent: 8 }));
+  const states = ctx.obj({ G0: ctx.obj({ Type: 'ExtGState', ca, CA: ca }) });
+  const own = { Font: ctx.obj({ F1: f.ref }), Pattern: pats, ExtGState: states };
+  const res = ctx.obj({ ...own, XObject: ctx.obj({ Pic: pic }) });
+  if (form) res.lookup(PDFName.of('XObject')).set(PDFName.of('Fm'), ctx.register(ctx.stream(form.ops, { Type: 'XObject', Subtype: 'Form', BBox: form.box, Matrix: form.m, Resources: ctx.obj(own) })));
+  pg.node.set(PDFName.of('Resources'), res);
+  pg.node.set(PDFName.of('Contents'), ctx.register(ctx.stream(ops)));
+  return d.save();
+}
+// How two one-page PDFs differ, drawn 3 dots a point: the dots that are clearly different, of those
+// more than `edge` pt inside the outline (at the very edge a cut line's end may look a little different:
+// it's cut where its middle crosses, and a picture by whole dots).
+async function differ(a, b, r, outline = null, edge = 1.5, by = 110) {
+  const draw = async (bytes) => {
+    const doc = await pdfjsLib.getDocument({ data: bytes.slice(), isEvalSupported: false }).promise;
+    const pg = await doc.getPage(1);
+    const vp = pg.getViewport({ scale: 3 });
+    const c = document.createElement('canvas'); c.width = Math.round(vp.width); c.height = Math.round(vp.height);
+    await pg.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise;
+    const d = c.getContext('2d').getImageData(0, 0, c.width, c.height);
+    doc.destroy();
+    return d;
+  };
+  const [A, B] = [await draw(a), await draw(b)];
+  eq([A.width, A.height], [B.width, B.height], 'the same size');
+  let bad = 0; let ink = 0; const at = [];
+  for (let y = 0; y < A.height; y++) for (let x = 0; x < A.width; x++) {
+    const i = (y * A.width + x) * 4;
+    const p = [r[0] + (x + 0.5) / 3, r[3] - (y + 0.5) / 3];
+    const ring = outline || [[r[0], r[1]], [r[2], r[1]], [r[2], r[3]], [r[0], r[3]]];
+    if (!inRing(ring, p) || toRing(ring, p) < edge) continue;
+    if (A.data[i] < 128) ink++;
+    if (Math.abs(A.data[i] - B.data[i]) > by) { bad++; at.push(p.map(Math.round).join()); }
+  }
+  return { bad, ink, at };
+}
+const boxAround = (pts) => [Math.min(...pts.map((p) => p[0])), Math.min(...pts.map((p) => p[1])), Math.max(...pts.map((p) => p[0])), Math.max(...pts.map((p) => p[1]))];
+// Every content stream of a PDF as text, its patterns apart.
+async function streamsOf(bytes) {
+  const d = await PDFDocument.load(bytes);
+  const out = { page: '', tiles: [], pictures: 0, all: '' };
+  for (const [, o] of d.context.enumerateIndirectObjects()) {
+    if (!(o instanceof PDFRawStream)) continue;
+    if (String(o.dict.get(PDFName.of('Subtype'))) === '/Image') { out.pictures++; continue; }
+    const t = new TextDecoder('latin1').decode(decodePDFRawStream(o).decode());
+    out.all += `${t}\n`;
+    if (o.dict.has(PDFName.of('PatternType'))) out.tiles.push(t); else out.page += `${t}\n`;
+  }
+  return out;
+}
+
+test('a snapshot with a slanted outline: lines, shapes, pictures and forms are cut along it, and look the same inside', async () => {
+  const rnd = dice(5);
+  for (let k = 0; k < 14; k++) {
+    const poly = starShape(rnd, 150, 150, 110, 3 + (k % 7));
+    let ops = '0.8 w\n';
+    for (let i = 0; i < 60; i++) ops += `${rnd() * 300} ${rnd() * 300} m ${rnd() * 300} ${rnd() * 300} l S\n`;
+    for (let i = 0; i < 6; i++) { const q = starShape(rnd, rnd() * 300, rnd() * 300, 50, 5); ops += `0.6 g ${q.map((p, j) => `${p[0]} ${p[1]} ${j ? 'l' : 'm'}`).join(' ')} h f\n`; }
+    ops += `q 90 20 -20 90 ${rnd() * 200} ${rnd() * 200} cm /Pic Do Q q /Fm Do Q\n`;
+    let fo = '0.8 w 0 G\n';
+    for (let i = 0; i < 20; i++) fo += `${rnd() * 200 - 50} ${rnd() * 200 - 50} m ${rnd() * 200 - 50} ${rnd() * 200 - 50} l S\n`;
+    const src = await drawingPage(ops, { form: { ops: fo, box: [0, 0, 100, 100], m: [0.8, 0.5, -0.5, 0.8, 120, 90] } });
+    const r = boxAround(poly);
+    const snap = await clipPageContent(await snapshotContent(src, 0, r, standardWidth, null, false, { poly }), 0, poly, 'inside');
+    const d = await differ(await clipPageContent(await cropPage(src, 0, r), 0, poly, 'inside'), snap, r, poly, 4);
+    ok(d.ink > 200 && d.bad < 12, `outline ${k}: ${d.bad} dots differ (of ${d.ink} inked): ${d.at.slice(0, 40).join(' ')} in ${JSON.stringify(poly)}`);
+    // (the page's own points: none outside. The form's are in its own space)
+    const trimmed = await streamsOf(await snapshotContent(src, 0, r, standardWidth, null, false, { poly }));
+    // (a filled shape cut apart can have a corner out there with nothing between its sides, so those
+    // are looked at by what they fill)
+    const paths = [...trimmed.page.matchAll(/((?:-?[\d.]+ -?[\d.]+ [ml]\s+|h\s+)+)(f|S)\b/g)].map(([, t, op]) => ({ op, rings: t.split(/(?<![\d.-])(?=-?[\d.]+ -?[\d.]+ m)/).map((q) => [...q.matchAll(/(-?[\d.]+) (-?[\d.]+) [ml]/g)].map((m) => [+m[1], +m[2]])).filter((q) => q.length) }));
+    const pts = paths.filter((q) => q.op === 'S').flatMap((q) => q.rings.flat());
+    // (a line goes on for as long as any of its width is inside: 0.4 to each side of its middle)
+    const far = (p, by = 0.01) => !inRing(poly, p) && toRing(poly, p) > by;
+    for (let i = 0; i < 4000; i++) {
+      const p = [rnd() * 300, rnd() * 300];
+      if (far(p) && paths.some((q) => q.op === 'f' && q.rings.some((g) => g.length > 2 && inRing(g, p)))) throw new Error(`outline ${k}: a shape still fills ${p}, outside it`);
+    }
+    const inForm = ([x, y]) => [0.8 * x - 0.5 * y + 120, 0.5 * x + 0.8 * y + 90];
+    const out = pts.filter((p) => far(p, 0.41) && far(inForm(p), 0.41));
+    ok(pts.length > 20 && !out.length, `outline ${k}: ${out.length} of ${pts.length} points kept outside it (${out.slice(0, 2)})`);
+  }
+});
+
+test('a snapshot keeps what shows of a line whose middle is outside it', async () => {
+  const corner = [[10, 10], [60, 10], [50, 60]];
+  const lines = [['a wide line', '12 w 57 32 m 57 44 l S'], ['a thin one', '0.9 w 60.3 10 m 50.3 60 l S'], ['a sharp corner', '6 w 0 j 12 M 150 28 m 76 35 l 150 42 l S'], ['a thin sharp corner', '1 w 0 j 40 M 150 31.5 m 55.5 35 l 150 38.5 l S'], ['a round end', '8 w 1 J 56 30 m 80 30 l S'], ['dashes', '8 w [5 3] 1 d 62 12 m 52 62 l S'], ['a wide box', '14 w 0 0.6 0 RG 62 0 40 70 re S'], ['a see-through one', '/G0 gs 12 w 57 32 m 57 44 l 70 50 l S'],
+    ['see-through lines that cross', '/G0 gs 6 w 0 35 m 100 35 l 30 20 m 30 50 l S'], ['thin and thick ones', '/G0 gs 6 w 0 35 m 100 35 l 30 20 m 30 50 l 47 0 m 47 90 l S'], ['see-through dashes that cross', '/G0 gs 0.9 w [6 2] 0 d 0 35 m 100 35 l 20 0 m 40 80 l S'], ['a small square end', '0.8 w 2 J 55.2 35 m 59.5 35 l S'], ['a small round end', '1 w 1 J 54.3 38 m 70 38 l S'],
+    ['the thinnest see-through line, and a dot', '/G0 gs 0 w 1 J 0 35 m 100 35 l 32 40 m 32 40 l S'], ['the thinnest see-through line, and a part with no line', '/G0 gs 0 w 0 35 m 100 35 l 32 40 m S'], ['the thinnest line, and a dot', '0 w 1 J 0 35 m 100 35 l 32 40 m 32 40 l S'], ['the thinnest line, and a part with no line', '0 w 0 35 m 100 35 l 32 40 m S'],
+    ['the thinnest see-through dashes that cross', '/G0 gs 0.08 w [4 1] 2 d 0 35 m 100 35 l 30 20 m 30 50 l S'], ['the thinnest see-through dashes with a corner, and dots', '/G0 gs 0.08 w 1 J [4 1 0 1] 1 d 0 35 m 41 35 l 41 90 l 20 20 m 20 50 l h 32 40 m 32 40 l S'],
+    ['see-through thin dots, the first right where the line starts', '/G0 gs 0.08 w 1 J [0 4] 0 d 40 35 m 100 35 l S', [40, 35]], ['see-through dots, the first right where the line starts', '/G0 gs 4 w 1 J [0 8] 0 d 40 35 m 100 35 l S', [40, 35]],
+    ['a thin dot where the dashes have a gap', '/G0 gs 0.08 w 1 J [4 4] 6 d 0 35 m 100 35 l 42 45 m 42 45 l S', null, [42, 45]], ['a dot where the dashes have a gap', '/G0 gs 4 w 1 J [9 9] 12 d 0 30 m 100 30 l 42 45 m 42 45 l S', null, [42, 45]]];
+  for (const [name, ops, dot, gap] of lines) {
+    const src = await drawingPage(`0 G ${ops}`, { ca: 0.5 });
+    for (const poly of [corner, null]) {
+      const r = poly ? [10, 10, 60, 60] : [10, 10, 54, 60];
+      const see = async (b) => (poly ? clipPageContent(b, 0, poly, 'inside') : b);
+      const see2 = await see(await snapshotContent(src, 0, r, standardWidth, null, false, poly ? { poly } : {}));
+      const small = /small/.test(name);
+      const d = await differ(await see(await cropPage(src, 0, r)), see2, r, poly, small ? 0 : 0.6, /see-through|thin and/.test(name) ? 30 : 110);
+      if (/thinnest/.test(name)) {
+        const { page } = await streamsOf(see2);
+        ok(/-?[\d.]+ 35(\.0+)? l /.test(page), `${name}${poly ? ', slanted' : ''}: still a line`);
+        if (/see-through/.test(name)) eq((page.match(/\bS\b/g) || []).length, 1, `${name}${poly ? ', slanted' : ''}: painted at once, so no darker where it crosses`);
+        // (the dot is inside the box, and just outside the slanted outline)
+        if (/a dot/.test(name)) eq(/32 40 m 32 40 l/.test(page), !poly, `${name}${poly ? ', slanted' : ''}: the dot, where it's inside`);
+      }
+      // (a dot that should be there, and one that shouldn't: looked for in the drawing itself)
+      if (dot || gap) {
+        const { page } = await streamsOf(see2);
+        const [x, y] = dot || gap;
+        const near = [...page.matchAll(/(-?[\d.]+) (-?[\d.]+) [ml]/g)].some((m) => Math.hypot(m[1] - x, m[2] - y) < 2.1);
+        eq(near, !!dot, `${name}${poly ? ', slanted' : ''}: ${dot ? 'the first dot' : 'no dot'}`);
+      }
+      if (small && poly) ok(/ l /.test((await streamsOf(see2)).page), `${name}: still there`);
+      ok((d.ink > 20 || !poly || small || /thin one|see-through|thin and|thinnest|dot/.test(name)) && d.bad < 8, `${name}${poly ? ', slanted' : ''}: ${d.bad} dots differ (of ${d.ink} inked)`);
+      if (poly && name === 'a thin one') ok(/ l S/.test((await streamsOf(await snapshotContent(src, 0, r, standardWidth, null, false, { poly }))).page), 'a thin line just outside, its edge inside: still there');
+    }
+  }
+});
+
+test('a snapshot keeps hatching of any shape as the drawing, and nothing of its tile that shows nowhere', async () => {
+  const H = { H: ['0 G 0.4 w 0 0 m 6 6 l S', 6] };
+  const shape = '40 60 m 230 90 l 180 200 l 120 120 l 60 190 l h';
+  const area = [20, 20, 280, 280];
+  const same = async (src, r, name, opts = {}) => {
+    const snap = await snapshotContent(src, 0, r, standardWidth, null, false, opts);
+    const see = async (b) => (opts.poly ? clipPageContent(b, 0, opts.poly, 'inside') : b);
+    const d = await differ(await see(await cropPage(src, 0, r)), await see(snap), r, opts.poly);
+    ok(d.ink > 20 && d.bad < 12, `${name}: ${d.bad} dots differ (of ${d.ink} inked)`);
+    return streamsOf(snap);
+  };
+  await same(await drawingPage(`/Pattern cs /H scn ${shape} f`, { patterns: H }), area, 'a hatched shape');
+  await same(await drawingPage(`/Pattern cs /H scn ${shape} f*`, { patterns: H }), [100, 20, 280, 150], 'one across the area\'s side');
+  await same(await drawingPage(`q ${shape} W n /Pattern cs /H scn 0 0 300 300 re f Q`, { patterns: H }), area, 'a hatched box clipped to a shape (as CAD draws it)');
+  await same(await drawingPage(`/G0 gs /Pattern cs /H scn ${shape} f`, { patterns: { H: ['0 G 1.5 w 0 0 m 6 6 l S', 6] }, ca: 0.8 }), area, 'see-through hatching');
+  await same(await drawingPage('/Fm Do', { form: { ops: `/Pattern cs /H scn ${shape} f`, box: [0, 0, 300, 300], m: [0.8, 0.3, -0.3, 0.8, 60, 10] }, patterns: H }), area, 'in a turned form');
+  await same(await drawingPage(`/Pattern cs /H scn ${shape} f`, { patterns: H }), [20, 20, 280, 280], 'in a slanted outline', { poly: [[20, 20], [280, 60], [150, 280]] });
+  await same(await drawingPage('/Pattern cs /H scn 30 30 240 200 re f', { patterns: H }), [20, 20, 280, 280], 'a box in an L-shaped outline', { poly: [[20, 20], [280, 20], [280, 100], [120, 100], [120, 280], [20, 280]] });
+  // A tile bigger than what's hatched: only the part of it that shows is kept. (SHOWS at 20, 20 of the
+  // tile; a line at 170, 170, that no copy in the shape shows)
+  const big = { H: ['0 G 1 w 20 20 m 40 30 l S 170.25 170.25 m 180.75 190.75 l S 2 w 0 100 m 200 100 l S', 200] };
+  const s = await same(await drawingPage('/Pattern cs /H scn 10 10 m 60 10 l 50 60 l h f', { patterns: big }), [0, 0, 300, 300], 'a big tile in a small shape');
+  eq(s.tiles.length, 1, 'kept as a pattern');
+  ok(/20 20 m|40 30 l/.test(s.tiles[0]) && !/170\.25|180\.75|190\.75/.test(s.all), `the line that shows nowhere isn't in the file: ${s.tiles[0]}`);
+  // (and with a slanted outline that leaves the hatching out of sight altogether)
+  const none = await streamsOf(await snapshotContent(await drawingPage('/Pattern cs /H scn 200 200 m 290 200 l 290 290 l h f 0 G 20 20 m 60 30 l S', { patterns: big }), 0, [0, 0, 300, 300], standardWidth, null, false, { poly: [[0, 0], [300, 0], [0, 300]] }));
+  ok(!/170\.25|180\.75/.test(none.all) && !none.tiles.some((t) => / l /.test(t)), 'hatching outside the outline: nothing of its tile is kept');
+  // Words in a tile, not all of it in sight: still not sure, so it stops (and becomes a picture).
+  let msg = '';
+  try { await snapshotContent(await drawingPage('/Pattern cs /H scn 10 10 m 60 10 l 50 60 l h f', { patterns: { H: ['BT /F1 8 Tf 20 120 Td (SECRET) Tj ET 0 0 m 50 50 l S', 200] } }), 0, [0, 0, 300, 300], standardWidth); } catch (err) { msg = err.message; }
+  ok(/pattern/.test(msg), `a tile with words in it that don't all show: stops (${msg})`);
+  // A line of the tile just beside the outline, closer than a sixteenth of the tile: it goes as well,
+  // from the snapshot and from a PDF it's put in.
+  const corner = [[10, 10], [60, 10], [50, 60]];
+  const near = { H: ['0 G 0.2 w 20 20 m 40 30 l S\n58.123 40 m 60.456 42 l S', 200] };
+  const page = await drawingPage('/Pattern cs /H scn 0 0 300 300 re f', { patterns: near });
+  const n = await same(page, [10, 10, 60, 60], 'a line beside the outline', { poly: corner });
+  ok(/20 20 m/.test(n.all) && !/58\.123|60\.456/.test(n.all), 'the line beside the outline is gone');
+  const nearA = addAsset({ id: 'nearA', kind: 'pdf', name: 'Snapshot', bytes: await clipPageContent(await whiteBehind(await snapshotContent(page, 0, [10, 10, 60, 60], standardWidth, null, false, { poly: corner }), 0, [10, 10, 60, 60]), 0, corner, 'inside') });
+  const getA = (id) => (id === 'nearA' ? nearA : null);
+  await prepareAsset(nearA);
+  const blank = await PDFDocument.create(); blank.addPage([300, 300]);
+  const saved = await exportPdf(await blank.save(), [base('stamp', { id: 'nearS', page: 0, kind: 'pdf', rect: [50, 50, 100, 100], opacity: 1, asset: 'nearA' })], { getAsset: getA });
+  const inside = [(await streamsOf(saved)).all];
+  for (const [, o] of (await PDFDocument.load(saved)).context.enumerateIndirectObjects()) if (o instanceof PDFRawStream) { let b = null; try { b = decodePDFRawStream(o).decode(); } catch { /* a picture */ } if (b && String.fromCharCode(...b.slice(0, 5)) === '%PDF-') inside.push((await streamsOf(b)).all); }
+  ok(inside.length > 1 && inside.every((t) => !/58\.123|60\.456/.test(t)) && inside.some((t) => /20 20 m/.test(t)), `and isn't in a PDF it's put in (${inside.length} looked at)`);
+  // Sharp corners and round ends that reach into sight from a line that's out of it.
+  for (const [name, ops] of [['a sharp corner', '2 w 0 j 10 M 150 28 m 56 35 l 150 42 l S'], ['a round end', '2 w 1 J 53.2 40 m 90 40 l S'], ['a round dot', '2 w 1 J 53.1 38 m 53.1 38 l S 2 w 30 20 m 30 20 l S'], ['a line along the outline', '1.8 w 61 10 m 51 60 l S']]) {
+    const src = await drawingPage('/Pattern cs /H scn 0 0 300 300 re f', { patterns: { H: [`0 G 0.5 w 20 20 m 40 30 l S ${ops}`, 200] } });
+    let stop = '';
+    try { await same(src, [10, 10, 60, 60], name, { poly: corner }); } catch (err) { stop = err.message; if (!/isn't sure/.test(stop)) throw err; }
+    eq(!!stop, name === 'a round dot', `${name}: ${stop || 'kept'}`);
+  }
+  // A thick line, partly in sight: still not sure.
+  msg = '';
+  try { await snapshotContent(await drawingPage('/Pattern cs /H scn 0 0 300 300 re f', { patterns: { H: ['0 G 0.2 w 20 20 m 40 30 l S 12 w 0 j 10 M 150 28 m 96 35 l 150 42 l S', 200] } }), 0, [10, 10, 60, 60], standardWidth, null, false, { poly: corner }); } catch (err) { msg = err.message; }
+  ok(/isn't sure/.test(msg), `a thick line with a sharp corner reaching in: stops (${msg})`);
+  // Random tiles and shapes: always the same to look at.
+  const rnd = dice(23);
+  for (let k = 0; k < 24; k++) {
+    const step = 5 + rnd() * 120;
+    let tile = `0 G ${(0.5 + rnd() * 2).toFixed(2)} w\n`;
+    for (let i = 0; i < 6; i++) tile += `${rnd() * step} ${rnd() * step} m ${rnd() * step} ${rnd() * step} l S\n`;
+    const t = rnd() * 6;
+    const m = [Math.cos(t), Math.sin(t), -Math.sin(t), Math.cos(t), rnd() * 50, rnd() * 50];
+    const q = starShape(rnd, 150, 150, 20 + rnd() * 100, 3 + (k % 6));
+    const src = await drawingPage(`/Pattern cs /H scn ${q.map((p, j) => `${p[0]} ${p[1]} ${j ? 'l' : 'm'}`).join(' ')} h f 0 G 0.5 w 20 20 m 280 40 l S`, { patterns: { H: [tile, step, m] } });
+    const r = [40 + rnd() * 60, 40 + rnd() * 60, 200 + rnd() * 60, 200 + rnd() * 60];
+    const snap = await snapshotContent(src, 0, r, standardWidth);
+    const d = await differ(await cropPage(src, 0, r), snap, r);
+    ok(d.bad < 12, `random hatch ${k}: ${d.bad} dots differ (of ${d.ink} inked)`);
+    // (and what's left of the tile's lines shows in some copy of it, every bit of them: see wide, half
+    // a line's width)
+    const wide = parseFloat(tile.slice(4)) / 2 + 0.05;
+    const box = [[r[0], r[1]], [r[2], r[1]], [r[2], r[3]], [r[0], r[3]]];
+    const by = (ring, p) => inRing(ring, p) || toRing(ring, p) <= wide;
+    const seen = (p) => { for (let i = -60; i <= 60; i++) for (let j = -60; j <= 60; j++) { const [x, y] = [p[0] + i * step, p[1] + j * step]; const at = [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]]; if (by(box, at) && by(q, at)) return true; } return false; };
+    for (const t of (await streamsOf(snap)).tiles) for (const [, a, b, c, e] of t.matchAll(/(-?[\d.]+) (-?[\d.]+) m (-?[\d.]+) (-?[\d.]+) l/g)) for (const w of [0, 0.3, 0.5, 0.8, 1]) { const p = [+a + (c - a) * w, +b + (e - b) * w]; if (!seen(p)) throw new Error(`random hatch ${k}: ${p} of its tile is kept, and shows nowhere`); }
+  }
 });
 
 test('Snapshot of a page further in: markups keep their page numbers and are drawn on the page copied out', async () => {

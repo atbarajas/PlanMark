@@ -103,7 +103,8 @@ function outsideRanges(a, b, boxes) {
 }
 
 // The page outside the boxes, as rectangles (a grid on the box edges, merged along each row).
-function outsideCells(boxes, bound) {
+// (exact: that hair never reaches into a box, for an outline's cuts, whose boxes are pieces of what goes)
+function outsideCells(boxes, bound, exact = false) {
   const xs = [...new Set([bound[0], bound[2], ...boxes.flatMap((r) => [r[0], r[2]])])].filter((x) => x >= bound[0] && x <= bound[2]).sort((a, b) => a - b);
   const ys = [...new Set([bound[1], bound[3], ...boxes.flatMap((r) => [r[1], r[3]])])].filter((y) => y >= bound[1] && y <= bound[3]).sort((a, b) => a - b);
   const cells = [];
@@ -120,6 +121,14 @@ function outsideCells(boxes, bound) {
   }
   // A hair of overlap between neighbouring cells hides seams in fills.
   const e = 0.03;
+  if (exact) {
+    const free = (strip) => !boxes.some((r) => boxesMeet(strip, r));
+    return cells.map((c) => {
+      const x0 = free([c[0] - e, c[1], c[0], c[3]]) ? c[0] - e : c[0];
+      const x1 = free([c[2], c[1], c[2] + e, c[3]]) ? c[2] + e : c[2];
+      return [x0, free([x0, c[1] - e, x1, c[1]]) ? c[1] - e : c[1], x1, free([x0, c[3], x1, c[3] + e]) ? c[3] + e : c[3]];
+    });
+  }
   return cells.map((c) => [c[0] - e, c[1] - e, c[2] + e, c[3] + e]);
 }
 
@@ -452,6 +461,15 @@ function clipInto(g, m) {
   return { clipBox: null, ...clipWith({}, [[c[0], c[1]], [c[2], c[1]], [c[2], c[3]], [c[0], c[3]]].map((p) => apply(inv, p))) };
 }
 
+// What shows (gs.view, see narrowView) in another space (m: from there to here).
+function viewInto(view, m) {
+  const inv = view && invert(m);
+  if (!inv) return null;
+  const to = (pts) => pts.map((p) => apply(inv, p));
+  const v = narrowView(null, [to(cornersOf(view.box))]);
+  return { box: v.box, paths: [...v.paths, ...view.paths.map((subs) => shapeOf(subs.map(to), subs.evenOdd))] };
+}
+
 // Pictures waiting to be redacted (job.images from `from` on) done now: their new names are then in
 // the resource lists they go in (so a second pass over the same content finds them, and its own
 // copy of those lists keeps them).
@@ -481,6 +499,7 @@ async function cleanOpened(job, stream, bb, fres, fctm, inherit, depth) {
   let out = await rewriteContent(job, decodeStream(stream), fres, fctm, inherit, depth + 1);
   if (!job.sanitize) return out;
   await flushImages(job, n0);
+  if (job.tilesDone) return out; // (an outline's cuts: cleaned to its own box the first time through)
   const q = [Math.min(bb[0], bb[2]), Math.min(bb[1], bb[3]), Math.max(bb[0], bb[2]), Math.max(bb[1], bb[3])];
   job.far([[q[0], q[1]], [q[2], q[3]]]);
   const own = [[-FAR, -FAR, FAR, q[1]], [-FAR, q[3], FAR, FAR], [-FAR, q[1], q[0], q[3]], [q[2], q[1], FAR, q[3]]];
@@ -489,7 +508,7 @@ async function cleanOpened(job, stream, bb, fres, fctm, inherit, depth) {
   const n1 = job.images.length;
   let outB;
   try {
-    outB = await rewriteContent(job, out || decodeStream(stream), fres, [1, 0, 0, 1, 0, 0], { ...inherit, ...clipInto(inherit, fctm) }, depth + 1);
+    outB = await rewriteContent(job, out || decodeStream(stream), fres, [1, 0, 0, 1, 0, 0], { ...inherit, ...clipInto(inherit, fctm), view: viewInto(inherit.view, fctm) }, depth + 1);
     await flushImages(job, n1);
   } finally { Object.assign(job, kept); }
   return outB || out;
@@ -537,12 +556,14 @@ async function rewriteContent(job, bytes, res, ctm0, gs0, depth = 0) {
   const patUse = new Map();
   // Something kept paints with the pattern(s) in force. rect: where it shows the pattern for sure
   // (a filled plain box's part in the area and inside the clip), or null if that isn't known.
-  const usePat = (rect, which = 'both') => {
+  // shape: the filled path itself and what the clips leave of it ({ subs, view }), if that's known.
+  const usePat = (rect, which = 'both', shape = null) => {
     if (!job.sanitize) return;
     for (const nm of which === 'fill' ? [gs.fillPat] : which === 'stroke' ? [gs.strokePat] : [gs.fillPat, gs.strokePat]) {
       if (!nm) continue;
-      const u = patUse.get(nm) || { rects: [] };
+      const u = patUse.get(nm) || { rects: [], shapes: [], unsure: false };
       if (rect) u.rects.push(rect);
+      if (shape) u.shapes.push(shape); else u.unsure = true;
       patUse.set(nm, u);
     }
   };
@@ -560,7 +581,8 @@ async function rewriteContent(job, bytes, res, ctm0, gs0, depth = 0) {
   const paintPat = (op, subs) => {
     const fills = ['f', 'F', 'f*', 'B', 'B*', 'b', 'b*'].includes(op);
     const strokes = ['S', 's', 'B', 'B*', 'b', 'b*'].includes(op);
-    if (fills) usePat(shows(subs), 'fill');
+    const sure = job.sanitize && gs.fillPat && gs.view && !gs.maybeHidden && gs.seenFill >= 0.05;
+    if (fills) usePat(shows(subs), 'fill', sure ? { subs: shapeOf(subs.map((sp) => sp.pts), op.endsWith('*')), view: gs.view } : null);
     if (strokes) usePat(null, 'stroke');
   };
   // A path that's one plain box, as that box; else null. Only a box drawn with the re operator counts
@@ -784,7 +806,7 @@ async function rewriteContent(job, bytes, res, ctm0, gs0, depth = 0) {
       case 'j': gs.join = nums[0] ?? 0; break;
       case 'M': gs.miter = nums[0] ?? 10; break;
       case 'd': gs.dash = dashOf(a[0]?.arr, nums[0]); break;
-      case 'Tr': gs.tr = nums[0] ?? 0; if (nums[0] >= 4) gs.clipUnknown = true; break; // (text that clips)
+      case 'Tr': gs.tr = nums[0] ?? 0; if (nums[0] >= 4) { gs.clipUnknown = true; gs.maybeHidden = true; } break; // (text that clips)
       // ---- text ----
       case 'BT': tm = [1, 0, 0, 1, 0, 0]; tlm = [1, 0, 0, 1, 0, 0]; break;
       case 'Tf': gs.font = a[0]?.name ?? null; gs.size = nums[0] ?? gs.size; break;
@@ -854,12 +876,15 @@ async function rewriteContent(job, bytes, res, ctm0, gs0, depth = 0) {
         gs.miter = said('ML') ?? gs.miter;
         gs.seen = said('CA') ?? gs.seen;
         gs.seenFill = said('ca') ?? gs.seenFill;
+        const bm = ext?.lookup(N('BM'));
+        if (bm) gs.blend = !/^\[? ?\/(Normal|Compatible)\b/.test(String(bm));
         const dash = ext?.lookupMaybe(N('D'), PDFArray);
         if (dash?.size() === 2) gs.dash = dashOf(dash.lookupMaybe(0, PDFArray)?.asArray().map((x) => job.doc.context.lookup(x)?.asNumber?.()), dash.lookupMaybe(1, PDFNumber)?.asNumber());
         const sm = maskOf(ext);
         // (a soft mask, or see-through paint, may hide what's painted: where a pattern shows isn't known)
         const alpha = (k) => ext?.lookupMaybe(N(k), PDFNumber)?.asNumber();
         if (sm || (alpha('ca') ?? 1) < 1 || (alpha('CA') ?? 1) < 1) gs.clipUnknown = true;
+        if (sm) gs.maybeHidden = true;
         const grp = sm?.lookupMaybe(N('G'), PDFStream);
         if (!grp) break;
         if (job.tooDeep(depth)) throw new Error('soft masks nested too deep to clean');
@@ -975,6 +1000,9 @@ async function rewriteContent(job, bytes, res, ctm0, gs0, depth = 0) {
           if (job.sanitize) {
             if (!quad || !invert(fctm)) throw new Error('a form without a box');
             job.far(quad);
+            // (an outline's cuts: everything was cleaned to its form's own box already, so one that isn't
+            // near the cut stays as it is)
+            if (job.tilesDone && !job.boxes.some((r) => polyMeetsBox(quad, r))) break;
             if (job.kinds.text && job.kinds.graphics && job.kinds.images && job.boxes.some((r, i) => job.fills[i] === null && boxWithin(bboxOf(quad), r))) { edits.push({ from, to, text: '' }); changed = true; break; }
           } else if (job.erase && quad && !job.boxes.some((r) => polyMeetsBox(quad, r))) break;
           // (Redact goes through forms away from the boxes too: one can hold text its own box hides,
@@ -990,7 +1018,7 @@ async function rewriteContent(job, bytes, res, ctm0, gs0, depth = 0) {
             if (quad) inherit.view = narrowView(gs.view, [quad]);
           }
           // (inside, what's drawn is clipped by the form's box too)
-          if (job.sanitize) Object.assign(inherit, clipWith(inherit, quad));
+          if (job.sanitize) { Object.assign(inherit, clipWith(inherit, quad)); if (gs.view) inherit.view = narrowView(gs.view, [quad]); }
           usePat(null); // (a form drawn with a pattern as the color: it may paint with it, anywhere in it)
           let out = await cleanGroup(job, xo, bb, fres, fctm, inherit, depth);
           // (one that uses its surroundings' fonts and drawings gets its own list of them: theirs will change)
@@ -1084,8 +1112,8 @@ async function rewriteContent(job, bytes, res, ctm0, gs0, depth = 0) {
         if (PAINT.has(tk.v)) {
           const subs = path.filter((sp) => sp.pts.length);
           for (const sp of subs) job.far(sp.pts);
-          const lines = secure && /^[SsBb]/.test(tk.v);
-          // (a redaction: a line counts as wide as it's drawn, corners and ends too)
+          const lines = (secure || job.sanitize) && /^[SsBb]/.test(tk.v);
+          // (a redaction, a Snapshot's trim: a line counts as wide as it's drawn, corners and ends too)
           const wide = lines ? halfWidth(gs) * Math.max(1.5, gs.join === 0 ? gs.miter : 1) : 0;
           const ink = subs.length ? bboxOf(subs.flatMap((sp) => sp.pts)).map((v, i) => v + (i < 2 ? -wide : wide)) : null;
           const hits = job.kinds.graphics && subs.length && job.boxes.some((r) => boxesMeet(ink, r));
@@ -1106,7 +1134,7 @@ async function rewriteContent(job, bytes, res, ctm0, gs0, depth = 0) {
             // sheet, for Snapshot, which takes away everything around the area).
             const gone = !clipPending && inv && (() => { const bb = ink; return job.boxes.some((r) => boxWithin(bb, r)); })();
             // (painted first: the clip it also makes is for what comes after it)
-            if (tk.v !== 'n' && !gone) text += inv ? `${rebuildPath(job, subs, tk.v, inv, secure ? { gs, privateRes, here } : null)} ` : '';
+            if (tk.v !== 'n' && !gone) text += inv ? `${rebuildPath(job, subs, tk.v, inv, secure || job.sanitize ? { gs, privateRes, here } : null)} ` : '';
             if (clipPending) text += inv ? `${clipOutside(job, subs, inv)} ${clipOp} n ` : '0 0 0 0 re W n ';
             for (const o of pathOps) edits.push({ ...o, text: '' });
             edits.push({ from, to, text: text || 'n' });
@@ -1130,7 +1158,8 @@ async function rewriteContent(job, bytes, res, ctm0, gs0, depth = 0) {
             edits.push({ from, to, text: clipPending || !trimmed ? 'n' : trimmed });
             changed = true;
           }
-          if (clipPending && secure) gs.view = narrowView(gs.view, subs.map((sp) => sp.pts), clipOp === 'W*');
+          if (clipPending && (secure || (job.sanitize && gs.view))) gs.view = narrowView(gs.view, subs.map((sp) => sp.pts), clipOp === 'W*');
+          if (clipPending && job.sanitize && !subs.length) gs.maybeHidden = true; // (a clip with nothing in it)
           // (the clip from here on: a plain box narrows it; any other shape, not known)
           if (clipPending && job.sanitize) {
             const b = boxOfPath(subs);
@@ -1147,9 +1176,10 @@ async function rewriteContent(job, bytes, res, ctm0, gs0, depth = 0) {
   }
   // A Snapshot's trim: a tiling pattern's tile isn't cut by the area (the painted shapes are: the
   // hatching shows where they do, inside). Each pattern named is cleaned to its own tile box instead
-  // (anything its drawing holds beyond the tile is hidden), and one painted across the area's edge
-  // is only kept if the area is big enough that every part of the tile shows somewhere inside it.
-  if (job.sanitize) {
+  // (anything its drawing holds beyond the tile is hidden), and it's only kept if every part of the
+  // tile shows somewhere in what's kept, or once the parts that show nowhere are taken out of it.
+  if (job.sanitize && job.tilesDone) hitPatterns.clear(); // (a later cut of the same area: see redactNow)
+  else if (job.sanitize) {
     for (const nm of usedPatterns) {
       const u = patUse.get(nm);
       // (nothing kept paints with it: it goes, and so does setting it)
@@ -1779,7 +1809,7 @@ function clipOutside(job, subs, inv) {
   const all = subs.flatMap((sp) => sp.pts);
   const bb = bboxOf(all);
   let s = '';
-  for (const cell of outsideCells(job.boxes, [bb[0] - 1, bb[1] - 1, bb[2] + 1, bb[3] + 1])) {
+  for (const cell of outsideCells(job.boxes, [bb[0] - 1, bb[1] - 1, bb[2] + 1, bb[3] + 1], job.tilesDone)) {
     for (const sp of subs) {
       if (sp.pts.length < 3) continue;
       const poly = clipPolyToBox(sp.pts, cell);
@@ -1910,6 +1940,209 @@ function holdsStep(A, inv, xs, ys) {
   return Math.min(area / Math.hypot(...u), area / Math.hypot(...v)) >= Math.hypot(xs, ys);
 }
 
+// Whether any of a convex shape (page space) shows in a painted shape ({ subs, view }: see usePat):
+// only ever true too often, as each clip is looked at by itself. `all`: whether the whole of it does.
+function partShows({ subs, view }, quad, all = false) {
+  const b = bboxOf(quad);
+  const v = view.box;
+  if (all ? !boxWithin(b, v) : !(v[2] > v[0] && v[3] > v[1] && polyMeetsBox(quad, v))) return false;
+  const mid = [quad.reduce((n, p) => n + p[0], 0) / quad.length, quad.reduce((n, p) => n + p[1], 0) / quad.length];
+  const crossed = (pts) => pts.some((p, i) => {
+    const q = pts[(i + 1) % pts.length];
+    return Math.max(p[0], q[0]) >= b[0] && Math.min(p[0], q[0]) <= b[2] && Math.max(p[1], q[1]) >= b[1] && Math.min(p[1], q[1]) <= b[3] && convexMeet([p, q], quad);
+  });
+  return [subs, ...view.paths].every((s) => (all ? insidePath(s, mid) && !s.some(crossed) : insidePath(s, mid) || s.some(crossed)));
+}
+// The copies of a tile that can show in `shapes`, as [shape, dx, dy] (in its own space). Too many to go
+// through: it stops, and the snapshot is kept as a picture (`few`: only the first of them, for looking).
+function* tileCopies({ cell, xs, ys, inv }, shapes, few = false) {
+  let left = few ? 20000 : 60000;
+  for (const s of shapes) {
+    const b = bboxOf(s.subs.flat());
+    const v = s.view.box;
+    const c = [Math.max(b[0], v[0]), Math.max(b[1], v[1]), Math.min(b[2], v[2]), Math.min(b[3], v[3])];
+    if (!(c[2] > c[0] && c[3] > c[1])) continue;
+    const q = bboxOf(cornersOf(c).map((p) => apply(inv, p)));
+    for (let i = Math.ceil((q[0] - cell[2]) / xs); i <= Math.floor((q[2] - cell[0]) / xs); i++) {
+      for (let j = Math.ceil((q[1] - cell[3]) / ys); j <= Math.floor((q[3] - cell[1]) / ys); j++) {
+        if (!left--) { if (few) return; throw new Error('a pattern repeated too often to check'); }
+        yield [s, i * xs, j * ys];
+      }
+    }
+  }
+}
+const tileQuad = ({ toPage }, c, dx, dy) => cornersOf(c).map((p) => apply(toPage, [p[0] + dx, p[1] + dy]));
+function wholeTileShows(tile, shapes) {
+  for (const [s, dx, dy] of tileCopies(tile, shapes, true)) if (partShows(s, tileQuad(tile, tile.cell, dx, dy), true)) return true;
+  return false;
+}
+// For a tile of nothing but plain lines and shapes in plain colors (ordinary hatching): its drawing with
+// only what shows in some copy of it. Each line is followed through every copy, across its width, and
+// keeps the lengths where some of it does. A filled shape or a thick line stays if all of it shows in
+// one copy, goes if none does in any, and otherwise it isn't sure (it throws: a picture instead).
+// Anything else in it (text, pictures, drawings, patterns, dashes, graphics states, clips): null.
+const TILE_OPS = new Set(['q', 'Q', 'cm', 'w', 'J', 'j', 'M', 'd', 'i', 'ri', ...PAINT, ...BUILD, 'W', 'W*', 'g', 'G', 'rg', 'RG', 'k', 'K', 'cs', 'CS', 'sc', 'SC', 'scn', 'SCN']);
+function shownOfTile(bytes, tile, shapes) {
+  const { cell, toPage } = tile;
+  const copies = [...tileCopies(tile, shapes)].map(([s, dx, dy]) => {
+    const own = tileQuad(tile, cell, dx, dy);
+    const paths = [s.subs, [cornersOf(s.view.box)], [own], ...s.view.paths];
+    const b = paths.reduce((v, l) => { const q = bboxOf(l.flat()); return [Math.max(v[0], q[0]), Math.max(v[1], q[1]), Math.min(v[2], q[2]), Math.min(v[3], q[3])]; }, [-Infinity, -Infinity, Infinity, Infinity]);
+    return { s, dx, dy, paths, b, sides: paths.reduce((n, l) => n + l.reduce((m, pts) => m + pts.length, 0), 0) };
+  }).filter(({ b }) => b[2] > b[0] && b[3] > b[1]);
+  let work = 2e8;
+  const spend = (n) => { if ((work -= n) < 0) throw new Error('a pattern painted in too many pieces to check'); };
+  // The parts of a line (in the tile) that show in one copy.
+  const shownIn = (c, a, b) => {
+    spend(5);
+    const p = apply(toPage, [a[0] + c.dx, a[1] + c.dy]);
+    const q = apply(toPage, [b[0] + c.dx, b[1] + c.dy]);
+    if (Math.max(p[0], q[0]) < c.b[0] || Math.min(p[0], q[0]) > c.b[2] || Math.max(p[1], q[1]) < c.b[1] || Math.min(p[1], q[1]) > c.b[3]) return [];
+    spend(c.sides);
+    const d = [q[0] - p[0], q[1] - p[1]];
+    const ts = [0, 1];
+    for (const path of c.paths) {
+      for (const pts of path) {
+        for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+          const e = [pts[i][0] - pts[j][0], pts[i][1] - pts[j][1]];
+          const k = d[0] * e[1] - d[1] * e[0];
+          if (Math.abs(k) < 1e-12) continue;
+          const f = [pts[j][0] - p[0], pts[j][1] - p[1]];
+          const t = (f[0] * e[1] - f[1] * e[0]) / k;
+          const u = (f[0] * d[1] - f[1] * d[0]) / k;
+          if (t > 0 && t < 1 && u > -1e-6 && u < 1 + 1e-6) ts.push(t);
+        }
+      }
+    }
+    ts.sort((x, y) => x - y);
+    spend(c.sides * ts.length);
+    const out = [];
+    for (let i = 0; i + 1 < ts.length; i++) {
+      if (ts[i + 1] - ts[i] < 1e-9) continue;
+      const t = (ts[i] + ts[i + 1]) / 2;
+      const mid = [p[0] + d[0] * t, p[1] + d[1] * t];
+      if (c.paths.every((path) => insidePath(path, mid))) out.push([ts[i], ts[i + 1]]);
+    }
+    return out;
+  };
+  const full = (l) => l.length === 1 && l[0][0] === 0 && l[0][1] === 1;
+  // Whether a box of the tile shows: all of it in one copy, none in any, or neither's sure.
+  const shows = (b) => {
+    const c = [Math.max(b[0], cell[0]), Math.max(b[1], cell[1]), Math.min(b[2], cell[2]), Math.min(b[3], cell[3])];
+    if (c[2] < c[0] || c[3] < c[1]) return false;
+    let some = false;
+    for (const k of copies) {
+      spend(k.sides * 4);
+      const quad = tileQuad(tile, c, k.dx, k.dy);
+      if (!partShows(k.s, quad)) continue;
+      if (partShows(k.s, quad, true)) return true;
+      some = true;
+    }
+    if (some) throw new Error('a pattern whose tile isn\'t sure to show whole in what\'s kept');
+    return false;
+  };
+  // What shows of each piece of a line: [t0, t1] ranges.
+  const along = (sp, op, gs, inv) => {
+    const size = scaleOf(gs.ctm) * scaleOf(toPage);
+    const h = Math.max(Math.abs(gs.lw) / 2, 0.05 / size); // (in the space its width is in)
+    const steps = Math.max(1, Math.ceil((h * size) / 0.25));
+    const P = (p) => apply(gs.ctm, p);
+    const pts = lineOf(sp, op);
+    const u = pts.map((p) => apply(inv, p));
+    const dir = u.slice(1).map((b, i) => { const l = Math.hypot(b[0] - u[i][0], b[1] - u[i][1]); return l > 1e-9 ? [(b[0] - u[i][0]) / l, (b[1] - u[i][1]) / l, l] : null; });
+    const parts = dir.map((d, i) => {
+      if (!d) return [];
+      let got = [];
+      for (const c of copies) {
+        for (let k = -steps; k <= steps && !full(got); k++) {
+          const n = [(-d[1] * h * k) / steps, (d[0] * h * k) / steps];
+          const more = shownIn(c, P([u[i][0] + n[0], u[i][1] + n[1]]), P([u[i + 1][0] + n[0], u[i + 1][1] + n[1]]));
+          if (more.length) got = joinRanges([...got, ...more]);
+        }
+        if (full(got)) break;
+      }
+      return got;
+    });
+    keepEnds(parts, dir, u, isClosed(sp, op), gs, h, size, (p, to) => to.some((q) => copies.some((c) => shownIn(c, P(p), P(q)).length)));
+    return parts;
+  };
+  let gs = { ctm: [1, 0, 0, 1, 0, 0], lw: 1, cap: 0, join: 0, miter: 10, dash: null };
+  const stack = [];
+  let a = [];
+  let path = [];
+  let text = ''; // (the path as it was drawn)
+  let clip = false;
+  let out = '';
+  for (const tk of tokenize(bytes)) {
+    if (tk.t !== 'op') { a.push(tk); continue; }
+    const op = tk.v;
+    if (!TILE_OPS.has(op)) return null;
+    const nums = a.filter((x) => x.t === 'num').map((x) => x.v);
+    if (/^(scn|SCN)$/.test(op) && a.some((x) => x.t === 'name')) return null;
+    if (op === 'd' && a.filter((x) => x.t === 'num').slice(0, -1).some((x) => x.v > 0)) return null;
+    const said = `${latin1(bytes.subarray(a[0]?.s ?? tk.s, tk.e))}\n`;
+    a = [];
+    const P = (x, y) => apply(gs.ctm, [x, y]);
+    const cur = path[path.length - 1];
+    if (BUILD.has(op) || op === 'W' || op === 'W*') text += said;
+    if (op === 'q') stack.push(gs);
+    else if (op === 'Q') gs = stack.pop() || gs;
+    else if (op === 'cm') { if (nums.length !== 6) return null; gs = { ...gs, ctm: mul(gs.ctm, nums) }; } else if (op === 'w') gs = { ...gs, lw: nums[0] ?? gs.lw };
+    else if (op === 'J') gs = { ...gs, cap: nums[0] ?? 0 };
+    else if (op === 'j') gs = { ...gs, join: nums[0] ?? 0 };
+    else if (op === 'M') gs = { ...gs, miter: nums[0] ?? 10 };
+    else if (op === 'm' || (op === 'l' && !cur)) path.push({ pts: [P(nums[0], nums[1])], closed: false });
+    else if (op === 'l') cur.pts.push(P(nums[0], nums[1]));
+    else if (op === 're') { const [x, y, w, h] = nums; path.push({ pts: [P(x, y), P(x + w, y), P(x + w, y + h), P(x, y + h)], closed: true }); } else if (op === 'h') { if (cur) cur.closed = true; } else if (op === 'W' || op === 'W*') clip = true;
+    else if (BUILD.has(op)) {
+      if (!cur) return null;
+      const p0 = cur.pts[cur.pts.length - 1];
+      const n = nums.length === 6 ? nums : op === 'v' ? [null, null, ...nums] : [...nums, nums[2], nums[3]];
+      cur.pts.push(...flattenCurve(p0, n[0] === null ? p0 : P(n[0], n[1]), P(n[2], n[3]), P(n[4], n[5])));
+    }
+    if (!PAINT.has(op)) { if (!BUILD.has(op) && op !== 'W' && op !== 'W*') out += said; continue; }
+    const subs = path;
+    const was = text;
+    const clips = clip;
+    path = []; text = ''; clip = false;
+    if (clips) {
+      // (a clip that hides nothing of the tile: its own box. Any other could hide what's kept)
+      const b = op === 'n' && subs.length === 1 && rectOf(subs[0].pts);
+      if (!b || !boxWithin(cell, b)) return null;
+      continue;
+    }
+    if (op === 'n' || !subs.length) continue;
+    const inv = invert(gs.ctm);
+    if (!inv) return null;
+    const fills = !/^[Ss]$/.test(op);
+    const strokes = /^[SsBb]/.test(op);
+    const thin = !fills && halfWidth(gs) * scaleOf(toPage) <= 2;
+    const pt = (p) => { const q = apply(inv, p); return `${fmt(q[0])} ${fmt(q[1])}`; };
+    if (thin) {
+      const lines = subs.map((sp) => ({ ...sp, pts: apartPoints(sp, op) }));
+      // (a line of no length: a dot as wide as the line, if its ends are round or square)
+      const dot = (sp, i) => { const [x, y] = sp.pts[0]; const by = halfWidth(gs) * 1.5; return gs.cap && subs[i].pts.length > 1 && shows([x - by, y - by, x + by, y + by]); };
+      const parts = lines.map((sp, i) => (sp.pts.length > 1 ? along(sp, op, gs, inv) : dot(sp, i) ? [[[0, 1]]] : []));
+      if (parts.every((l) => l.length && l.every(full))) { out += `${was}${op}\n`; continue; }
+      lines.forEach((sp, i) => {
+        if (!parts[i].some((l) => l.length)) return;
+        if (sp.pts.length < 2) { out += `${pt(sp.pts[0])} m ${pt(sp.pts[0])} l S\n`; return; }
+        let k = 0;
+        out += `${strokeParts([sp], op, gs, inv, () => parts[i][k++]).text}\n`;
+      });
+      continue;
+    }
+    // (shapes of one path that don't touch are each looked at by themselves)
+    const boxes = subs.map((sp) => { const b = bboxOf(sp.pts); const by = strokes ? Math.max(1.5 * halfWidth(gs), reachOf(sp, op, gs)) : 0; return [b[0] - by, b[1] - by, b[2] + by, b[3] + by]; });
+    const apart = subs.length < 300 && boxes.every((b, i) => !boxes.some((c, j) => j > i && boxesMeet(b, c)));
+    const sets = apart ? subs.map((sp, i) => [[sp], boxes[i]]) : [[subs, bboxOf(boxes.flatMap((b) => [[b[0], b[1]], [b[2], b[3]]]))]];
+    const kept = sets.filter(([, b]) => shows(b));
+    if (kept.length === sets.length) out += `${was}${op}\n`;
+    else if (kept.length) out += `${kept.flatMap(([l]) => l).map((sp) => `${pt(sp.pts[0])} m ${sp.pts.slice(1).map((p) => `${pt(p)} l`).join(' ')}${sp.closed ? ' h' : ''}`).join('\n')}\n${op}\n`;
+  }
+  return enc.encode(out);
+}
+
 async function sanitizePattern(job, pat, base, depth, use) {
   const ctx = job.doc.context;
   const nums = (k) => pat.dict.lookupMaybe(N(k), PDFArray)?.asArray().map((x) => ctx.lookup(x).asNumber());
@@ -1920,12 +2153,20 @@ async function sanitizePattern(job, pat, base, depth, use) {
   const toPage = mul(base, M);
   const inv = invert(toPage);
   if (!bb || bb.length !== 4 || !inv || !(xs > 0) || !(ys > 0)) throw new Error('a pattern that can\'t be checked');
-  // Kept only if one of the kept shapes is a filled box (its part in the area, inside the clip) that
-  // holds a whole step of the tile, so every part of the tile shows; else not sure (a picture
-  // instead): strokes, text, masks, other shapes and clips don't count.
-  if (!use.rects.some((A) => holdsStep(A, inv, xs, ys))) throw new Error('a pattern whose tile isn\'t sure to show whole in what\'s kept');
   const cell = [Math.min(bb[0], bb[2]), Math.min(bb[1], bb[3]), Math.max(bb[0], bb[2]), Math.max(bb[1], bb[3])];
   job.far([[cell[0], cell[1]], [cell[2], cell[3]]]);
+  // Kept as it is if every part of the tile shows: one of the kept shapes is a filled box (its part in
+  // the area, inside the clip) that holds a whole step of it, or a whole copy of it shows in a shape of
+  // any kind. Else, for plain hatching (a tile of nothing but lines and shapes), only what shows of it
+  // is kept. Otherwise not sure (a picture instead): strokes, text and masks don't count.
+  let drawing = null;
+  if (!use.rects.some((A) => holdsStep(A, inv, xs, ys))) {
+    const tile = { cell, xs, ys, toPage, inv };
+    if (!wholeTileShows(tile, use.shapes)) {
+      drawing = use.unsure ? null : shownOfTile(decodeStream(pat), tile, use.shapes);
+      if (!drawing) throw new Error('a pattern whose tile isn\'t sure to show whole in what\'s kept');
+    }
+  }
   const own = [[-FAR, -FAR, FAR, cell[1]], [-FAR, cell[3], FAR, FAR], [-FAR, cell[1], cell[0], cell[3]], [cell[2], cell[1], FAR, cell[3]]];
   const pres0 = pat.dict.lookupMaybe(N('Resources'), PDFDict);
   const pres = pres0 ? pres0.clone(ctx) : ctx.obj({});
@@ -1934,19 +2175,19 @@ async function sanitizePattern(job, pat, base, depth, use) {
   const n0 = job.images.length;
   let out;
   try {
-    out = await rewriteContent(job, decodeStream(pat), pres, [1, 0, 0, 1, 0, 0], { clipBox: cell }, depth + 1);
+    out = await rewriteContent(job, drawing || decodeStream(pat), pres, [1, 0, 0, 1, 0, 0], { clipBox: cell, view: { box: cell, paths: [] } }, depth + 1);
     await flushImages(job, n0);
   } finally { Object.assign(job, kept); }
-  if (!out) return null;
-  const made = ctx.flateStream(out, {});
+  if (!out && !drawing) return null;
+  const made = ctx.flateStream(out || drawing, {});
   for (const [k, v] of pat.dict.entries()) if (!NOT_COPIED.includes(k.asString().slice(1))) made.dict.set(k, v);
   made.dict.set(N('Resources'), pres);
   return ctx.register(made);
 }
 
 // The painted path minus the boxes, written back in the path's own (user) space.
-// (secure, for a redaction: lines count as wide as they're drawn, see strokesOutside)
-function rebuildPath(job, subs, op, inv, secure = null) {
+// (wide, for a redaction or a Snapshot's trim: lines count as wide as they're drawn, see strokesOutside)
+function rebuildPath(job, subs, op, inv, wide = null) {
   const U = (p) => apply(inv, p);
   const pt = (p) => { const q = U(p); return `${fmt(q[0])} ${fmt(q[1])}`; };
   const fills = ['f', 'F', 'f*', 'B', 'B*', 'b', 'b*'].includes(op);
@@ -1958,7 +2199,7 @@ function rebuildPath(job, subs, op, inv, secure = null) {
     const bb = bboxOf(all);
     const bound = [bb[0] - 1, bb[1] - 1, bb[2] + 1, bb[3] + 1];
     let s = '';
-    for (const cell of outsideCells(job.boxes, bound)) {
+    for (const cell of outsideCells(job.boxes, bound, job.tilesDone)) {
       for (const sp of subs) {
         if (sp.pts.length < 3) continue;
         const poly = clipPolyToBox(sp.pts, cell);
@@ -1968,7 +2209,7 @@ function rebuildPath(job, subs, op, inv, secure = null) {
     }
     if (s) out += `${s}${evenOdd ? 'f*' : 'f'} `;
   }
-  if (strokes && secure) out += strokesOutside(job, subs, op, inv, secure);
+  if (strokes && wide) out += strokesOutside(job, subs, op, inv, wide);
   else if (strokes) {
     let s = '';
     for (const sp of subs) {
@@ -2002,6 +2243,17 @@ const halfWidth = (gs) => (Math.abs(gs.lw) / 2) * scaleOf(gs.ctm); // (on the pa
 const isClosed = (sp, op) => sp.closed || op === 's' || op === 'b' || op === 'b*';
 // A closed or open line's points, the first again at the end of a closed one.
 const lineOf = (sp, op) => (isClosed(sp, op) && sp.pts.length > 2 ? [...sp.pts, sp.pts[0]] : sp.pts);
+
+// A line's dashes: their lengths (on, off, on…), which one it starts in and how much of that is left. A
+// dash of no length right at the start counts: with round ends it's a dot.
+function dashStart({ list: d, from }) {
+  const list = d.length % 2 ? [...d, ...d] : d;
+  const all = list.reduce((x, y) => x + y, 0);
+  let k = 0;
+  let left = ((from % all) + all) % all;
+  while (left >= list[k] && (left > 1e-9 || list[k] > 0 || k % 2)) { left -= list[k]; k = (k + 1) % list.length; }
+  return { list, all, k, left: list[k] - left };
+}
 
 // Everything a stroke paints, as shapes on the page with straight sides (all wound the same way): its
 // pieces, dashes, corners and ends. inv: from the page to the space the line's width is in.
@@ -2045,14 +2297,8 @@ function strokeShapes(subs, op, gs, inv) {
       put([p, [p[0] + n1[0], p[1] + n1[1]], ...tip, [p[0] + n2[0], p[1] + n2[1]]]);
     };
     // Along the line, dash by dash.
-    const list = gs.dash ? (gs.dash.list.length % 2 ? [...gs.dash.list, ...gs.dash.list] : gs.dash.list) : null;
-    let k = 0;
-    let left = Infinity;
+    let { list, all, k, left } = gs.dash ? dashStart(gs.dash) : { list: null, k: 0, left: Infinity };
     if (list) {
-      const all = list.reduce((x, y) => x + y, 0);
-      left = ((gs.dash.from % all) + all) % all;
-      while (left >= list[k]) { left -= list[k]; k = (k + 1) % list.length; }
-      left = list[k] - left;
       if (dir.reduce((n, d) => n + d[2], 0) / all > 20000) throw new Error('A dashed line on this page has too many dashes to go through.');
     }
     const firstOn = k % 2 === 0;
@@ -2074,6 +2320,44 @@ function strokeShapes(subs, op, gs, inv) {
       else cap(pts[i + 1], d, 1);
     });
   }
+  return out;
+}
+
+// How far from its middle a line paints: half its width, or as far as its sharpest corner goes.
+function reachOf(sp, op, gs) {
+  const h = halfWidth(gs);
+  let far = h;
+  if (gs.join === 0) {
+    const p = lineOf(sp, op);
+    for (let i = 1; i < p.length; i++) {
+      const n = i + 1 < p.length ? p[i + 1] : isClosed(sp, op) ? p[1] : null;
+      if (!n) continue;
+      const a = [p[i][0] - p[i - 1][0], p[i][1] - p[i - 1][1]];
+      const b = [n[0] - p[i][0], n[1] - p[i][1]];
+      const half = Math.sqrt(Math.max(0, (1 + (a[0] * b[0] + a[1] * b[1]) / ((Math.hypot(...a) * Math.hypot(...b)) || 1)) / 2));
+      if (half > 1e-6 && 1 / half <= gs.miter) far = Math.max(far, h / half);
+    }
+  }
+  return far;
+}
+
+// What two lists of [t0, t1] ranges have in common.
+const meetRanges = (A, B) => A.flatMap(([x, y]) => B.map(([p, q]) => [Math.max(x, p), Math.min(y, q)]).filter(([p, q]) => q > p));
+// A line's points, without those right on the one before.
+function apartPoints(sp, op) {
+  const same = (p, q) => Math.hypot(p[0] - q[0], p[1] - q[1]) < 1e-9 * Math.max(1, Math.abs(p[0]), Math.abs(p[1]));
+  const pts = sp.pts.filter((p, i) => !i || !same(p, sp.pts[i - 1]));
+  if (pts.length > 2 && isClosed(sp, op) && same(pts[0], pts[pts.length - 1])) pts.pop();
+  return pts;
+}
+// [t0, t1] ranges put in order, those that meet made one.
+function joinRanges(list) {
+  const out = [];
+  for (const [t0, t1] of list.sort((x, y) => x[0] - y[0])) {
+    const last = out[out.length - 1];
+    if (last && t0 <= last[1] + 1e-6) last[1] = Math.max(last[1], t1); else out.push([t0, t1]);
+  }
+  for (const k of out) { if (k[0] < 1e-6) k[0] = 0; if (k[1] > 1 - 1e-6) k[1] = 1; }
   return out;
 }
 
@@ -2124,46 +2408,176 @@ function strokeParts(subs, op, gs, inv, keeps) {
   return { text: s, cutAny };
 }
 
+// A dashed line's dashes, each a line of its own (a dash of no length: a dot), where it was.
+function dashesOf(sp, op, gs, inv) {
+  const pts = apartPoints(sp, op);
+  const u = (isClosed(sp, op) ? [...pts, pts[0]] : pts).map((p) => apply(inv, p));
+  let { list, all, k, left } = dashStart(gs.dash);
+  const long = u.slice(1).reduce((n, b, i) => n + Math.hypot(b[0] - u[i][0], b[1] - u[i][1]), 0);
+  if (long / all > 20000) throw new Error('A dashed line on this page has too many dashes to go through.');
+  const out = [];
+  let now = u.length && k % 2 === 0 ? [u[0]] : null;
+  const end = () => { if (now) out.push({ pts: now.map((p) => apply(gs.ctm, p)), closed: false }); now = null; };
+  u.slice(1).forEach((b, i) => {
+    const a = u[i];
+    const l = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    for (let at = 0; at < l - 1e-9;) {
+      const go = Math.min(left, l - at);
+      at += go;
+      left -= go;
+      const q = [a[0] + ((b[0] - a[0]) * at) / l, a[1] + ((b[1] - a[1]) * at) / l];
+      now?.push(q);
+      while (left <= 1e-9) { end(); k = (k + 1) % list.length; left = list[k]; if (k % 2 === 0) now = left > 1e-9 ? [q] : [q, q]; }
+    }
+  });
+  end();
+  return out;
+}
+
+// Corners and ends of a line reach further than the line does: if some of one shows where the line beside
+// it doesn't, a hair of the line stays there, to draw it. parts: what stays of each piece of it; dir, u:
+// those pieces' directions and lengths, and its points (in the space its width is in); h: half its
+// width; size: how big that space is on the page; seen(p, to): whether any of the lines from p shows.
+function keepEnds(parts, dir, u, closed, gs, h, size, seen) {
+  const around = (p) => Array.from({ length: 16 }, (_, i) => [p[0] + h * Math.cos((i * Math.PI) / 8), p[1] + h * Math.sin((i * Math.PI) / 8)]);
+  const hair = (i, end) => { const t = Math.min(0.5, Math.max(0.02 / size, 0.001) / dir[i][2]); parts[i] = joinRanges([...parts[i], end ? [1 - t, 1] : [0, t]]); };
+  const at = (i, end) => parts[i].some((r) => (end ? r[1] === 1 : r[0] === 0));
+  const real = dir.map((d, i) => (d ? i : -1)).filter((i) => i >= 0);
+  if (!real.length) return;
+  const cap = (i, end) => {
+    if (!gs.cap || at(i, end)) return;
+    const [d, p] = [dir[i], u[end ? i + 1 : i]];
+    const e = end ? h : -h;
+    const to = [p[0] + d[0] * e, p[1] + d[1] * e];
+    const corners = [[to[0] - d[1] * h, to[1] + d[0] * h], [to[0] + d[1] * h, to[1] - d[0] * h]];
+    if (gs.cap === 1 ? seen(p, around(p)) : seen(p, [to, ...corners]) || seen(corners[0], [corners[1]])) hair(i, end);
+  };
+  if (!closed) cap(real[0], false);
+  real.forEach((i, n) => {
+    const next = n + 1 < real.length ? real[n + 1] : closed ? real[0] : -1;
+    if (next < 0) { cap(i, true); return; }
+    if (at(i, true) && at(next, false)) return;
+    const [a, b, p] = [dir[i], dir[next], u[i + 1]];
+    const cr = a[0] * b[1] - a[1] * b[0];
+    const co = a[0] * b[0] + a[1] * b[1];
+    const side = cr > 0 ? -1 : 1;
+    const n1 = [p[0] - a[1] * side * h, p[1] + a[0] * side * h];
+    const n2 = [p[0] - b[1] * side * h, p[1] + b[0] * side * h];
+    const half = Math.sqrt(Math.max(0, (1 + co) / 2));
+    // (a sharp one: from its point back along both sides and its middle)
+    const tip = gs.join === 0 && half > 1e-6 && 1 / half <= gs.miter ? [p[0] + (n1[0] + n2[0] - 2 * p[0]) / (1 + co), p[1] + (n1[1] + n2[1] - 2 * p[1]) / (1 + co)] : null;
+    if (tip ? seen(tip, [p, n1, n2]) : seen(p, gs.join === 1 ? around(p) : [n1, n2, [(n1[0] + n2[0]) / 2, (n1[1] + n2[1]) / 2]])) { hair(i, true); hair(next, false); }
+  });
+}
+
 // A redaction's strokes minus the boxes. Thin lines are cut where they enter a box. A thicker one that
 // any part of reaches under a box is made a filled shape, so that all of it outside stays and none of
-// it inside does.
+// it inside does. (A Snapshot's trim: the same, but a thin line stays wherever any of its width is
+// outside the boxes, so that nothing that shows in the snapshot is lost.)
 function strokesOutside(job, subs, op, inv, { gs, privateRes, here }) {
-  const h = halfWidth(gs);
-  const thin = (list, boxes) => strokeParts(list, op, gs, inv, (a, b) => {
+  // (an outline's cuts are made in spaces of their own, turned or slanted: widths are the page's)
+  const onPage = job.space ? { ...gs, ctm: mul(invert(job.space), gs.ctm) } : gs;
+  const h = halfWidth(onPage);
+  const toPage = job.space && invert(job.space);
+  // The parts of a line that are under no box.
+  const clear = (p, q) => {
+    let out = outsideRanges(p, q, job.boxes);
+    // (outside all of an outline's cuts, not only this one: else a line along where two of them meet,
+    // one side of it in each, would stay)
+    for (const c of job.cuts || []) {
+      if (!out.length) break;
+      const to = mul(c.m, toPage);
+      out = meetRanges(out, outsideRanges(apply(to, p), apply(to, q), [c.box]));
+    }
+    return out;
+  };
+  // A redaction's thin lines: what neither side of it, nor its middle, has under a box.
+  const thin = (list) => strokeParts(list, op, gs, inv, (a, b) => {
     const l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
     const n = [(-(b[1] - a[1]) / l) * h, ((b[0] - a[0]) / l) * h];
-    // (what neither side of it, nor its middle, has under a box)
     let keep = [[0, 1]];
-    for (const k of h > 0.5 ? [0] : [0, 1, -1]) {
-      const out = outsideRanges([a[0] + n[0] * k, a[1] + n[1] * k], [b[0] + n[0] * k, b[1] + n[1] * k], boxes);
-      keep = keep.flatMap(([x, y]) => out.map(([p, q]) => [Math.max(x, p), Math.min(y, q)]).filter(([p, q]) => q > p));
-    }
+    for (const k of [0, 1, -1]) keep = meetRanges(keep, clear([a[0] + n[0] * k, a[1] + n[1] * k], [b[0] + n[0] * k, b[1] + n[1] * k]));
     return keep;
   }).text;
-  if (h <= 0.5) return thin(subs, job.boxes);
+  // A Snapshot's: what its middle or either side of it has outside them, and its ends and corners.
+  const P = (p) => apply(gs.ctm, p);
+  const w = Math.abs(gs.lw) / 2;
+  const partsOf = (sp) => {
+    const u = lineOf(sp, op).map((p) => apply(inv, p));
+    const dir = u.slice(1).map((b, i) => { const l = Math.hypot(b[0] - u[i][0], b[1] - u[i][1]); return l > 1e-9 ? [(b[0] - u[i][0]) / l, (b[1] - u[i][1]) / l, l] : null; });
+    const parts = dir.map((d, i) => (d ? joinRanges([0, w, -w].flatMap((k) => clear(P([u[i][0] - d[1] * k, u[i][1] + d[0] * k]), P([u[i + 1][0] - d[1] * k, u[i + 1][1] + d[0] * k])))) : []));
+    keepEnds(parts, dir, u, isClosed(sp, op), gs, w, scaleOf(onPage.ctm), (p, to) => {
+      const [a, ...l] = [p, ...to].map(P);
+      const b = bboxOf([a, ...l]);
+      return !job.boxes.some((r) => boxWithin(b, r)) && l.some((q) => clear(a, q).length);
+    });
+    // (each dash has ends of its own)
+    return gs.dash && gs.cap ? parts.map((l, i) => (dir[i] ? joinRanges(l.map(([t0, t1]) => [Math.max(0, t0 - w / dir[i][2]), Math.min(1, t1 + w / dir[i][2])])) : l)) : parts;
+  };
+  const fineText = (list) => {
+    const all = [];
+    const lines = list.map((sp) => { const l = { ...sp, pts: apartPoints(sp, op) }; all.push(...partsOf(l)); return l; });
+    return strokeParts(lines, op, gs, inv, () => all.shift()).text;
+  };
+  const asDrawn = (list) => `${list.map((sp) => `${pt(sp.pts[0])} m ${sp.pts.slice(1).map((p) => `${pt(p)} l`).join(' ')}${isClosed(sp, op) ? ' h' : ''}`).join(' ')} S `;
+  const pt = (p) => { const q = apply(inv, p); return `${fmt(q[0])} ${fmt(q[1])}`; };
+  if (!job.sanitize && h <= 0.5) return thin(subs);
+  // (a Snapshot's: a part with no length draws a dot if its ends are round or square, or else nothing;
+  // and nothing if its dashes start with a gap)
+  const dot = (sp) => apartPoints(sp, op).length < 2;
+  if (job.sanitize) subs = subs.filter((sp) => !dot(sp) || (gs.cap && !(gs.dash && dashStart(gs.dash).k % 2) && (sp.pts.length > 1 || isClosed(sp, op))));
+  if (!subs.length) return '';
+  // (a Snapshot's: one whose middle is all outside the boxes loses nothing, and stays as it is)
+  const still = job.sanitize ? subs.filter((sp) => lineOf(sp, op).every((b, i, l) => { if (!i && l.length > 1) return true; const k = outsideRanges(l[Math.max(0, i - 1)], b, job.boxes); return k.length === 1 && k[0][0] === 0 && k[0][1] === 1; })) : [];
+  if (still.length === subs.length) return asDrawn(subs);
+  // See-through (or blended) lines painted at once must stay so, or they'd be darker where they cross:
+  // all of them as lines, or all of them as one shape.
+  const once = job.sanitize && (gs.seen < 1 || gs.blend || gs.maybeHidden);
+  // The thinnest lines (0 wide is as thin as a screen or printer can draw) have to stay lines: a shape
+  // that thin is next to nothing, or nothing.
+  if (job.sanitize && h < 0.05) {
+    // (dashes cut one by one are painted one by one, so they're made lines without dashes first)
+    if (once && gs.dash) {
+      const text = strokesOutside(job, subs.flatMap((sp) => (dot(sp) ? [sp] : dashesOf(sp, op, gs, inv))), 'S', inv, { gs: { ...gs, dash: null }, privateRes, here });
+      return text && `[] 0 d ${text}[${gs.dash.list.map(fmt).join(' ')}] ${fmt(gs.dash.from)} d `;
+    }
+    const dots = subs.filter(dot);
+    if (dots.length) {
+      subs = subs.filter((sp) => !dot(sp));
+      const shown = dots.map((sp) => sp.pts[0]).filter(([x, y]) => !job.boxes.some((b) => x >= b[0] && x <= b[2] && y >= b[1] && y <= b[3]));
+      const text = subs.length ? strokesOutside(job, subs, op, inv, { gs, privateRes, here }) : '';
+      const at = shown.map((p) => `${pt(p)} m ${pt(p)} l `).join('');
+      return at && !(once && /^[-.\d]/.test(text)) ? `${at}S ${text}` : at + text; // (painted at once, where it's lines)
+    }
+  }
+  // (and a thin line with a long sharp corner, or a dot, is as a thick one)
+  let fine = job.sanitize && h <= 0.5 ? subs.filter((sp) => apartPoints(sp, op).length > 1 && reachOf({ ...sp, pts: toPage ? sp.pts.map((p) => apply(toPage, p)) : sp.pts }, op, onPage) <= 1) : [];
+  if (fine.length === subs.length && (!once || !gs.dash)) return fineText(subs);
+  if (once) fine = [];
   const plain = [];
   let s = '';
   for (const sp of subs) {
+    if (fine.includes(sp)) continue;
+    if (!once && still.includes(sp)) { plain.push(sp); continue; }
     const shapes = strokeShapes([sp], op, gs, inv);
     const under = (p) => job.boxes.some((r) => polyMeetsBox(p, r));
-    if (!shapes.some(under)) { plain.push(sp); continue; }
-    const pt = (p) => { const q = apply(inv, p); return `${fmt(q[0])} ${fmt(q[1])}`; };
+    if (!once && !shapes.some(under)) { plain.push(sp); continue; }
     const put = (poly) => { if (poly.length > 2) s += `${pt(poly[0])} m ${poly.slice(1).map((p) => `${pt(p)} l`).join(' ')} h `; };
     for (const p of shapes) {
       if (!under(p)) { put(p); continue; }
       const b = bboxOf(p);
-      for (const cell of outsideCells(job.boxes, [b[0] - 1, b[1] - 1, b[2] + 1, b[3] + 1])) put(clipPolyToBox(p, cell));
+      for (const cell of outsideCells(job.boxes, [b[0] - 1, b[1] - 1, b[2] + 1, b[3] + 1], job.tilesDone)) put(clipPolyToBox(p, cell));
     }
   }
-  let out = plain.length ? thin(plain, []) : '';
+  let out = (plain.length ? strokeParts(plain, op, gs, inv, () => [[0, 1]]).text : '') + (fine.length ? fineText(fine) : '');
   if (s) {
-    let clear = '';
-    if (gs.seen !== gs.seenFill) { const nm = job.fresh('GS'); privateRes('ExtGState').set(N(nm), job.doc.context.obj({ Type: 'ExtGState', ca: gs.seen })); clear = `/${nm} gs `; }
+    let alpha = '';
+    if (gs.seen !== gs.seenFill) { const nm = job.fresh('GS'); privateRes('ExtGState').set(N(nm), job.doc.context.obj({ Type: 'ExtGState', ca: gs.seen })); alpha = `/${nm} gs `; }
     // (a color kind named by the drawing around this one: listed here as well, under a name of its own)
     let { space } = gs.ink;
     if (gs.ink.patOf && gs.ink.patOf !== here) throw new Error('This page has a thick patterned line that PlanMark can\'t cut.');
     if (gs.ink.cs && gs.ink.csOf !== here) { const nm = job.fresh('CS'); privateRes('ColorSpace').set(N(nm), gs.ink.cs); space = `/${nm} cs `; }
-    out += `q ${clear}${space}${gs.ink.color} ${s}f Q `;
+    out += `q ${alpha}${space}${gs.ink.color} ${s}f Q `;
   }
   return out;
 }
@@ -2207,19 +2621,7 @@ function trimPath(subs, op, gs) {
   if (/^[SsBb]/.test(op)) {
     const h = halfWidth(gs);
     for (const sp of subs) {
-      // How far from its middle this line can paint: half its width, or its sharpest corner.
-      let far = 1.5 * h;
-      if (gs.join === 0) {
-        const p = lineOf(sp, op);
-        for (let i = 1; i < p.length; i++) {
-          const n = i + 1 < p.length ? p[i + 1] : isClosed(sp, op) ? p[1] : null;
-          if (!n) continue;
-          const a = [p[i][0] - p[i - 1][0], p[i][1] - p[i - 1][1]];
-          const b = [n[0] - p[i][0], n[1] - p[i][1]];
-          const half = Math.sqrt(Math.max(0, (1 + (a[0] * b[0] + a[1] * b[1]) / ((Math.hypot(...a) * Math.hypot(...b)) || 1)) / 2));
-          if (half > 1e-6 && 1 / half <= gs.miter) far = Math.max(far, h / half);
-        }
-      }
+      const far = Math.max(1.5 * h, reachOf(sp, op, gs));
       const by = 1 + far;
       const v = grow(view.box, by);
       const around = [[-FAR, -FAR, FAR, v[1]], [-FAR, v[3], FAR, FAR], [-FAR, v[1], v[0], v[3]], [v[2], v[1], FAR, v[3]]];
@@ -2823,7 +3225,8 @@ function overlayOps(job, page, boxes, fontName) {
 }
 
 // byPage: Map(pageIndex → [{ rect, fill }]); fill null erases without drawing a box (Erase
-// Content). opts: { overlayText, approxWidth, keepAnnots (leave markups and form fields alone), hidden
+// Content). A Snapshot's trim: { sanitize, area (what's kept, a box), outline (or a polygon in it), cuts
+// (its slanted sides: see outlineCuts in content.js) }. opts: { overlayText, approxWidth, keepAnnots (leave markups and form fields alone), hidden
 // (the document's properties, bookmarks and attached files go too: see removeHidden) }.
 // Returns { bytes, count }; with hidden, count.hidden is { properties, bookmarks, attachments }.
 // background: work in short spells, letting the page respond in between (Snapshot trims this way
@@ -2833,7 +3236,7 @@ export async function applyRedactions(bytes, byPage, opts = {}) {
   try { return await redactNow(bytes, byPage, opts, pause); } finally { pause?.close(); }
 }
 
-async function redactNow(bytes, byPage, { overlayText = '', approxWidth, keepAnnots = false, polys = null, kinds = null, sanitize = false, area = null, whole = false, hidden = false } = {}, pause = null) {
+async function redactNow(bytes, byPage, { overlayText = '', approxWidth, keepAnnots = false, polys = null, kinds = null, sanitize = false, area = null, outline = null, cuts = [], whole = false, hidden = false } = {}, pause = null) {
   const doc = await PDFDocument.load(bytes, { updateMetadata: false });
   const font = overlayText ? await doc.embedFont(StandardFonts.HelveticaBold) : null;
   const total = { glyphs: 0, paths: 0, images: 0, annots: 0 };
@@ -2855,7 +3258,7 @@ async function redactNow(bytes, byPage, { overlayText = '', approxWidth, keepAnn
     job.pause = pause;
     job.polys = polys;
     job.sanitize = sanitize; // (a Snapshot's trim: see the forms, above)
-    job.area = area && norm4(area); // (and what's kept, for its patterns)
+    job.area = area && !outline ? norm4(area) : null; // (and what's kept, for its patterns)
     job.whole = whole; // (pictures touching a box go whole)
     if (kinds) Object.assign(job.kinds, kinds);
     job.fills = boxes0.map((b) => (b.fill === null ? null : b.fill || [0, 0, 0]));
@@ -2875,7 +3278,25 @@ async function redactNow(bytes, byPage, { overlayText = '', approxWidth, keepAnn
     const sp = keepAnnots ? splitOwned(node) : null;
     const streams = sp ? sp.mid.map((r) => doc.context.lookup(r)) : pageStreams(doc, node);
     const all = joinStreams(streams);
-    const out = (await rewriteContent(job, all, res, [1, 0, 0, 1, 0, 0], secure ? { view: inView(page) } : {})) || all;
+    // (a Snapshot's trim: what shows of it is what's in the area, and in its outline if that isn't a box)
+    const shown = area && { box: norm4(area), paths: outline ? [shapeOf([outline], true)] : [] };
+    let out = (await rewriteContent(job, all, res, [1, 0, 0, 1, 0, 0], secure ? { view: inView(page) } : shown ? { view: shown } : {})) || all;
+    // The sides of an outline that slant: each cut is a box in a space of its own, turned or slanted so
+    // that its sides run along the outline's. The drawing is gone through once for each, as if it were
+    // drawn in that space, so lines, letters and pictures are cut there just as at a straight side.
+    // (the hatch tiles are done: they were looked at with the whole outline, above)
+    if (cuts.length) {
+      await flushImages(job, 0);
+      job.tilesDone = true;
+      job.cuts = cuts;
+      job.area = null;
+      for (const { m, box } of cuts) {
+        Object.assign(job, { space: m, boxes: [box], fills: [null], isText: [false], took: [null] });
+        out = (await rewriteContent(job, out, res, m, {})) || out;
+        await flushImages(job, 0);
+      }
+      Object.assign(job, { space: null, cuts: null, boxes, fills: boxes0.map(() => null), isText: boxes0.map(() => false), took: boxes0.map(() => null) });
+    }
     if (secure && job.cut.has(out)) for (const st of streams) taint.add(st, boxes);
     for (const im of job.images) await redactImage(job, im);
     // Balance any q the drawing left open, then draw the boxes.

@@ -50,8 +50,10 @@ export async function prepareAsset(a) {
       const canvas = document.createElement('canvas');
       canvas.width = Math.ceil(vp.width);
       canvas.height = Math.ceil(vp.height);
-      await page.render({ canvasContext: canvas.getContext('2d'), viewport: vp, background: 'rgba(0,0,0,0)' }).promise;
+      const ctx = canvas.getContext('2d');
+      await page.render({ canvasContext: ctx, viewport: vp, background: 'rgba(0,0,0,0)' }).promise;
       if (stale()) return again();
+      if (fastEngine) a.solid = isSolid(ctx, Math.floor(vp.width), Math.floor(vp.height));
       a.w = vp1.width;
       a.h = vp1.height;
       a.baseScale = scale; // (a sharper picture of the part on screen is drawn when it's shown bigger: see sharpAsset)
@@ -71,6 +73,13 @@ export async function prepareAsset(a) {
     a.url = url;
   }
   return a;
+}
+
+// Whether a picture lets nothing of what's under it through (its last, part-covered dots aside).
+function isSolid(ctx, w, h) {
+  const d = new Uint32Array(ctx.getImageData(0, 0, Math.max(1, w), Math.max(1, h)).data.buffer);
+  for (let i = 0; i < d.length; i++) if (d[i] >>> 24 < 255) return false;
+  return true;
 }
 
 // Image URL for drawing on screen, or null while the asset is still being prepared.
@@ -112,7 +121,7 @@ const MAX_SIDE = 8192; // nor a longer side
 const BUDGET_PX = IS_WEBKIT ? 32e6 : 48e6; // all the sharp pictures together (the pages have their own)
 let budgetPx = BUDGET_PX;
 const KEEP_DOCS = 3; // PDF.js copies of the artwork kept open between drawings
-let sharp = []; // { a, s, crop: [u0, v0, u1, v1] (shares of the artwork, from its top left), url, px, best, room, at }
+let sharp = []; // { a, s, crop: [u0, v0, u1, v1] (shares of the artwork, from its top left), url, px, best, room, at, of: the bytes drawn }
 let retired = []; // replaced but still held: kept (and counted) until nothing holds them
 let wants = []; // { a, s, crop, key, pass }
 const latestPass = new WeakMap(); // key (a layer of markups) -> its newest drawing pass
@@ -122,6 +131,12 @@ let room = 0; // moves on whenever room may have been made
 let wantTimer = null;
 let working = false;
 let drawingFor = null; // the layer whose request is being drawn now
+// The apps' own engine (macOS, PDFium), which draws a part of a busy drawing many times quicker than
+// PDF.js, as it does the sheet's: open(bytes) gives { draw({ W, H, x, y, w, h }): the picture's rows as
+// [{ buf, h }], top to bottom (see __render in mac/main.swift), or throws; close() }, or null if it's not used.
+let fastEngine = null;
+export const setFastEngine = (open) => { fastEngine = open; };
+const FAST_WAIT = 6000; // ms (then PDF.js draws it instead)
 const openDocs = []; // assets whose PDF.js copy is open (a.pdfDoc), least recently used first
 
 const covers = (c, d) => c[0] <= d[0] + 1e-6 && c[1] <= d[1] + 1e-6 && c[2] >= d[2] - 1e-6 && c[3] >= d[3] - 1e-6;
@@ -129,11 +144,13 @@ const total = () => [...sharp, ...retired].reduce((n, e) => n + e.px, 0);
 const inUse = (e) => [...holders.values()].some((h) => h.held.has(e));
 
 // The part to draw and how sharp, for wanting the part `crop` of the artwork at `s` device pixels a
-// point: out to a grid of sixteenths (so a small scroll finds the same picture again), in steps 2^¼
-// apart (so zooming a little doesn't draw it again each time), no bigger than one picture may be.
+// point: out to a grid (so a small scroll finds the same picture again), in steps 2^¼ apart (so zooming a
+// little doesn't draw it again each time), no bigger than one picture may be. The grid is sixteenths of
+// the artwork, or finer where that's more than half of what's on screen: with sixteenths only, the
+// piece of a snapshot of nearly a whole sheet was many screens big deep in, and so couldn't be sharp.
 function plan(a, s, crop) {
-  const g = 16;
-  const c = [Math.floor(crop[0] * g) / g, Math.floor(crop[1] * g) / g, Math.ceil(crop[2] * g) / g, Math.ceil(crop[3] * g) / g];
+  const [gx, gy] = [0, 1].map((k) => { let g = 16; while (g < 4096 && 2 / g > crop[k + 2] - crop[k]) g *= 2; return g; });
+  const c = [Math.floor(crop[0] * gx) / gx, Math.floor(crop[1] * gy) / gy, Math.ceil(crop[2] * gx) / gx, Math.ceil(crop[3] * gy) / gy];
   const W = (c[2] - c[0]) * a.w;
   const H = (c[3] - c[1]) * a.h;
   const cap = Math.min(Math.sqrt(MAX_PX / Math.max(1e-6, W * H)), (MAX_SIDE - 2) / Math.max(1e-6, W), (MAX_SIDE - 2) / Math.max(1e-6, H));
@@ -141,7 +158,8 @@ function plan(a, s, crop) {
 }
 // A picture that answers the request: it covers the part on screen and is as sharp as the plan for
 // it, or is the best there was room for when the plan was the same.
-const answers = (e, crop, p) => covers(e.crop, crop) && (e.s >= p.need * 0.98 || (e.best >= p.need * 0.98 && e.room === room));
+// (one drawn from a Snapshot's quick copy only answers while that's still what there is)
+const answers = (e, crop, p) => e.of === (e.a.bytes || e.a.draft) && covers(e.crop, crop) && (e.s >= p.need * 0.98 || (e.best >= p.need * 0.98 && e.room === room));
 
 // A new drawing pass of the markups of `key` (a page's layer). Returns the pass number.
 export function beginSharpPass(key) {
@@ -279,7 +297,7 @@ async function drawWanted() {
       const roomNow = room; // (as it was when the size was worked out: if room is made while it's drawn, it's looked at again)
       if (s <= (a.baseScale || 1) * 1.05) continue;
       // One there already is as sharp as there's room for now: it's the best for now (not drawn again).
-      const have = sharp.filter((e) => e.a === a && covers(e.crop, w.crop)).sort((x, y) => y.s - x.s)[0];
+      const have = sharp.filter((e) => e.a === a && e.of === (a.bytes || a.draft) && covers(e.crop, w.crop)).sort((x, y) => y.s - x.s)[0];
       if (have && have.s >= s * 0.98) { have.best = p.need; have.room = roomNow; done.add(a); continue; }
       drawingFor = w.key;
       try {
@@ -308,15 +326,95 @@ function closeDoc(a) {
   const d = a.pdfDoc;
   a.pdfDoc = null;
   d?.then((doc) => doc.destroy()).catch(() => {});
+  a.fastDoc?.doc?.close();
+  a.fastDoc = null;
 }
-
-async function drawPart(a, s, crop) {
-  if (a.pending) await a.pending; // (before it's listed as open below, so it can't be dropped from the list meanwhile)
-  if (!a.bytes) throw new Error('No artwork');
+// Open now, and so kept; the ones not used for longest are closed.
+function opened(a) {
   const at = openDocs.indexOf(a);
   if (at >= 0) openDocs.splice(at, 1);
   openDocs.push(a);
-  while (openDocs.length > KEEP_DOCS) closeDoc(openDocs.shift()); // (the copies kept open stay few, failed drawings included)
+  while (openDocs.length > KEEP_DOCS) closeDoc(openDocs.shift());
+}
+
+// The same by the apps' engine, or null where it isn't used or can't. It draws on white, so only for
+// artwork that lets nothing through (a.solid: a Snapshot of a box has white behind it), or that is cut
+// to an outline we know (a.outline, as shares of the artwork: a Snapshot of a polygon).
+// It can also draw a Snapshot's quick copy, before its trim is done (only to show it: see prepareAsset).
+async function drawFast(a, s, crop) {
+  const bytes = a.bytes || a.draft;
+  if (!fastEngine || !bytes || a.noFast === bytes || !(a.solid || a.outline)) return null;
+  if (a.fastDoc?.of !== bytes) { a.fastDoc?.doc?.close(); a.fastDoc = { of: bytes, doc: fastEngine(bytes) }; }
+  const { doc } = a.fastDoc;
+  if (!doc) return null;
+  opened(a);
+  const [W, H] = [a.w * s, a.h * s];
+  const x0 = Math.floor(crop[0] * W);
+  const y0 = Math.floor(crop[1] * H);
+  const w = Math.max(1, Math.min(Math.ceil(W), Math.ceil(crop[2] * W)) - x0);
+  const h = Math.max(1, Math.min(Math.ceil(H), Math.ceil(crop[3] * H)) - y0);
+  let timer = null;
+  try {
+    const rows = await Promise.race([doc.draw({ W, H, x: x0, y: y0, w, h }), new Promise((_, no) => { timer = setTimeout(() => no(new Error('too slow')), FAST_WAIT); })]);
+    const url = (!a.outline && await rawPicture(rows, w, h)) || await pngPicture(rows, w, h, a.outline?.map(([u, v]) => [u * W - x0, v * H - y0]));
+    return { a, s, crop: [x0 / W, y0 / H, Math.min(1, (x0 + w) / W), Math.min(1, (y0 + h) / H)], url, px: w * h, best: 0, room: 0, at: performance.now(), of: bytes };
+  } catch (err) {
+    console.warn('Stamp artwork: PDF.js draws it instead of the system engine:', err?.message || err);
+    a.noFast = bytes;
+    a.fastDoc?.doc?.close();
+    a.fastDoc = null;
+    return null;
+  } finally { clearTimeout(timer); }
+}
+// Rows of pixels as a picture with nothing to work out (a BMP is the rows with a few words before
+// them: making a PNG of a screenful takes longer than drawing it). null if it can't be shown here.
+async function rawPicture(rows, w, h) {
+  const head = new DataView(new ArrayBuffer(122));
+  const n = w * h * 4;
+  head.setUint16(0, 0x424d);
+  const put = (at, v) => head.setUint32(at, v, true);
+  put(2, 122 + n); put(10, 122);
+  put(14, 108); put(18, w); head.setInt32(22, -h, true); // (a height below zero: the first row is the top one)
+  head.setUint16(26, 1, true); head.setUint16(28, 32, true); put(30, 3); put(34, n);
+  put(38, 2835); put(42, 2835);
+  put(54, 0xff); put(58, 0xff00); put(62, 0xff0000); put(66, 0); // (red, green, blue, as they come; no see-through)
+  put(70, 0x73524742); // (sRGB)
+  const url = URL.createObjectURL(new Blob([head.buffer, ...rows.map((r) => r.buf)], { type: 'image/bmp' }));
+  try {
+    const im = new Image();
+    im.src = url;
+    await im.decode(); // (also so that it shows at once)
+    if (im.naturalWidth === w && im.naturalHeight === h) return url;
+  } catch { /* not shown here: a PNG */ }
+  URL.revokeObjectURL(url);
+  return null;
+}
+async function pngPicture(rows, w, h, outline) {
+  const canvas = document.createElement('canvas');
+  try {
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    let y = 0;
+    for (const r of rows) { ctx.putImageData(new ImageData(new Uint8ClampedArray(r.buf), w, r.h), 0, y); y += r.h; }
+    if (outline) { // (see-through outside it)
+      ctx.globalCompositeOperation = 'destination-in';
+      ctx.beginPath();
+      outline.forEach(([px, py], i) => ctx[i ? 'lineTo' : 'moveTo'](px, py));
+      ctx.closePath();
+      ctx.fill('evenodd');
+    }
+    return URL.createObjectURL(await new Promise((ok, no) => canvas.toBlob((b) => (b ? ok(b) : no(new Error('No picture'))), 'image/png')));
+  } finally { canvas.width = canvas.height = 0; }
+}
+
+async function drawPart(a, s, crop) {
+  const fast = await drawFast(a, s, crop);
+  if (fast) return fast;
+  if (a.pending) await a.pending; // (before it's listed as open below, so it can't be dropped from the list meanwhile)
+  if (!a.bytes) throw new Error('No artwork');
+  opened(a); // (the copies kept open stay few, failed drawings included)
+  const { bytes } = a;
   if (!a.pdfDoc) {
     a.pdfDoc = pdfjsLib.getDocument({ data: a.bytes.slice(), isEvalSupported: false }).promise;
     a.pdfDoc.catch(() => { a.pdfDoc = null; }); // (tried again next time)
@@ -336,7 +434,7 @@ async function drawPart(a, s, crop) {
     const blob = await new Promise((ok, no) => canvas.toBlob((b) => (b ? ok(b) : no(new Error('No picture'))), 'image/png'));
     // The part really drawn (whole pixels), as shares of the artwork.
     const part = [x0 / vp.width, y0 / vp.height, Math.min(1, x1 / vp.width), Math.min(1, y1 / vp.height)];
-    return { a, s, crop: part, url: URL.createObjectURL(blob), px: canvas.width * canvas.height, best: 0, room: 0, at: performance.now() };
+    return { a, s, crop: part, url: URL.createObjectURL(blob), px: canvas.width * canvas.height, best: 0, room: 0, at: performance.now(), of: bytes };
   } finally {
     canvas.width = canvas.height = 0; // (its memory back now, not when it's collected)
   }

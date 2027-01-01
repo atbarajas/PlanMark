@@ -56,7 +56,7 @@ import { icon, hasIcon, hydrateIcons } from './icons.js';
 import { WHATS_NEW, whatsNewHtml, latestNotes, homeNewsHtml, allNotesHtml } from './whatsnew.js';
 import { TIPS, tipText, tipAt } from './tips.js';
 import { FEEDBACK, feedbackLinks } from './feedback.js';
-import { rectilinear, snapshotContent, snapshotImage, eraseContent, snapshotContentPoly, eraseContentPoly, transformContent, recolorContent, flattenLayers, whiteBehind, clipPageContent, fieldsIn, pdfPicture, cropPage, pictureCopy, blankCopy, inlineImages } from './content.js';
+import { snapshotContent, snapshotImage, eraseContent, snapshotContentPoly, eraseContentPoly, transformContent, recolorContent, flattenLayers, whiteBehind, clipPageContent, fieldsIn, pdfPicture, cropPage, pictureCopy, blankCopy, inlineImages } from './content.js';
 import { searchScale, pageInk, crop, trimToInk, turned, findMatches } from './symsearch.js';
 import { TS_KINDS, tsKind, tsDefaults } from './truescale.js';
 import { wordsIn, isMisspelled, allKnown, lookUp, suggestionsFor, addWord, removeWord, ignoreWord, setOwnWords, spellAvailable } from './spell.js';
@@ -91,6 +91,7 @@ import { QUICK_MARKS, QUICK_SHAPES, quickMark, quickHeight } from './quickmarks.
 import {
   DEFAULT_STAMPS, textStampTool, addAsset, getAsset, prepareAsset, kindOfFile, fillFields,
   toBase64Bytes, fromBase64Bytes, setAssetListener, releaseSharp, assetsReady,
+  setFastEngine,
 } from './stamps.js';
 import { INK_COLORS, SIG_FONTS, initialsOf, knockOutPaper, trimCanvas, canvasPng, markupsDigest } from './mysigs.js';
 import { MS_LEVELS, msAvailable, msStatus, msSignIn, msSignOut, shareIdFromUrl, slowedDown, slowedLast, waitWords } from './msgraph.js';
@@ -1733,6 +1734,33 @@ function nativeForLayers() {
   state.native = nativeLoad(key ? withLayerStates(state.baseBytes, state.layers, state.renamedLayers).catch(() => null) : state.baseBytes, key);
 }
 const nativeLayersOk = () => layersAsSaved() || (!!state.native && state.native.layerKey === layerKey());
+// The system engine for stamp artwork shown big (a pasted Snapshot: see stamps.js), so that it's sharp
+// about as soon after a zoom as the sheet under it.
+function fastArtwork(bytes) {
+  const n = HOST && nativeWanted() ? nativeLoad(bytes, '', null) : null;
+  if (!n) return null;
+  return {
+    async draw({ W, H, x, y, w, h }) {
+      const id = await n.ready;
+      if (!id) throw new Error('not opened');
+      // (strips drawn side by side, as the sheet's: see pageTaskRaw)
+      const strips = n.lanes > 1 && w * h > 200_000 ? Math.min(n.lanes, Math.ceil(h / 128)) : 1;
+      const sh = Math.ceil(h / strips);
+      const tStart = performance.now();
+      const rows = await Promise.all(Array.from({ length: Math.ceil(h / sh) }, async (_, i) => {
+        const rh = Math.min(sh, h - i * sh);
+        const r = await fetch(`/__render/page?${new URLSearchParams({ id, p: 0, W, H, x, y: y + i * sh, w, h: rh, pri: 1 })}`);
+        const buf = r.ok ? await r.arrayBuffer() : null;
+        if (buf?.byteLength !== w * rh * 4) throw new Error('no picture');
+        return { buf, h: rh };
+      }));
+      drawNote({ draw: 'snapshot', by: 'system', px: `${w}x${h}`, ms: Math.round(performance.now() - tStart) });
+      return rows;
+    },
+    close() { nativeClose(n); },
+  };
+}
+setFastEngine(fastArtwork); // (null from it: not in an app, or Fast Page Drawing is off)
 function nativeClose(n) {
   n?.ready.then((id) => id && fetch(`/__render/close?id=${id}`).catch(() => {}));
 }
@@ -29101,15 +29129,11 @@ async function vectorSnapshot(pv, r, poly) {
   const quick = await finish(await cropPage(printed, 0, r));
   return {
     bytes: quick,
-    // Returns { bytes, picture }: a polygon whose sides aren't all straight across or up and down
-    // can't be cut exactly (a clip would only hide what's beside its slanted sides), so it's kept as a
-    // picture of what shows inside it.
+    // Returns { bytes }. A polygon is cut exactly along its sides, slanted ones too. Where that can't be
+    // made sure of it throws, and the snapshot is kept as a picture (see finishSnapshot).
     trim: async () => {
       if (window.__planmarkTest?.trimDelay) await new Promise((ok) => setTimeout(ok, window.__planmarkTest.trimDelay)); // (tests: still trimming)
       if (window.__planmarkTest?.failTrim) throw new Error('trim failed (test)');
-      // (a slanted outline: drawn straight from the quick copy, masked to the outline pixel by pixel,
-      // so nothing that shows inside it is lost to cutting first)
-      if (poly && !rectilinear(poly)) return { bytes: await pictureCopy(quick, 200, poly), picture: true };
       return { bytes: await finish(await snapshotContent(printed, 0, r, standardWidth, null, false, { background: true, poly })) };
     },
     withFields,
@@ -29153,7 +29177,8 @@ async function screenPicture(asset, pv, r, poly) {
     const one = pv.pdfPage.getViewport({ scale: 1 });
     const q = [[r[0], r[1]], [r[2], r[3]]].map((p) => one.convertToViewportPoint(...p));
     if (asset.url) return png;
-    Object.assign(asset, { url: URL.createObjectURL(new Blob([png], { type: 'image/png' })), w: Math.abs(q[0][0] - q[1][0]), h: Math.abs(q[0][1] - q[1][1]), baseScale: scale, quickPicture: true });
+    Object.assign(asset, { url: URL.createObjectURL(new Blob([png], { type: 'image/png' })), w: Math.abs(q[0][0] - q[1][0]), h: Math.abs(q[0][1] - q[1][1]), baseScale: scale, quickPicture: true, solid: !poly });
+    if (poly) { const k = [Math.min(q[0][0], q[1][0]), Math.min(q[0][1], q[1][1])]; asset.outline = poly.map((p) => { const v = one.convertToViewportPoint(p[0], p[1]); return [(v[0] - k[0]) / asset.w, (v[1] - k[1]) / asset.h]; }); } // (shares of it, from its top left)
     return png; // (also put on the clipboard for other apps straight away: see contentTool)
   } catch (err) { console.warn('Snapshot screen picture not made:', err); }
   return null;
