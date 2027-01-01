@@ -24,6 +24,8 @@
 //   late     Ctrl+Tab and Undo while the pages are being changed: this PDF stays in front, no other is touched; and a
 //            changed PDF that can't be read leaves everything as it was
 //   moved    the pages put in another order just as Slip Sheet starts (as many as before): not done, no sheet is replaced
+//   undoing  while Undo is still loading the pages it puts back: no Slip Sheet window, no other tab, no save; Undo again and a page
+//            change come after it; and one that can't be loaded leaves everything as it was
 //   merge    a set whose new revisions go into the same PDF; two at once; a later one over them
 // Run with serve.py running: node tests/ui-plan-change.js [case ...]
 const { chromium } = require('playwright');
@@ -533,6 +535,33 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
         check(/^Not done/.test(await p.textContent('#hint')), `${how}: not done, and said`, await p.textContent('#hint'));
         check(same(text2, text.map((_, i) => text[sw(i)])) && same(items2, items.map(([id, g, ...r]) => [id, sw(g), ...r])), `${how}: every sheet is still there with its own markups`, [text2.map((x) => x.slice(0, 40)), items2]);
       }
+    },
+    undoing: async () => {
+      const t = await start('undoing'); const { p, check, said } = t;
+      await t.open(await t.make(JOB), 'Other.pdf');
+      await t.open(await t.make([...JOB, { id: 'r0', type: 'rect', page: 0, rect: [100, 100, 200, 160], color: '#e03131', width: 1, opacity: 1, subject: 'Box' }]), 'Job.pdf');
+      // Each sheet's number, and the markups on it.
+      const look = () => p.evaluate(async () => { const s = window.planmark.state; const out = []; for (const g of s.pages) out.push([(await g.pdfPage.getTextContent()).items.map((i) => i.str).join(' ').match(/C-\d+/)[0], s.items.filter((i) => i.page === g.index && i.type !== 'viewport').map((i) => i.id).sort().join()]); return out; });
+      const move = (a, b) => p.evaluate(([x, y]) => { window.planmark.movePageForTest(x, y); }, [a, b]);
+      const at = (want) => p.waitForFunction((v) => window.planmark.state.items.find((i) => i.id === 'r0').page === v && document.querySelector('#busy').hidden, want);
+      const was = await look();
+      await move(0, 1); await at(1); const once = await look(); await move(1, 2); await at(2); const twice = await look();
+      check(same(once, [was[1], was[0], was[2]]) && same(twice, [was[1], was[2], was[0]]), 'two page moves', [was, once, twice]);
+      await p.evaluate(() => { window.__loadDocGate = async () => { const l = window.__late; if (!l) return; window.__late = null; await new Promise((ok) => { window.__go = ok; }); if (l === 'broken') throw new Error('made to fail'); }; });
+      const hold = async (how) => { await p.evaluate((h) => { window.__late = h; window.__go = null; }, how); await p.keyboard.press('Control+z'); await p.waitForFunction(() => window.__go); };
+      await hold('broken'); const n = said.length; await p.evaluate(() => window.__go());
+      for (let i = 0; i < 100 && said.length === n; i++) await p.waitForTimeout(50);
+      check(/Couldn't undo/.test(said.at(-1)) && same(await look(), twice), 'one that fails: said, and all as it was', [said.at(-1), await look()]);
+      await hold('slow');
+      await t.run('slipSheet'); await p.waitForTimeout(300); check(!await p.$('#slipDlg[open]'), 'Slip Sheet waits'); await t.close();
+      await p.keyboard.press('Control+Tab'); check(await p.evaluate(() => window.planmark.state.fileName) === 'Job.pdf', 'this PDF stays in front');
+      const dl = p.waitForEvent('download', { timeout: 1000 }).then(() => true, () => false); await p.keyboard.press('Control+s'); check(!await dl, 'not saved half undone');
+      await p.keyboard.press('Control+z'); await p.evaluate(() => window.__go()); await at(0); await p.waitForTimeout(300); // (the markups come first, then the pages)
+      check(same(await look(), was), 'Undo pressed again meanwhile: both are undone', await look());
+      await p.keyboard.press('Control+y'); await at(1); await p.waitForTimeout(200);
+      await hold('slow'); await move(2, 0); await p.evaluate(() => window.__go()); await at(1); await p.waitForTimeout(300);
+      check(same(await look(), [was[2], was[0], was[1]]), 'a page moved meanwhile: moved after it, each sheet with its markups', await look());
+      await t.run('slipSheet'); check(await p.waitForSelector('#slipDlg[open]').then(() => true), 'then Slip Sheet opens'); await t.close();
     },
     // Each new revision goes into the same PDF, in front of the old sheet (the other sheets' pages move down).
     merge: async () => {

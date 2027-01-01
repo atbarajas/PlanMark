@@ -879,7 +879,31 @@ async function restore(from, to) {
   putBack(s);
   for (const p of state.pages) p.formKey = '';
   if (state.sel && !find(state.sel.id)) state.sel = null;
-  if (s.bytes !== state.baseBytes) { pagesChanged(); await loadDoc(s.bytes, true); }
+  if (s.bytes !== state.baseBytes) {
+    // A page change undone: until its PDF is loaded, the markups are already those of other pages. So it
+    // goes as a page change does: this PDF stays in front, isn't saved, and page changes wait for it.
+    const release = holdDoc('Undoing…');
+    let over;
+    undoing = new Promise((ok) => { over = ok; });
+    pageOpQueue = Promise.allSettled([pageOpQueue, undoing]);
+    pageOpsRunning++;
+    try {
+      pagesChanged();
+      if (!await loadDoc(s.bytes, true)) throw new Error('The PDF couldn\'t be shown.');
+    } catch (err) {
+      putBack(to.pop()); // (as it was before, and the step can be tried again)
+      from.push(s);
+      renderAll();
+      console.error(err);
+      alert(`Couldn't undo or redo that step.\n\n${err.message || err}`);
+      return;
+    } finally {
+      pageOpsRunning--;
+      undoing = null;
+      release();
+      over();
+    }
+  }
   keepTaking();
   renderBookmarks();
   updatePageNav();
@@ -893,8 +917,10 @@ async function restore(from, to) {
 // own, which starts a new redo list, so the lists are taken only after it)
 // (Not in the middle of a page change: it's made from the PDF as it was when it started.)
 const midPageChange = () => { if (!pageOpsRunning) return false; $('#hint').textContent = 'One moment: the pages are being changed…'; return true; };
-const undo = () => { if (midPageChange()) return undefined; finishEdit(); return restore(undoStack, redoStack); };
-const redo = () => { if (midPageChange()) return undefined; finishEdit(); return restore(redoStack, undoStack); };
+// (Pressed again while one is still loading its pages: done after it.)
+let undoing = null;
+const undo = () => { if (undoing) return undoing.then(undo); if (midPageChange()) return undefined; finishEdit(); return restore(undoStack, redoStack); };
+const redo = () => { if (undoing) return undoing.then(redo); if (midPageChange()) return undefined; finishEdit(); return restore(redoStack, undoStack); };
 
 // `refresh` just redraws the title and tabs (switching documents); otherwise d=true is an edit.
 function markDirty(d = true, refresh = false) {
@@ -14879,7 +14905,7 @@ function insertPdfBytes(fileBytes, at = state.currentPage + 1, pick = null) {
 // revision. Markups other apps made (Bluebeam, Foxit) are made PlanMark markups first so they come too.
 let slip = null; // the dialog's files and rows while it's open
 async function slipSheetDialog() {
-  if (!state.pdf) return;
+  if (!state.pdf || midPageChange()) return; // (its rows go by page number)
   slip = { files: [], rows: [], current: null };
   const at = { tab: active, turn: pageTurn(active) }; // (the PDF, and its pages as they are: what the rows go by)
   const dlg = $('#slipDlg');
