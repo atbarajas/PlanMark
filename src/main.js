@@ -881,11 +881,11 @@ async function restore(from, to) {
   if (state.sel && !find(state.sel.id)) state.sel = null;
   if (s.bytes !== state.baseBytes) {
     // A page change undone: until its PDF is loaded, the markups are already those of other pages. So it
-    // goes as a page change does: this PDF stays in front, isn't saved, and page changes wait for it.
+    // goes as a page change does: this PDF stays in front, isn't saved, and no page change
+    // starts (see pageOp: the pages on screen, which it would go by, are about to be others).
     const release = holdDoc('Undoing…');
     let over;
     undoing = new Promise((ok) => { over = ok; });
-    pageOpQueue = Promise.allSettled([pageOpQueue, undoing]);
     pageOpsRunning++;
     try {
       pagesChanged();
@@ -900,8 +900,8 @@ async function restore(from, to) {
     } finally {
       pageOpsRunning--;
       undoing = null;
+      over(); // (an Undo waiting goes first, before a file waiting to open)
       release();
-      over();
     }
   }
   keepTaking();
@@ -919,8 +919,9 @@ async function restore(from, to) {
 const midPageChange = () => { if (!pageOpsRunning) return false; $('#hint').textContent = 'One moment: the pages are being changed…'; return true; };
 // (Pressed again while one is still loading its pages: done after it.)
 let undoing = null;
-const undo = () => { if (undoing) return undoing.then(undo); if (midPageChange()) return undefined; finishEdit(); return restore(undoStack, redoStack); };
-const redo = () => { if (undoing) return undoing.then(redo); if (midPageChange()) return undefined; finishEdit(); return restore(redoStack, undoStack); };
+const afterUndoing = (again) => { const tab = active; return undoing.then(() => (active === tab ? again() : undefined)); };
+const undo = () => { if (undoing) return afterUndoing(undo); if (midPageChange()) return undefined; finishEdit(); return restore(undoStack, redoStack); };
+const redo = () => { if (undoing) return afterUndoing(redo); if (midPageChange()) return undefined; finishEdit(); return restore(redoStack, undoStack); };
 
 // `refresh` just redraws the title and tabs (switching documents); otherwise d=true is an edit.
 function markDirty(d = true, refresh = false) {
@@ -14646,6 +14647,7 @@ function movePage(from, to) {
 // Page edits run one after another: each reloads the document, and two at once would collide.
 let pageOpQueue = Promise.resolve();
 function pageOp(label, fn, focusPage = null, need = 'modify') {
+  if (undoing) { midPageChange(); return Promise.resolve(); }
   const tab = active; // (the PDF it's for, whichever is in front when its turn comes)
   const go = () => runPageOp(tab, label, fn, focusPage, need);
   pageOpQueue = pageOpQueue.then(go, go);
