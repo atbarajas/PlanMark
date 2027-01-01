@@ -11483,9 +11483,9 @@ test('legends: the rows PlanMark tells Bluebeam are the very ones Bluebeam write
     ['flag', { rect: [100, 100, 116, 116], text: 'Review' }, 22, 'Count', 1, C],
   ];
   const vp = { id: 'vp', type: 'viewport', page: 0, rect: [0, 0, 600, 800], color: '#1c62b9', scale: SCALE_20, name: 'Sheet' };
-  const live = async (items) => {
+  const live = async (items, on = plain) => {
     const lg = { id: 'lg', type: 'legend', page: 0, rect: [400, 600, 580, 700], scope: 'page', color: '#000000' };
-    const od = await PDFDocument.load(await exportPdf(plain, [vp, ...items, lg]));
+    const od = await PDFDocument.load(await exportPdf(on, [vp, ...items, lg]));
     const plainOf = (v) => (v instanceof PDFArray ? v.asArray().map((x) => plainOf(od.context.lookup(x) ?? x)) : v?.asNumber ? v.asNumber() : v?.decodeText ? v.decodeText() : v?.entries ? Object.fromEntries(v.entries().map(([k, x]) => [k.decodeText(), plainOf(x)])) : String(v));
     const a = od.getPage(0).node.Annots().asArray().map((r) => od.context.lookup(r)).find((d) => d.get(N('NM'))?.decodeText?.() === 'lg').lookup(N('BSILegend'));
     return a ? plainOf(a) : null;
@@ -11503,10 +11503,20 @@ test('legends: the rows PlanMark tells Bluebeam are the very ones Bluebeam write
   await pic('a radius (Bluebeam adds up its length)', base('radius', { pts: [[100, 100], [120, 100]] }));
   await pic('a dimension with words of its own (counted there, its length added up here)', base('dim', { pts: [[100, 100], [190, 100], [100, 120]], text: '12 ft' }));
   await pic('a length along a slope', base('measure', { ...line, slope: { v: 2, as: 'ratio' } }));
+  await pic('an area on a gentle slope', base('area', { ...quad, slope: { v: 4, as: 'pct' } }));
   await pic('a volume', base('volume', { ...quad, depth: 2 }));
   await pic('a callout with no box border (a group there)', base('callout', { ...call, noBox: true }));
   await pic('markups grouped by hand', base('line', { id: 'g1', ...line, group: 'g' }), base('line', { id: 'g2', ...line, group: 'g' }));
   await pic('text boxes that say different things (a row each there)', base('text', { id: 'a', ...words, width: 1, subject: 'T' }), base('text', { id: 'b', ...words, width: 1, subject: 'T', text: 'OTHER' }));
+  // Another app's markup of the same subject, left in the PDF as it is: PlanMark's legend doesn't count it, Bluebeam would.
+  const withOther = async (subj) => {
+    const d = await PDFDocument.load(plain);
+    d.getPage(0).node.addAnnot(d.context.register(d.context.obj({ Type: 'Annot', Subtype: 'Square', Rect: [300, 300, 340, 340], F: 4, C: [1, 0, 0], Subj: PDFString.of(subj) })));
+    return d.save();
+  };
+  const curb = [base('rect', { id: 'c', subject: 'Curb', ...box })];
+  eq(await live(curb, await withOther('Curb')), null, "another app's markup of a listed subject");
+  ok(await live(curb, await withOther('Fence')), "another app's markup of another subject: live");
   // Amounts and units always agree: live when Bluebeam's own amount is the one shown, whoever chose the unit,
   // and a picture when Preferences shows it in another (Bluebeam goes by the markup's unit or its scale's).
   const pipe = (more = {}) => base('measure', { id: 'p', subject: 'Pipe', pts: [[100, 100], [172, 100]], ...more });
@@ -11518,7 +11528,19 @@ test('legends: the rows PlanMark tells Bluebeam are the very ones Bluebeam write
     eq(await totals(pipe({ lenUnit: 'm' }), pave({ areaUnit: 'sy' })), ['6.1 m', '44.44 sq yd'], 'units picked for the markup itself');
     eq((await totals(base('polylength', { pts: [[100, 100], [172, 100], [172, 172]], bend: [0.4, -0.3] }), pave({ bend: [0.3, 0, -0.2, 0] })))?.length, 2, 'curved sides, saved as points along them');
     eq(await totals(pave({ cutouts: [[[110, 210], [146, 210], [146, 246], [110, 246]]] })), ['300 sf'], 'less its cut-out');
+    // Left out of legends by hand, but Bluebeam would count it with the others: a picture, whatever its own
+    // amount (a slope, no scale, words of its own…).
+    const out = { noLegend: true, pts: [[100, 300], [172, 300]] };
+    eq(await totals(pipe(), pipe({ id: 'p2', ...out, subject: 'Old pipe' })), ['20 ft'], 'left out, another subject: live');
+    eq(await totals(pipe(), pipe({ id: 'p2', ...out })), null, 'left out');
+    eq(await totals(pipe(), pipe({ id: 'p2', ...out, slope: { v: 10, as: 'pct' } })), null, 'left out, on a slope');
+    eq(await totals(pipe(), pipe({ id: 'p2', ...out, lenUnit: 'm' })), null, 'left out, in another unit');
+    eq(await totals(pipe(), pipe({ id: 'p2', ...out, group: 'g' }), base('line', { id: 'z', ...line, group: 'g' })), null, 'left out, in a group');
+    eq(await totals(pipe(), pipe({ id: 'p2', pts: [[100, 300], [172, 300]], unsure: true })), null, 'an AI markup not kept yet, which no legend counts');
+    eq(await totals(pipe(), pipe({ id: 'p2', pts: [[100, 300], [172, 300]], lenUnit: 'm' })), null, 'one look in two units');
     setUnitPrefs({ len: 'm', area: 'sy' });
+    eq(await totals(pipe({ slope: { v: 0.32, as: 'ratio' } })), null, 'the same number in the other unit by chance');
+    eq(await totals(pipe({ lenUnit: 'ft' }), pipe({ id: 'p2', ...out })), null, 'left out, with other units in Preferences');
     eq([await totals(pipe()), await totals(pave()), await totals(pipe(), pave())], [null, null, null], 'other units in Preferences: a picture');
     eq(await totals(pipe({ lenUnit: 'm' }), pave({ areaUnit: 'sy' })), ['6.1 m', '44.44 sq yd'], 'the same units picked for the markup: live');
     eq(await totals(pipe({ lenUnit: 'ft' })), ['20 ft'], 'the markup\'s own unit over Preferences');

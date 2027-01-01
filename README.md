@@ -2656,7 +2656,8 @@ panel under **From other apps**.
   numbers stay as PlanMark saved them: a tally by status, author or layer, markups picked or left out by hand,
   and one with radius, volume or grade measurements, dimensions with words of their own, lengths along a slope,
   measurements shown in other units (Preferences), symbols of your own, grouped markups, or looks Bluebeam
-  isn't known to count.
+  isn't known to count. So does one Bluebeam would add more to: another markup just like a listed one that
+  the legend doesn't count, or another app's markup with a listed subject.
 
 ## Keeping your work safe
 

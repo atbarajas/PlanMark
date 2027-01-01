@@ -20,7 +20,7 @@ import './pdfrepair.js'; // before any PDF is read: see pdfrepair.js
 import { UNIT_IN, displayBaseUnit, AREA_UNITS, VOLUME_UNITS, areaKey, SCALE_PRESETS, ratioToInchesPerPt, inchesPerPtToRatio, scaleLabel, FTIN_DENOMS } from './units.js';
 import { labelSizeOf, cloudSizeOf, cloudTipsAt, markerScale, cloudNames, measureEnds, setMeasureEnds, primitives, primPoints, stampFrame, borderDash, linePatternOf, patternLines, padOf, lineHeightOf, isTextBox, textFont, textRuns, setTextRuns, textBoxLeaders, textBoxLeaderLines, turnedTextBox, setKeptLookSource, setLineTypeReader, keptAssetOf, textTurns, legendRows, legendTotals, legendAllRows, linkVisible, subjectOf, dimGeom, symbolPieces, symbolFromPieces, PART_DROP, hatchId, FILL_PATTERNS, BLUEBEAM_SHAPES, LINE_FADES, ownBoxShape, boxShapePieces } from './shapes.js';
 import { BUILTIN_TILES, tilePattern, specFromTile, specId, cleanSpec, clipSpec } from './hatch.js';
-import { measureInfo, polyArea, TYPE_NAMES, oldSheets, setPageCount } from './measure.js';
+import { measureInfo, polyArea, slopeFactor, TYPE_NAMES, oldSheets, setPageCount } from './measure.js';
 import { withPages } from './planchange.js';
 import { bbox, expand, normRect, uid, frameMatrix, applyM, bentPoints, bendArc, bendThrough, hasBends, FINE_ARC } from './geometry.js';
 import { sanitizeText, textWidth, FACE_NAMES, installedFontsReady, loadFace, markUnusable, coverageRuns, fontProblem, familyOfPs, installedFamily, loadFallback } from './fonts.js';
@@ -1642,6 +1642,18 @@ function bbLegendKey(d, unit, cloud = null) {
   if ([12, 39, 40].includes(type)) { const e = ends(true); return e && { ...out, ...e }; }
   return out;
 }
+// The subjects of markups already on the pages (had: each page's annotations), not replies or status notes: page -> [subject].
+function otherSubjects(pages, had) {
+  const out = new Map();
+  had.forEach((refs, i) => {
+    const list = refs.map((x) => pages[i].node.context.lookup(x)).filter((d) => d instanceof PDFDict && !['/Link', '/Widget', '/Popup'].includes(String(d.get(N('Subtype'))))
+      && !(d.has(N('IRT')) && String(d.get(N('RT'))) !== '/Group')).map((d) => { const s = d.lookup(N('Subj')); return s?.decodeText ? s.decodeText() : ''; });
+    if (list.length) out.set(i, list);
+  });
+  return out;
+}
+// A unit by one name, however it's worded ("sf", "sq ft"; "sq m", "m²").
+const unitName = (u) => { const t = String(u || '').trim().toLowerCase().replace(/^(\w+)²$/, 'sq $1'); return { "'": 'ft', '"': 'in', sf: 'sq ft', sy: 'sq yd', si: 'sq in' }[t] || t; };
 // What Bluebeam adds up for a length or area as it's saved, from its points and its own /Measure: { value, unit }.
 // null when that isn't known: no scale, a separate vertical scale, or two units at once (feet and inches).
 function savedAmount(d, area) {
@@ -1658,7 +1670,7 @@ function savedAmount(d, area) {
 }
 // The legend's /BSILegend (as a plain object), or null when Bluebeam couldn't keep it current.
 // saved: each markup's annotation as written, by id ({ d, clouds }; absent: not written here).
-function bsiLegend(it, items, pageCount, saved) {
+function bsiLegend(it, items, pageCount, saved, others = new Map()) {
   if (it.groupBy || it.source === 'toolset' || it.countLayer) return null; // (it.layer is only where the legend sits)
   // Markups picked by hand (a legend of chosen markups, or some left out): Bluebeam counts every
   // markup of a kind, so it would put them back. A picture keeps the legend as chosen.
@@ -1667,40 +1679,62 @@ function bsiLegend(it, items, pageCount, saved) {
   // (A row with all its markups left out isn't listed: an RFI pin's or an as-built stamp's, which no legend
   // counts. Nor is a row unticked in this legend.)
   const shown = (x) => !x.hidden && !(x.out?.length && !x.members.length);
-  // A markup's key, its name and what Bluebeam adds up for it: null when it can't be in a live legend
-  // (a group is a row of its own there: a symbol of your own, a shape only PlanMark has, markups grouped by hand).
-  const keyOf = (m) => {
+  // The row Bluebeam would put a markup in, whatever it adds up for it: null when that isn't known (a group
+  // is a row of its own there: a symbol of your own, a shape only PlanMark has, markups grouped by hand).
+  const keyOf = (m, unit = '') => {
     const s = saved.get(m.id);
     if (!s || m.group || s.grouped || (m.type === 'symbol' && m.parts?.length) || ownBoxShape(m)) return null;
-    // (Bluebeam adds up a radius's length and a grade's, where PlanMark counts them, and has a volume its own way)
-    if (m.type === 'radius' || m.type === 'grade' || m.type === 'volume') return null;
-    const info = measureInfo(items, m);
-    const measured = info && m.type !== 'count' && m.type !== 'angle' && Number.isFinite(info.value);
-    // A length or area goes in only when Bluebeam's own amount for it is the one PlanMark's legend shows:
-    // not in other units (Preferences), along a slope, or for a dimension with words of its own, which it counts.
-    const own = measured ? savedAmount(s.d, m.type === 'area') : null;
-    if (measured && !(own && Math.abs(own.value - info.value) <= Math.max(0.005, Math.abs(info.value) * 0.001))) return null;
-    const key = bbLegendKey(s.d, m.type === 'angle' ? '°' : own ? own.unit : 'Count', s.cloud);
-    return key && { key, name: JSON.stringify(key), quantity: m.type === 'count' ? m.pts.length : own ? info.value : 1 };
+    return bbLegendKey(s.d, unit, s.cloud);
   };
-  const keys = new Map(); // name -> { key, quantity }
+  // What a counted markup adds to its row, { unit, quantity }: null when Bluebeam would add up anything else.
+  const amountOf = (m) => {
+    // (Bluebeam adds up a radius's length and a grade's, where PlanMark counts them, and its total for a volume hasn't matched)
+    if (m.type === 'radius' || m.type === 'grade' || m.type === 'volume') return null;
+    if (m.type === 'count') return { unit: 'Count', quantity: m.pts.length };
+    if (m.type === 'angle') return { unit: '°', quantity: 1 };
+    const info = measureInfo(items, m);
+    if (!info || !Number.isFinite(info.value)) return { unit: 'Count', quantity: 1 };
+    // A length or area: Bluebeam has to get PlanMark's own amount from it, in the same unit. So not with other
+    // units in Preferences, not along a slope, and not with words of its own (Bluebeam only counts those).
+    if (info.plan || slopeFactor(m.slope) !== 1 || (m.type === 'dim' && m.text)) return null;
+    const own = savedAmount(saved.get(m.id).d, m.type === 'area');
+    if (!own || unitName(own.unit) !== unitName(info.unit) || Math.abs(own.value - info.value) > Math.max(0.005, Math.abs(info.value) * 1e-4)) return null;
+    return { unit: own.unit, quantity: info.value };
+  };
+  const keys = new Map(); // the row, whatever its unit -> { key, unit, quantity }
+  const counted = new Set();
   for (const r of all.filter(shown)) {
     const words = new Set();
     for (const m of r.members) {
-      const k = keyOf(m);
-      if (!k) return null;
-      if (k.key.Contents !== undefined) words.add(k.key.Contents);
+      const name = keyOf(m);
+      const a = name && amountOf(m);
+      if (!a) return null;
+      counted.add(m.id);
+      if (name.Contents !== undefined) words.add(name.Contents);
       if (words.size > 1) return null; // (one row here, a row for each wording there)
-      if (keys.has(k.name)) keys.get(k.name).quantity += k.quantity;
-      else keys.set(k.name, { key: k.key, quantity: k.quantity });
+      const k = JSON.stringify(name);
+      const row = keys.get(k);
+      if (!row) keys.set(k, { key: keyOf(m, a.unit), ...a });
+      else if (row.unit !== a.unit) return null; // (one look in two units: not known to be two rows there)
+      else row.quantity += a.quantity;
     }
   }
   if (!keys.size) return null;
-  // Bluebeam counts every markup with a listed key, so one this legend leaves out stands in the way.
-  for (const r of all) for (const m of [...(r.out || []), ...(shown(r) ? [] : r.members)]) { const k = keyOf(m); if (k && keys.has(k.name)) return null; }
   // (every page but old sheets kept behind their new revision, which PlanMark leaves out too)
   const old = it.scope === 'all' ? oldSheets(items, pageCount) : null;
   const pages = it.scope === 'all' ? Array.from({ length: pageCount }, (_, i) => i).filter((i) => !old.has(i)) : it.scope === 'pages' ? [...(it.pages || [])].sort((a, b) => a - b) : [it.page];
+  // Bluebeam counts every markup on those pages that belongs in a listed row, so any this legend doesn't count
+  // (left out by hand, unticked, not kept yet…) stands in the way, whatever its own amount. One whose row
+  // isn't known does too when it has a listed row's subject.
+  const subjects = new Set([...keys.values()].map((x) => x.key.AdditionalData[0]));
+  const on = new Set(pages);
+  for (const m of items) {
+    if (counted.has(m.id) || !on.has(m.page) || m.id === it.id || m.type === 'viewport' || m.type === 'field' || m.type === 'link') continue;
+    const name = keyOf(m);
+    if (name ? keys.has(JSON.stringify(name)) : subjects.has(annotSubject(m))) return null;
+  }
+  // (nor another app's markup, left in the PDF as it is: PlanMark's legends count only its own)
+  if (pages.some((i) => others.get(i)?.some((s) => subjects.has(s)))) return null;
   return {
     MajorVersion: 1, MinorVersion: 0, NameID: nmLetters(it.id), Title: 'Legend', DescriptionColumn: 'Subject',
     AdditionalColumns: ['DescriptionColumn', 'QuantityColumn', 'Units'], PageRangeType: 2, PageRange: pages,
@@ -2995,6 +3029,7 @@ export async function exportPdf(baseBytes, items, { getAsset, layers, layerState
 function writeMarkupAnnots(doc, res, list, layerRefs, { items = list, bbOrder = null, columnData = null, add }) {
   const ctx = doc.context;
   const pages = doc.getPages();
+  const had = pages.map((p) => p.node.lookupMaybe(ANNOTS, PDFArray)?.asArray().slice() || []); // (other apps' markups)
   const made = []; // grouped markups as written, for writeGroups
   const counts = new Map(); // a page's counts of one name, as written, for writeCounts
   const legends = []; // written last, from the markups they count as saved
@@ -3046,8 +3081,9 @@ function writeMarkupAnnots(doc, res, list, layerRefs, { items = list, bbOrder = 
   writeGroups(ctx, made);
   writeTextFonts(doc, res);
   writeCounts(ctx, counts);
+  const others = legends.length ? otherSubjects(pages, had) : null;
   for (const { it, annot } of legends) { // a live legend in Bluebeam, where it can be one
-    const bsi = bsiLegend(it, items, pages.length, saved);
+    const bsi = bsiLegend(it, items, pages.length, saved, others);
     if (bsi) { annot.set(N('BSILegend'), pdfValue(ctx, bsi)); annot.set(N('IT'), N('StampSnapshot')); annot.delete(N('Name')); }
   }
   return toWrite;
