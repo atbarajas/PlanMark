@@ -240,6 +240,23 @@ const sheet = (n, title, ...versions) => ({ id: n, number: n, title, versions })
       await t.stamp();
       same((await t.stamps('both.pdf')).map((x) => x[1].split('|')[3]), ['No changes', 'Has field changes'], 'once it can, it is stamped with them');
     },
+    // Its version couldn't be read when the window opened: it can't be answered or stamped from that list.
+    unknown: async () => {
+      const t = await open('unknown');
+      await t.window(); await t.fill(); await t.page.click('#abSuggest'); await t.page.click('#abClose');
+      await t.page.waitForSelector('#asBuiltDlg:not([open])', { state: 'attached' });
+      let away = true;
+      await t.page.route('**/__host', (route) => { const m = route.request().postDataJSON(); return away && m.cmd === 'fileInfo' && /both\.pdf$/.test(m.path || '') ? route.fulfill({ json: { error: 'Not reachable.' } }) : route.continue(); });
+      await t.window();
+      same([(await t.rows()).map((r) => /can't be checked for changes/.test(r[3])), await t.page.$$eval('#abBody select', (l) => l.map((x) => x.disabled))], [[true, true, false, false], [true, true, false, false]], 'its sheets say so, and can\'t be answered');
+      const theirs = Buffer.concat([t.bytes('both.pdf'), Buffer.from('\n% theirs\n')]);
+      await t.theirs('both.pdf', theirs);
+      away = false;
+      await t.stamp();
+      same([await t.page.isDisabled('#abStamp'), theirs.equals(t.bytes('both.pdf')), (await t.stamps('c4.pdf')).length], [true, true, 1], 'the others are stamped, and it is left alone, also when stamping again');
+      await t.page.click('#abClose'); await t.window();
+      same((await t.rows()).slice(0, 2).map((r) => r.slice(1, 3)), [['Missing', 'no'], ['Missing', 'yes']], 'opened again, its sheets are listed with the answers they had');
+    },
     // The set changes while its last PDF is being prepared, or while the set itself is being saved.
     during: async () => {
       const t = await open('during');

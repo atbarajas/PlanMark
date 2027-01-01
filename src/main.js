@@ -34047,13 +34047,17 @@ const abOn = (f, page) => (f?.items || []).filter((it) => it.page === page);
 // A field change: any markup but what PlanMark or the set puts there.
 const abMarks = (f, page) => abOn(f, page).filter((it) => !it.asBuilt && !it.superseded && !isPlainAsBuilt(it) && !it.hidden && !NO_COMMENT.has(it.type)).length + (f?.foreign?.[page]?.length || 0);
 
+// (without its version on disk, nothing could tell later that it's still the PDF someone answered for:
+// it's listed as not readable, and can't be answered, stamped or cleared until the window is opened again)
 async function abRead(path) {
+  const known = (disk) => { if (!disk) throw new Error('it can\'t be checked for changes just now. Close this window and open it again when the folder can be reached'); return disk; };
   try {
     const disk = await diskStamp(path); // (before reading: a change made meanwhile counts as unseen)
     const s = findOpen(path);
     // An open tab shows the file as it was opened: one that's behind the file on disk isn't used, unless
     // it has changes of its own (and those stop the stamping).
-    if (s && get(s, 'pdf') && (get(s, 'dirty') || abSameFile(get(s, 'fileStamp'), disk))) return { items: get(s, 'items'), foreign: get(s, 'foreign') || [], disk: get(s, 'fileStamp') };
+    if (s && get(s, 'pdf') && (get(s, 'dirty') || abSameFile(get(s, 'fileStamp'), disk))) return { items: get(s, 'items'), foreign: get(s, 'foreign') || [], disk: known(get(s, 'fileStamp')) };
+    known(disk);
     const { bytes } = await readPath(path);
     const res = await importPdf(bytes, () => '#1c62b9');
     return { items: res.items.map(normalizeItem), foreign: res.foreignCount ? await listForeign(res.bytes) : [], pages: res.pageCount, disk };
@@ -34353,7 +34357,7 @@ async function abEach(job, rows, what, edit) {
     } finally { d?.pdf.destroy(); }
     if (moved) { problems.push('The rest were left alone too. Stamp or remove again: the newer set is opened first.'); break; }
     // (one that wasn't changed or written stays as it was read: the next try is checked against that)
-    if (changed || wrote || !files.get(path)?.disk) files.set(path, await abRead(path));
+    if (changed || wrote) files.set(path, await abRead(path));
     // Answers were about the PDF as it was: every sheet in it is asked about again.
     if (changed) { abForget(path); forgot = true; }
   }
