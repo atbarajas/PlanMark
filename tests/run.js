@@ -9211,13 +9211,58 @@ test('a scale carried to a new sheet of another size, or turned, keeps every rea
     const v = { id: 'v', type: 'viewport', page: 0, rect: [0, 0, 792, 612], scale: sc, profile: { pt: [72, 72], sta: 0, elev: 10 } };
     const c = carriedScale(v, T, at(oldPage), at(newPage));
     eq(c.scale.label, label, `${size} turned ${rotate}`);
-    eq(c.profile.pt, map([72, 72]), 'its known point goes with the drawing');
+    // (stations run across the sheet as it's shown: turned, the same point would read another station and elevation)
+    if (rotate) eq([c.profile, c.lost], [undefined, ['profile']], 'a profile isn\'t carried onto a turned sheet');
+    else {
+      eq(c.profile.pt, map([72, 72]), 'its known point goes with the drawing');
+      const [a, b] = [profileAt(v, 0, [220, 300]), profileAt({ ...v, ...c }, 0, map([220, 300]))];
+      near(b.sta, a.sta, 0.05, 'a third point: station'); near(b.elev, a.elev, 0.05, 'and elevation');
+    }
     eq(!!c.resized, label !== sc.label, 'said to have changed only when it did');
     const was = long(v, 0, 0);
     const now = withRotations(() => rotate, () => lines.map(([a, b]) => realLength(map(a), map(b), c.scale, 0)));
     was.forEach((n, i) => near(now[i] / n, 1, 1e-4, `line ${i + 1}`));
   }
   eq(carriedScale({ type: 'viewport', page: 0 }, [2, 0, 0, 2, 0, 0], {}, {}), {}, 'an area with no scale has none to change');
+});
+
+test('a scale carried to a stretched or turned sheet: what was doubtful stays with its own direction, and coordinates only where they still read right', () => {
+  const one = { inchesPerPt: 1, display: 'ft', label: '1" = 6\'' };
+  const go = (scale, T, turn = 0, unit = 1) => carriedScale({ type: 'viewport', page: 0, scale }, T, { turn: 0, unit }, { turn, unit: 1 }).scale;
+  const xy = (s) => [s.doubt?.x, s.doubt?.y, s.doubt?.unknown];
+  eq(xy(go({ ...one, doubt: { label: 'a', x: 2, y: 1 } }, [1, 0, 0, 2, 0, 0])), [2, 2, undefined], 'one scale both ways, stretched: both are off');
+  eq(xy(go({ ...one, doubt: { label: 'a', x: 1, y: 1, unknown: 'x' } }, [1, 0, 0, 2, 0, 0])), [1, 1, 'xy'], 'nor can either be checked');
+  eq(xy(go({ ...one, doubt: { label: 'a', x: 2, y: 1 } }, [2, 0, 0, 2, 0, 0])), [2, 1, undefined], 'still one scale: as it was');
+  for (const y of [3, 1]) {
+    const two = { ...one, yInchesPerPt: y, xLabel: 'X', yLabel: 'Y', doubt: { label: 'a', x: 2, y: 1, unknown: 'x' } };
+    eq(xy(go(two, [1, 0, 0, 1, 0, 0], 90)), [1, 2, 'y'], `two scales, turned: they change places (V ${y})`);
+    eq(xy(go(two, [1, 0, 0, 1, 0, 0], 180)), [2, 1, 'x'], 'upside down: they don\'t');
+  }
+  const v = { type: 'viewport', page: 0, scale: one, coords: { a: { pt: [0, 0], e: 1000, n: 1000 }, b: { pt: [100, 0], e: 1100, n: 1000 } } };
+  for (const [T, kept] of [[[2, 0, 0, 2, 5, 9], true], [[0, 1, -1, 0, 30, 0], true], [[1, 0, 0, 2, 0, 0], false]]) {
+    const c = carriedScale(v, T, {}, {});
+    eq([!!c.coords, c.lost], [kept, kept ? undefined : ['coords']], `${T}`);
+    if (kept) { const q = coordTransform(c).at([T[2] * 100 + T[4], T[3] * 100 + T[5]]); near(q.e, 1000, 0.05, 'a third point: E'); near(q.n, 1100, 0.05, 'N'); }
+  }
+});
+
+test('curved takeoffs carried onto a stretched sheet come to the same quantities', async () => {
+  const scale = { inchesPerPt: 12, display: 'ft', label: '1 pt = 1\'' };
+  const box = (T) => ({ id: `v${T}`, type: 'viewport', page: 0, rect: [-5000, -5000, 5000, 5000], scale: T ? carriedScale({ scale, page: 0 }, T, {}, {}).scale : scale });
+  const area = { pts: [[100, 100], [300, 100], [300, 20], [100, 20]], bend: [0.5, 0, -0.2, 0], cutouts: [[[150, 50], [180, 50], [180, 80]]] };
+  for (const it of [base('polylength', { pts: [[100, 100], [300, 100], [350, 180]], bend: [0.5, -0.3] }), base('area', area), base('volume', { ...area, depth: 12 })]) {
+    const was = measureInfo([box()], it);
+    for (const T of [[1, 0, 0, 2, 0, 0], [1.5, 0, 0, 1, 10, 20], [0, 1.3, -1, 0, 400, 0]]) {
+      const c = sets.moveItem(it, (p) => [+(T[0] * p[0] + T[2] * p[1] + T[4]).toFixed(3), +(T[1] * p[0] + T[3] * p[1] + T[5]).toFixed(3)], 0);
+      near(measureInfo([box(T)], c).value / was.value, 1, 3e-4, `${it.type} ${T}`);
+      ok(!c.bend && c.pts.length > 50, 'its curves are short straight sides now');
+      const back = (await roundTrip(await fetchBytes('../samples/sample-plan.pdf'), [c])).items.find((i) => i.type === it.type);
+      near(measureInfo([box(T)], back).value / was.value, 1, 4e-4, 'saved and opened again');
+    }
+    eq(sets.moveItem(it, (p) => [p[0] * 2, p[1] * 2], 0).bend, it.bend, 'an even size: still curves');
+    eq(sets.moveItem(it, (p) => [-p[1] + 400, p[0]], 0).bend, it.bend, 'turned: still curves');
+  }
+  eq(sets.moveItem(base('line', { pts: [[0, 0], [100, 0]], bend: [0.5] }), (p) => [p[0], p[1] * 2], 0).type, 'polyline', 'an arc');
 });
 
 test('lining up on another paper size: fitted evenly, or the size it was', async () => {

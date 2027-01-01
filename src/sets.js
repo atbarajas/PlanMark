@@ -10,7 +10,7 @@
 // This module has the logic only (reading sheet numbers off pages, matching new drawings to sheets,
 // revision numbering, carrying markups forward); main.js has the panel and dialogs.
 
-import { uid, normRect } from './geometry.js';
+import { uid, normRect, hasBends, bentPoints } from './geometry.js';
 import { mul, inv, apply, renderMapped } from './compare.js';
 
 export const SET_EXT = 'planmarkset';
@@ -565,8 +565,23 @@ async function alignByImage(oldPage, newPage, base) {
   return mul(inv(F.dev), mul(shift, mul(F.dev, base)));
 }
 
+// Is the drawing stretched more one way than the other?
+const uneven = (map) => {
+  const [o, x, y] = [[0, 0], [1000, 0], [0, 1000]].map(map);
+  const [a, b] = [[x[0] - o[0], x[1] - o[1]], [y[0] - o[0], y[1] - o[1]]];
+  const [la, lb] = [Math.hypot(...a), Math.hypot(...b)];
+  return Math.abs(la / lb - 1) >= 0.001 || Math.abs(a[0] * b[0] + a[1] * b[1]) >= 0.001 * la * lb;
+};
+
 export function moveItem(it, map, page, extra = {}) {
   const c = JSON.parse(JSON.stringify(it));
+  // A curved side is part of a circle; stretched, it isn't one any more. It goes along as many short straight
+  // sides (a degree each), which follow the drawing and come to the same quantity.
+  if (['line', 'polyline', 'polylength', 'polygon', 'area', 'volume', 'cloud'].includes(c.type) && hasBends(c) && uneven(map)) {
+    c.pts = bentPoints(c.pts, c.bend, ['polygon', 'area', 'volume', 'cloud'].includes(c.type), Math.PI / 180);
+    delete c.bend; delete c.segLabels; // (no length on each little side)
+    if (c.type === 'line') c.type = 'polyline';
+  }
   c.id = uid();
   c.page = page;
   if (c.pts) c.pts = c.pts.map(map);

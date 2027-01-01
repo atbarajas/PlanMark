@@ -21490,10 +21490,19 @@ function uncropPages() {
 function carryScale(it, c, T, oldPage, newPage, sheet, resized) {
   const at = (p) => ({ turn: p.rotate || 0, unit: p.userUnit || 1 });
   const k = carriedScale(it, T, at(oldPage), at(newPage));
-  for (const f of ['scale', 'profile', 'coords']) if (k[f]) c[f] = k[f];
-  if (k.resized) resized.set(sheet, [...(resized.get(sheet) || []), `${it.scale.label} is now ${k.scale.label}`]);
+  for (const f of ['scale', 'profile', 'coords']) if (k[f]) c[f] = k[f]; else if (k.lost?.includes(f)) delete c[f];
+  const said = [...(k.resized ? [`${it.scale.label} is now ${k.scale.label}`] : []),
+    ...(k.lost || []).map((f) => (f === 'coords' ? 'set its coordinates again' : 'set its profile’s known point again'))];
+  if (said.length) resized.set(sheet, [...(resized.get(sheet) || []), ...said]);
 }
-const resizedText = (resized) => `The drawing isn't the same size on ${resized.size === 1 ? 'this new sheet' : 'these new sheets'} as on the old one, so the scale was changed with it. Your quantities stay the same:\n\n${[...resized].slice(0, 12).map(([n, w]) => `${n}: ${w.slice(0, 4).join('; ')}${w.length > 4 ? '…' : ''}`).join('\n')}${resized.size > 12 ? `\n…and ${resized.size - 12} more` : ''}\n\nCheck ${resized.size === 1 ? 'it' : 'them'} against the scale printed on the new sheet before you measure more.`;
+function resizedText(resized) {
+  const one = resized.size === 1;
+  const all = [...resized.values()].flat();
+  const list = [...resized].slice(0, 12).map(([n, w]) => `${n}: ${w.slice(0, 4).join('; ')}${w.length > 4 ? '…' : ''}`).join('\n') + (resized.size > 12 ? `\n…and ${resized.size - 12} more` : '');
+  const lost = all.some((w) => /^set its/.test(w)) ? '\n\nA profile’s stations or coordinates that couldn’t go along, as they would read wrong on a turned or stretched sheet, were left off the new one.' : '';
+  if (!all.some((w) => !/^set its/.test(w))) return `The drawing is turned or stretched on ${one ? 'this new sheet' : 'these new sheets'}. Your quantities stay the same.${lost}\n\n${list}`;
+  return `The drawing isn't the same size on ${one ? 'this new sheet' : 'these new sheets'} as on the old one, so the scale was changed with it. Your quantities stay the same:\n\n${list}${lost}\n\nCheck ${one ? 'it' : 'them'} against the scale printed on the new sheet before you measure more.`;
+}
 
 // A copy of a markup moved onto the stitched page (map: its sheet's points → the new page's).
 function stitchedCopy(it, map, page) {

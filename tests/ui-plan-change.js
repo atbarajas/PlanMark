@@ -304,6 +304,20 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
       check(told() === 1, 'and the new scale is said', said);
       const now = await p.evaluate(() => window.planmark.state.items.filter((i) => i.type === 'viewport').map((v) => [v.page, v.scale.label]));
       check(same(now.filter((x) => x[0] === 1 || x[0] === 2).sort(), [[1, '1" = 12.5\''], [2, '1" = 25\'']]), 'the old sheet keeps its own', now);
+      // Stretched more one way, with a curved pipe and known coordinates.
+      const wide = path.join(root, 'Wide.pdf');
+      fs.writeFileSync(wide, Buffer.from(await p.evaluate(async (bytes) => {
+        const { PDFDocument } = await import('/vendor/pdf-lib.esm.min.js');
+        const d = await PDFDocument.load(new Uint8Array(bytes));
+        for (const g of d.getPages()) g.scale(1, 1.5);
+        return [...await d.save()];
+      }, [...fs.readFileSync(REV)])));
+      await t.open(await t.make(JOB.map((i) => (i.type === 'viewport' ? { ...i, coords: { a: { pt: [0, 0], e: 1000, n: 1000 }, b: { pt: [100, 0], e: 1100, n: 1000 } } } : i.id === 'pipe' ? { ...i, type: 'polylength', bend: [0.4] } : i))));
+      await t.slip('keep', wide); r = await t.look();
+      check(r.total === 'Total: $0.00', 'a stretched sheet with a curved pipe: no change in price', r);
+      check(said.some((m) => /set its coordinates again/.test(m) && /were left off/.test(m)), 'and it says the coordinates were left off', said.at(-1));
+      const left = await p.evaluate(() => window.planmark.state.items.filter((i) => i.type === 'viewport' && i.page === 1).map((v) => !!v.coords));
+      check(left.length && !left[0], 'they are', left);
       // A set, its clock in California, in the evening.
       const dir = path.join(root, 'size'); fs.mkdirSync(dir);
       fs.writeFileSync(path.join(dir, 'Job.pdf'), Buffer.from(job)); fs.copyFileSync(big, path.join(dir, 'New.pdf'));
