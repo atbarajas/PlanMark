@@ -317,13 +317,19 @@ function revuWords(it, at, s, rot, { dir = null, v = 0, part = false } = {}) {
   const color = it.textColor || it.color;
   const w = Math.max(...lines.map((x) => textWidth(x, fs)));
   const top = v + ((lines.length - 1) * lh) / 2;
+  const M = dir && !it.lblLevel ? revuAlong(to, dir, rot) : frameMatrix(to, rot);
+  const r = [-w / 2 - 2, top - (lines.length - 1) * lh - fs * 0.28, w / 2 + 2, top + fs * 0.85];
   const out = [];
-  if (off && Math.hypot(off[0], off[1]) > 8) out.push({ k: 'path', cmds: [['M', at], ['L', to]], stroke: it.color, width: 0.5, dash: [2, 2], opacity: 0.7 });
+  if (off && Math.hypot(off[0], off[1]) > 8) { // (up to the words, not through them: there's nothing behind them to hide it)
+    const u = -(off[0] * M[0] + off[1] * M[1]); const v = -(off[0] * M[2] + off[1] * M[3]); // (the usual place, from the words)
+    const k = Math.min(u > 0 ? r[2] / u : u < 0 ? r[0] / u : Infinity, v > 0 ? r[3] / v : v < 0 ? r[1] / v : Infinity);
+    if (k < 1) out.push({ k: 'path', cmds: [['M', at], ['L', k > 0 ? [to[0] - off[0] * k, to[1] - off[1] * k] : to]], stroke: it.color, width: 0.5, dash: [2, 2], opacity: 0.7 });
+  }
   out.push({
-    k: 'text', M: dir && !it.lblLevel ? revuAlong(to, dir, rot) : frameMatrix(to, rot), fs, color,
+    k: 'text', M, fs, color,
     lines: lines.map((x, i) => ({ u: -textWidth(x, fs) / 2, v: top - i * lh, s: x })),
     // (nothing drawn behind the words: only what is dragged to move them)
-    bg: { r: [-w / 2 - 2, top - (lines.length - 1) * lh - fs * 0.28, w / 2 + 2, top + fs * 0.85], color: '#ffffff', opacity: 0 },
+    bg: { r, color: '#ffffff', opacity: 0 },
     ...(part ? {} : { mlabel: true }),
   });
   return out;
