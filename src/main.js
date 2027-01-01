@@ -15004,12 +15004,13 @@ async function runSlipSheet(files, rows, opts) {
   const date = today();
   let carried = 0;
   let lined = 0;
+  const unsure = []; // new sheets where the drawing's place couldn't be told
   const resized = new Map(); // new sheet -> its scales that changed with the drawing's size
   const opened = [];
   const planTo = new Map(); // each carried markup's copy on the new sheet, by that page and its id
   let plan = null; // the plan change this starts, with the quantities before it
   const ok = await pageOp('Slip sheeting…', async (bytes) => {
-    carried = 0; lined = 0; resized.clear(); planTo.clear();
+    carried = 0; lined = 0; unsure.length = 0; resized.clear(); planTo.clear();
     let out = bytes;
     let count = n;
     const imp = [];
@@ -15046,11 +15047,13 @@ async function runSlipSheet(files, rows, opts) {
         busy(`Slip sheeting: lining up ${r.number || `page ${r.target + 1}`}…`);
         const al = await alignSheets(oldPage, newPage).catch(() => null);
         if (al) { T = al.T; if (al.how && al.how !== 'same') lined++; }
+        if ((!al || al.unsure) && state.items.some((it) => it.page === r.target && !it.superseded && it.type !== 'link' && it.type !== 'field')) unsure.push(r.number || slipPageName(r.target));
       }
       r.map = pageMapper(oldPage, newPage, T);
       r.T = T;
       r.from = `${slipPageName(r.target)} (before slip sheet ${date})`;
     }
+    if (unsure.length) { busy(null); if (!confirm(unsureText(unsure))) return null; busy('Slip sheeting…'); }
     const extras = () => {
       const add = [];
       for (const r of rows) add.push(...r.own.map((it) => normalizeItem({ ...clone(it), id: uid(), page: r.final })));
@@ -15107,6 +15110,7 @@ async function runSlipSheet(files, rows, opts) {
   if (carried) parts.push(`${carried} markup${carried === 1 ? '' : 's'} copied to the new sheets`);
   if (lined) parts.push(`lined up ${lined} sheet${lined === 1 ? '' : 's'} whose drawing had moved`);
   if (leftBehind) parts.push(`${leftBehind} markup${leftBehind === 1 ? '' : 's'} from another app couldn't be copied`);
+  if (unsure.length) parts.push(`check where the markups are on ${listSheets(unsure)}`);
   $('#hint').textContent = `${parts.join(', ')}. ${plan ? PLAN_KEPT : ''}Undo puts it all back.`;
   if (resized.size) alert(resizedText(resized));
 }
@@ -21494,6 +21498,12 @@ function carryScale(it, c, T, oldPage, newPage, sheet, resized) {
   const said = [...(k.resized ? [`${it.scale.label} is now ${k.scale.label}`] : []),
     ...(k.lost || []).map((f) => (f === 'coords' ? 'set its coordinates again' : 'set its profile’s known point again'))];
   if (said.length) resized.set(sheet, [...(resized.get(sheet) || []), ...said]);
+}
+const listSheets = (names) => names.slice(0, 12).join(', ') + (names.length > 12 ? ` and ${names.length - 12} more` : '');
+// A new sheet on another paper size where nothing says how the drawing was put on it: asked before anything changes,
+// as the markups may end up beside what they measure, with the same quantities.
+function unsureText(names) {
+  return `PlanMark can't tell where the drawing is on the new paper size of ${listSheets(names)}.\n\nIt can copy the markups to the same spot on the page, but that may not be the same spot on the drawing. The quantities would look right even if the markups are in the wrong place.\n\nCopy them anyway, and check them yourself? Cancel stops here, without the new sheets.`;
 }
 function resizedText(resized) {
   const one = resized.size === 1;
@@ -35342,6 +35352,7 @@ async function applyDrawingsHeld(rows, opts, letGo) {
   let merged = 0;
   let behind = 0;
   let lined = 0;
+  const unsure = []; // sheets where the drawing's place on the new one couldn't be told
   const resized = new Map(); // sheet number -> its scales that changed with the drawing's size
   const report = []; // what the revision report lists, one entry per page added
   const date = opts.date;
@@ -35352,6 +35363,7 @@ async function applyDrawingsHeld(rows, opts, letGo) {
     if (opts.align && opts.carry && al?.how && al.how !== 'same') lined++;
     return { al, T: opts.align && al ? al.T : pageMatrix(oldPage, newPage), cmpT: al ? al.T : pageMatrix(oldPage, newPage) };
   };
+  const carries = (it) => !it.superseded && !it.asBuilt && it.type !== 'link' && it.type !== 'field'; // (goes along to the new sheet)
   // Which page of which loaded PDF each page of a document is now (pages get inserted as we go).
   const pageSrc = (d) => (d.src ||= Array.from({ length: d.pdf.numPages }, (_, i) => ({ pdf: d.pdf, i })));
   const pageOf = (d, i) => { const q = pageSrc(d)[i]; return q.pdf.getPage(q.i + 1); };
@@ -35443,10 +35455,11 @@ async function applyDrawingsHeld(rows, opts, letGo) {
         const { al, T, cmpT } = await lineUp(oldPage, newPage);
         Object.assign(rep1, { oldPage, newPage, T: cmpT, al: opts.align && opts.carry ? al : null });
         if (opts.carry) {
+          if (opts.align && al?.unsure && old.items.some((it) => it.page === at + 1 && carries(it))) unsure.push(sheet.number);
           const map = pageMapper(oldPage, newPage, T);
           const hasVp = own.some((it) => it.type === 'viewport');
           for (const it of [...old.items]) {
-            if (it.page !== at + 1 || it.superseded || it.asBuilt || it.type === 'link' || it.type === 'field' || (it.type === 'viewport' && hasVp)) continue;
+            if (it.page !== at + 1 || !carries(it) || (it.type === 'viewport' && hasVp)) continue;
             const c = moveItem(it, map, at, it.type === 'viewport' ? {} : { carriedFrom: from });
             if (it.type === 'viewport') carryScale(it, c, T, oldPage, newPage, sheet.number, resized);
             old.items.push(c);
@@ -35463,11 +35476,12 @@ async function applyDrawingsHeld(rows, opts, letGo) {
         const { al, T, cmpT } = await lineUp(oldPage, newPage);
         Object.assign(rep1, { oldPage, newPage, T: cmpT, al: opts.align && opts.carry ? al : null });
         if (opts.carry) {
+          if (opts.align && al?.unsure && old.items.some((it) => it.page === prev.page && carries(it))) unsure.push(sheet.number);
           const map = pageMapper(oldPage, newPage, T);
           const hasVp = nd.items.some((it) => it.type === 'viewport' && it.page === r.page);
           const over = [];
           for (const it of [...old.items]) {
-            if (it.page !== prev.page || it.superseded || it.asBuilt || it.type === 'link' || it.type === 'field' || (it.type === 'viewport' && hasVp)) continue;
+            if (it.page !== prev.page || !carries(it) || (it.type === 'viewport' && hasVp)) continue;
             const c = moveItem(it, map, r.page, it.type === 'viewport' ? {} : { carriedFrom: from });
             if (it.type === 'viewport') carryScale(it, c, T, oldPage, newPage, sheet.number, resized);
             nd.items.push(c);
@@ -35492,6 +35506,11 @@ async function applyDrawingsHeld(rows, opts, letGo) {
         d.items.push({ ...supersededStamp(await pageOf(d, v.page), v.page), author: me(), created: nowIso() });
         touched.add(pathOf(v));
       }
+    }
+    if (unsure.length) {
+      busy(null);
+      if (!confirm(unsureText(unsure))) { await undoAll(); $('#hint').textContent = 'No drawings were added. To add them without the markups, turn off carrying them forward.'; return; }
+      busy('Updating the set…');
     }
     // Every PDF is made first, so one that can't be stops this before any file is changed.
     const outs = [];
@@ -35518,6 +35537,7 @@ async function applyDrawingsHeld(rows, opts, letGo) {
     if (behind) parts.push(`${behind} older revision${behind === 1 ? '' : 's'} put behind the current one`);
     if (merged) parts.push(`${merged} put with the old sheet in its PDF`);
     if (lined) parts.push(`lined up ${lined} sheet${lined === 1 ? '' : 's'} whose drawing had moved`);
+    if (unsure.length) parts.push(`check where the markups are on ${listSheets(unsure)}`);
     if (planned) parts.push('the quantities before the change were kept (Review › Plan change)');
     if (reportPath) {
       const { bytes, name } = await readPath(reportPath);

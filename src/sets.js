@@ -420,6 +420,8 @@ function otherFits(fromPage, toPage) {
 // to new-page ones; dx, dy (points, +x right and +y up as the sheet is drawn) and scale say how far
 // the drawing moved. how: 'text' (matched the words both revisions have), 'image' (matched the
 // linework, for scans), 'same' (it didn't move) or null (couldn't tell: same spot on the page).
+// unsure: the sheet is another size, and neither the words nor the linework say how the drawing was put on it,
+// so T is a guess. Ask before anything is placed by it.
 export async function alignSheets(oldPage, newPage) {
   const base = pageMatrix(oldPage, newPage);
   const out = (T, how) => {
@@ -434,21 +436,46 @@ export async function alignSheets(oldPage, newPage) {
     if (how && Math.hypot(r.dx, r.dy) < 1 && Math.abs(s - 1) < 0.001 && Math.abs(Math.hypot(C[2], C[3]) - 1) < 0.001) return { ...r, T: base, how: 'same', dx: 0, dy: 0, scale: 1 };
     return r;
   };
+  // On another paper size, the drawing may have been stretched to it, fitted to it evenly (24x36 on
+  // 11x17), or have stayed the size it was.
+  const others = otherFits(oldPage, newPage);
+  let tied = null; // ways the words can't tell apart (they're all in one row, say)
   try {
-    // On another paper size, the drawing may have been stretched to it, fitted to it evenly (24x36 on
-    // 11x17), or have stayed the size it was: whichever the most words agree on.
-    let best = null;
-    for (const M of [base, ...otherFits(oldPage, newPage)]) {
-      const t = await alignByText(oldPage, newPage, M);
-      if (t && !(best?.n >= t.n)) best = t;
+    const found = [];
+    for (const M of [base, ...others]) { const t = await alignByText(oldPage, newPage, M); if (t) found.push(t); }
+    if (found.length) {
+      // Nearly the most words, then the closest to them: words near each other fit a wrong size too, but not exactly.
+      const most = Math.max(...found.map((t) => t.n));
+      const near = found.filter((t) => t.n >= most * 0.9).sort((x, y) => x.off - y.off);
+      const rivals = near.filter((t) => t.off <= near[0].off * 2 + 0.1 && farApart(oldPage, t.T, near[0].T));
+      if (!rivals.length) return out(near[0].T, 'text');
+      tied = [near[0], ...rivals].map((t) => t.T);
     }
-    if (best) return out(best.T, 'text');
   } catch { /* no text layer */ }
   try {
-    const m = await alignByImage(oldPage, newPage, base);
-    if (m) return out(m, 'image');
+    if (!others.length) {
+      const m = await alignByImage(oldPage, newPage, base);
+      if (m?.moved) return out(m.T, 'image');
+    } else {
+      const found = [];
+      const ways = tied || [base, ...others];
+      for (const M of ways) { const m = await alignByImage(oldPage, newPage, M); if (m) found.push(m); }
+      found.sort((x, y) => y.s - x.s);
+      const [m] = found;
+      if (found.length === ways.length && m.s >= 0.6 && !found.some((q) => q.s > m.s * 0.85 && farApart(oldPage, q.T, m.T))) return out(m.T, 'image');
+    }
   } catch { /* couldn't render */ }
-  return { T: base, how: null, dx: 0, dy: 0, scale: 1 };
+  return { T: base, how: null, dx: 0, dy: 0, scale: 1, ...(others.length ? { unsure: true } : {}) };
+}
+
+// Whether two ways of placing a page put any part of it in clearly different spots.
+function farApart(page, A, B) {
+  const v = page.getViewport({ scale: 1, rotation: 0 });
+  return [[0, 0], [v.width, 0], [0, v.height], [v.width, v.height]].some(([x, y]) => {
+    const p = v.convertToPdfPoint(x, y);
+    const [a, b] = [apply(A, p), apply(B, p)];
+    return Math.hypot(a[0] - b[0], a[1] - b[1]) > 3;
+  });
 }
 
 // Words and numbers that appear once on each revision (room names, notes, dimensions…) are pinned
@@ -499,10 +526,13 @@ async function alignByText(oldPage, newPage, base) {
     const den = ins.reduce((s, [a]) => s + (a[0] - ox) ** 2 + (a[1] - oy) ** 2, 0);
     sc = den ? num / den : 1;
   }
-  return { T: mul([sc, 0, 0, sc, nx - sc * ox, ny - sc * oy], base), n: best.n };
+  // off: how far the words still are from where this puts them, on average.
+  const off = mean(ins, ([a, b]) => Math.hypot(sc * (a[0] - ox) + nx - b[0], sc * (a[1] - oy) + ny - b[1]));
+  return { T: mul([sc, 0, 0, sc, nx - sc * ox, ny - sc * oy], base), n: best.n, off };
 }
 
 // For scans (no text): slide the old linework over the new until they overlap best. Shift only.
+// Returns { T, s, moved }: s is how much of it overlaps there (0 to 1); null if there's too little to go by.
 async function alignByImage(oldPage, newPage, base) {
   const b = newPage.getViewport({ scale: 1, rotation: 0 });
   const render = async (k) => {
@@ -550,7 +580,6 @@ async function alignByImage(oldPage, newPage, base) {
     const s = score(C, dx, dy);
     if (s > best.s + 1e-9) best = { s, dx, dy };
   }
-  if (!best.dx && !best.dy) return null;
   // Closer: four times the detail, around the best spot.
   const F = await render(kc * 4);
   let fine = { s: score(F, 0, 0), dx: 0, dy: 0 };
@@ -560,9 +589,9 @@ async function alignByImage(oldPage, newPage, base) {
     if (s > fine.s + 1e-9) fine = { s, dx, dy };
   }
   // Only when it clearly fits better than leaving it where it is.
-  if (fine.s < 0.5 || fine.s < zeroFine * 1.25 || best.s < zero * 1.15) return null;
+  if (fine.s < 0.5 || fine.s < zeroFine * 1.25 || best.s < zero * 1.15) return { T: base, s: zeroFine, moved: false };
   const shift = [1, 0, 0, 1, fine.dx, fine.dy]; // device pixels
-  return mul(inv(F.dev), mul(shift, mul(F.dev, base)));
+  return { T: mul(inv(F.dev), mul(shift, mul(F.dev, base))), s: fine.s, moved: true };
 }
 
 // The map as a matrix, and whether it stretches the drawing more one way than the other. (Read far out: a map's

@@ -772,7 +772,9 @@ Tab `180` Enter, then double-click to close. It reads 1,000 sq ft.
   if it moved on the sheet. If the drawing is bigger or smaller there (half size to full size, say), its
   scale changes with it, so your quantities stay the same; PlanMark tells you the new scale to check. On a
   sheet stretched more one way, curved sides become many short straight ones, and known coordinates are left off;
-  a profile's known point is left off a sheet that's turned. PlanMark says so, for you to set them again. A
+  a profile's known point is left off a sheet that's turned. PlanMark says so, for you to set them again. If the
+  new sheet is another size and neither its words nor its lines show where the drawing went, PlanMark asks before
+  it copies the markups, as they may land in the wrong place while the quantities still look right. A
   set's **Add drawings** does the same. Markups made in Bluebeam or Foxit come along too. Bookmarks, page labels
   and links that pointed at an old sheet point at its new revision. It's one undo step.
 - **Totals count the new sheet only.** An old sheet kept behind it still has its markups, but they're left

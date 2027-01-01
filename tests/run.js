@@ -9306,6 +9306,42 @@ test('lining up on another paper size: fitted evenly, or the size it was', async
   }
 });
 
+test('another paper size: words in a row, or close together, don\'t decide by themselves how the drawing was put on it', async () => {
+  // The same drawing at k, its lower left at dx, dy; words where the list says; lines only if thick.
+  const sheet = async (size, { k = 1, dx = 0, dy = 0, words = [], thick = 2, wide = 1 } = {}) => {
+    const doc = await PDFDocument.create();
+    const pg = doc.addPage(size);
+    const font = await doc.embedFont(StandardFonts.Helvetica);
+    const at = ([x, y]) => ({ x: x * k * wide + dx, y: y * k + dy });
+    if (thick) for (const [a, b] of [[[100, 200], [100, 320]], [[100, 320], [260, 320]], [[300, 220], [400, 220]], [[400, 220], [400, 280]], [[440, 140], [520, 280]], [[150, 150], [420, 190]]]) pg.drawLine({ start: at(a), end: at(b), thickness: thick * k });
+    words.forEach((p, i) => pg.drawText(`TIE-${i + 10}`, { ...at(p), size: 10 * k, font }));
+    return firstPage(await doc.save());
+  };
+  const lands = (al, k, dx, dy, pts) => pts.forEach((p) => { const q = sets.pageMapper(null, null, al.T)(p); near(q[0], p[0] * k + dx, 1, 'x'); near(q[1], p[1] * k + dy, 1, 'y'); });
+  const row = [75, 175, 275, 375, 475, 525].map((x) => [x, 100]);
+  // All in one row, the paper only wider: the lines tell.
+  let al = await sets.alignSheets(await sheet([600, 400], { words: row }), await sheet([720, 400], { words: row }));
+  eq([al.how, !!al.unsure], ['image', false]); lands(al, 1, 0, 0, [[100, 200], [100, 320], [500, 380]]);
+  // Stretched for real: the lines tell that too.
+  al = await sets.alignSheets(await sheet([600, 400], { words: row }), await sheet([720, 400], { words: row, wide: 1.2 }));
+  lands({ T: [al.T[0] / 1.2, ...al.T.slice(1)] }, 1, 0, 0, [[100, 200], [500, 380]]); ok(!al.unsure, 'stretched');
+  // Little to go by: right, or it says it can't tell.
+  al = await sets.alignSheets(await sheet([600, 400], { words: row, thick: 0 }), await sheet([720, 400], { words: row, thick: 0 }));
+  if (!al.unsure) lands(al, 1, 0, 0, [[100, 200], [500, 380]]);
+  al = await sets.alignSheets(await sheet([600, 400], { thick: 0 }), await sheet([720, 400], { thick: 0 }));
+  eq([al.how, al.unsure], [null, true], 'nothing to go by');
+  al = await sets.alignSheets(await sheet([600, 400], { thick: 0 }), await sheet([600, 400], { thick: 0 }));
+  ok(!al.unsure, 'the same size: nothing to ask');
+  // Words close together in one corner, 24x36 fitted evenly onto 11x17: a stretch nearly fits them too.
+  const corner = [[75, 100], [175, 100], [275, 100], [375, 100], [475, 100], [75, 145], [155, 250], [375, 350], [475, 205], [270, 375], [70, 360], [355, 165]];
+  const k = 792 / 1728;
+  al = await sets.alignSheets(await sheet([2592, 1728], { words: corner }), await sheet([1224, 792], { k, dx: 18, words: corner }));
+  eq(al.how, 'text'); lands(al, k, 18, 0, [[2200, 1300]]);
+  // Scans: the size it was on bigger paper.
+  al = await sets.alignSheets(await sheet([600, 400], { thick: 4 }), await sheet([720, 400], { thick: 4 }));
+  eq(al.how, 'image'); lands(al, 1, 0, 0, [[400, 280]]);
+});
+
 test('carried Cloud Callouts keep every cloud, bend and joined leg', async () => {
   const it = { id: 'c1', type: 'cloudplus', page: 0, rect: [100, 100, 200, 140], pts: [[300, 300], [340, 300], [340, 340]], clouds: [[[400, 400], [440, 400], [440, 440]]], knees: [[250, 250], null],
     leaders: [{ id: 'L1', tip: [500, 500], knee: [450, 450] }], joins: { L1: 'cloud:0' } };

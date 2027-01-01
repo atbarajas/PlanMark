@@ -19,6 +19,7 @@
 //   redact   priced work redacted: its name is gone from the file, its price isn't
 //   size     the new sheet on paper twice the size, by Slip Sheet and in a set: the scale goes with the drawing, so
 //            nothing has changed; the day's date, late in the evening
+//   unsure   blank new sheets on another paper size: asked first; Cancel changes nothing, in a PDF and in a set
 //   merge    a set whose new revisions go into the same PDF; two at once; a later one over them
 // Run with serve.py running: node tests/ui-plan-change.js [case ...]
 const { chromium } = require('playwright');
@@ -41,7 +42,7 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
     const check = (ok, what, got) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${what}${ok ? '' : `: ${JSON.stringify(got)}`}`); if (!ok) failed++; };
     p.on('pageerror', (e) => check(false, 'no page error', e.message));
     const said = [];
-    p.on('dialog', (d) => { said.push(d.message()); return d.accept(d.type() === 'prompt' ? d.defaultValue() : undefined); });
+    p.on('dialog', (d) => { said.push(d.message()); if (t.no?.test(d.message())) return d.dismiss(); return d.accept(d.type() === 'prompt' ? d.defaultValue() : undefined); });
     await p.addInitScript(() => { delete window.showSaveFilePicker; window.__exportSink = (bytes, n) => { window.__out = { n, bytes: [...bytes] }; }; });
     const later = async () => { await p.waitForTimeout(500); if (await p.$('#recoverDlg[open]')) await p.click('#recoverDlg button[value="later"]'); };
     const run = (cmd) => p.evaluate((n) => window.planmarkHost.command(n), cmd);
@@ -348,6 +349,67 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
       const n = said.length; await p.click('#addDlg button[value="ok"]');
       for (let i = 0; i < 200 && said.length < n + 2; i++) await p.waitForTimeout(50);
       check(said.slice(n).some((m) => /Couldn't finish/.test(m) && /were added/.test(m)) && said.slice(n).some((m) => /is now 1" = 25'/.test(m)), 'the report fails: the new scale is said all the same', said.slice(n));
+    },
+    // Another paper size, and nothing on the new sheets says how the drawing was put on it: asked before anything changes.
+    unsure: async () => {
+      const t = await start('unsure'); const { p, check, said } = t;
+      const ASK = /can't tell where the drawing is/;
+      const asked = () => said.filter((m) => ASK.test(m)).length;
+      const odd = path.join(root, 'Odd.pdf');
+      fs.writeFileSync(odd, Buffer.from(await p.evaluate(async () => {
+        const { PDFDocument } = await import('/vendor/pdf-lib.esm.min.js');
+        const d = await PDFDocument.create(); for (let i = 0; i < 2; i++) d.addPage([1000, 612]);
+        return [...await d.save()];
+      })));
+      const job = await t.make(JOB); await t.open(job);
+      const state = () => p.evaluate(() => { const s = window.planmark.state; return JSON.stringify([s.pages.length, s.items, s.planChanges || null]); });
+      const was = await state();
+      t.no = ASK;
+      await p.evaluate(() => window.planmarkHost.command('slipSheet')); await p.waitForSelector('#slipDlg[open]');
+      await p.check('input[name=slMode][value=keep]'); await p.setInputFiles('#slipInput', odd);
+      await p.waitForFunction(() => document.querySelectorAll('#slRows select').length === 2);
+      const byOrder = async () => { for (const [i, v] of [[0, '0'], [1, '1']]) await p.locator('#slRows select').nth(i).selectOption(v); };
+      await byOrder(); await p.click('#slOk');
+      for (let i = 0; i < 200 && !asked(); i++) await p.waitForTimeout(50);
+      await p.waitForTimeout(400);
+      check(asked() === 1, 'Slip Sheet asks first', said);
+      check(await state() === was, 'Cancel: the PDF, its markups and prices are as they were');
+      await t.close(); t.no = null;
+      await p.evaluate(() => window.planmarkHost.command('slipSheet')); await p.waitForSelector('#slipDlg[open]');
+      await p.setInputFiles('#slipInput', odd);
+      await p.waitForFunction(() => document.querySelectorAll('#slRows select').length === 2);
+      await byOrder(); await p.click('#slOk');
+      await p.waitForFunction(() => /Slip sheet done/.test(document.querySelector('#hint').textContent));
+      check(asked() === 2 && /check where the markups are/.test(await p.textContent('#hint')), 'OK: copied, and it says to check them', [said, await p.textContent('#hint')]);
+      // A set: both ways of adding, cancelled. Not one file changes.
+      for (const place of ['own', 'merge']) {
+        const dir = path.join(root, `unsure-${place}`); fs.mkdirSync(dir);
+        fs.writeFileSync(path.join(dir, 'Job.pdf'), Buffer.from(job)); fs.copyFileSync(odd, path.join(dir, 'New.pdf'));
+        const file = path.join(dir, 'U.planmarkset');
+        fs.writeFileSync(file, JSON.stringify({ planmarkSet: 1, name: 'U', payItems: PAY, sheets: [{ id: 's2', number: 'C-102', title: '', versions: [{ id: 'v1', file: 'Job.pdf', page: 1, rev: '0' }] }] }));
+        await p.evaluate((f) => { localStorage.setItem('planmark.recentSets', JSON.stringify([f])); window.planmark.state.dirty = false; }, file);
+        await p.goto(URL); await t.later();
+        await p.evaluate(([f, n]) => { window.__devSetPath = f; window.__devPick = () => [n]; }, [file, path.join(dir, 'New.pdf')]);
+        if (!await p.isVisible('#dsRecent')) await p.click('[data-ltab="sets"]');
+        await p.click('#dsRecent li[data-path] .rcn'); await p.waitForSelector('#dsList li.sheet');
+        const files = () => ['Job.pdf', 'New.pdf'].map((f) => fs.readFileSync(path.join(dir, f)).toString('base64')).join() + JSON.stringify(JSON.parse(fs.readFileSync(file, 'utf8')).sheets);
+        const before = files();
+        const add = async () => {
+          await p.click('#dsAdd'); await p.waitForSelector('#addDlg[open]'); await p.uncheck('#daReport', { force: true });
+          await p.check(`#addDlg input[value=${place}]`, { force: true });
+          const id = p.locator('#daRows tr:nth-child(1) [data-f="sheetId"]'); if (await id.inputValue() !== 's2') await id.selectOption('s2');
+          const rev = p.locator('#daRows tr:nth-child(1) [data-f="rev"]'); await rev.fill('1'); await rev.press('Tab');
+          await p.evaluate(() => { document.querySelector('#hint').textContent = ''; });
+          await p.click('#addDlg button[value="ok"]');
+        };
+        t.no = ASK; let n = asked(); await add();
+        await p.waitForFunction(() => /^No drawings were added/.test(document.querySelector('#hint').textContent));
+        check(asked() === n + 1 && files() === before, `Add drawings (${place}), Cancel: no file is changed`);
+        check(await p.locator('#dsList li.sheet').count() === 1, 'and the list is as it was');
+        t.no = null; n = asked(); await add();
+        await p.waitForFunction(() => /^Added/.test(document.querySelector('#hint').textContent));
+        check(asked() === n + 1 && /check where the markups are on C-102/.test(await p.textContent('#hint')) && files() !== before, `Add drawings (${place}), OK: added, and it says to check them`, await p.textContent('#hint'));
+      }
     },
     // Each new revision goes into the same PDF, in front of the old sheet (the other sheets' pages move down).
     merge: async () => {
