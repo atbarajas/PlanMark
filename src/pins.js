@@ -54,6 +54,16 @@ export const withoutEntry = (log, id) => ({
   ...log, gone: [...log.gone.filter((x) => x !== id), id], list: log.list.filter((x) => x.id !== id).map((x) => (x.link === id ? { ...x, link: null } : x)),
 });
 
+// An item as it is now (was) with what someone changed (patch) on the one they were looking at (base). Notes that
+// were changed meanwhile as well are both kept; for the rest, what was picked last counts.
+export function patched(was, base, patch) {
+  const now = { ...was, ...patch };
+  if ('text' in patch && was.text !== str(base.text) && !patch.text.includes(was.text)) {
+    const added = base.text && patch.text.startsWith(base.text) ? patch.text.slice(base.text.length) : patch.text && `\n\n${patch.text}`;
+    now.text = was.text.includes(patch.text) ? was.text : was.text + added;
+  }
+  return now;
+}
 // One item changed (patch: only what was changed), pinned (no patch) or made, in the list as it is by now: a save
 // ahead of this one may have changed it since `e` was read. e itself goes in only when the list doesn't have it
 // (isNew, or known from a pin or a PDF's own list). Throws rather than bring back a deleted item, or (PinTaken)
@@ -62,7 +72,7 @@ export class PinTaken extends Error {}
 export function changeEntry(log, e, patch = {}, isNew = false) {
   const was = log.list.find((x) => x.id === e.id);
   if (!was && log.gone.includes(e.id)) throw new Error(`${pinName(e)} was deleted meanwhile.`);
-  const now = { ...(was || { ...newEntry(e.k), ...e }), ...patch };
+  const now = patched(was || { ...newEntry(e.k), ...e }, e, patch);
   const same = (isNew || 'n' in patch) && log.list.find((x) => x.id !== e.id && pinKey(x.k, x.n) === pinKey(now.k, now.n));
   if (same) throw new PinTaken(`The number ${pinLabel(now)} was taken meanwhile${same.t ? `, by “${same.t}”` : ''}.`);
   return withEntry(log, now);

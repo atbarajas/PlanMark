@@ -457,20 +457,33 @@ const sheet = (n, title, file, page = 0) => ({ id: n, number: n, title, versions
       await shot(t, 'taken');
       await t.page.click('#pneSave'); await t.page.waitForTimeout(500);
       same([t.set().pinLog.list.map((e) => [e.n, e.t]).slice(2), (await t.pins()).length], [[['3', 'Gas'], ['4', 'Water']], 5], 'both are in, each with its pin');
+      // Renumbered to a number taken meanwhile, while the item's own new status and notes were being saved.
+      const edit = async (f) => { await t.page.click('#pnlBody tr[data-i="1"] td:nth-child(2)'); await t.page.waitForSelector('#pinDlg[open]'); for (const [id, v] of Object.entries(f)) { if (id === '#pneStatus') await t.page.selectOption(id, v); else await t.page.fill(id, v); } await t.page.click('#pneSave'); await t.page.waitForTimeout(150); };
+      await t.list();
+      await edit({ '#pneText': 'First visit' }); await t.page.waitForTimeout(400);
+      at = hold();
+      await edit({ '#pneStatus': 'Answered', '#pneText': 'First visit\nEngineer called back' }); await at;
+      await t.page.click('#pnlNew'); await t.page.waitForSelector('#pinDlg[open]'); await t.page.fill('#pneNo', '9'); await t.page.fill('#pneTitle', 'Nine'); await t.page.click('#pneSave'); await t.page.waitForTimeout(150);
+      await edit({ '#pneNo': '9', '#pneWho': 'County', '#pneText': 'First visit\nMeasured 4 ft' });
+      await free(false); await t.page.waitForSelector('#pinDlg[open]');
+      same(await t.P(() => ['#pneNo', '#pneStatus', '#pneWho', '#pneText'].map((q) => document.querySelector(q).value)), ['2', 'Answered', 'County', 'First visit\nEngineer called back\nMeasured 4 ft'], 'the window comes back with the item as it is now, and what was changed here');
+      await t.page.fill('#pneNo', '10'); await t.page.click('#pneSave'); await t.page.waitForTimeout(500);
+      same(t.set().pinLog.list.filter((e) => e.t === 'Two').map((e) => [e.n, e.st, e.who, e.text]), [['10', 'Answered', 'County', 'First visit\nEngineer called back\nMeasured 4 ft']], 'the newer status and notes stay');
+      await t.close();
       // A pin for an item that was being deleted.
-      await t.list(); await t.page.click('#pnlBody tr[data-i="3"] td:nth-child(2)'); await t.page.waitForSelector('#pinDlg[open]');
-      const last = t.set().pinLog.list[3].id;
+      await t.list(); await t.page.click('#pnlBody tr:has-text("Water") td:nth-child(2)'); await t.page.waitForSelector('#pinDlg[open]');
+      const last = t.set().pinLog.list.find((e) => e.t === 'Water').id;
       at = hold(); await t.page.click('#pneDelete'); await at; await t.close();
       await place([900, 300], { '#pneItem': last });
       await free(false); await t.page.waitForTimeout(400);
-      same([t.set().pinLog.list.length, (await t.pins()).length, /was deleted/.test(t.said.at(-1))], [3, 4, true], 'a deleted item isn\'t brought back');
+      same([t.set().pinLog.list.length, (await t.pins()).length, /was deleted/.test(t.said.at(-1))], [4, 4, true], 'a deleted item isn\'t brought back');
       await t.save1();
       // Its PDF is closed meanwhile: it says so.
       await t.cmd('tool:pin'); await t.click([500, 330]); await t.page.waitForSelector('#pinDlg[open]'); await t.page.fill('#pneTitle', 'Three');
       at = hold(); await t.page.click('#pneSave'); await at;
       await t.cmd('closeTab'); await t.page.waitForTimeout(300);
       await free(false);
-      same([t.set().pinLog.list.length, /couldn't be put on the sheet/.test(t.said.at(-1))], [4, true], 'its PDF was closed: the item is kept, and it says the pin isn\'t on');
+      same([t.set().pinLog.list.length, /couldn't be put on the sheet/.test(t.said.at(-1))], [5, true], 'its PDF was closed: the item is kept, and it says the pin isn\'t on');
     },
 
     ownlist: async () => {

@@ -16863,6 +16863,8 @@ test('pins: a change that waited its turn is made to the item as it is by then',
   const now = pinL({ ...old, st: 'Answered', text: 'new notes' });
   eq(P.changeEntry(now, old).list[0], now.list[0], 'only pinned: nothing else');
   eq(P.changeEntry(now, old, { who: 'County' }).list[0], { ...now.list[0], who: 'County' }, 'only what was changed');
+  const text = (mine, base = old) => P.changeEntry(now, base, { text: mine }).list[0].text;
+  eq([text('old\nmine'), text('mine'), text('new notes'), text('new notes, more'), text('mine', now.list[0]), text('')], ['new notes\nmine', 'new notes\n\nmine', 'new notes', 'new notes, more', 'mine', 'new notes'], 'notes both changed: both are kept');
   throws(() => P.changeEntry({ ...pinL(), gone: ['a'] }, old, { st: 'Void' }), 'deleted');
   throws(() => P.changeEntry(now, pinE('b', 'rfi', 'RFI-001'), {}, true), 'number');
   throws(() => P.changeEntry(pinL(old, pinE('b', 'rfi', '2')), old, { n: '02' }), 'number');

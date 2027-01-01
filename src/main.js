@@ -15,7 +15,7 @@ import { sheetChanges, markupsToCheck, revisionReportPdf } from './revreport.js'
 import { ocrPage, ocrRegion } from './ocr.js';
 import { summaryPdf } from './summary.js';
 import { emptyPlan, cleanPlan, nextPlanNo, withChange, withoutChange, planFigures, planChangePdf, planName, revText, limitText, workKey, redactPlan, followPages, signedQty, signedMoney, COLORS as PLAN_COLORS } from './planchange.js';
-import { changeEntry, PinTaken, followSet, pinTold, pinTwice, PIN_KINDS, PIN_COLUMNS, emptyPins, cleanPins, newEntry, withEntry, withoutEntry, pinClosed, pinLate, pinLabel, pinName, pinDay, pinSize, refreshPin, newPinMarkup, pinStale, isPin, pinKey, nextPinNo, pinRows, filterPins, pinSummary, pinPlaces, pinCells, redactPins, readPinLog, mergePinLog } from './pins.js';
+import { changeEntry, patched, PinTaken, followSet, pinTold, pinTwice, PIN_KINDS, PIN_COLUMNS, emptyPins, cleanPins, newEntry, withEntry, withoutEntry, pinClosed, pinLate, pinLabel, pinName, pinDay, pinSize, refreshPin, newPinMarkup, pinStale, isPin, pinKey, nextPinNo, pinRows, filterPins, pinSummary, pinPlaces, pinCells, redactPins, readPinLog, mergePinLog } from './pins.js';
 import { letterPdf, LETTER_KINDS } from './letter.js';
 import { peekText, replaceText, inQuad, standardFontFor } from './textedit.js';
 import { textLineAt, textParagraphAt } from './textblocks.js';
@@ -11426,7 +11426,7 @@ async function pinAt(pv, p, id = null, again = {}) { // (again: what was typed, 
   }); } catch (err) {
     if (!(err instanceof PinTaken)) throw err;
     if (tab === active && pdf === state.pdf && isNew) await pinAt(pv, p, null, { draft: { ...e, n: '' }, say: `${err.message} This is the next one.` });
-    else alert(`No pin was placed.\n\n${err.message}${e.t ? `\n\n“${e.t}” wasn't added to the list.` : ''}`);
+    else alert(`No pin was placed.\n\n${err.message}${isNew ? `${e.t ? `\n\n“${e.t}” wasn't added to the list.` : ''}` : '\n\nThe item wasn\'t changed.'}`);
     return;
   }
   if (!log || !mark || !find(mark.id)) return;
@@ -11614,7 +11614,7 @@ async function pinDialog(e, { placing = false, pins = [], found = [], draft = nu
 $('#pinDlg').addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.matches('input, select') && !e.isComposing) { e.preventDefault(); $('#pneSave').click(); } });
 
 // Opens an item, and does what's picked there. rows: the list window's, when it's open.
-async function editPin(id, again = {}) {
+async function editPin(id, again = null) { // (again: { base, patch, say }: what was changed here, when the number typed was taken meanwhile)
   const log = pinLogNow();
   if (log === undefined) { alert(PIN_LIST_BAD); return; }
   const onSheet = state.items.filter((it) => isPin(it) && it.pin.id === id);
@@ -11623,14 +11623,16 @@ async function editPin(id, again = {}) {
   if (!was) return;
   const e = { ...newEntry(was.k), ...was };
   const pins = row?.pins || onSheet.map((it) => ({ it, where: hasLabels() ? pageLabel(it.page) : `p.${it.page + 1}` }));
-  const r = await pinDialog(e, { pins, found: pinsFound(), ...again });
+  // (put on the item as it is now: what was saved meanwhile isn't taken back)
+  const r = await pinDialog(e, { pins, found: pinsFound(), ...(again ? { draft: patched(e, again.base, again.patch), say: again.say } : {}) });
   if (!r) return;
   if (r.act === 'delete') { await deletePin(e, pins); return; }
   // (only what was changed here: another change to it may have been saved while the window was open)
   const patch = pinPatch(e, r.e);
   try { if (Object.keys(patch).length && !(await changePin(e, patch, onSheet[0]?.pin))) return; } catch (err) {
     if (!(err instanceof PinTaken)) throw err;
-    await editPin(id, { draft: { ...r.e, n: e.n }, say: err.message });
+    const { n: _taken, ...rest } = patch;
+    await editPin(id, { base: e, patch: rest, say: err.message });
     return;
   }
   if (r.act === 'save') { if ($('#pinsDlg').open) await loadPins(); return; }
