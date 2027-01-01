@@ -66,7 +66,7 @@ export const answerOnStamp = (it) => {
 // What one sheet still needs. stamps: the as-built stamps on it; plain: it has one without the details;
 // before: the older revision that has one ('' if it has no name, null if none has); issues: how many are
 // open, and the first one's words; ask: see ASK_AGAIN.
-export function sheetNeeds({ info, answer = '', stamps = [], plain = false, before = null, rev = '', issues = 0, issue = '', error = '', ask = false }) {
+export function sheetNeeds({ info, answer = '', stamps = [], plain = false, before = null, rev = '', issues = 0, issue = '', pins = [], error = '', ask = false }) {
   if (error) return { stamp: 'unknown', needs: [`Couldn't be read: ${error}`] };
   const needs = [];
   let stamp = 'yes';
@@ -88,6 +88,7 @@ export function sheetNeeds({ info, answer = '', stamps = [], plain = false, befo
   if (ask) needs.push('Look at this sheet again and choose: its PDF changed, or its answer was taken back');
   else if (!answer) needs.push('Not marked as having changes or not');
   if (issues) needs.push(`${issues} open issue${issues === 1 ? '' : 's'}${issue ? `: ${issue}` : ''}`);
+  needs.push(...pins); // (RFIs, submittals and change orders pinned here that are still open)
   return { stamp, needs };
 }
 

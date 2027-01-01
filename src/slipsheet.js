@@ -8,6 +8,7 @@
 // check them without the app; main.js reads the files, shows the dialog and does the page edit.
 import { sheetKey, revOrder } from './sets.js';
 import { uid } from './geometry.js';
+import { isPin } from './pins.js';
 
 export { revOrder }; // (kept in sets.js: drawing sets order revisions the same way)
 
@@ -123,7 +124,7 @@ export function slipRemap({ rows, newAt, oldAt, keep, carry, copy, extras = () =
         continue;
       }
       if (keep) out.push({ ...it, page: oldAt.get(it.page) });
-      if (carry && carriesOver(it, row.hasScale)) copies.push(copy(it, row));
+      if (carry && (carry !== 'pins' || isPin(it)) && carriesOver(it, row.hasScale)) copies.push(copy(it, row));
     }
     // Copies of a group make a group of their own (the old page keeps the original group).
     const g = new Map();

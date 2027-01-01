@@ -325,10 +325,11 @@ const sheet = (n, title, ...versions) => ({ id: n, number: n, title, versions })
       const t = await open('busy');
       await t.window(); await t.fill(); await t.page.click('#abSuggest');
       let go; const held = new Promise((r) => { go = r; });
-      await t.page.route('**/__host', async (route) => { const m = route.request().postDataJSON(); if (m.cmd === 'save' && /both\.pdf$/.test(m.path || '')) await held; return route.continue(); });
+      let at; const atSave = new Promise((r) => { at = r; }); // (Stop any earlier rightly leaves this PDF alone too)
+      await t.page.route('**/__host', async (route) => { const m = route.request().postDataJSON(); if (m.cmd === 'save' && /both\.pdf$/.test(m.path || '')) { at(); await held; } return route.continue(); });
       await t.page.click('#abStamp');
       await t.page.waitForFunction(() => /both\.pdf/.test(document.querySelector('#abWorkText').textContent));
-      await t.page.waitForTimeout(300);
+      await atSave;
       await t.page.keyboard.press('Escape'); await t.page.keyboard.press('Escape'); await t.page.keyboard.press('Escape');
       await t.page.waitForTimeout(100);
       same(await t.page.evaluate(() => [document.querySelector('#asBuiltDlg').open, ...['#abStamp', '#abRemove', '#abClose', '#abContract'].map((q) => document.querySelector(q).matches(':disabled'))]), [true, true, true, true, true], 'at work: the window stays, its controls are off');

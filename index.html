@@ -862,6 +862,7 @@
         <label><input type="radio" name="slMode" value="keep" checked> Put each new page in front of its old one: the old page stays behind it, stamped “SUPERSEDED”</label>
         <label><input type="radio" name="slMode" value="replace"> Replace the old pages with the new ones (the old pages are taken out)</label>
         <label><input type="checkbox" id="slCarry" checked> Copy markups (and scales) from the old pages to the new ones</label>
+        <label class="indent" id="slPinsRow"><input type="checkbox" id="slPins" checked> Copy the RFI, submittal and change order pins either way</label>
         <label class="indent" title="If the drawing sits in a different spot on the new sheet (or was plotted a bit bigger or smaller), the markups move with it"><input type="checkbox" id="slAlign" checked> Line them up with the drawing if it moved on the new sheet</label>
       </div>
       <menu><span class="spacer"></span><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary" id="slOk">Slip Sheet</button></menu>
@@ -953,6 +954,8 @@
       <p id="rdCut" role="status" hidden></p>
       <p id="rdSet" hidden>The open drawing set keeps the names and shapes of takeoffs on these sheets, for its plan changes. This redacts the PDF, not the set: don't send the set file (.planmarkset) to anyone who shouldn't see them, or delete the plan change first.</p>
       <p id="rdPlan" hidden>This PDF has plan changes. Names typed for work under the boxes are removed from them, and prices stay. Titles, reasons and work you added by hand stay too: check them in Review › Plan change.</p>
+      <p id="rdPins" hidden>This PDF has its own list of RFIs, submittals and change orders. One whose pin is under the boxes loses its title, notes and document there. The others aren't searched for what you're redacting: check them in Review › RFIs &amp; submittals.</p>
+      <p id="rdPinSet" hidden>RFIs, submittals or change orders are pinned on these sheets. Their list is in the drawing set, which this doesn't redact: don't send the set file (.planmarkset) to anyone who shouldn't see it.</p>
       <label>Text on the boxes <input id="rdText" placeholder="optional, e.g. REDACTED" style="width:200px"></label>
       <label class="check"><input type="checkbox" id="rdMarkups" checked> Also delete PlanMark markups that touch the boxes<span id="rdTouched"></span></label>
       <label class="check"><input type="checkbox" id="rdHidden" checked> Also remove hidden information</label>
@@ -1709,6 +1712,7 @@
         <h4 class="sub">New revisions</h4>
         <div class="radios">
           <label><input type="checkbox" id="soCarry"> Carry markups (and scales) forward from the previous revision</label>
+          <label class="indent"><input type="checkbox" id="soPins"> Carry the RFI, submittal and change order pins either way</label>
           <label class="indent"><input type="checkbox" id="soAlign"> Line them up with the drawing if it moved on the new sheet</label>
           <label><input type="checkbox" id="soStamp"> Stamp previous revisions “SUPERSEDED”</label>
           <label><input type="checkbox" id="soReport"> Make a revision report of what changed</label>
@@ -1779,6 +1783,7 @@
         <label><input type="radio" name="daPlace" id="daOwn" value="own" checked> Keep them as their own files (the set points to the new file)</label>
         <label><input type="radio" name="daPlace" id="daMerge" value="merge"> Put each one in front of the old sheet, in the same PDF (the old page stays behind it)</label>
         <label><input type="checkbox" id="daCarry" checked> Carry markups (and scales) forward from the previous revision</label>
+        <label class="indent"><input type="checkbox" id="daPins" checked> Carry the RFI, submittal and change order pins either way</label>
         <label class="indent" title="If the drawing sits in a different spot on the new sheet (or was plotted a bit bigger or smaller), the markups move with it"><input type="checkbox" id="daAlign" checked> Line them up with the drawing if it moved on the new sheet</label>
         <label><input type="checkbox" id="daStamp" checked> Stamp previous revisions “SUPERSEDED”</label>
         <label title="A PDF next to the set: each revised sheet with its changes boxed, and the carried markups that sit on a change"><input type="checkbox" id="daReport" checked> Make a revision report of what changed (opens when done)</label>
@@ -2336,6 +2341,7 @@
       <p id="spSizeNote" class="muted small"></p>
       <div id="spBmRow"><label class="check"><input type="checkbox" id="spBookmarks"> A bookmark for each sheet (grouped like the panel)</label></div>
       <label class="check"><input type="checkbox" id="spLabels"> Number the pages with the sheet numbers</label>
+      <label class="check" id="spPinsRow"><input type="checkbox" id="spPins"> Add the list of RFIs, submittals and change orders as the last pages</label>
       <p id="spDirty" class="error" hidden></p>
       <menu><span class="spacer"></span><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary" id="spGo">Export…</button></menu>
     </form>
@@ -2379,6 +2385,56 @@
       </table></div>
       <p id="isNote" class="muted small"></p>
       <menu><button type="button" id="isXlsx" title="A comment register for Excel: one row per comment, with Response, Response by and New status columns to fill in">Export Excel</button><button type="button" id="isImport" title="Read a filled-in comment register back: responses become replies, new statuses are set">Import responses…</button><button type="button" id="isCsv">Export CSV</button><button type="button" id="isPdf">Export PDF</button><button type="button" id="isLetter" title="The comments shown, as a letter (PDF): an RFI, plan check comments or a punch list">Letter…</button><span class="spacer"></span><button value="cancel" formnovalidate>Close</button></menu>
+    </form>
+  </dialog>
+  <dialog id="pinsDlg" class="wide">
+    <form method="dialog">
+      <fieldset id="pnlForm">
+      <h3>RFIs, submittals and change orders</h3>
+      <div class="isfilters">
+        <label>From <select id="pnlScope"></select></label>
+        <label>Kind <select id="pnlKind"><option value="">All</option><option value="rfi">RFIs</option><option value="sub">Submittals</option><option value="co">Change orders</option></select></label>
+        <label>Show <select id="pnlShow"><option value="open">Still open</option><option value="all">All</option><option value="closed">Closed</option><option value="late">Overdue</option><option value="loose">Not on a sheet</option></select></label>
+        <label class="check" title="Only how the sheets look here: closed pins stay in the PDFs, and other apps show them"><input type="checkbox" id="pnlHide"> Hide closed pins on the sheets</label>
+        <input id="pnlSearch" type="search" placeholder="Search…">
+      </div>
+      <div class="ab-sum"><b id="pnlSum" role="status"></b></div>
+      <div class="istable"><table>
+        <thead><tr><th>No.</th><th>About</th><th id="pnlWhere">Sheets</th><th>Status</th><th>Who has it</th><th>Due</th></tr></thead>
+        <tbody id="pnlBody"></tbody>
+      </table></div>
+      <div id="pnlStale" class="pinstale" hidden><span id="pnlStaleText"></span><button type="button" id="pnlUpdate">Update pins</button></div>
+      <p id="pnlNote" class="muted small" role="status"></p>
+      <menu><button type="button" id="pnlImport" title="Bring in the log you keep in Excel (.xlsx or .csv): items are matched by kind and number">Import log…</button><button type="button" id="pnlXlsx">Export Excel</button><button type="button" id="pnlPdf">Export PDF</button><span class="spacer"></span><button value="cancel" formnovalidate>Close</button><button type="button" id="pnlNew" class="primary">New item…</button></menu>
+      </fieldset>
+    </form>
+  </dialog>
+  <dialog id="pinDlg">
+    <form method="dialog">
+      <h3 id="pneHead">New item</h3>
+      <label id="pneItemRow">Item <select id="pneItem"></select></label>
+      <div class="lt-row"><label>Number <input id="pneNo" autocomplete="off"></label><label>Status <select id="pneStatus"></select></label></div>
+      <label>Title <input id="pneTitle" autocomplete="off" placeholder="What it's about"></label>
+      <label>Who has it <input id="pneWho" list="pnePeople" autocomplete="off" placeholder="The person or company that acts next"></label>
+      <datalist id="pnePeople"></datalist>
+      <div class="lt-row"><label><span id="pneSentL">Sent</span> <input id="pneSent" type="date"></label><label>Due <input id="pneDue" type="date"></label><label><span id="pneBackL">Answered</span> <input id="pneBack" type="date"></label></div>
+      <label id="pneAmtRow">Amount <input id="pneAmt" inputmode="decimal" autocomplete="off" placeholder="$"></label>
+      <div class="pirow" id="pnePlanRow"><label>Plan change <select id="pnePlan"></select></label><button type="button" id="pnePlanGo" class="small">Open</button></div>
+      <label id="pneLinkRow">Led to change order <select id="pneLink"></select></label>
+      <p id="pneFrom" class="muted small" hidden></p>
+      <label>Notes <textarea id="pneText" rows="3"></textarea></label>
+      <div class="pirow"><span>Its PDF: <b id="pneDoc">None</b></span><button type="button" id="pneDocGo" class="small">Open</button><button type="button" id="pneDocPick" class="small" title="The PDF stays where it is; this remembers where">Choose…</button><button type="button" id="pneDocX" class="small">Unlink</button></div>
+      <div class="pirow" id="pneSheetsRow"><span>On:</span><span id="pneSheets"></span></div>
+      <p id="pneErr" class="error" role="alert" hidden></p>
+      <menu><button type="button" id="pneDelete" class="danger">Delete…</button><button type="button" id="pnePlace">Pin on a sheet…</button><span class="spacer"></span><button value="cancel" formnovalidate>Cancel</button><button type="button" id="pneSave" class="primary">Save</button></menu>
+    </form>
+  </dialog>
+  <dialog id="pinKindDlg">
+    <form method="dialog">
+      <h3>What's in this log?</h3>
+      <p id="pkText"></p>
+      <label>They are <select id="pkKind"><option value="rfi">RFIs</option><option value="sub">Submittals</option><option value="co">Change orders</option></select></label>
+      <menu><span class="spacer"></span><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary">Continue</button></menu>
     </form>
   </dialog>
   <dialog id="letterDlg">
