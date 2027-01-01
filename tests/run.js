@@ -9039,14 +9039,30 @@ test('a snapshot with a slanted outline: lines, shapes, pictures and forms are c
     // are looked at by what they fill)
     const paths = [...trimmed.page.matchAll(/((?:-?[\d.]+ -?[\d.]+ [ml]\s+|h\s+)+)(f|S)\b/g)].map(([, t, op]) => ({ op, rings: t.split(/(?<![\d.-])(?=-?[\d.]+ -?[\d.]+ m)/).map((q) => [...q.matchAll(/(-?[\d.]+) (-?[\d.]+) [ml]/g)].map((m) => [+m[1], +m[2]])).filter((q) => q.length) }));
     const pts = paths.filter((q) => q.op === 'S').flatMap((q) => q.rings.flat());
-    const far = (p) => !inRing(poly, p) && toRing(poly, p) > 0.01;
+    // (a line goes on for as long as any of its width is inside: 0.4 to each side of its middle)
+    const far = (p, by = 0.01) => !inRing(poly, p) && toRing(poly, p) > by;
     for (let i = 0; i < 4000; i++) {
       const p = [rnd() * 300, rnd() * 300];
       if (far(p) && paths.some((q) => q.op === 'f' && q.rings.some((g) => g.length > 2 && inRing(g, p)))) throw new Error(`outline ${k}: a shape still fills ${p}, outside it`);
     }
     const inForm = ([x, y]) => [0.8 * x - 0.5 * y + 120, 0.5 * x + 0.8 * y + 90];
-    const out = pts.filter((p) => far(p) && far(inForm(p)));
+    const out = pts.filter((p) => far(p, 0.41) && far(inForm(p), 0.41));
     ok(pts.length > 20 && !out.length, `outline ${k}: ${out.length} of ${pts.length} points kept outside it (${out.slice(0, 2)})`);
+  }
+});
+
+test('a snapshot keeps what shows of a line whose middle is outside it', async () => {
+  const corner = [[10, 10], [60, 10], [50, 60]];
+  const lines = [['a wide line', '12 w 57 32 m 57 44 l S'], ['a thin one', '0.9 w 60.3 10 m 50.3 60 l S'], ['a sharp corner', '6 w 0 j 12 M 150 28 m 76 35 l 150 42 l S'], ['a thin sharp corner', '1 w 0 j 40 M 150 31.5 m 55.5 35 l 150 38.5 l S'], ['a round end', '8 w 1 J 56 30 m 80 30 l S'], ['dashes', '8 w [5 3] 1 d 62 12 m 52 62 l S'], ['a wide box', '14 w 0 0.6 0 RG 62 0 40 70 re S'], ['a see-through one', '/G0 gs 12 w 57 32 m 57 44 l 70 50 l S']];
+  for (const [name, ops] of lines) {
+    const src = await drawingPage(`0 G ${ops}`, { ca: 0.5 });
+    for (const poly of [corner, null]) {
+      const r = poly ? [10, 10, 60, 60] : [10, 10, 54, 60];
+      const see = async (b) => (poly ? clipPageContent(b, 0, poly, 'inside') : b);
+      const d = await differ(await see(await cropPage(src, 0, r)), await see(await snapshotContent(src, 0, r, standardWidth, null, false, poly ? { poly } : {})), r, poly, 0.6);
+      ok((d.ink > 20 || !poly || name === 'a thin one') && d.bad < 8, `${name}${poly ? ', slanted' : ''}: ${d.bad} dots differ (of ${d.ink} inked)`);
+      if (poly && name === 'a thin one') ok(/ l S/.test((await streamsOf(await snapshotContent(src, 0, r, standardWidth, null, false, { poly }))).page), 'a thin line just outside, its edge inside: still there');
+    }
   }
 });
 
@@ -9081,6 +9097,32 @@ test('a snapshot keeps hatching of any shape as the drawing, and nothing of its 
   let msg = '';
   try { await snapshotContent(await drawingPage('/Pattern cs /H scn 10 10 m 60 10 l 50 60 l h f', { patterns: { H: ['BT /F1 8 Tf 20 120 Td (SECRET) Tj ET 0 0 m 50 50 l S', 200] } }), 0, [0, 0, 300, 300], standardWidth); } catch (err) { msg = err.message; }
   ok(/pattern/.test(msg), `a tile with words in it that don't all show: stops (${msg})`);
+  // A line of the tile just beside the outline, closer than a sixteenth of the tile: it goes as well,
+  // from the snapshot and from a PDF it's put in.
+  const corner = [[10, 10], [60, 10], [50, 60]];
+  const near = { H: ['0 G 0.2 w 20 20 m 40 30 l S\n58.123 40 m 60.456 42 l S', 200] };
+  const page = await drawingPage('/Pattern cs /H scn 0 0 300 300 re f', { patterns: near });
+  const n = await same(page, [10, 10, 60, 60], 'a line beside the outline', { poly: corner });
+  ok(/20 20 m/.test(n.all) && !/58\.123|60\.456/.test(n.all), 'the line beside the outline is gone');
+  const nearA = addAsset({ id: 'nearA', kind: 'pdf', name: 'Snapshot', bytes: await clipPageContent(await whiteBehind(await snapshotContent(page, 0, [10, 10, 60, 60], standardWidth, null, false, { poly: corner }), 0, [10, 10, 60, 60]), 0, corner, 'inside') });
+  const getA = (id) => (id === 'nearA' ? nearA : null);
+  await prepareAsset(nearA);
+  const blank = await PDFDocument.create(); blank.addPage([300, 300]);
+  const saved = await exportPdf(await blank.save(), [base('stamp', { id: 'nearS', page: 0, kind: 'pdf', rect: [50, 50, 100, 100], opacity: 1, asset: 'nearA' })], { getAsset: getA });
+  const inside = [(await streamsOf(saved)).all];
+  for (const [, o] of (await PDFDocument.load(saved)).context.enumerateIndirectObjects()) if (o instanceof PDFRawStream) { let b = null; try { b = decodePDFRawStream(o).decode(); } catch { /* a picture */ } if (b && String.fromCharCode(...b.slice(0, 5)) === '%PDF-') inside.push((await streamsOf(b)).all); }
+  ok(inside.length > 1 && inside.every((t) => !/58\.123|60\.456/.test(t)) && inside.some((t) => /20 20 m/.test(t)), `and isn't in a PDF it's put in (${inside.length} looked at)`);
+  // Sharp corners and round ends that reach into sight from a line that's out of it.
+  for (const [name, ops] of [['a sharp corner', '2 w 0 j 10 M 150 28 m 56 35 l 150 42 l S'], ['a round end', '2 w 1 J 53.2 40 m 90 40 l S'], ['a round dot', '2 w 1 J 53.1 38 m 53.1 38 l S 2 w 30 20 m 30 20 l S'], ['a line along the outline', '1.8 w 61 10 m 51 60 l S']]) {
+    const src = await drawingPage('/Pattern cs /H scn 0 0 300 300 re f', { patterns: { H: [`0 G 0.5 w 20 20 m 40 30 l S ${ops}`, 200] } });
+    let stop = '';
+    try { await same(src, [10, 10, 60, 60], name, { poly: corner }); } catch (err) { stop = err.message; if (!/isn't sure/.test(stop)) throw err; }
+    eq(!!stop, name === 'a round dot', `${name}: ${stop || 'kept'}`);
+  }
+  // A thick line, partly in sight: still not sure.
+  msg = '';
+  try { await snapshotContent(await drawingPage('/Pattern cs /H scn 0 0 300 300 re f', { patterns: { H: ['0 G 0.2 w 20 20 m 40 30 l S 12 w 0 j 10 M 150 28 m 96 35 l 150 42 l S', 200] } }), 0, [10, 10, 60, 60], standardWidth, null, false, { poly: corner }); } catch (err) { msg = err.message; }
+  ok(/isn't sure/.test(msg), `a thick line with a sharp corner reaching in: stops (${msg})`);
   // Random tiles and shapes: always the same to look at.
   const rnd = dice(23);
   for (let k = 0; k < 24; k++) {
@@ -9092,8 +9134,16 @@ test('a snapshot keeps hatching of any shape as the drawing, and nothing of its 
     const q = starShape(rnd, 150, 150, 20 + rnd() * 100, 3 + (k % 6));
     const src = await drawingPage(`/Pattern cs /H scn ${q.map((p, j) => `${p[0]} ${p[1]} ${j ? 'l' : 'm'}`).join(' ')} h f 0 G 0.5 w 20 20 m 280 40 l S`, { patterns: { H: [tile, step, m] } });
     const r = [40 + rnd() * 60, 40 + rnd() * 60, 200 + rnd() * 60, 200 + rnd() * 60];
-    const d = await differ(await cropPage(src, 0, r), await snapshotContent(src, 0, r, standardWidth), r);
+    const snap = await snapshotContent(src, 0, r, standardWidth);
+    const d = await differ(await cropPage(src, 0, r), snap, r);
     ok(d.bad < 12, `random hatch ${k}: ${d.bad} dots differ (of ${d.ink} inked)`);
+    // (and what's left of the tile's lines shows in some copy of it, every bit of them: see wide, half
+    // a line's width)
+    const wide = parseFloat(tile.slice(4)) / 2 + 0.05;
+    const box = [[r[0], r[1]], [r[2], r[1]], [r[2], r[3]], [r[0], r[3]]];
+    const by = (ring, p) => inRing(ring, p) || toRing(ring, p) <= wide;
+    const seen = (p) => { for (let i = -60; i <= 60; i++) for (let j = -60; j <= 60; j++) { const [x, y] = [p[0] + i * step, p[1] + j * step]; const at = [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]]; if (by(box, at) && by(q, at)) return true; } return false; };
+    for (const t of (await streamsOf(snap)).tiles) for (const [, a, b, c, e] of t.matchAll(/(-?[\d.]+) (-?[\d.]+) m (-?[\d.]+) (-?[\d.]+) l/g)) for (const w of [0, 0.3, 0.5, 0.8, 1]) { const p = [+a + (c - a) * w, +b + (e - b) * w]; if (!seen(p)) throw new Error(`random hatch ${k}: ${p} of its tile is kept, and shows nowhere`); }
   }
 });
 
