@@ -43,6 +43,7 @@ export const WHATS_NEW = {
       { head: 'Printing', short: 'a drawing set can print to scale.', items: [
         'Print set has a size choice: fit to paper, shrink oversized sheets only, or actual size.',
         'Fixed: PDFs with their own page units print at their real size.',
+        'A PDF made with Print, and a flattened or markup-free copy, now leaves out PlanMark\'s own lists, such as pay items and RFIs.',
       ] },
       { head: 'Steadier', short: 'a page that stops drawing starts again.', items: [
         'Fixed: when the part that draws pages froze or quit, pages could stay blank or keep waiting.',

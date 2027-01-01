@@ -4020,8 +4020,13 @@ export async function printPdf(baseBytes, items, { pages, markups = true, drawin
     dropUnreachable(doc); // a saved copy of some pages mustn't carry the others inside it
   }
   forgetLayerKeys(doc);
+  for (const key of WORKING_LISTS) doc.catalog.delete(PDFName.of(key));
   return doc.save({ updateFieldAppearances: formOk });
 }
+
+// PlanMark's own lists about the whole PDF, for working on it. A printed, flattened or markup-free copy
+// has no markups left for them to be about, so it's made without them.
+const WORKING_LISTS = ['PMPayItems', 'PMEstimate', 'PMAssemblies', 'PMPlanChanges', 'PMPins', 'PMColumns', 'PMListView'];
 
 // Whether a form field on these pages has a value but nothing drawn for it (one that prints, or with view
 // one that shows: as printAnnots goes by). Signatures aren't given a look: one without is invisible.

@@ -13184,6 +13184,31 @@ test('print sheets: shared resources, text boxes and arrows from other apps', as
     ok(saved.includes('SCAN_PAGE_ONE') && !saved.includes('SCAN_PAGE_TWO'), `${how} resources: Save As of page 1 leaves page 2's scan out`);
   }
 
+  // A printed, flattened or markup-free copy holds what its pages show, not the lists PlanMark keeps with the PDF.
+  {
+    const d = await PDFDocument.create();
+    d.addPage([400, 200]).drawText('SHEET ONE', { x: 20, y: 20, size: 12 });
+    d.catalog.set(PDFName.of('XXOther'), PDFString.of('ANOTHER LIST'));
+    const box = base('rect', { id: 'w1', rect: [50, 50, 100, 100], payItem: '6' });
+    const work = await exportPdf(await d.save(), [box], {
+      payItems: [{ no: '6', desc: 'PRIVATE ITEM', unit: 'EA', price: 12345, qty: 1 }], estimate: { note: 'PRIVATE ESTIMATE' }, assemblies: [{ id: 'a', name: 'PRIVATE ASSEMBLY' }],
+      planChanges: { list: [{ id: 'c', note: 'PRIVATE CHANGE', sheets: [] }] }, pinLog: { list: [{ id: 'p', kind: 'rfi', no: '1', title: 'PRIVATE RFI' }] }, columns: [{ id: 'k', name: 'PRIVATE COLUMN', type: 'text' }], listView: { note: 'PRIVATE VIEW' },
+    });
+    const keys = async (b) => (await PDFDocument.load(b)).catalog.keys().map((k) => k.decodeText());
+    const lists = ['PMPayItems', 'PMEstimate', 'PMAssemblies', 'PMPlanChanges', 'PMPins', 'PMColumns', 'PMListView'];
+    const had = await keys(work);
+    eq(lists.filter((k) => !had.includes(k)), [], 'the working PDF has every list');
+    for (const [what, o] of [['flattened', {}], ['no markups', { markups: false }], ['one page', { pages: [0] }], ['markups only', { drawing: false }]]) {
+      const has = await keys(await printPdf(work, [box], o));
+      eq(has.filter((k) => lists.includes(k)), [], `a copy (${what}) is made without them`);
+    }
+    for (const from of [work, await printPdf(work, [box], { bakeAnnots: true })]) {
+      const has = await keys(await imposePdf(from, one, {}));
+      eq(has.filter((k) => !['Type', 'Pages', 'Metadata', 'OCProperties'].includes(k)), [], 'printed sheets keep only what draws them');
+    }
+    eq((await importPdf(work, () => '#000')).payItems.length, 1, 'and the working PDF is left as it was');
+  }
+
   // A text box and an arrow with no look of their own.
   {
     const d = await PDFDocument.create();
