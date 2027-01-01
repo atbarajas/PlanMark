@@ -476,7 +476,7 @@ const xml = (doc) => {
 
 // The workbook with PlanMark's takeoff in it. old: the linked workbook as it is now (null: a new
 // one). data: { pdf (the PDF's name), columns: [{ k, n, type, edit }] (fixed first, then the
-// markup columns), rows: [{ id, cells: { k: value } }] }.
+// markup columns), rows: [{ id, cells: { k: value }, old (on a superseded sheet: not in Totals) }] }.
 // Returns { bytes, left: [names of columns left out] } or { problem }.
 export async function writeLinked(old, data) {
   const fresh = !old;
@@ -604,25 +604,40 @@ export async function writeLinked(old, data) {
     const tput = new Map();
     const tAt = (r) => { if (!tput.has(r)) tput.set(r, new Map()); return tput.get(r); };
     tAt(0).set(0, { v: `Totals: ${data.pdf}`, s: 't' });
-    tAt(1).set(0, { v: 'Added up from the Takeoff sheet, by subject and unit. Point your own formulas here, or at the Takeoff sheet.', s: 'note' });
+    tAt(1).set(0, { v: `Added up from the Takeoff sheet, by subject and unit. Point your own formulas here, or at the Takeoff sheet.${data.rows.some((m) => m.old) ? ' Rows whose unit says (superseded) are on old sheets, and aren\'t added.' : ''}`, s: 'note' });
     ['Subject', 'Unit', 'Quantity', 'Markups'].forEach((n, i) => tAt(HEAD_ROW).set(i, { v: n, s: 'h', force: true }));
     const L = (k) => `${colName(colOf.get(k))}:$${colName(colOf.get(k))}`;
     const [S, Q, U] = [L('subject'), L('qty'), L('unit')];
+    // Excel's SUMIFS takes Pipe and PIPE for the same, so they're one row here. A row PlanMark made for
+    // another spelling before stays where it is, at zero: the same pipe isn't added up in both. The total
+    // stays on the row that has it (its Quantity is a formula), also after a sort puts the zero first.
+    const fold = (k) => k.toLowerCase();
+    const main = new Map(); // folded key -> the key its total is on
+    const spare = new Set();
+    const live = (r) => (ttRows.get(r)?.cells.get(2)?.getElementsByTagNameNS(NS, 'f').length ? 0 : 1);
+    for (const [k] of [...keyRow].sort((a, b) => live(a[1]) - live(b[1]) || a[1] - b[1])) if (main.has(fold(k))) spare.add(k); else main.set(fold(k), k);
     const keys = [];
     for (const m of data.rows) {
-      if (m.cells.qty === '' || m.cells.qty == null) continue;
+      if (m.old || m.cells.qty === '' || m.cells.qty == null) continue;
       const k = `${m.cells.subject ?? ''}\u0001${m.cells.unit ?? ''}`;
-      if (!keys.includes(k)) keys.push(k);
+      if (!keys.some((x) => fold(x) === fold(k))) keys.push(k);
     }
     keys.sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
-    for (const k of keys) if (!keyRow.has(k)) keyRow.set(k, ++last);
+    for (const k of keys) {
+      const was = main.get(fold(k));
+      if (was === undefined) keyRow.set(k, ++last);
+      else if (was !== k && !spare.has(k)) { const at = keyRow.get(was); keyRow.delete(was); keyRow.set(k, at); } // (only spelled another way now)
+    }
+    // (* ? ~ and a first < > = mean something else in what SUMIFS looks for)
+    const plain = (v, c) => (/[*?~]|^[<>=]/.test(v) ? `"="&SUBSTITUTE(SUBSTITUTE(SUBSTITUTE(${c},"~","~~"),"*","~*"),"?","~?")` : c);
     const q = `'${TAKEOFF}'!$`;
     for (const [k, r] of keyRow) {
       const [subj, unit] = k.split('\u0001');
-      const a = `$A${r + 1}`; const b = `$B${r + 1}`;
+      const a = plain(subj, `$A${r + 1}`); const b = `$B${r + 1}`;
       const at = tAt(r);
       at.set(0, { v: subj });
       at.set(1, { v: unit });
+      if (spare.has(k)) { at.set(2, { v: 0, s: 'qty' }); at.set(3, { v: 0 }); continue; }
       at.set(2, { f: `SUMIFS(${q}${Q},${q}${S},${a},${q}${U},${b})`, s: 'qty' });
       at.set(3, { f: `COUNTIFS(${q}${S},${a},${q}${U},${b})` });
     }

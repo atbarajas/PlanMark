@@ -94,6 +94,7 @@ const GLYPHS = {
   labels: { d: '<path d="M7.5 7.5m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0"/><path d="M3 6v5.172a2 2 0 0 0 .586 1.414l7.71 7.71a2.41 2.41 0 0 0 3.408 0l5.592 -5.592a2.41 2.41 0 0 0 0 -3.408l-7.71 -7.71a2 2 0 0 0 -1.414 -.586h-5.172a3 3 0 0 0 -3 3z"/>' }, // tag
   payitems: { d: '<path d="M5 4h14v16l-2.5 -1.5l-2.5 1.5l-2 -1.5l-2 1.5l-2.5 -1.5l-2.5 1.5z"/><path d="M9 8h6M9 12h6"/>' },
   payest: { d: '<path d="M12 3v18"/><path d="M16 7.5c0 -1.7 -1.8 -3 -4 -3s-4 1.3 -4 3s1.8 2.6 4 3s4 1.5 4 3.3s-1.8 3.2 -4 3.2s-4 -1.4 -4 -3"/>' },
+  planchange: { d: '<path d="M4 4h7v7h-7z"/><path d="M13 13h7v7h-7z"/><path d="M15 6h3a1 1 0 0 1 1 1v3"/><path d="M17 8.5l2 2l2 -2"/><path d="M9 18h-3a1 1 0 0 1 -1 -1v-3"/><path d="M3 15.5l2 -2l2 2"/>' }, // one sheet for another: Plan change
   issues: { d: '<path d="M9 5h10M9 12h10M9 19h10"/><path d="M4 4.5l1 1l2 -2M4 11.5l1 1l2 -2"/><path d="M5 19m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0"/>' },
   merge: { d: '<path d="M7 18m-2 0a2 2 0 1 0 4 0a2 2 0 1 0 -4 0"/><path d="M7 6m-2 0a2 2 0 1 0 4 0a2 2 0 1 0 -4 0"/><path d="M17 12m-2 0a2 2 0 1 0 4 0a2 2 0 1 0 -4 0"/><path d="M7 8l0 8"/><path d="M7 8a4 4 0 0 0 4 4h4"/>' }, // git-merge
   reduce: { d: '<path d="M5 9l4 0l0 -4"/><path d="M3 3l6 6"/><path d="M5 15l4 0l0 4"/><path d="M3 21l6 -6"/><path d="M19 9l-4 0l0 -4"/><path d="M15 9l6 -6"/><path d="M19 15l-4 0l0 4"/><path d="M15 15l6 6"/>' }, // arrows-minimize

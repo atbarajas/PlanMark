@@ -10440,6 +10440,59 @@ function xlTypeIn(parts, ref, text) {
   parts.set(path, new XMLSerializer().serializeToString(d));
 }
 
+test('Excel link: a markup on a superseded sheet keeps its row and notes, and Totals leave it out', async () => {
+  const w = await writeLinked(null, { pdf: 'Plan.pdf', columns: xlCols, rows: [xlRow('a1', 'Slab', 100)] });
+  const parts = await xlParts(w.bytes);
+  xlTypeIn(parts, 'Q4', 'my own note'); // (the person's own column, beside PlanMark's)
+  // Slip-sheeted: a1 is on the old sheet now, its copy b1 on the new one.
+  const rows = [{ ...xlRow('a1', 'Slab', 100, { unit: 'SF (superseded)', comment: 'typed note' }), old: true }, { ...xlRow('a2', 'Gone', 5, { unit: 'SF (superseded)' }), old: true }, xlRow('b1', 'Slab', 100)];
+  const w2 = await writeLinked(xlZip(parts), { pdf: 'Plan.pdf', columns: xlCols, rows });
+  const r = await readLinked(w2.bytes);
+  eq([r.rows.get('a1').type, r.rows.get('a1').comment, r.rows.get('a1').unit], ['Area', 'typed note', 'SF (superseded)'], 'not marked as deleted');
+  const first = await readXlsx(w2.bytes);
+  eq([first[3][0], first[3][16]], ['a1', 'my own note'], 'on the same row, beside the person\'s own note');
+  const t = (await xlParts(w2.bytes)).get('xl/worksheets/sheet2.xml');
+  eq((t.match(/SUMIFS/g) || []).length, 1, 'one total, Slab in SF: none for superseded rows');
+  ok(/aren't added/.test(t), 'and Totals says so');
+});
+
+// (Excel's SUMIFS takes Pipe and PIPE for the same)
+test('Excel link: one total for a subject spelled in capitals or not, also in a workbook that had two', async () => {
+  const go = async (old, rows) => {
+    const w = await writeLinked(old, { pdf: 'Plan.pdf', columns: xlCols, rows });
+    ok(!w.problem, w.problem);
+    const d = new DOMParser().parseFromString((await xlParts(w.bytes)).get('xl/worksheets/sheet2.xml'), 'application/xml');
+    return { bytes: w.bytes, rows: [...d.getElementsByTagName('row')].slice(3).map((r) => [...r.getElementsByTagName('c')].map((c) => (c.getElementsByTagName('f')[0] ? 'sum' : c.textContent))) };
+  };
+  let t = await go(null, [xlRow('a', 'Pipe', 50), xlRow('b', 'PIPE', 25), xlRow('c', 'Curb', 5)]);
+  eq(t.rows, [['Curb', 'SF', 'sum', 'sum'], ['Pipe', 'SF', 'sum', 'sum']]);
+  t = await go(t.bytes, [xlRow('a', 'PIPE', 50), xlRow('c', 'Curb', 5)]);
+  eq(t.rows, [['Curb', 'SF', 'sum', 'sum'], ['PIPE', 'SF', 'sum', 'sum']], 'renamed: the same row, so formulas pointing at it still work');
+  // As an older PlanMark left it: a row for each spelling.
+  const two = await go(null, [xlRow('a', 'Pipe', 50), xlRow('b', 'Pope', 25)]);
+  const was = new Map([...await xlParts(two.bytes)].map(([n, x]) => [n, x.replaceAll('Pope', 'PIPE')]));
+  t = await go(xlZip(was), [xlRow('a', 'Pipe', 50), xlRow('b', 'PIPE', 25)]);
+  eq(t.rows, [['Pipe', 'SF', 'sum', 'sum'], ['PIPE', 'SF', '0', '0']], 'the second stays where it is, at zero');
+  eq((await go(t.bytes, [xlRow('b', 'PIPE', 25)])).rows, t.rows, 'and stays so');
+  // Sorted in Excel with the zero first: the total stays on its own row, for what points at it.
+  const parts = await xlParts(t.bytes);
+  const d = new DOMParser().parseFromString(parts.get('xl/worksheets/sheet2.xml'), 'application/xml');
+  const [one, other] = [...d.getElementsByTagName('row')].slice(3);
+  const at = [one.getAttribute('r'), other.getAttribute('r')];
+  const put = (row, n) => { row.setAttribute('r', n); for (const c of row.getElementsByTagName('c')) c.setAttribute('r', c.getAttribute('r').replace(/\d+/, n)); };
+  put(other, at[0]); put(one, at[1]); one.parentNode.insertBefore(other, one);
+  parts.set('xl/worksheets/sheet2.xml', new XMLSerializer().serializeToString(d));
+  const sorted = [['PIPE', 'SF', '0', '0'], ['Pipe', 'SF', 'sum', 'sum']];
+  t = await go(xlZip(parts), [xlRow('a', 'Pipe', 50), xlRow('b', 'PIPE', 25)]);
+  eq(t.rows, sorted, 'sorted: the same row has the total');
+  eq((await go(t.bytes, [xlRow('a', 'PIPE', 50), xlRow('b', 'PIPE', 25)])).rows, sorted, 'again, and with the spelling changed');
+});
+test('Excel link: a subject with * ? or < in it is looked for as it is written', async () => {
+  const w = await writeLinked(null, { pdf: 'Plan.pdf', columns: xlCols, rows: [xlRow('a', 'Pipe*', 50), xlRow('b', 'Pipe A', 25)] });
+  const x = (await xlParts(w.bytes)).get('xl/worksheets/sheet2.xml');
+  eq([(x.match(/SUMIFS/g) || []).length, (x.match(/SUBSTITUTE/g) || []).length], [2, 6], 'only the one that needs it');
+});
+
 test('Excel link: a new workbook reads back, and Excel edits are told from PlanMark\'s values', async () => {
   const rows = [xlRow('a1', 'Slab', 1200.5), xlRow('a2', 'Walk', 300, { status: 'Open', 'c:x2': '5' })];
   const w = await writeLinked(null, { pdf: 'Plan.pdf', columns: xlCols, rows });
@@ -16640,6 +16693,274 @@ test('with an installed font missing, in a symbol, a group, a Bluebeam tool set,
   const { bytes: fdf } = await exportFdf(await exportPdf(await blankSheet(), [hex]), { fileName: 'a.pdf' });
   const into = await injectFdf(await blankSheet(), fdf);
   eq(inOrder((await importPdf(into.bytes, color)).items), inOrder([hex]), 'an FDF');
+});
+
+section('Plan changes');
+const PLIST = [{ no: '12', desc: 'Water main', unit: 'LF', price: 185, qty: 1240 }, { no: '13', desc: 'Bends', unit: 'EA', price: 650, qty: 8 }, { no: '14', desc: 'Valve', unit: 'EA', price: 2400, qty: 6 }, { no: '22', desc: 'Sidewalk', unit: 'SY', price: 90, qty: 100 }];
+const prow = (id, no, v, more = {}) => ({ id, s: 's', no, name: more.name || `Work ${no}`, k: 'len', v, u: 'ft', ...more });
+const pchange = (more) => ({ id: 'c1', no: 1, at: '2027-01-01T00:00:00Z', how: 'slip', title: '', reason: '', ok: null, sheets: [{ id: 's', name: 'U-3', page: 0, old: 1 }], before: [], after: null, work: {}, extra: [], ...more });
+const r2of = (v) => Math.round(v * 100) / 100;
+test('plan change: before, after, change and amount, in each item\'s own unit', async () => {
+  const P = await import('../src/planchange.js');
+  const c = pchange({ before: [prow('a', '12', 412, { to: 'A' }), prow('b', '13', 2, { k: 'count', u: 'ea' }), prow('v', '14', 2, { k: 'count', u: 'ea' }), prow('w', '22', 900, { k: 'area', u: 'sq ft', in: '2026-12' })] });
+  const rows = [prow('A', '12', 455), prow('B', '13', 6, { k: 'count', u: 'ea' }), prow('V', '14', 2, { k: 'count', u: 'ea' }), prow('W', '22', 450, { k: 'area', u: 'sq ft' })];
+  const f = P.planFigures(c, rows, PLIST, { limit: 25, list: [c] });
+  eq(f.lines.map((l) => [l.no, l.before, l.after, l.change, l.amount]), [['12', 412, 455, 43, 7955], ['13', 2, 6, 4, 2600], ['22', 100, 50, -50, -4500]]);
+  eq(f.same.map((l) => [l.no, l.qty]), [['14', 2]]);
+  eq([f.net, f.total], [6055, 6055]);
+  eq(f.lines.map((l) => [l.no, l.total, l.past]), [['12', 1283, 0], ['13', 12, 2], ['22', 50, -25]], 'past 125% or 75% of the bid quantity');
+  eq(f.lines.map((l) => l.over), [0, 0, 100], 'more was installed than what\'s left');
+  ok(/125% is 10 EA/.test(P.limitText(f.lines[1], 25)) && /\$1,300\.00 of it/.test(P.limitText(f.lines[1], 25)), P.limitText(f.lines[1], 25));
+  ok(P.planFigures(c, rows, PLIST, { limit: null, list: [c] }).lines.every((l) => !l.past), 'no limit typed: nothing pointed out');
+});
+test('plan change: exactly at the limit isn\'t past it', async () => {
+  const P = await import('../src/planchange.js');
+  const c = pchange({});
+  eq(P.planFigures(c, [prow('B', '13', 2, { k: 'count', u: 'ea' })], PLIST, { limit: 25, list: [c] }).lines[0].past, 0);
+});
+test('plan change: earlier approved changes count toward the limit, not ones waiting', async () => {
+  const P = await import('../src/planchange.js');
+  const b = (id, v) => prow(id, '13', v, { k: 'count', u: 'ea' });
+  const one = pchange({ id: 'c1', ok: '2027-01-05', after: { why: 'ok', rows: [b('x', 1)] }, prices: PLIST });
+  const wait = pchange({ id: 'c2', no: 2, after: { why: 'rev', rows: [b('x', 5)] } });
+  const c = pchange({ id: 'c3', no: 3 });
+  const plan = { limit: 25, list: [one, wait, c] };
+  const l = P.planFigures(c, [b('y', 2)], PLIST, plan).lines[0];
+  eq([l.earlier, l.change, l.total, l.past], [1, 2, 11, 1]);
+  eq(P.planFigures(one, one.after.rows, PLIST, plan).lines[0].earlier, 0, 'the first one has none before it');
+});
+test('plan change: an approved one keeps its prices', async () => {
+  const P = await import('../src/planchange.js');
+  const c = pchange({ ok: '2027-01-05', after: { why: 'ok', rows: [prow('A', '12', 10)] }, prices: [PLIST[0]] });
+  eq(P.planFigures(c, c.after.rows, [{ ...PLIST[0], price: 999 }], { limit: null, list: [c] }).net, 1850);
+});
+test('plan change: work with no bid item, its agreed price, and typed work', async () => {
+  const P = await import('../src/planchange.js');
+  const c = pchange({ before: [prow('e', '', 10, { name: 'Encase' })], extra: [{ id: 'x', desc: 'Traffic control', unit: 'LS', qty: 1, est: null, price: 500 }] });
+  const rows = [prow('E', '', 30, { name: 'Encase' }), prow('p', '', 2, { k: 'count', u: 'ea', name: 'Pothole' }), prow('q', '99', 5, { name: 'Gone' })];
+  const k = 'count|Pothole';
+  let f = P.planFigures({ ...c, work: { [k]: { price: 850 } } }, rows, PLIST, { limit: null, list: [c] });
+  eq(f.work.map((w) => [w.desc, w.qty, w.amount]), [['Encase', 20, null], ['Pothole', 2, 1700], ['Item 99 (not in Pay Items): Gone', 5, null], ['Traffic control', 1, 500]]);
+  eq(f.total, 2200);
+  ok(/2 kinds of work with no agreed price/.test(f.open.join()), f.open.join());
+  f = P.planFigures({ ...c, work: { [k]: { price: 850, skip: true } } }, rows, PLIST, { limit: null, list: [c] });
+  eq(f.total, 500, 'left out');
+});
+test('plan change: a takeoff put on its pay item later counts there before the change too', async () => {
+  const P = await import('../src/planchange.js');
+  const c = pchange({ before: [prow('a', '', 412, { to: 'A', name: 'Main' })] });
+  let f = P.planFigures(c, [prow('A', '12', 455, { name: 'Main' })], PLIST, { limit: null, list: [c] });
+  eq([f.lines.map((l) => [l.before, l.after]), f.work.length], [[[412, 455]], 0]);
+  f = P.planFigures(pchange({ before: [prow('a', '12', 412, { to: 'A' })] }), [prow('A', '14', 412)], PLIST, { limit: null, list: [c] });
+  eq(f.lines.map((l) => [l.no, l.change]), [['12', -412]], 'moved from one item to another is a change');
+});
+test('plan change: what can\'t be counted is said, not dropped', async () => {
+  const P = await import('../src/planchange.js');
+  const c = pchange({});
+  const f = P.planFigures(c, [prow('a', '12', 1, { x: 'noscale' }), prow('b', '12', 1, { x: 'unsure' }), prow('c', '22', 5), prow('d', '13', 0, { x: 'noqty' })], PLIST, { limit: null, list: [c] });
+  eq([f.lines.length, f.notes.length], [0, 4]);
+});
+test('plan change: old and new pairs, by copy, then alike, then the only one left', async () => {
+  const P = await import('../src/planchange.js');
+  const pairs = P.pairRows([prow('a', '12', 5, { to: 'Z' }), prow('b', '12', 7), prow('c', '12', 9), prow('d', '13', 1)], [prow('N', '12', 100), prow('M', '12', 7), prow('Z', '12', 6), prow('O', '14', 1)]);
+  eq(pairs.map(([x, y]) => [x?.id ?? null, y?.id ?? null]), [['a', 'Z'], ['b', 'M'], ['c', 'N'], ['d', null], [null, 'O']]);
+});
+test('plan change: two PDFs of a set with the same markup ids: each sheet\'s quantity counts', async () => {
+  const P = await import('../src/planchange.js');
+  const sheets = [{ id: 's', name: 'U-3' }, { id: 't', name: 'U-4' }];
+  const list = [{ no: '12', desc: 'Main', unit: 'LF', price: 10, qty: 1000 }];
+  const row = (id, s, v, more) => prow(id, '12', v, { s, name: 'Main', ...more });
+  const go = (before, rows) => { const c = pchange({ sheets, before }); return P.planFigures(c, rows, list, { limit: null, list: [c] }); };
+  let f = go([row('p', 's', 100), row('p', 't', 100)], [row('p', 't', 130), row('p', 's', 120)]);
+  eq(f.lines.map((l) => [l.before, l.after, l.change, l.amount]), [[200, 250, 50, 500]]);
+  eq(Object.values(f.measured).map((m) => m.map((r) => [r.before, r.after])), [[[100, 120]], [[100, 130]]], 'each on its own sheet');
+  f = go([row('p', 's', 100, { to: 'P' }), row('p', 't', 100, { to: 'P' })], [row('P', 's', 120), row('P', 't', 130)]);
+  eq([f.lines[0].change, f.pairs.map(([b, a]) => b.s === a.s)], [50, [true, true]], 'their copies too');
+  f = go([row('p', 's', 100), row('p', 't', 100)], [row('p', 't', 130), row('p', 't', 7)]);
+  eq([f.lines[0].after, f.pairs.length], [137, 2], 'twice on one sheet: both count');
+  f = go([row('p', 's', 100, { no: '' })], [row('p', 't', 100)]);
+  eq(f.lines.length, 0, 'one moved to the other sheet is still the same one');
+});
+test('plan change: priced work measured in another unit afterwards keeps its price', async () => {
+  const P = await import('../src/planchange.js');
+  const c = pchange({ before: [prow('a', '', 100, { name: 'Pipe' })] });
+  const go = (rows, work, ch = c) => P.planFigures({ ...ch, work }, rows, PLIST, { limit: null, list: [ch] });
+  const k = P.workKey(c.before[0]);
+  const m = [prow('a', '', 36.576, { name: 'Pipe', u: 'm' })];
+  let f = go(m, { [k]: { price: 10, unit: 'LF' } });
+  eq([f.work.map((w) => [w.unit, w.qty, w.amount]), f.total, f.open.length], [[['LF', 20, 200]], 200, 0]);
+  eq(f.measured.s.map((r) => [r.unit, r2of(r.before), r2of(r.after), r.change]), [['LF', 100, 120, 20]], 'in the breakdown too');
+  // Nothing before: the unit its price was typed for stays; with no price yet it's the one it's measured in.
+  const none = pchange({});
+  f = go(m, { [k]: { price: 10, unit: 'LF' } }, none);
+  eq(f.work.map((w) => [w.unit, w.qty, w.amount]), [['LF', 120, 1200]]);
+  eq(go(m, {}, none).work.map((w) => [w.unit, w.qty]), [['M', 36.58]]);
+  f = go([...m, prow('b', '', 10, { name: 'Pipe' })], {});
+  eq(f.work.map((w) => [w.unit, w.qty]), [['LF', 30]], 'feet on one sheet, meters on another: one kind of work');
+});
+test('plan change: a measurement with only one side that counts is in the breakdown', async () => {
+  const P = await import('../src/planchange.js');
+  const list = [{ no: '12', desc: 'Main', unit: 'LF', price: 10, qty: 1000 }];
+  const c = pchange({ before: [prow('a', '12', undefined, { x: 'noscale' }), prow('b', '12', 50)] });
+  const f = P.planFigures(c, [prow('a', '12', 80), prow('b', '12', undefined, { x: 'noscale' })], list, { limit: null, list: [c] });
+  eq([f.lines[0].before, f.lines[0].after], [50, 80]);
+  eq(f.measured.s.map((r) => [r.before, r.after, r.change, r.off.before, r.off.after]), [[null, 80, 80, true, false], [50, null, -50, false, true]]);
+  eq(f.measured.s.reduce((n, r) => n + r.change, 0), f.lines[0].change, 'it adds up to the change that\'s priced');
+  const bytes = await P.planChangePdf({ change: c, fig: f, pics: [{ sheet: c.sheets[0], before: null, after: null, overlay: null }], colors: {}, meta: { job: 'Job', by: '', date: 'today', okDate: '' } });
+  const pdf = await pdfjsLib.getDocument({ data: bytes }).promise;
+  const text = (await (await pdf.getPage(pdf.numPages)).getTextContent()).items.map((i) => i.str);
+  eq(text.filter((t) => t === 'not counted').length, 2, 'the side that\'s missing is said');
+});
+test('plan change: a typed quantity whose pay item was deleted is in no total, and not in the breakdown either', async () => {
+  const P = await import('../src/planchange.js');
+  const typed = (v) => prow('c', '77', v, { u: '', pay: 1, k: '', name: 'Cloud' });
+  const c = pchange({ before: [typed(2), prow('b', '12', 50)] });
+  const rows = [typed(5), prow('b', '12', 80)];
+  const item = (no, unit) => ({ no, desc: 'Work', unit, price: 10, qty: 1000 });
+  const go = (list) => P.planFigures(c, rows, list, { limit: null, list: [c] });
+  const gone = go([item('12', 'LF')]);
+  eq([gone.total, gone.work.length], [300, 0], 'not priced');
+  eq(gone.measured.s.map((r) => [r.no, r.change]), [['12', 30]], 'not listed');
+  const there = go([item('12', 'LF'), item('77', '')]);
+  eq([there.total, there.measured.s.map((r) => [r.no, r.change])], [330, [['12', 30], ['77', 3]]], 'with its pay item (no unit on it): both');
+});
+test('plan change: saved in the PDF and read back; damaged ones are left as they are; none is none', async () => {
+  const doc = await PDFDocument.create();
+  doc.addPage([600, 800]);
+  const plan = { v: 1, limit: 25, later: 'kept', list: [pchange({ title: 'Ünïcode – ok', before: [prow('a', '12', 412)], also: { x: 1 } })] };
+  const bytes = await exportPdf(await doc.save(), [], { planChanges: plan });
+  const { cleanPlan, followPages } = await import('../src/planchange.js');
+  const read = async (b) => { const r = await importPdf(b, () => '#000'); return followPages(cleanPlan(r.planChanges), r.items, r.pageCount); };
+  plan.list[0].sheets = [{ id: 's', name: 'U-3', page: 0, old: null }];
+  eq(await read(await exportPdf(await doc.save(), [], { planChanges: plan })), plan);
+  eq([cleanPlan(plan).later, cleanPlan(plan).list[0].also], ['kept', { x: 1 }], 'what a later version adds is kept');
+  eq((await importPdf(await exportPdf(bytes, [], {}), () => '#000')).planChanges, (await importPdf(bytes, () => '#000')).planChanges, 'a save that knows nothing of them leaves them');
+  eq((await importPdf(await exportPdf(bytes, [], { planChanges: null }), () => '#000')).planChanges, null);
+  const bad = await PDFDocument.load(bytes);
+  bad.catalog.set(PDFName.of('PMPlanChanges'), PDFHexString.fromText('{oops'));
+  eq((await importPdf(await bad.save(), () => '#000')).planChanges, undefined);
+  for (const p of [[], 'x', { list: 1 }, { ...plan, v: 2 }, { ...plan, list: [{ id: 7 }] }, { ...plan, list: [{ ...plan.list[0], before: [3] }] }]) eq(cleanPlan(p), undefined, `not as this version knows it: ${JSON.stringify(p).slice(0, 40)}`);
+  eq(cleanPlan(null), null, 'none');
+});
+test('plan change: kept in a signed PDF, and in a set saved as Bluebeam\'s .bex', async () => {
+  const P = await import('../src/planchange.js');
+  const plan = (price) => ({ v: 1, limit: 25, list: [pchange({ title: 'A -- B', before: [prow('a', '', 412, { name: 'Main' })], work: { 'len|Main': { price, unit: 'LF' } }, sheets: [{ id: 's', name: 'U-3', page: 0, old: null }] })] });
+  const read = async (b) => { const r = await importPdf(b, () => '#000'); return P.followPages(P.cleanPlan(r.planChanges), r.items, r.pageCount); };
+  const doc = await PDFDocument.create(); doc.addPage([600, 800]);
+  for (const streams of [false, true]) { // (either way a PDF can list its objects)
+    const first = await exportPdf(await doc.save({ useObjectStreams: streams }), [RECT], { planChanges: plan(10) });
+    const signed = await signFile(first);
+    const r = await importPdf(signed, () => '#000');
+    const after = await appendChanges(signed, await exportPdf(r.bytes, r.items, { planChanges: plan(20) }));
+    ok(signed.every((x, i) => after[i] === x), 'added after the signed part');
+    eq([await read(signed), await read(after)], [plan(10), plan(20)], 'an edit after signing is in the file');
+    eq(await read(await appendChanges(after, await exportPdf((await importPdf(after, () => '#000')).bytes, [...r.items, { ...RECT, id: 'r9' }]))), plan(20), 'a save that knows nothing of them leaves them');
+  }
+  const set = { ...sets.newSet('Job'), planChanges: { ...plan(10), list: [{ ...plan(10).list[0], sheets: [{ id: 's', name: 'U-3', sheet: 'sh', ver: 'v2', oldVer: 'v1' }] }] }, sheets: [{ id: 'sh', number: 'U-3', title: '', versions: [{ id: 'v1', file: 'a.pdf', page: 0, rev: '0', superseded: true }, { id: 'v2', file: 'b.pdf', page: 0, rev: '1' }] }] };
+  const at = { setPath: '/p/t.bex', bexPath: '/p/t.bex' };
+  const text = sets.serializeBex(set, at);
+  const back = sets.parseBex(text, 'Job');
+  eq([back.planChanges, back.sheets[0].id, back.sheets[0].versions.map((v) => v.id)], [set.planChanges, 'sh', ['v1', 'v2']]);
+  eq(sets.parseBex(sets.serializeBex({ ...back, planChanges: plan(20) }, { ...at, original: text }), 'Job').planChanges, plan(20), 'saved back into it');
+});
+test('plan change: a redaction takes the names and shapes kept under it, not the quantities', async () => {
+  const { redactPlan } = await import('../src/planchange.js');
+  const g = (x) => ({ t: 'l', p: [[x, 10], [x + 20, 10]] });
+  const plan = { v: 1, limit: null, list: [pchange({ before: [prow('a', '12', 5, { g: g(0), name: 'Secret' }), prow('b', '12', 6, { g: g(300) })] })] };
+  const r = redactPlan(plan, new Map([[1, [{ rect: [0, 0, 50, 50] }]]])).list[0].before;
+  eq(r.map((x) => [x.name, !!x.g, x.v]), [['Redacted', false, 5], ['Work 12', true, 6]]);
+  eq(plan.list[0].before[0].name, 'Secret', 'never changed in place');
+});
+test('plan change: pages moved by another app are found again by their markups', async () => {
+  const { followPages } = await import('../src/planchange.js');
+  const plan = { v: 1, limit: null, list: [pchange({ before: [prow('a', '12', 5, { to: 'A' })] })] };
+  const at = (items, n) => followPages(plan, items, n).list[0].sheets.map((x) => [x.page, x.old])[0];
+  eq(at([{ id: 'A', page: 0 }, { id: 'a', page: 1 }], 2), [0, 1]);
+  eq(at([{ id: 'A', page: 3 }, { id: 'a', page: 4 }], 5), [3, 4]);
+  eq(at([], 1), [0, null], 'a page that isn\'t there any more');
+  eq(at([], 5), [0, 1], 'nothing to go by: as it was');
+  // As saved: with the page count, and some of the markups that were on those pages.
+  const { withPages } = await import('../src/planchange.js');
+  const was = [{ id: 'n', page: 0 }, { id: 'stamp', page: 1 }, { id: 'z', page: 2 }]; // (the takeoffs themselves are all deleted)
+  const saved = withPages(plan, was, 3);
+  const then = (items, n) => followPages(saved, items, n).list[0].sheets.map((x) => [x.page, x.old])[0];
+  eq(then(was, 3), [0, 1], 'nothing moved');
+  eq(then(was.map((i) => ({ ...i, page: i.page + 1 })), 4), [1, 2], 'a page put in before them: found by what else is on them');
+  eq(then([], 4), [null, null], 'nothing left to know them by, and a page came in: not guessed');
+  eq(then([], 3), [0, 1]);
+  eq(followPages(withPages(plan, [{ id: 'A', page: 2 }, { id: 'n', page: 0 }], 3), [{ id: 'A', page: 2 }, { id: 'n', page: 0 }], 3).list[0].sheets[0].page, 0, 'a takeoff moved to another sheet doesn\'t take the change along');
+  eq(followPages(saved, was, 3), plan, 'and it comes back as it was');
+  eq(then([...was, { id: 'n', page: 5 }], 6), [0, 1], 'a page copied elsewhere, with its markups: the first one stays the sheet');
+});
+test('plan change: a redaction takes the name out of what priced work goes by, and its price stays', async () => {
+  const P = await import('../src/planchange.js');
+  const g = (x) => ({ t: 'l', p: [[x, 10], [x + 20, 10]] });
+  const k = (n) => `len|${n}`;
+  const rows = [prow('A', '', 10, { name: 'Secret one', g: g(0) }), prow('B', '', 5, { name: 'Secret two', g: g(5) }), prow('C', '', 2, { name: 'Open', g: g(300) })];
+  for (const day of ['2027-01-05', null]) {
+    const c = pchange({ ok: day, after: { why: day ? 'ok' : 'redact', rows }, prices: PLIST, work: { [k('Secret one')]: { desc: 'Secret one, typed', price: 100, est: 90 }, [k('Secret two')]: { price: 10 }, [k('Open')]: { desc: 'Open work', price: 1 } } });
+    const plan = { v: 1, limit: null, list: [c] };
+    const r = P.redactPlan(plan, new Map([[0, [{ rect: [0, 0, 50, 50] }]]]));
+    eq(JSON.stringify(r).includes('Secret'), false, JSON.stringify(r));
+    const f = P.planFigures(r.list[0], r.list[0].after.rows, PLIST, r);
+    eq(f.work.map((w) => [w.desc, w.qty, w.amount]), [['Redacted', 10, 1000], ['Redacted 2', 5, 50], ['Open work', 2, 2]]);
+    eq(f.total, P.planFigures(c, rows, PLIST, plan).total);
+    const doc = await PDFDocument.create(); doc.addPage([600, 800]);
+    const back = (await importPdf(await exportPdf(await doc.save(), [], { planChanges: r }), () => '#000')).planChanges;
+    eq(JSON.stringify(back).includes('Secret'), false, 'nor in the file');
+    eq(P.redactPlan(r, new Map([[0, [{ rect: [0, 0, 400, 50] }]]])).list[0].after.rows.map((x) => x.name), ['Redacted', 'Redacted 2', 'Redacted 3'], 'redacted again');
+  }
+  // Only one of two takeoffs of the same work, or another markup with that Subject left in the PDF: what was
+  // typed for that work goes all the same, and the total stays.
+  for (const day of ['2027-01-05', null]) {
+    for (const [far, names] of [[300, new Set()], [0, new Set(['Pipe'])]]) {
+      const two = [prow('A', '', 10, { name: 'Pipe', g: g(0) }), prow('B', '', 20, { name: 'Pipe', g: g(far) })];
+      const c2 = pchange({ ok: day, after: { why: day ? 'ok' : 'redact', rows: two }, prices: PLIST, work: { [k('Pipe')]: { desc: 'Parcel 1234', price: 100, est: 90 } } });
+      const p2 = { v: 1, limit: null, list: [c2] };
+      const r2 = P.redactPlan(p2, new Map([[0, [{ rect: [0, 0, 50, 50] }]]]), names);
+      const doc = await PDFDocument.create(); doc.addPage([600, 800]);
+      const back = (await importPdf(await exportPdf(await doc.save(), [], { planChanges: r2 }), () => '#000')).planChanges;
+      eq(JSON.stringify(back).includes('1234'), false, JSON.stringify(back));
+      eq(P.planFigures(back.list[0], back.list[0].after.rows, PLIST, back).total, 3000);
+      eq(c2.work[k('Pipe')].desc, 'Parcel 1234', 'never changed in place');
+    }
+  }
+  // The markup itself left in the PDF, or only the old sheet redacted: still the same work.
+  const c = pchange({ before: [prow('a', '', 10, { to: 'A', name: 'Main', g: g(0) })], work: { [k('Main')]: { price: 100 } } });
+  const live = [prow('A', '', 14, { name: 'Main' })];
+  const r = P.redactPlan({ v: 1, limit: null, list: [c] }, new Map([[1, [{ rect: [0, 0, 50, 50] }]]]), new Set(['Main']));
+  eq(P.planFigures(r.list[0], live, PLIST, r).work.map((w) => [w.desc, w.qty, w.amount]), [['Main', 4, 400]]);
+});
+test('plan change: a pay item\'s unit changed since: earlier changes are converted, or said', async () => {
+  const P = await import('../src/planchange.js');
+  const item = (unit, qty) => [{ no: '12', desc: 'Main', unit, price: 1, qty }];
+  const one = (unit, r) => pchange({ id: 'c1', ok: '2027-01-05', after: { why: 'ok', rows: [r] }, prices: item(unit, 100) });
+  const go = (from, to, bid, r, now) => { const a = one(from, r); const c = pchange({ id: 'c2', no: 2 }); const f = P.planFigures(c, [now], item(to, bid), { limit: 25, list: [a, c] }); return { ...f.lines[0], notes: f.notes, open: f.open }; };
+  const near = (a, b) => ok(Math.abs(a - b) < 0.006, `${a} for ${b}`);
+  let l = go('LF', 'M', 30.48, prow('x', '12', 30), prow('y', '12', 10));
+  near(l.earlier, 9.14); near(l.total, 42.67); near(l.past, 4.57);
+  l = go('SF', 'SY', 100, prow('x', '12', 90, { k: 'area', u: 'sq ft' }), prow('y', '12', 9, { k: 'area', u: 'sq ft' }));
+  eq([l.earlier, l.total], [10, 111]);
+  l = go('LF', 'EA', 100, prow('x', '12', 30), prow('y', '12', 2, { k: 'count', u: 'ea' }));
+  eq([l.total, l.past, l.pct, l.mixed], [null, 0, null, 'LF']);
+  ok(/Item 12: an earlier approved change was in LF and the item is in EA/.test(l.notes.join()) && /can't be checked/.test(l.open.join()), l.notes.join());
+  // A typed quantity: in the unit it was typed for.
+  l = go('LF', 'M', 100, prow('x', '12', 30, { pay: 1, u: 'LF', k: '' }), prow('y', '12', 10, { pay: 1, u: 'LF', k: '' }));
+  near(l.earlier, 9.14); near(l.change, 3.05);
+  const c = pchange({});
+  const f = P.planFigures(c, [prow('y', '12', 10, { pay: 1, u: 'LF', k: '' })], item('EA', 5), { limit: 25, list: [c] });
+  eq([f.lines.length, /another unit/.test(f.notes.join())], [0, true]);
+  const doc = await PDFDocument.load(await P.planChangePdf({ change: pchange({ id: 'c2', no: 2 }), fig: P.planFigures(pchange({ id: 'c2', no: 2 }), [prow('y', '12', 2, { k: 'count', u: 'ea' })], item('EA', 100), { limit: 25, list: [one('LF', prow('x', '12', 30)), pchange({ id: 'c2', no: 2 })] }), pics: [], colors: {}, meta: { job: 'J', by: '', date: '' } }));
+  ok(doc.getPageCount() > 1, 'the PDF is made with one that can\'t be checked');
+});
+test('plan change PDF: a long one runs onto more pages, with every item on it', async () => {
+  const P = await import('../src/planchange.js');
+  const list = Array.from({ length: 70 }, (_, i) => ({ no: String(i + 1), desc: `Work number ${i + 1}`, unit: 'LF', price: 1, qty: 10 }));
+  const c = pchange({ title: 'Long' });
+  const rows = list.map((p) => prow(`r${p.no}`, p.no, 5, { name: `Takeoff ${p.no}` }));
+  const f = P.planFigures(c, rows, list, { limit: 25, list: [c] });
+  const d = await PDFDocument.load(await P.planChangePdf({ change: c, fig: f, pics: [{ sheet: c.sheets[0], before: null, after: null, overlay: null }], colors: {}, meta: { job: 'Job', by: '', date: 'today', okDate: '' } }));
+  ok(d.getPageCount() > 8, d.getPageCount());
 });
 
 await initFonts(); // text metrics for text boxes and labels
