@@ -20,7 +20,7 @@ import './pdfrepair.js'; // before any PDF is read: see pdfrepair.js
 import { UNIT_IN, displayBaseUnit, AREA_UNITS, VOLUME_UNITS, areaKey, SCALE_PRESETS, ratioToInchesPerPt, inchesPerPtToRatio, scaleLabel, FTIN_DENOMS } from './units.js';
 import { labelSizeOf, cloudSizeOf, cloudTipsAt, markerScale, cloudNames, measureEnds, setMeasureEnds, primitives, primPoints, stampFrame, borderDash, linePatternOf, patternLines, padOf, lineHeightOf, isTextBox, textFont, textRuns, setTextRuns, textBoxLeaders, textBoxLeaderLines, turnedTextBox, setKeptLookSource, setLineTypeReader, keptAssetOf, textTurns, legendRows, legendTotals, legendAllRows, linkVisible, subjectOf, dimGeom, symbolPieces, symbolFromPieces, PART_DROP, hatchId, FILL_PATTERNS, BLUEBEAM_SHAPES, LINE_FADES, ownBoxShape, boxShapePieces } from './shapes.js';
 import { BUILTIN_TILES, tilePattern, specFromTile, specId, cleanSpec, clipSpec } from './hatch.js';
-import { measureInfo, TYPE_NAMES } from './measure.js';
+import { measureInfo, TYPE_NAMES, oldSheets } from './measure.js';
 import { bbox, expand, normRect, uid, frameMatrix, applyM, bentPoints, bendArc, bendThrough, hasBends, FINE_ARC } from './geometry.js';
 import { sanitizeText, textWidth, FACE_NAMES, installedFontsReady, loadFace, markUnusable, coverageRuns, fontProblem, familyOfPs, installedFamily, loadFallback } from './fonts.js';
 import '../vendor/fontkit.umd.min.js'; // (installed fonts in text boxes: embedded with just the letters used)
@@ -1528,7 +1528,9 @@ function bsiLegend(it, items, pageCount) {
     keys.set(k, { key: bbLegendKey(type, subject, unit, m), quantity });
   }
   if (!keys.size) return null;
-  const pages = it.scope === 'all' ? Array.from({ length: pageCount }, (_, i) => i) : it.scope === 'pages' ? [...(it.pages || [])].sort((a, b) => a - b) : [it.page];
+  // (every page but old sheets kept behind their new revision, which PlanMark leaves out too)
+  const old = it.scope === 'all' ? oldSheets(items) : null;
+  const pages = it.scope === 'all' ? Array.from({ length: pageCount }, (_, i) => i).filter((i) => !old.has(i)) : it.scope === 'pages' ? [...(it.pages || [])].sort((a, b) => a - b) : [it.page];
   return {
     MajorVersion: 1, MinorVersion: 0, NameID: nmLetters(it.id), Title: 'Legend', DescriptionColumn: 'Subject',
     AdditionalColumns: ['DescriptionColumn', 'QuantityColumn', 'Units'], PageRangeType: 2, PageRange: pages,

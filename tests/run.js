@@ -14161,6 +14161,30 @@ test('slip sheet: several revisions of one sheet sent together make a chain, the
 test('slip sheet: by page order, superseded pages skipped, extra pages added', () => {
   eq(matchSlipSheet([{}, { old: true }, {}], [{}, {}, {}], 'order'), [0, 2, 'add']);
 });
+test('slip sheet: an old sheet kept behind the new one is left out of totals and legends for every page', async () => {
+  const { oldSheets } = await import('../src/measure.js');
+  const { legendAllRows, legendSubjectsOf } = await import('../src/shapes.js');
+  const k = (id, page) => base('cloud', { id, page, pts: [[0, 0], [10, 0], [10, 10]], subject: 'Revision' });
+  const stamp = base('stamp', { id: 's', page: 1, rect: [0, 0, 50, 50], text: 'SUPERSEDED', superseded: true });
+  const items = [k('new', 0), k('old', 1), stamp, k('other', 2)];
+  eq([...oldSheets(items)], [1]);
+  eq([...oldSheets(items.filter((m) => !m.superseded))], [], 'no stamp: nothing is old');
+  eq([...oldSheets([k('old', 1), stamp])], [], 'only old sheets: they count');
+  const lg = { id: 'lg', type: 'legend', page: 0, rect: [0, 0, 100, 100] };
+  const ids = (more) => legendAllRows({ ...lg, ...more }, items).find((r) => r.name === 'Revision').members.map((m) => m.id);
+  eq(ids({ scope: 'all' }), ['new', 'other']);
+  eq(ids({ scope: 'page', page: 1 }), ['old'], 'the old sheet\'s own legend still counts it');
+  eq(ids({ scope: 'pages', pages: [0, 1] }), ['new', 'old'], 'pages picked by number: as picked');
+  eq(ids({ scope: 'all', only: ['new', 'old'] }), ['new', 'old'], 'markups picked one by one: as picked');
+  eq(legendSubjectsOf({ ...lg, scope: 'all' }, items), [{ name: 'Revision', n: 2 }], 'the Subjects to pick from, counted the same way');
+  // In Bluebeam, which adds its legends up again itself: every page but the old one.
+  const doc = await PDFDocument.create();
+  for (let i = 0; i < 3; i++) doc.addPage([600, 800]);
+  const od = await PDFDocument.load(await exportPdf(await doc.save(), [...items, { ...lg, scope: 'all', color: '#000000' }]));
+  const N = (x) => PDFName.of(x);
+  const bsi = od.context.lookup(od.getPage(0).node.Annots().asArray().map((r) => od.context.lookup(r)).find((d) => d.get(N('BSILegend'))).get(N('BSILegend')));
+  eq(od.context.lookup(bsi.get(N('PageRange'))).asArray().map((n) => n.asNumber()), [0, 2]);
+});
 test('slip sheet: page order when replacing and when keeping the old pages', () => {
   const rows = () => [{ target: 1, at: 3 }, { target: 'add', at: 4 }];
   let r = rows();

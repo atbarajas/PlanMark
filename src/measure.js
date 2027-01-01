@@ -9,6 +9,17 @@ import {
 let unitPrefs = { len: null, area: null, vol: null };
 export function setUnitPrefs(p) { unitPrefs = { ...unitPrefs, ...p }; }
 
+// ---------- old sheets kept behind their revision ----------
+//
+// The pages that are old revisions (stamped SUPERSEDED by Slip Sheet or a drawing set). Their markups
+// were copied onto the new sheet, so totals leave the old ones out: the same pipe would count twice.
+// None when nothing is on any other page: a PDF of old sheets only still adds up what's on them.
+export function oldSheets(items) {
+  const old = new Set();
+  for (const it of items) if (it.superseded) old.add(it.page);
+  return old.size && items.some((it) => !old.has(it.page)) ? old : new Set();
+}
+
 // ---------- counts: one marker per markup ----------
 //
 // Every count point is a markup of its own (type 'count', pts: [one point]). Counts group by their
