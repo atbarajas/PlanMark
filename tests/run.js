@@ -3691,6 +3691,35 @@ test('a page copied in another app: each markup gets an id of its own, the same 
   const again = (await roundTrip(r.bytes, a)).items;
   eq(again.map((i) => i.id).sort(), [...ids].sort(), 'saved and opened again: the same ids');
 });
+test('a page copied in another app, then certified for form fill-in only: saving its form leaves every markup as the file has it', async () => {
+  const at = { created: '2026-12-01T10:00:00Z' };
+  const part = { page: 0, color: '#000000', width: 1 };
+  const items = [
+    base('measure', { ...at, id: 'pipe', pts: [[100, 300], [200, 300]], subject: 'Pipe' }),
+    base('callout', { ...at, id: 'note', rect: [300, 100, 400, 140], text: 'See detail', fontSize: 10, leaders: [{ id: 'a', tip: [250, 200] }] }),
+    base('count', { ...at, id: 'hy', name: 'Hydrant', pts: [[50, 50], [80, 80]] }),
+    base('cloudplus', { ...at, id: 'cl', rect: [300, 200, 400, 240], text: 'Revised', fontSize: 10, leaders: [], pts: [[100, 200], [200, 200], [200, 260], [100, 260]] }),
+    { ...at, id: 'sy', type: 'symbol', page: 0, rect: [100, 100, 140, 120], box: [40, 20], from: [1, 0, 0, 1, 100, 120], fromRot: 0, opacity: 1, subject: 'Sign', parts: [{ ...part, type: 'rect', rect: [100, 100, 140, 120] }, { ...part, type: 'line', pts: [[100, 100], [140, 120]] }] },
+    base('legend', { ...at, id: 'lg', rect: [300, 300, 400, 400], scope: 'page', only: ['pipe'] }),
+  ];
+  const two = await PDFDocument.load(await withPageCopied(await exportPdf(await fetchBytes('../samples/form-test.pdf'), items)));
+  { const pg = two.getPages().at(-1); for (const a of pg.node.lookup(PDFName.of('Annots')).asArray()) two.context.lookup(a).set(PDFName.of('P'), pg.ref); } // (each on the page it's on, as other apps write it)
+  const file = await signFile(await two.save(), { lock: 'certify2' });
+  const r = await importPdf(file, color);
+  ok(r.renamed.size >= 5, `repeats: ${[...r.renamed.keys()]}`);
+  // Each page's markups: their names, groups and PlanMark's data (and, on the first page, the file's own objects).
+  const annots = async (bytes) => {
+    const d = await PDFDocument.load(bytes, { updateMetadata: false });
+    const say = (v) => v?.decodeText?.() ?? String(v);
+    return d.getPages().map((p, n) => p.node.lookup(PDFName.of('Annots')).asArray().map((r) => [n ? '' : String(r), ...['NM', 'GroupNesting', 'PMData', 'PMSig'].map((k) => say(d.context.lookup(r).get(PDFName.of(k))))].join(' ')).sort());
+  };
+  const save = async (more) => appendChanges(file, await exportPdf(r.bytes, r.items, { looks: r.looks, ...more }));
+  const kept = await save({ idsAsWere: r.renamed });
+  eq(await annots(kept), await annots(file), 'every markup is as the file has it, on both pages');
+  ok((await annots(await save({})))[1].join() !== (await annots(file))[1].join(), '(with the new ids they would be changed)');
+  eq((await checks(kept)).map((g) => g.ok), [true]);
+  eq((await importPdf(kept, color)).items.map((i) => i.id), r.items.map((i) => i.id), 'opened again: the same ids as now');
+});
 test('a page copied with a symbol of your own: its copy gets the same id every time, and a legend that picked it has both', async () => {
   const sym = { id: 'sy', type: 'symbol', page: 0, rect: [100, 100, 140, 120], box: [40, 20], from: [1, 0, 0, 1, 100, 120], fromRot: 0, opacity: 1, subject: 'Sign', parts: [
     { type: 'rect', rect: [100, 100, 140, 120], color: '#000000', width: 1 }, { type: 'line', pts: [[100, 100], [140, 120]], color: '#000000', width: 1 }] };

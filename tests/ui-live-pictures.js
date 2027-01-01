@@ -3,7 +3,7 @@
 // told it isn't in the saved PDF. Two browsers stand in for two computers, each with its own copy of
 // the shared folder; a small copier stands in for OneDrive, and can be held one way (slow syncing).
 // Run with `python3 serve.py` going, then: node tests/ui-live-pictures.js. Exits 1 on a failure.
-// (one part alone, so parts can run side by side: node tests/ui-live-pictures.js keys | pictures | waits | ended | older | repeats | slow | stuck | pause | dropout | stays | elsewhere | behind | names | left1 | left2 | reopened | returned1 | returned2 | stale | remembered | twohosts | lateend | resentlate | editedagain | movedfirst | reopenedtwice | sametime1 | sametime2 | undo | flattened | slipped | undotheirs | undobetween | undorestored | redrawn | reordered | latedrawing | olddrawing1 | olddrawing2 | olddrawing3 | excludedundo | nextsession | slowlook | sheetsback | project | projectundo)
+// (one part alone, so parts can run side by side: node tests/ui-live-pictures.js keys | pictures | waits | ended | older | repeats | repeatsaved | slow | stuck | pause | dropout | stays | elsewhere | behind | names | left1 | left2 | reopened | returned1 | returned2 | stale | remembered | twohosts | lateend | resentlate | editedagain | movedfirst | reopenedtwice | sametime1 | sametime2 | undo | flattened | slipped | undotheirs | undobetween | undorestored | redrawn | reordered | latedrawing | olddrawing1 | olddrawing2 | olddrawing3 | excludedundo | nextsession | slowlook | sheetsback | project | projectundo)
 const { chromium } = require('playwright');
 const fs = require('fs');
 const path = require('path');
@@ -49,8 +49,9 @@ function sync() {
   const page = {};
   const said = { A: [], B: [], C: [] };
   let decline = null; // a question to answer Cancel to
-  const start = async (k, storageState) => { // (storageState: what PlanMark kept on that computer)
+  const start = async (k, storageState, app = null) => { // (storageState: what PlanMark kept on that computer; app: run first, for a pretend desktop app)
     const c = await b.newContext({ viewport: { width: 1400, height: 900 }, ...(storageState ? { storageState } : {}) });
+    if (app) await c.addInitScript(app);
     const p = page[k] = await c.newPage();
     said[k] = [];
     p.on('pageerror', (e) => { console.log('page error:', k, e.message); failed++; });
@@ -119,6 +120,23 @@ function sync() {
 
   try {
     const size = {};
+    // A PDF with a page copied in another app: two markups with one id. (lock: only its form may be filled in)
+    const pageCopied = async (lock = false) => {
+      const spare = await (await b.newContext()).newPage();
+      await spare.goto(URL);
+      const made = Buffer.from(await spare.evaluate(async (lock) => {
+        const { exportPdf } = await import('/src/pdfio.js');
+        const { PDFDocument } = await import('/vendor/pdf-lib.esm.min.js');
+        const d = await PDFDocument.create(); d.addPage([612, 792]);
+        const doc = await PDFDocument.load(await exportPdf(await d.save(), [{ id: 'pipe', type: 'measure', page: 0, pts: [[100, 300], [300, 300]], color: '#1c62b9', width: 1, opacity: 1, subject: 'Pipe' }]));
+        const [pg] = await doc.copyPages(doc, [0]); doc.addPage(pg);
+        if (!lock) return [...await doc.save()];
+        const { encryptPdf, newSecurity, permissionBits } = await import('/src/crypt.js');
+        return [...await encryptPdf(await doc.save(), await newSecurity({ ownerPassword: 'Owner 1', P: permissionBits({ changes: 'forms' }) }))];
+      }, lock));
+      await spare.context().close();
+      return made;
+    };
     const both = async () => {
       for (const k of ['A', 'B', 'C']) { await page[k]?.context().close(); page[k] = null; }
       on.A = on.B = true;
@@ -245,22 +263,14 @@ function sync() {
     // ---- a page copied in another app: two markups came with one id (ownIds in pdfio.js) ----
     if (!PART || PART === 'repeats') {
       const plan = fs.readFileSync(path.join(DIR.A, 'Plan.pdf'));
-      const spare = await (await b.newContext()).newPage();
-      await spare.goto(URL);
-      const twice = Buffer.from(await spare.evaluate(async () => {
-        const { exportPdf } = await import('/src/pdfio.js');
-        const { PDFDocument } = await import('/vendor/pdf-lib.esm.min.js');
-        const d = await PDFDocument.create(); d.addPage([612, 792]);
-        const doc = await PDFDocument.load(await exportPdf(await d.save(), [{ id: 'pipe', type: 'measure', page: 0, pts: [[100, 300], [300, 300]], color: '#1c62b9', width: 1, opacity: 1, subject: 'Pipe' }]));
-        const [pg] = await doc.copyPages(doc, [0]); doc.addPage(pg);
-        return [...await doc.save()];
-      }));
-      await spare.context().close();
+      const twice = await pageCopied();
       for (const d of Object.values(DIR)) fs.writeFileSync(path.join(d, 'Plan.pdf'), twice);
       const pipes = (k) => page[k].evaluate(() => window.planmark.state.items.filter((i) => i.subject === 'Pipe').map((i) => `${i.page}:${i.id}:${i.pts[1][0] - i.pts[0][0]}`).sort().join());
       const cut = (k, id, len) => page[k].evaluate(([i, n]) => { const m = window.planmark.state.items.find((x) => x.id === i); window.planmark.editItemForTest(i, { pts: [m.pts[0], [m.pts[0][0] + n, m.pts[0][1]]] }); }, [id, len]);
       await both();
       const raw = fs.readFileSync(path.join(DIR.B, 'Plan.pdf'));
+      const said1 = JSON.parse(fs.readFileSync(path.join(DIR.B, 'Plan.pdf.planmark-session/session.json'), 'utf8'));
+      check(said1.sheets === 2 && said1.pages === -1, 'older versions are kept out of the session: its page count is none they have', JSON.stringify([said1.pages, said1.sheets]));
       check(!raw.equals(twice), 'the host\'s PDF is saved with an id for each before the session starts');
       await cut('B', 'pipe~copy2', 50);
       check(await until(async () => (await pipes('A')) === '0:pipe:200,1:pipe~copy2:50'), 'the guest shortens the copy: the host has just that one shorter', await pipes('A'));
@@ -278,6 +288,67 @@ function sync() {
       if (await page.B.locator('#liveStartDlg').isVisible()) await name('B', 'Riley');
       check(await until(() => said.B.some((t) => /older PlanMark/.test(t) && /Ask Alex/.test(t))) && !(await inSession('B')), 'an older PlanMark\'s session on such a PDF isn\'t joined, and it says why', said.B.join(' | '));
       check((await pipes('B')) === '0:pipe:200,1:pipe~copy2:200', 'its markups are as they were');
+      on.A = on.B = true;
+      for (const d of Object.values(DIR)) fs.writeFileSync(path.join(d, 'Plan.pdf'), plan);
+    }
+
+    // ---- the same, and the save before the session isn't an ordinary one ----
+    if (!PART || PART === 'repeatsaved') {
+      const plan = fs.readFileSync(path.join(DIR.A, 'Plan.pdf'));
+      const f = path.join(DIR.A, 'Plan.pdf');
+      const session = path.join(DIR.A, 'Plan.pdf.planmark-session/session.json');
+      const fresh = async (bytes) => {
+        for (const k of ['A', 'B']) { await page[k]?.context().close(); page[k] = null; }
+        fs.rmSync(path.dirname(session), { recursive: true, force: true });
+        fs.writeFileSync(f, bytes);
+        await start('A', undefined, () => {
+          window.webkit = { messageHandlers: { host: { postMessage: async (m) => {
+            if (m.cmd === 'msStatus') return { signedIn: false };
+            if (m.cmd === 'recents' || m.cmd === 'recoveryList') return [];
+            if (!['fileToken', 'save', 'fileInfo', 'saveFile', 'sessionIO'].includes(m.cmd)) return undefined;
+            const r = await (await fetch('/__host', { method: 'POST', body: JSON.stringify(m) })).json();
+            if (r.error) throw new Error(r.error);
+            return r.result;
+          } } } };
+        });
+        await open('A');
+      };
+      const ask = async () => { await page.A.evaluate(() => { window.planmarkHost.command('liveSession'); }); await name('A', 'Alex'); };
+      const ids = (file) => page.A.evaluate(async (b) => { const r = await (await import('/src/pdfio.js')).importPdf(new Uint8Array(b), () => '#000000'); return [r.items.length, r.renamed.size]; }, [...fs.readFileSync(file)]);
+      on.A = on.B = false;
+      const twice = await pageCopied();
+      // Changed on disk meanwhile: saved as a copy instead.
+      await fresh(twice);
+      fs.writeFileSync(f, twice); fs.utimesSync(f, new Date(), new Date(Date.now() + 60000));
+      const copy = path.join(DIR.A, 'My copy.pdf');
+      await page.A.route('**/__host', async (route) => {
+        const m = JSON.parse(route.request().postData() || '{}');
+        if (m.cmd === 'save' && !m.path) await route.continue({ postData: JSON.stringify({ ...m, path: copy }) }); else await route.continue();
+      });
+      await ask();
+      await page.A.click('#conflictDlg button[value=copy]');
+      check(await until(() => said.A.some((t) => /wasn't started/.test(t))), 'saved as a copy: the session isn\'t started, and it says so', said.A.join(' | '));
+      check(fs.existsSync(copy) && !fs.existsSync(session) && !(await inSession('A')) && fs.readFileSync(f).equals(twice), 'the copy is there, and nothing was started on the first file');
+      // Only its form may be filled in: new ids would be a change to its markups.
+      const locked = await pageCopied(true);
+      await fresh(locked);
+      await ask();
+      check(await until(() => page.A.locator('#pwDlg').isVisible()), 'markups may not be changed: the permissions password is asked for');
+      await page.A.click('#pwDlg button[value=cancel]');
+      await wait(1500);
+      check(fs.readFileSync(f).equals(locked) && !fs.existsSync(session) && !(await inSession('A')), 'Cancel: nothing saved, nothing started');
+      check(await page.A.evaluate(() => window.planmark.save()) && !fs.readFileSync(f).equals(locked), 'a save without it goes through, as for its form');
+      check((await ids(f)).join() === '2,1', 'and leaves the markups with the ids they had', (await ids(f)).join());
+      await ask();
+      await until(() => page.A.locator('#pwDlg').isVisible());
+      await page.A.fill('#pwInput', 'Owner 1'); await page.A.click('#pwDlg button[value=ok]');
+      check(await until(() => inSession('A')), 'with the password the session starts');
+      check((await ids(f)).join() === '2,0', 'on a PDF with an id for each', (await ids(f)).join());
+      // Certified, markups not allowed.
+      await fresh(twice);
+      await page.A.evaluate(() => { window.planmark.state.sigLock = { p: 2, kind: 'certify', by: 'Pat Example' }; });
+      await ask();
+      check(await until(() => said.A.some((t) => /break the signature/.test(t))) && fs.readFileSync(f).equals(twice) && !fs.existsSync(session), 'certified without markups: it says why, and nothing is saved or started', said.A.join(' | '));
       on.A = on.B = true;
       for (const d of Object.values(DIR)) fs.writeFileSync(path.join(d, 'Plan.pdf'), plan);
     }

@@ -569,6 +569,43 @@ export function ownIds(items) {
   return renamed;
 }
 
+// The markups as the file had them, under the ids they came with (renamed: from ownIds), for a save that may not
+// change any markup: a saved signature's check then finds each of them as it was.
+function putBackIds(doc, renamed) {
+  const back = (s) => {
+    if (!s.includes('~copy')) return s;
+    for (const [id, was] of renamed) {
+      for (let i = s.indexOf(id); i >= 0; i = s.indexOf(id, i + was.length)) {
+        // (a part's name goes on from its markup's: ab12~copy2-l0, ab12~copy2~0)
+        if (/^(\w|~(?!\d))/.test(s.slice(i + id.length, i + id.length + 2)) || /[\w~]/.test(s[i - 1] || '')) { i += id.length - was.length; continue; }
+        s = s.slice(0, i) + was + s.slice(i + id.length);
+      }
+    }
+    return s;
+  };
+  const fix = (o) => {
+    for (const [k, v] of o instanceof PDFDict ? o.entries() : o.asArray().entries()) {
+      if (v instanceof PDFDict || v instanceof PDFArray) { fix(v); continue; }
+      if (v instanceof PDFName) { const s = v.decodeText(); const t = back(s); if (t !== s) o.set(k, N(t)); continue; } // (a group's list of its parts)
+      if (!(v instanceof PDFString || v instanceof PDFHexString)) continue;
+      const s = v.decodeText();
+      let t = s;
+      if (String(k) === '/PMData' && s.includes('~copy')) {
+        try { // (a legend's picked markups: the copies weren't on its lists)
+          const it = JSON.parse(s);
+          if (it.type === 'legend') { for (const l of ['only', 'onlyOut', 'exclude']) if (Array.isArray(it[l])) it[l] = it[l].filter((id) => !renamed.has(id)); t = JSON.stringify(it); }
+        } catch { /* not read: as it is */ }
+      }
+      t = back(t);
+      if (t !== s) o.set(k, hexText(t));
+    }
+  };
+  for (const page of doc.getPages()) {
+    const a = page.node.lookupMaybe(ANNOTS, PDFArray);
+    if (a) for (let i = 0; i < a.size(); i++) { const d = a.lookupMaybe(i, PDFDict); if (d) fix(d); }
+  }
+}
+
 // '#rrggbb' (or '#rgb') to PDF color numbers; anything else is black, never NaN in the file.
 const rgb = (hex) => {
   let h = String(hex ?? '').trim().replace(/^#/, '');
@@ -2775,7 +2812,7 @@ function storeAssets(doc, res, items = [], getAsset = null, { prunePhotos = fals
   }
 }
 
-export async function exportPdf(baseBytes, items, { getAsset, layers, layerStates, removeLayers, renameLayers, outline, pageLabels, columns, columnValue, listView, payItems, payColumn, estimate, assemblies, stitch, planChanges, formValues, getFont, looks = null, pace = null } = {}) {
+export async function exportPdf(baseBytes, items, { getAsset, layers, layerStates, removeLayers, renameLayers, outline, pageLabels, columns, columnValue, listView, payItems, payColumn, estimate, assemblies, stitch, idsAsWere = null, planChanges, formValues, getFont, looks = null, pace = null } = {}) {
   // (pace: made a little at a time, so the screen keeps moving: gentle.js)
   const doc = await PDFDocument.load(baseBytes, { updateMetadata: false, parseSpeed: pace ? pace.speed : ParseSpeeds.Fastest });
   const ctx = doc.context;
@@ -2837,6 +2874,7 @@ export async function exportPdf(baseBytes, items, { getAsset, layers, layerState
   const toWrite = writeMarkupAnnots(doc, res, items, layerRefs, { bbOrder, columnData, add: (page, ref) => page.node.addAnnot(ref) });
   await applyForm(doc, items.filter((it) => it.type === 'field'), formValues, getFont);
   storeAssets(doc, res, items, getAsset, { prunePhotos: true });
+  if (idsAsWere?.size) putBackIds(doc, idsAsWere);
   forgetLayerKeys(doc); // (each annotation says its own layer now)
   // Form fields' looks are redrawn while saving (as new objects): the old ones go on the next save.
   // The stamps' PDF artwork (Snapshot, Snapshot Content, a signature saved as a PDF) is put in first:
@@ -2848,6 +2886,7 @@ export async function exportPdf(baseBytes, items, { getAsset, layers, layerState
   const paid = { list: !!doc.catalog.get(PDFName.of('PMPayItems')), tags: toWrite.filter((it) => it.payItem != null && it.payItem !== '').length };
   const saved = await saveWithForm(doc, pace ? { objectsPerTick: pace.speed } : {});
   saved.payWritten = paid;
+  saved.idsAsWere = !!idsAsWere?.size;
   return saved;
 }
 

@@ -996,7 +996,7 @@ async function openBytesNow(bytes, name, handle, opts = {}) {
     lap('import');
     (res.assets || []).forEach(addAsset);
     Object.assign(state, {
-      readOnly: res.readOnly, crypt: res.crypt, idsGiven: res.renamed.size > 0, fileName: name, fileHandle: handle, saveDir, fileStamp: null, diskSeen: null,
+      readOnly: res.readOnly, crypt: res.crypt, idsGiven: res.renamed.size ? res.renamed : null, idsSaved: false, fileName: name, fileHandle: handle, saveDir, fileStamp: null, diskSeen: null,
       items: loadedItems(res.items.map(normalizeItem)), sel: null, draft: null, calloutFlow: null, countFlow: null, calibrating: null,
       layers: [], layerKeys: null, activeLayer: '', ocConfig: null, removedLayers: [], renamedLayers: [], layerStates: [], layerStateCur: '', layerStatesTouched: false,
       bookmarks: [], pageLabels: null, outlineDirty: false, labelsDirty: false, columns: mergeColumns(res.columns), formValues: {}, foreign: [], fsel: null, payItems: res.payItems || [], payItemsDirty: false, estimate: res.estimate || null, estimateDirty: false,
@@ -1138,6 +1138,15 @@ function updateSigLockBadge() {
 // Markups, or the plan changes kept with them, changed since the file was opened (signing re-opens it).
 const planChanged = () => state.planAtOpen !== state.planChanges && JSON.stringify(state.planAtOpen) !== JSON.stringify(state.planChanges);
 const markupsChanged = () => state.itemsAtOpen !== undefined && (planChanged() || JSON.stringify(state.items) !== state.itemsAtOpen);
+// Markups that came with one id each got their own on opening (idsGiven: ownIds in pdfio.js). In a PDF whose
+// markups may not be changed (its author's permissions, or a certification), a save of something else, such as
+// its form filled in, leaves them as the file has them: new ids would be a change to markups. Given again, the
+// same ones, each time it opens. idsSaved: the file has the new ones now.
+function idsHeld(d = state) {
+  if (!d.idsGiven || d.idsSaved || withDoc(d, markupsChanged)) return false;
+  const c = d.crypt;
+  return !!(d.sigLock && d.sigLock.p < 3) || !!(c && !c.owner && (!c.perms.annotate || d.readOnly));
+}
 
 async function allowed(what) {
   const lk = state.sigLock;
@@ -24017,6 +24026,28 @@ async function msStatusAsked(what) {
   }
 }
 
+// Everyone starts from the same saved PDF (also with the ids given to repeated markups: see ownIds), and it's
+// the one the session was asked for: a save can end as a copy somewhere else (the file had changed on disk).
+async function liveSavedFirst(path) {
+  const tab = active;
+  if (state.idsGiven && !state.idsSaved) {
+    if (!(await allowed('annotate'))) return false;
+    if (state.sigLock?.p < 3) {
+      alert(`This PDF is ${sigLockText(state.sigLock)}. Some of its pages were copied in another app, so some markups on them came with the same name, and a live session needs a name for each. Saving those would break the signature, so a session can't start on it.\n\nUse a copy without the signature.`);
+      return false;
+    }
+  } else if (!state.dirty) return true;
+  if (!(await save())) return false;
+  if (active === tab && state.fileHandle?.path === path) return true;
+  alert('The live session wasn\'t started: the PDF was saved as another file, or another document is in front now. Bring the PDF you want to the front and start the session again.');
+  return false;
+}
+
+// How many sheets the session's PDF has. Where markups came with one id, "pages" is a number no PDF has: older
+// versions compare it with their own copy and then don't join (they'd mix those markups up); "sheets" has it.
+const liveSheets = () => (state.idsGiven ? { pages: -1, sheets: state.pages.length } : { pages: state.pages.length });
+const sheetsOf = (info) => (Number.isInteger(info.sheets) ? info.sheets : info.pages);
+
 async function startLive() {
   const path = state.fileHandle?.path;
   // Signed in to Microsoft: the session goes in OneDrive (invite by link); else in the shared folder.
@@ -24035,15 +24066,14 @@ async function startLive() {
     return;
   }
   if (!(await askLiveName('Start a live session', `Everyone who opens “${state.fileName}” from the shared folder will be asked to join. You're the host: you save the PDF; the others' changes reach you as they make them.`))) return;
-  // everyone starts from the same saved PDF (also with the ids given to repeated markups: see ownIds)
-  if ((state.dirty || state.idsGiven) && !(await save())) return;
+  if (!(await liveSavedFirst(path))) return;
   const prints = await livePrints();
   const again = await liveInfo(root); // (someone may have started one while the name was being typed)
   if (again && !again.ended && await liveHostActive(root, again)) { alert(`${again.host} has just started a live session on this PDF. Join theirs instead (the bar at the top).`); checkLiveOnOpen(); return; }
   for (const [k, r] of Object.entries(hostingAll())) if (r?.root === root) { hostingSet(k, null); await liveFinishing.get(k); } // (an earlier one of mine, its end maybe still being written: not over this one)
   const client = newClientId();
   const id = `${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}-${client}`;
-  const info = { id, file: state.fileName, host: liveName(), hostClient: client, hostClients: [client], started: nowIso(), ended: false, ids: 1, pages: state.pages.length, drawing: await printOf(prints) };
+  const info = { id, file: state.fileName, host: liveName(), hostClient: client, hostClients: [client], started: nowIso(), ended: false, ids: 1, ...liveSheets(), drawing: await printOf(prints) };
   try { await liveIO('write', `${root}/session.json`, { text: `${JSON.stringify(info, null, 2)}\n` }); } catch (err) { alert(`Couldn't start the session: ${err.message || err}`); return; }
   // (a copy in the session's own folder: its record knows its hosts after a later session replaces session.json)
   liveIO('write', `${root}/${id}/session.json`, { text: `${JSON.stringify(info, null, 2)}\n` }).catch(() => {});
@@ -24090,12 +24120,11 @@ async function startLiveRemote() {
     if (on && !on.ended && !hostingOf(on.id)?.end) { state.liveRemote = { root: was.root, link: was.link }; joinLive(on, true); return; } // carry on
   }
   if (!(await askLiveName('Start a live session', `“${state.fileName}” goes to a new folder in your OneDrive, shared with a link you send the others (Teams, email…). They join from the link; their markups reach you as they make them, and you save the PDF.`))) return;
-  // everyone starts from the same saved PDF (also with the ids given to repeated markups: see ownIds)
-  if ((state.dirty || state.idsGiven) && !(await save())) return;
+  if (!(await liveSavedFirst(path))) return;
   const prints = await livePrints();
   const client = newClientId();
   const id = `${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}-${client}`;
-  const info = { id, file: state.fileName, pdf: LIVE_PDF, host: liveName(), hostClient: client, hostClients: [client], started: nowIso(), ended: false, ids: 1, remote: true, pages: state.pages.length, drawing: await printOf(prints) };
+  const info = { id, file: state.fileName, pdf: LIVE_PDF, host: liveName(), hostClient: client, hostClients: [client], started: nowIso(), ended: false, ids: 1, remote: true, ...liveSheets(), drawing: await printOf(prints) };
   docJobStart('Starting the live session…');
   let root;
   let link = '';
@@ -24283,7 +24312,7 @@ async function joinLive(info, host = false, client = newClientId()) {
     if (host && !carryOn) liveOutRestart(tab, T); // (a new one: from this PDF, as it was just saved)
     liveOutFor(tab, T, info.id);
     T.root = root;
-    if (liveApart(tab, T) || (Number.isInteger(info.pages) && info.pages !== state.pages.length)) {
+    if (liveApart(tab, T) || (Number.isInteger(sheetsOf(info)) && sheetsOf(info) !== state.pages.length)) {
       const how = !carryOn && isRemote(root) ? 'Choose Join a session (Review tab) and pick it there: the session\'s own PDF opens.'
         : `Undo that change${carryOn ? '' : ', or ask the host for the PDF as it was'}. If it's saved already, Previous versions (File menu) can bring back the PDF from before it. Then ${carryOn ? 'carry on hosting' : 'join'} again.`;
       alert(`This copy's drawing isn't the live session's any more: pages were moved, added, removed, replaced, turned or resized, what's drawn on them was changed, or markups were flattened into it. Markups would land in the wrong place, or be there twice, so you can't ${carryOn ? 'carry on hosting' : 'join'} with it.\n\n${how}\n\nMarkups you changed before that are sent then. Later ones stay in this copy.`);
@@ -36827,7 +36856,7 @@ const DOC_KEYS = [
   'currentPage', 'dirty', 'layers', 'layerKeys', 'activeLayer', 'ocConfig', 'removedLayers', 'renamedLayers', 'layerStates', 'layerStateCur', 'layerStatesTouched',
   'bookmarks', 'pageLabels', 'outlineDirty', 'labelsDirty', 'columns', 'formValues', 'foreign', 'fsel',
   'crypt', 'fileStamp', 'editSeq', 'autoSeq', 'lastEditAt', 'diskSeen', 'saveDir', 'sigs', 'diskBytes', 'viewMode', 'fit',
-  'native', 'ocDefault', 'taking', 'sigLock', 'itemsAtOpen', 'idsGiven', 'planAtOpen', 'live', 'liveRemote', 'liveLeft', 'project', 'listView', 'stitch', 'takeEdits', 'looks',
+  'native', 'ocDefault', 'taking', 'sigLock', 'itemsAtOpen', 'idsGiven', 'idsSaved', 'planAtOpen', 'live', 'liveRemote', 'liveLeft', 'project', 'listView', 'stitch', 'takeEdits', 'looks',
   'planChanges', // (its plan changes: see planchange.js)
   // Each PDF's own pay items, estimate and assemblies (2026-12-14: they weren't parked, so with two PDFs
   // open, switching tabs left the other PDF's list in front: pay items seemed gone, or the wrong list
@@ -36846,7 +36875,7 @@ const blankDoc = () => ({
   layers: [], layerKeys: null, activeLayer: '', ocConfig: null, removedLayers: [], renamedLayers: [], layerStates: [], layerStateCur: '', layerStatesTouched: false,
   bookmarks: [], pageLabels: null, outlineDirty: false, labelsDirty: false, columns: [], formValues: {}, foreign: [], fsel: null,
   crypt: null, fileStamp: null, editSeq: 0, autoSeq: 0, lastEditAt: 0, diskSeen: null, saveDir: null, sigs: [], diskBytes: null,
-  viewMode: openViewMode(), fit: null, native: null, ocDefault: null, taking: [], sigLock: null, itemsAtOpen: undefined, idsGiven: false, planAtOpen: undefined, takeEdits: null, looks: null,
+  viewMode: openViewMode(), fit: null, native: null, ocDefault: null, taking: [], sigLock: null, itemsAtOpen: undefined, idsGiven: null, idsSaved: false, planAtOpen: undefined, takeEdits: null, looks: null,
   payItems: [], payItemsDirty: false, estimate: null, estimateDirty: false, assemblies: [], planChanges: null,
   multi: null, csel: null, textSel: null, overwriteStamp: null,
   saveAsName: '', saveAsFor: null,
@@ -40740,6 +40769,7 @@ const layerOpts = (d = state, set = dset) => ({
   stitch: d.stitch || undefined,
   planChanges: d.planChanges, // (undefined: couldn't be read, so the file's own stay)
   formValues: Object.keys(d.formValues).length ? d.formValues : undefined,
+  idsAsWere: idsHeld(d) ? d.idsGiven : null,
   getFont: HOST ? fontFile : null, // installed fonts picked for fields made in PlanMark
 });
 const itemsToWrite = (d) => d.items.filter((it) => !(isTextBox(it) && it.type !== 'cloudplus' && !it.text && !it.leaders.length));
@@ -40779,6 +40809,7 @@ const fileBytes = async (d = state, pace = null, set = dset) => {
   // signed: add the changes after the signatures; (what pay data went in comes along: see payBuiltOk)
   const out = d.diskBytes ? await appendChanges(d.diskBytes, bytes, cryptPw(d.crypt)) : d.crypt ? await encryptPdf(bytes, d.crypt, pace) : bytes;
   if (out !== bytes && bytes.payWritten) out.payWritten = bytes.payWritten;
+  out.idsAsWere = !!bytes.idsAsWere;
   return out;
 };
 
@@ -41103,7 +41134,8 @@ async function openVersions() {
 }
 
 // After a save: clean unless you kept editing while it was being written, and no recovery copy.
-function savedClean(seq, bytes) {
+function savedClean(seq, bytes, asWere = bytes?.idsAsWere) {
+  if (!asWere) state.idsSaved = true;
   liveOutSaved(active, bytes);
   const clean = state.editSeq === seq;
   xlPdfSaved(xlPdfPath(), seq);
@@ -42296,6 +42328,7 @@ async function saveFront(saveAs, set) {
         xlPdfSaved(r.path, seq, tab.pdf);
         discardRecovery(tab, seq);
         if (tab.editSeq === seq) tab.dirty = false;
+        if (!bytes.idsAsWere) tab.idsSaved = true;
         liveOutSaved(tab, bytes);
         rememberPayData(tab);
         if (tab.diskBytes) await savedSigned(bytes, tab);
@@ -42339,7 +42372,7 @@ async function saveFront(saveAs, set) {
       // Nor can a redacted copy be said to be saved: the PDF stays unsaved here, so closing it still asks.
       if (redacted) return 'download';
     }
-    savedClean(seq);
+    savedClean(seq, undefined, bytes.idsAsWere);
     return true;
   } catch (err) {
     if (err.name !== 'AbortError') { console.error(err); alert(`Couldn't save.\n\n${err.message || err}`); }
