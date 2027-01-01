@@ -93,6 +93,37 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
     check(again.filter((x) => x === 'fld').length === 1, 'reopened: the form field once');
     check([...again].sort().join(',') === [...after].sort().join(','), 'reopened: exactly the same markup ids');
   }
+  // A markup on a page copied in another app, both copies flattened in Bluebeam (its way: no record of
+  // PlanMark's own): Unflatten brings back both, one sheet at a time too, and they're still two when saved.
+  const copied = await p.evaluate(async (src) => {
+    const m = await import('/src/pdfio.js');
+    const L = await import('/vendor/pdf-lib.esm.min.js');
+    const pipe = { id: 'pipe', type: 'rect', page: 0, rect: [600, 60, 700, 120], color: '#2f9e44', width: 2, subject: 'Copied', comment: 'Mine' };
+    const blank = await L.PDFDocument.create(); blank.addPage([792, 612]);
+    const flat = await m.flattenItems(await m.exportPdf(await blank.save(), []), [pipe], [pipe], { keepData: true });
+    const doc = await L.PDFDocument.load(flat);
+    for (const k of doc.getPage(0).node.keys()) if (/PMFlat/i.test(String(k))) doc.getPage(0).node.delete(k);
+    const [pg] = await doc.copyPages(doc, [0]);
+    doc.addPage(pg);
+    let s = ''; for (const x of await doc.save()) s += String.fromCharCode(x); return btoa(s);
+  });
+  const copies = () => p.evaluate(() => window.planmark.state.items.filter((i) => i.subject === 'Copied').map((i) => `${i.page} ${i.id} ${i.comment}`).sort());
+  const openIt = async () => { await p.setInputFiles('#fileInput', { name: 'copied.pdf', mimeType: 'application/pdf', buffer: Buffer.from(copied, 'base64') }); await p.waitForTimeout(2500); };
+  const unflattenOnly = async (scope) => { await p.keyboard.press('Control+Shift+U'); await p.waitForSelector('#unflatDlg[open]'); await p.check(`input[name=uScope][value=${scope}]`); await p.click('#unflatDlg button[value=ok]'); await p.waitForTimeout(2500); };
+  await openIt();
+  check((await copies()).length === 0, 'a copied page, flattened in Bluebeam: nothing editable yet');
+  await unflattenOnly('all');
+  let two = await copies();
+  check(two.join() === '0 pipe Mine,1 pipe~copy2 Mine', 'Unflatten all: both copies are back, each with its own id', two.join());
+  await openIt();
+  await unflattenOnly('page');
+  check((await copies()).join() === '0 pipe Mine', 'one sheet: its markup', (await copies()).join());
+  await unflattenOnly('all');
+  two = await copies();
+  check(two.join() === '0 pipe Mine,1 pipe~copy2 Mine', 'then the other: both are there', two.join());
+  const again = await p.evaluate(async () => { const m = await import('/src/pdfio.js'); const s = window.planmark.state; return (await m.importPdf(await m.exportPdf(s.baseBytes, s.items), () => '#000')).items.filter((i) => i.subject === 'Copied').map((i) => i.id).sort().join(); });
+  check(again === 'pipe,pipe~copy2', 'saved and opened again: still both', again);
+
   await b.close();
   console.log(failed ? `${failed} failed` : 'all passed');
   process.exit(failed ? 1 : 0);
