@@ -404,6 +404,17 @@ export function pageMatrix(fromPage, toPage) {
   return mul(inv(b.transform), mul([b.width / a.width, 0, 0, b.height / a.height, 0, 0], a.transform));
 }
 
+// The other ways a drawing may have gone onto a sheet of another size, as matrices like pageMatrix's:
+// fitted evenly, and at the size it was. None for a sheet of the same size.
+function otherFits(fromPage, toPage) {
+  const a = fromPage.getViewport({ scale: 1, rotation: 0 });
+  const b = toPage.getViewport({ scale: 1, rotation: 0 });
+  const [kx, ky] = [b.width / a.width, b.height / a.height];
+  if (Math.abs(kx - 1) < 0.01 && Math.abs(ky - 1) < 0.01) return [];
+  const at = (k) => mul(inv(b.transform), mul([k, 0, 0, k, 0, 0], a.transform));
+  return [...(Math.abs(kx / ky - 1) > 0.005 ? [at(Math.min(kx, ky))] : []), at(1)];
+}
+
 // Lines up a new revision with the old one when the drawing itself moved on the sheet (or was
 // plotted a little bigger or smaller). Returns { T, how, dx, dy, scale }: T maps old-page PDF points
 // to new-page ones; dx, dy (points, +x right and +y up as the sheet is drawn) and scale say how far
@@ -420,12 +431,18 @@ export async function alignSheets(oldPage, newPage) {
     const [vx0, vy0] = b.convertToViewportPoint(...mid);
     const [vx1, vy1] = b.convertToViewportPoint(...apply(C, mid));
     const r = { T, how, dx: +(vx1 - vx0).toFixed(2), dy: +(vy0 - vy1).toFixed(2), scale: +s.toFixed(5) };
-    if (how && Math.hypot(r.dx, r.dy) < 1 && Math.abs(s - 1) < 0.001) return { ...r, T: base, how: 'same', dx: 0, dy: 0, scale: 1 };
+    if (how && Math.hypot(r.dx, r.dy) < 1 && Math.abs(s - 1) < 0.001 && Math.abs(Math.hypot(C[2], C[3]) - 1) < 0.001) return { ...r, T: base, how: 'same', dx: 0, dy: 0, scale: 1 };
     return r;
   };
   try {
-    const t = await alignByText(oldPage, newPage, base);
-    if (t) return out(t, 'text');
+    // On another paper size, the drawing may have been stretched to it, fitted to it evenly (24x36 on
+    // 11x17), or have stayed the size it was: whichever the most words agree on.
+    let best = null;
+    for (const M of [base, ...otherFits(oldPage, newPage)]) {
+      const t = await alignByText(oldPage, newPage, M);
+      if (t && !(best?.n >= t.n)) best = t;
+    }
+    if (best) return out(best.T, 'text');
   } catch { /* no text layer */ }
   try {
     const m = await alignByImage(oldPage, newPage, base);
@@ -482,7 +499,7 @@ async function alignByText(oldPage, newPage, base) {
     const den = ins.reduce((s, [a]) => s + (a[0] - ox) ** 2 + (a[1] - oy) ** 2, 0);
     sc = den ? num / den : 1;
   }
-  return mul([sc, 0, 0, sc, nx - sc * ox, ny - sc * oy], base);
+  return { T: mul([sc, 0, 0, sc, nx - sc * ox, ny - sc * oy], base), n: best.n };
 }
 
 // For scans (no text): slide the old linework over the new until they overlap best. Shift only.

@@ -109,6 +109,39 @@ export function resizedScale(sc, s, unit = 1, doubt = null) {
   return o;
 }
 
+// A page scale or viewport (v) carried onto a new sheet, where its drawing may be bigger or smaller
+// (another paper size) or the page turned: real lengths stay what they were. T: the matrix that takes
+// the old page's points to the new one's. from, to: { turn, unit } of the two pages. Returns its scale
+// and known points, for its copy: { scale, profile, coords } (those it has), and `resized` if each point is
+// worth something else now.
+export function carriedScale(v, T, from, to) {
+  const c = movePoints(v, ([x, y]) => [+(T[0] * x + T[2] * y + T[4]).toFixed(3), +(T[1] * x + T[3] * y + T[5]).toFixed(3)]);
+  const out = {};
+  for (const k of ['profile', 'coords']) if (c[k]) out[k] = c[k];
+  const sc = v.scale;
+  if (!(sc?.inchesPerPt > 0)) return sc ? { ...out, scale: sc } : out;
+  const [x, y] = [sc.inchesPerPt, sc.yInchesPerPt || sc.inchesPerPt];
+  const [o, n] = [axes(from.turn || 0), axes(to.turn || 0)];
+  const det = T[0] * T[3] - T[1] * T[2];
+  // What one point along q on the new page comes to, by the old page's scale.
+  const worth = (q) => {
+    const w = [(T[3] * q[0] - T[2] * q[1]) / det, (T[0] * q[1] - T[1] * q[0]) / det];
+    return Math.hypot((w[0] * o.U[0] + w[1] * o.U[1]) * x, (w[0] * o.V[0] + w[1] * o.V[1]) * y);
+  };
+  const [nx, ny] = [worth(n.U), worth(n.V)];
+  const same = (a, b) => Math.abs(a / b - 1) < 0.001;
+  const unit = to.unit || 1;
+  if (same(nx, x) && same(ny, y) && unit === (from.unit || 1)) return { ...out, scale: { ...sc } };
+  const doubt = scaleDoubt(v, from.unit || 1);
+  const resized = !same(nx * unit, x * (from.unit || 1)) || !same(ny * unit, y * (from.unit || 1)) || undefined;
+  if (same(nx / x, ny / y)) return { ...out, scale: resizedScale(sc, x / nx, unit, doubt), resized };
+  // Stretched more one way than the other (or its two scales change places): one for each way.
+  const [xl, yl] = [scaleLabel(nx, sc.display, unit), scaleLabel(ny, sc.display, unit)];
+  const scale = { ...sc, inchesPerPt: nx, yInchesPerPt: ny, xLabel: xl, yLabel: yl, label: `H ${xl} · V ${yl}${isCalibrated(sc.label) ? ' (calibrated)' : ''}` };
+  if (doubt) scale.doubt = doubt; else delete scale.doubt;
+  return { ...out, scale, resized };
+}
+
 // Scales a markup's geometry about the PDF origin (to follow content scaled with resizePages).
 // `unit`: the points in one unit of the page it ends up on (its own page's: resizing keeps them).
 export function scaleItem(it, s, unit = paperUnit(it.page)) {

@@ -73,7 +73,7 @@ import { writeLinked, readLinked, excelEdits, norm as xlNorm, FIXED_COLUMNS } fr
 import { handleMessage, claudeConfig, claudeHas, clientName, OTHER_AI_APPS, otherAiSetup } from './mcp.js';
 import * as pageOps from './pages.js';
 import { batesSettings, formatBates, batesPlan, batesRange, withBatesSlot, withoutBates, usesBates, batesFileOrder } from './bates.js';
-import { scaleDoubt, doubtMatters, doubtLeft, doubtWords, onlyUnknown, unknownPart, isCalibrated, scaleTimes, scaleForPage, scaleItem, swapScale, stitchedScale, stitchMisfits, stitchedBox, scaleChanges } from './pagescale.js';
+import { carriedScale, scaleDoubt, doubtMatters, doubtLeft, doubtWords, onlyUnknown, unknownPart, isCalibrated, scaleTimes, scaleForPage, scaleItem, swapScale, stitchedScale, stitchMisfits, stitchedBox, scaleChanges } from './pagescale.js';
 import { stitchPages, stitchRegions, placeRegions } from './stitch.js';
 import * as cad from './cad.js';
 import { sameRev, validLine, sessionDir, journalName, journalClient, validSessionId, MAX_LINE, later, compareOps, newClientId, itemMap, diffItems, Clock, tooFar, revOf, parseJournal, applyOps, rebaseSnapshot, sessionRecord } from './session.js';
@@ -8439,7 +8439,7 @@ function fmtDay(ymd) {
   if (!y || !m || !d) return '';
   return new Date(y, m - 1, d).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 }
-const todayYmd = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+const todayYmd = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 const isOverdue = (it) => !!it.due && it.due < todayYmd() && !['completed', 'accepted', 'cancelled', 'rejected'].includes(it.status || '');
 
 function fmtDate(iso) {
@@ -15004,11 +15004,12 @@ async function runSlipSheet(files, rows, opts) {
   const date = today();
   let carried = 0;
   let lined = 0;
+  const resized = new Map(); // new sheet -> its scales that changed with the drawing's size
   const opened = [];
   const planTo = new Map(); // each carried markup's copy on the new sheet, by that page and its id
   let plan = null; // the plan change this starts, with the quantities before it
   const ok = await pageOp('Slip sheeting…', async (bytes) => {
-    carried = 0; lined = 0; planTo.clear();
+    carried = 0; lined = 0; resized.clear(); planTo.clear();
     let out = bytes;
     let count = n;
     const imp = [];
@@ -15047,6 +15048,7 @@ async function runSlipSheet(files, rows, opts) {
         if (al) { T = al.T; if (al.how && al.how !== 'same') lined++; }
       }
       r.map = pageMapper(oldPage, newPage, T);
+      r.T = T;
       r.from = `${slipPageName(r.target)} (before slip sheet ${date})`;
     }
     const extras = () => {
@@ -15067,6 +15069,7 @@ async function runSlipSheet(files, rows, opts) {
     const copy = (it, r) => {
       if (it.type !== 'viewport' && it.type !== 'link') carried++;
       const c = moveItem(it, r.map, r.final, it.type === 'viewport' || it.type === 'link' ? {} : { carriedFrom: r.from });
+      if (it.type === 'viewport') carryScale(it, c, r.T, r.oldPage, r.newPage, r.number || `page ${r.final + 1}`, resized);
       planTo.set(`${r.final}|${it.id}`, c.id);
       return c;
     };
@@ -15105,6 +15108,7 @@ async function runSlipSheet(files, rows, opts) {
   if (lined) parts.push(`lined up ${lined} sheet${lined === 1 ? '' : 's'} whose drawing had moved`);
   if (leftBehind) parts.push(`${leftBehind} markup${leftBehind === 1 ? '' : 's'} from another app couldn't be copied`);
   $('#hint').textContent = `${parts.join(', ')}. ${plan ? PLAN_KEPT : ''}Undo puts it all back.`;
+  if (resized.size) alert(resizedText(resized));
 }
 const slipPageName = (i) => (hasLabels() && state.pageLabels[i] ? state.pageLabels[i] : `page ${i + 1}`);
 
@@ -21480,6 +21484,17 @@ function uncropPages() {
 
 // ---------- stitched pages: markups moved onto them ----------
 
+// A scale copied onto a new sheet (c: its copy there) goes with the drawing: on another paper size the
+// takeoff is as much bigger or smaller as the drawing is, and has to come to the same quantities.
+// Notes it in `resized` (sheet → what changed) for the message.
+function carryScale(it, c, T, oldPage, newPage, sheet, resized) {
+  const at = (p) => ({ turn: p.rotate || 0, unit: p.userUnit || 1 });
+  const k = carriedScale(it, T, at(oldPage), at(newPage));
+  for (const f of ['scale', 'profile', 'coords']) if (k[f]) c[f] = k[f];
+  if (k.resized) resized.set(sheet, [...(resized.get(sheet) || []), `${it.scale.label} is now ${k.scale.label}`]);
+}
+const resizedText = (resized) => `The drawing isn't the same size on ${resized.size === 1 ? 'this new sheet' : 'these new sheets'} as on the old one, so the scale was changed with it. Your quantities stay the same:\n\n${[...resized].slice(0, 12).map(([n, w]) => `${n}: ${w.slice(0, 4).join('; ')}${w.length > 4 ? '…' : ''}`).join('\n')}${resized.size > 12 ? `\n…and ${resized.size - 12} more` : ''}\n\nCheck ${resized.size === 1 ? 'it' : 'them'} against the scale printed on the new sheet before you measure more.`;
+
 // A copy of a markup moved onto the stitched page (map: its sheet's points → the new page's).
 function stitchedCopy(it, map, page) {
   const c = moveItem(it, map, page);
@@ -25467,7 +25482,7 @@ $('#recPdf').onclick = async () => {
       grand: null,
     });
     busy(null);
-    await saveExport(bytes, `${state.fileName.replace(/\.pdf$/i, '')} - session ${new Date(r.start).toISOString().slice(0, 10)}.pdf`, 'pdf', 'application/pdf');
+    await saveExport(bytes, `${state.fileName.replace(/\.pdf$/i, '')} - session ${todayYmd(new Date(r.start))}.pdf`, 'pdf', 'application/pdf');
   } catch (err) { alert(`Couldn't make the record.\n\n${err.message || err}`); } finally { busy(null); }
 };
 
@@ -32848,7 +32863,8 @@ let dset = null; // { ...set, path } of the open set
 let dsOpenSheets = new Set(); // sheets whose history is expanded
 const dsSel = new Set(); // sheets picked with ⌘- or Shift-click
 let dsAnchor = null; // where a Shift-click run starts
-const today = () => new Date().toISOString().slice(0, 10);
+// The date here (toISOString's is London's: tomorrow already, on an evening in California).
+const today = () => todayYmd();
 
 async function pickPaths(types, multiple) {
   if (!HOST && window.__devPick) return window.__devPick(types);
@@ -35316,6 +35332,7 @@ async function applyDrawingsHeld(rows, opts, letGo) {
   let merged = 0;
   let behind = 0;
   let lined = 0;
+  const resized = new Map(); // sheet number -> its scales that changed with the drawing's size
   const report = []; // what the revision report lists, one entry per page added
   const date = opts.date;
   // Where the old sheet's markups go on the new one: the same spot on the page or, when the
@@ -35421,6 +35438,7 @@ async function applyDrawingsHeld(rows, opts, letGo) {
           for (const it of [...old.items]) {
             if (it.page !== at + 1 || it.superseded || it.asBuilt || it.type === 'link' || it.type === 'field' || (it.type === 'viewport' && hasVp)) continue;
             const c = moveItem(it, map, at, it.type === 'viewport' ? {} : { carriedFrom: from });
+            if (it.type === 'viewport') carryScale(it, c, T, oldPage, newPage, sheet.number, resized);
             old.items.push(c);
             planTo.set(`${sheet.id}|${it.id}`, c.id);
             if (it.type !== 'viewport') { carried++; rep1.carried++; rep1.carriedItems.push(c); }
@@ -35441,6 +35459,7 @@ async function applyDrawingsHeld(rows, opts, letGo) {
           for (const it of [...old.items]) {
             if (it.page !== prev.page || it.superseded || it.asBuilt || it.type === 'link' || it.type === 'field' || (it.type === 'viewport' && hasVp)) continue;
             const c = moveItem(it, map, r.page, it.type === 'viewport' ? {} : { carriedFrom: from });
+            if (it.type === 'viewport') carryScale(it, c, T, oldPage, newPage, sheet.number, resized);
             nd.items.push(c);
             planTo.set(`${sheet.id}|${it.id}`, c.id);
             over.push(c);
@@ -35496,6 +35515,7 @@ async function applyDrawingsHeld(rows, opts, letGo) {
       parts.push(`revision report saved as “${baseName(reportPath)}”`);
     }
     $('#hint').textContent = `${parts.join(', ')}.`;
+    if (resized.size) alert(resizedText(resized));
   } catch (err) {
     console.error(err);
     const note = saved ? '\n\nThe drawings were added to the set.' : await undoAll();
@@ -40027,7 +40047,7 @@ async function exportSetup(barsOnly = false) {
   try { assets = await exportAssets(used, (settings.toolChest || []).flatMap((x) => x.tools || [])); } catch (err) { alert(`Couldn't export your setup.\n\n${err.message || err}`); return; }
   const payload = { planmarkSetup: 1, ...(barsOnly ? { kind: 'toolbars' } : {}), made: new Date().toISOString(), on: IS_WIN ? 'Windows' : 'Mac', settings, assets };
   const text = JSON.stringify(payload);
-  const name = `PlanMark ${barsOnly ? 'toolbars' : 'setup'} ${new Date().toISOString().slice(0, 10)}.planmarksetup`;
+  const name = `PlanMark ${barsOnly ? 'toolbars' : 'setup'} ${today()}.planmarksetup`;
   if (HOST) { await host({ cmd: 'saveFile', data: await toBase64(new TextEncoder().encode(text)), name, ext: 'planmarksetup' }); return; }
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([text], { type: 'application/json' }));

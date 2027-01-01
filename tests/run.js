@@ -7,7 +7,7 @@ import * as pdfjsLib from '../vendor/pdf.min.mjs';
 import { applyOutsideEdits, collapseSymbols, backgroundFromAppearance, importPdf, exportPdf, editForeign, listForeign, takeForeign, measureScaleOf, combinePdfs, contentLayerNames, readState, readLayerProps, withLayerStates, statusState, isoDate as pdfDateIso, upgradeItem, flattenItems, unflattenPages, countFlattened, flattenForm, printPdf, contentUses, parentTreeWork, payDataIn, matchLayers } from '../src/pdfio.js';
 import { md5, rc4, aesCbc, decryptPdf, encryptPdf, protectPdf, checkOwnerPassword, newSecurity, permissionBits, permissionChoices } from '../src/crypt.js';
 import { calOfItems, pasteGeometry, realPasteAt, pasteMap } from '../src/pastecal.js';
-import { withRotations, paperUnit } from '../src/measure.js';
+import { withRotations, paperUnit, realLength } from '../src/measure.js';
 import { stripAlong, traceAs, traceKind, placeLabels } from '../src/reuse.js';
 import { splitCounts, countTotals, measureInfo, segmentLabels, formatStation, parseStation, profileAt, stationOf, pointAtStation, formatStaOff, coordTransform, formatNE, netArea, setUnitPrefs } from '../src/measure.js';
 import { pageVectors, vectorKind, vectorInBox, vectorShows, tracePath } from '../src/vectors.js';
@@ -53,7 +53,7 @@ import * as cad from '../src/cad.js';
 import * as sess from '../src/session.js';
 import { COPY, pickForCopy } from '../src/recovery.js';
 import { toPayUnit, payUnitKnown, payUnitKind, parseLength, ratioToInchesPerPt, scaleLabel, parseScaleLabel, SCALE_PRESETS } from '../src/units.js';
-import { scaleDoubt, doubtMatters, doubtLeft, scaleForPage, scaleItem, swapScale, stitchedScale, stitchMisfits, stitchedBox, scaleChanges } from '../src/pagescale.js';
+import { carriedScale, scaleDoubt, doubtMatters, doubtLeft, scaleForPage, scaleItem, swapScale, stitchedScale, stitchMisfits, stitchedBox, scaleChanges } from '../src/pagescale.js';
 import { PDFDocument, StandardFonts, PDFName, PDFString, PDFHexString, PDFRef, PDFArray, PDFDict, PDFRawStream, decodePDFRawStream, PDFParser, PDFStreamWriter } from '../vendor/pdf-lib.esm.min.js';
 import * as pdfLibAll from '../vendor/pdf-lib.esm.min.js';
 import { layoutSheets, imposePdf } from '../src/printlayout.js';
@@ -9192,6 +9192,49 @@ test('lining up a new revision whose drawing moved (by its words, and by its lin
   near(scan.dx, -36, 1.5, 'left'); near(scan.dy, 18, 1.5, 'up');
   const blank = await sets.alignSheets(await firstPage(await sheetPdf()), await firstPage(await sheetPdf()));
   ok(blank.how === null || blank.how === 'same', `an empty sheet stays put (${blank.how})`);
+});
+
+test('a scale carried to a new sheet of another size, or turned, keeps every real length', async () => {
+  const ft20 = { inchesPerPt: 240 / 72, display: 'ft', label: '1" = 20\'' };
+  const tall = { ...ft20, yInchesPerPt: 48 / 72, xLabel: '1" = 20\'', yLabel: '1" = 4\'', label: 'H 1" = 20\' · V 1" = 4\'' };
+  const at = (p) => ({ turn: p.rotate || 0, unit: p.userUnit || 1 });
+  const lines = [[[100, 100], [300, 100]], [[100, 100], [100, 250]], [[120, 90], [310, 260]]];
+  const long = (items, page, turn) => withRotations(() => turn, () => lines.map((pts) => realLength(pts[0], pts[1], items.scale, page)));
+  const oldPage = await firstPage(await sheetPdf({ size: [792, 612] }));
+  for (const [size, rotate, sc, label] of [
+    [[1584, 1224], 0, ft20, '1" = 10\''], [[396, 306], 0, tall, 'H 1" = 40\' · V 1" = 8\''], [[1224, 792], 0, ft20, 'H 1" = 12.9412\' · V 1" = 15.4545\''],
+    [[792, 612], 0, ft20, '1" = 20\''], [[792, 612], 90, tall, 'H 1" = 4\' · V 1" = 20\''], [[792, 612], 90, ft20, '1" = 20\''],
+  ]) {
+    const newPage = await firstPage(await sheetPdf({ size, rotate }));
+    const T = sets.pageMatrix(oldPage, newPage);
+    const map = sets.pageMapper(oldPage, newPage);
+    const v = { id: 'v', type: 'viewport', page: 0, rect: [0, 0, 792, 612], scale: sc, profile: { pt: [72, 72], sta: 0, elev: 10 } };
+    const c = carriedScale(v, T, at(oldPage), at(newPage));
+    eq(c.scale.label, label, `${size} turned ${rotate}`);
+    eq(c.profile.pt, map([72, 72]), 'its known point goes with the drawing');
+    eq(!!c.resized, label !== sc.label, 'said to have changed only when it did');
+    const was = long(v, 0, 0);
+    const now = withRotations(() => rotate, () => lines.map(([a, b]) => realLength(map(a), map(b), c.scale, 0)));
+    was.forEach((n, i) => near(now[i] / n, 1, 1e-4, `line ${i + 1}`));
+  }
+  eq(carriedScale({ type: 'viewport', page: 0 }, [2, 0, 0, 2, 0, 0], {}, {}), {}, 'an area with no scale has none to change');
+});
+
+test('lining up on another paper size: fitted evenly, or the size it was', async () => {
+  const onto = async (size, k, dx = 0, dy = 0) => {
+    const src = await PDFDocument.create();
+    const pg = src.addPage(size);
+    const font = await src.embedFont(StandardFonts.Helvetica);
+    for (let i = 0; i < 5; i++) for (let j = 0; j < 3; j++) pg.drawText(`ROOM ${100 + i * 10 + j}`, { x: (130 + i * 170) * k + dx, y: (270 + j * 170) * k + dy, size: 10 * k, font });
+    return firstPage(await src.save());
+  };
+  const old = await onto([1224, 792], 1);
+  for (const [size, k, dx, dy] of [[[612, 396], 0.5, 0, 0], [[792, 612], 792 / 1224, 0, 49.76], [[1728, 1224], 1, 30, 20]]) {
+    const al = await sets.alignSheets(old, await onto(size, k, dx, dy));
+    const [a, b] = [[200, 300], [1000, 700]].map(sets.pageMapper(old, null, al.T));
+    near(a[0], 200 * k + dx, 0.5, `${size} x`); near(a[1], 300 * k + dy, 0.5, `${size} y`);
+    near(b[0], 1000 * k + dx, 0.5); near(b[1], 700 * k + dy, 0.5);
+  }
 });
 
 test('carried Cloud Callouts keep every cloud, bend and joined leg', async () => {

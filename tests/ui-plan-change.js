@@ -17,6 +17,8 @@
 //   locked   certified and protected PDFs, a live session
 //   unread   plan changes this version can't read are left alone
 //   redact   priced work redacted: its name is gone from the file, its price isn't
+//   size     the new sheet on paper twice the size, by Slip Sheet and in a set: the scale goes with the drawing, so
+//            nothing has changed; the day's date, late in the evening
 //   merge    a set whose new revisions go into the same PDF; two at once; a later one over them
 // Run with serve.py running: node tests/ui-plan-change.js [case ...]
 const { chromium } = require('playwright');
@@ -56,11 +58,11 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
       await p.waitForFunction((n) => window.planmark.state.fileName === n && window.planmark.state.pages.length, file);
       await later();
     };
-    t.slip = async (mode = 'keep') => {
+    t.slip = async (mode = 'keep', file = REV) => {
       await p.evaluate(() => { document.querySelector('#hint').textContent = ''; });
       await run('slipSheet'); await p.waitForSelector('#slipDlg[open]');
       await p.check(`input[name=slMode][value=${mode}]`);
-      await p.setInputFiles('#slipInput', REV);
+      await p.setInputFiles('#slipInput', file);
       await p.waitForFunction(() => document.querySelectorAll('#slRows select').length === 2);
       await p.click('#slOk');
       await p.waitForFunction(() => /Slip sheet done/.test(document.querySelector('#hint').textContent));
@@ -284,6 +286,44 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
       await p.evaluate((pg) => { const s = window.planmark.state; s.items.push({ id: 'rd', type: 'redact', page: pg, quads: [[[100, 320], [500, 320], [500, 280], [100, 280]]], color: '#000000' }); }, ver.page);
       await t.run('applyRedactions'); await p.waitForSelector('#redactDlg[open]');
       check(await p.isVisible('#rdSet'), 'redacting its sheet: says the set isn\'t redacted'); await t.close();
+    },
+    size: async () => {
+      const t = await start('size'); const { p, check, said } = t;
+      const big = path.join(root, 'Big.pdf');
+      fs.writeFileSync(big, Buffer.from(await p.evaluate(async (bytes) => {
+        const { PDFDocument } = await import('/vendor/pdf-lib.esm.min.js');
+        const d = await PDFDocument.load(new Uint8Array(bytes));
+        for (const g of d.getPages()) g.scale(2, 2);
+        return [...await d.save()];
+      }, [...fs.readFileSync(REV)])));
+      const told = () => said.filter((m) => /1" = 25' is now 1" = 12\.5'/.test(m) && /C-102/.test(m)).length;
+      const job = await t.make(JOB);
+      await t.open(job); await t.slip('keep', big);
+      let r = await t.look();
+      check(r.total === 'Total: $0.00', 'Slip Sheet: nothing changed, so no change in price', r);
+      check(told() === 1, 'and the new scale is said', said);
+      const now = await p.evaluate(() => window.planmark.state.items.filter((i) => i.type === 'viewport').map((v) => [v.page, v.scale.label]));
+      check(same(now.filter((x) => x[0] === 1 || x[0] === 2).sort(), [[1, '1" = 12.5\''], [2, '1" = 25\'']]), 'the old sheet keeps its own', now);
+      // A set, its clock in California, in the evening.
+      const dir = path.join(root, 'size'); fs.mkdirSync(dir);
+      fs.writeFileSync(path.join(dir, 'Job.pdf'), Buffer.from(job)); fs.copyFileSync(big, path.join(dir, 'New.pdf'));
+      const file = path.join(dir, 'Size.planmarkset');
+      fs.writeFileSync(file, JSON.stringify({ planmarkSet: 1, name: 'Size', payItems: PAY, sheets: [{ id: 's2', number: 'C-102', title: '', versions: [{ id: 'v1', file: 'Job.pdf', page: 1, rev: '0' }] }] }));
+      const cdp = await p.context().newCDPSession(p); await cdp.send('Emulation.setTimezoneOverride', { timezoneId: 'America/Los_Angeles' });
+      await p.clock.setSystemTime(new Date('2027-01-01T05:40:00Z'));
+      await p.evaluate((f) => { localStorage.setItem('planmark.recentSets', JSON.stringify([f])); window.planmark.state.dirty = false; }, file);
+      await p.goto(URL); await t.later();
+      await p.evaluate(([f, n]) => { window.__devSetPath = f; window.__devPick = () => [n]; }, [file, path.join(dir, 'New.pdf')]);
+      if (!await p.isVisible('#dsRecent')) await p.click('[data-ltab="sets"]');
+      await p.click('#dsRecent li[data-path] .rcn'); await p.waitForSelector('#dsList li.sheet');
+      await p.click('#dsAdd'); await p.waitForSelector('#addDlg[open]'); await p.uncheck('#daReport', { force: true });
+      check(await p.inputValue('#daDate') === '2026-12-31', 'the issue date is the day here', await p.inputValue('#daDate'));
+      for (const s of await p.locator('#daRows [data-f="rev"]').all()) if (!(await s.inputValue())) { await s.fill('1'); await s.press('Tab'); }
+      await p.click('#addDlg button[value="ok"]');
+      await p.waitForFunction(() => /^Added/.test(document.querySelector('#hint').textContent)); await p.waitForTimeout(300);
+      r = await t.look();
+      check(r.total === 'Total: $0.00', 'Add drawings: nothing changed either', r);
+      check(told() === 2, 'and it says the new scale', said);
     },
     // Each new revision goes into the same PDF, in front of the old sheet (the other sheets' pages move down).
     merge: async () => {
