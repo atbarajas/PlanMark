@@ -570,7 +570,8 @@ export function ownIds(items) {
 }
 
 // Said in the PDF once it's saved with ids from ownIds, and for good: the markups may go, but someone can still have
-// it open, or a session started, from before.
+// it open, or a session started, from before. (Any save that writes such an id says it by itself, a drawing set's
+// too; idsGiven is for one where they're gone already.)
 const PMIDS = PDFName.of('PMIdsGiven');
 
 // The markups as the file had them, under the ids they came with (renamed: from ownIds), for a save that may not
@@ -2884,7 +2885,7 @@ export async function exportPdf(baseBytes, items, { getAsset, layers, layerState
   await applyForm(doc, items.filter((it) => it.type === 'field'), formValues, getFont);
   storeAssets(doc, res, items, getAsset, { prunePhotos: true });
   if (idsAsWere?.size) putBackIds(doc, idsAsWere);
-  else if (idsGiven) doc.catalog.set(PMIDS, doc.context.obj(true));
+  else if (idsGiven || items.some((it) => /~copy\d+~*$/.test(it.id))) doc.catalog.set(PMIDS, doc.context.obj(true));
   forgetLayerKeys(doc); // (each annotation says its own layer now)
   // Form fields' looks are redrawn while saving (as new objects): the old ones go on the next save.
   // The stamps' PDF artwork (Snapshot, Snapshot Content, a signature saved as a PDF) is put in first:

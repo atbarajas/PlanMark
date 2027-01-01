@@ -3736,6 +3736,7 @@ test('a PDF whose markups came with the same ids says so once it has new ones, a
   eq([r.renamed.size, r.idsGiven], [1, false]);
   const saved = await importPdf(await exportPdf(r.bytes, r.items, { idsGiven: true }), color);
   eq([saved.renamed.size, saved.idsGiven], [0, true]);
+  eq((await importPdf(await exportPdf(r.bytes, r.items), color)).idsGiven, true, 'by any save, such as a drawing set\'s, that isn\'t told');
   const less = await importPdf(await exportPdf(saved.bytes, saved.items.filter((i) => i.id === 'box')), color);
   eq([less.items.length, less.idsGiven], [1, true]);
   eq((await importPdf(await exportPdf(r.bytes, r.items, { idsAsWere: r.renamed, idsGiven: true }), color)).idsGiven, false, 'not where the ids are left as they were');
