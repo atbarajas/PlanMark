@@ -782,6 +782,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
             } else {
                 askWhereToSave(name: body["name"] as? String ?? "Untitled.pdf", type: .pdf, in: body["dir"] as? String) { url in
                     guard let url else { return replyHandler(nil, nil) }
+                    // keep: the signed PDF this is a copy of, which mustn't be replaced by it (also picked by
+                    // another way to the same file: a link, or other capitals).
+                    if let keep = body["keep"] as? String, !keep.isEmpty, FileSafety.sameFile(url, URL(fileURLWithPath: keep)) {
+                        return replyHandler(nil, "“\(url.lastPathComponent)” is the signed PDF itself, so the copy wasn't saved over it. Give the copy another name.")
+                    }
                     noteRecent(url)
                     self.write(data, to: url, replyHandler)
                 }
@@ -2335,6 +2340,15 @@ final class FileSafety {
 
     init() {
         root = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("PlanMark", isDirectory: true)
+    }
+
+    /// Whether two paths are one file on the disk, also through a link or in other capitals.
+    static func sameFile(_ a: URL, _ b: URL) -> Bool {
+        let (x, y) = (FileAccess.canon(a), FileAccess.canon(b))
+        if x.path == y.path { return true }
+        guard let i = try? x.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier,
+              let j = try? y.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier else { return false }
+        return i.isEqual(j)
     }
 
     static func stamp(_ url: URL) -> [String: Any]? {

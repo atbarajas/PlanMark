@@ -17,13 +17,13 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
     const p = await (await b.newContext({ viewport: { width: 1400, height: 900 } })).newPage();
     p.on('pageerror', (e) => { console.log('page error:', e.message); failed++; });
     const said = [];
-    p.on('dialog', async (d) => { said.push(d.message()); await d.accept(); });
+    p.on('dialog', async (d) => { said.push(d.message()); await d.accept(d.type() === 'prompt' ? d.defaultValue() : undefined); });
     await p.addInitScript(() => {
       window.__saves = [];
       const dev = async (m) => { const r = await (await fetch('/__host', { method: 'POST', body: JSON.stringify(m) })).json(); if (r.error) throw new Error(r.error); return r.result; };
       window.planmarkWinHost = { postMessage: async (m) => {
         if (['idList', 'idCreate', 'sign', 'verifySig', 'certTrust'].includes(m.cmd)) return dev(m);
-        if (m.cmd === 'save') { window.__saves.push(m.data); return { name: m.name, path: '/tmp/certified.pdf' }; }
+        if (m.cmd === 'save') { window.__asked = { ...m, data: null }; if (window.__refuse) throw new Error(window.__refuse); window.__saves.push(m.data); return { name: m.name, path: '/tmp/certified.pdf' }; }
         return undefined;
       } };
     });
@@ -41,6 +41,13 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
         const L = await import('/vendor/pdf-lib.esm.min.js');
         const d = await L.PDFDocument.load(plain, { updateMetadata: false });
         d.addPage([600, 800]);
+        from = await d.save();
+      }
+      if (kind.includes('layers')) { // (a drawing layer, "Water")
+        const L = await import('/vendor/pdf-lib.esm.min.js');
+        const d = await L.PDFDocument.load(from, { updateMetadata: false });
+        const ocg = d.context.register(d.context.obj({ Type: 'OCG', Name: L.PDFString.of('Water') }));
+        d.catalog.set(L.PDFName.of('OCProperties'), d.context.obj({ OCGs: [ocg], D: { Order: [ocg] } }));
         from = await d.save();
       }
       if (kind.includes('password')) {
@@ -134,6 +141,49 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
     await t.fill('And again');
     await t.save();
     check(await t.saves() === 3 && (await rest(t.p, await t.last())).filled === 'And again', 'and the copy\'s form saves as usual', t.said.at(-1));
+    await t.p.close();
+  }
+  // Layers: which ones show just isn't kept, anything else is refused, and kept in a copy.
+  const layers = (p, bytes) => p.evaluate(async (bytes) => {
+    const L = await import('/vendor/pdf-lib.esm.min.js');
+    const N = (k) => L.PDFName.of(k);
+    const d = await L.PDFDocument.load(new Uint8Array(bytes), { updateMetadata: false });
+    const oc = d.catalog.lookup(N('OCProperties'));
+    const names = (a) => (a?.asArray() || []).map((r) => d.context.lookup(r).lookup(N('Name')).decodeText());
+    return { names: names(oc.lookup(N('OCGs'))).join(), locked: names(oc.lookup(N('D')).lookup(N('Locked'))).join(), off: names(oc.lookup(N('D')).lookup(N('OFF'))).join(),
+      usage: String(d.context.lookup(oc.lookup(N('OCGs')).get(0)).lookup(N('Usage')) || ''), filled: d.getForm().getTextField('Inspector').getText() || '' };
+  }, [...bytes]);
+  for (const [what, change, has] of [
+    ['hidden', (p) => p.click('#lyList li[data-layer="Water"] [data-act=eye]'), null],
+    ['left out of printing', (p) => p.click('#lyList li[data-layer="Water"] [data-opt=print]'), (l) => /PrintState \/OFF/.test(l.usage)],
+    ['left out of exporting', (p) => p.click('#lyList li[data-layer="Water"] [data-opt=export]'), (l) => /ExportState \/OFF/.test(l.usage)],
+    ['renamed', async (p) => { await p.evaluate(() => { window.prompt = () => 'Sewer'; }); await p.hover('#lyList li[data-layer="Water"]'); await p.click('#lyList li[data-layer="Water"] [data-act=rename]'); }, (l) => l.names === 'Sewer'],
+    ['locked', (p) => p.click('#lyList li[data-layer="Water"] [data-opt=locked]'), (l) => l.locked === 'Water'],
+    ['a new one', (p) => p.click('#lyNew'), (l) => l.names === 'Water,Layer 2'],
+  ]) {
+    const t = await start('certify2 layers');
+    const was = await layers(t.p, t.file);
+    await t.fill('Filled in');
+    await t.p.evaluate(() => { document.activeElement?.blur(); document.querySelector('[data-ltab="layers"]').click(); });
+    await t.p.waitForTimeout(500);
+    await change(t.p);
+    await t.p.waitForTimeout(400);
+    await t.save();
+    if (!has) {
+      const now = await t.saves() && await layers(t.p, await t.last());
+      check(now && now.filled === 'Filled in' && JSON.stringify({ ...now, filled: '' }) === JSON.stringify(was), `a layer ${what}: only the form is saved`, JSON.stringify([was, now, t.said]));
+    } else {
+      check(await t.saves() === 0 && /changes to its layers can't be saved/.test(t.said.at(-1)) && await t.p.evaluate(() => window.planmark.state.dirty), `a layer ${what}: not saved into it, and PlanMark says so`, t.said.at(-1));
+      // (the original picked in the Save As window: the app refuses, and nothing is taken as saved)
+      await t.p.evaluate(() => { window.planmark.state.fileHandle = { path: '/tmp/original.pdf' }; window.__refuse = 'the signed PDF itself'; });
+      await t.save('Control+Shift+s');
+      const asked = await t.p.evaluate(() => window.__asked);
+      check(asked.keep === '/tmp/original.pdf' && !asked.path && asked.name === 'certified - copy.pdf' && await t.p.evaluate(() => window.planmark.state.dirty && window.planmark.state.fileHandle.path === '/tmp/original.pdf'), `a layer ${what}: the copy may not replace the signed PDF`, JSON.stringify(asked));
+      await t.p.evaluate(() => { window.__refuse = ''; });
+      await t.save('Control+Shift+s');
+      const copy = await t.saves() && await layers(t.p, await t.last());
+      check(copy && has(copy) && copy.filled === 'Filled in' && !await t.p.evaluate(() => window.planmark.state.dirty), `a layer ${what}: kept in the copy`, JSON.stringify([copy, t.said.at(-1)]));
+    }
     await t.p.close();
   }
   // A sheet of a set that has pay items: filling in its form is enough to offer them in Bluebeam's Pay Item column.

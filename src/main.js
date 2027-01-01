@@ -1045,7 +1045,7 @@ async function openBytesNow(bytes, name, handle, opts = {}) {
     Object.assign(state, {
       readOnly: res.readOnly, crypt: res.crypt, idsGiven: res.renamed.size ? res.renamed : null, idsSaved: false, hadRepeats: res.idsGiven, fileName: name, fileHandle: handle, saveDir, fileStamp: null, diskSeen: null,
       items: loadedItems(res.items.map(normalizeItem)), sel: null, draft: null, calloutFlow: null, countFlow: null, calibrating: null,
-      layers: [], layerKeys: null, activeLayer: '', ocConfig: null, removedLayers: [], renamedLayers: [], layerStates: [], layerStateCur: '', layerStatesTouched: false,
+      layers: [], layersAtOpen: null, layerKeys: null, activeLayer: '', ocConfig: null, removedLayers: [], renamedLayers: [], layerStates: [], layerStateCur: '', layerStatesTouched: false,
       bookmarks: [], pageLabels: null, outlineDirty: false, labelsDirty: false, columns: mergeColumns(res.columns), formValues: {}, foreign: [], fsel: null, payItems: res.payItems || [], payItemsDirty: false, estimate: res.estimate || null, estimateDirty: false,
       assemblies: res.assemblies || [],
       looks: res.looks || null, // (its text boxes' kept drawings, for fonts not on this computer: pdfio.js rememberLook)
@@ -1197,8 +1197,12 @@ const markupsChanged = () => state.itemsAtOpen !== undefined && (planChanged() |
 const LISTS = {
   'pay items': (d) => d.payItems || [], 'pay estimate': (d) => d.estimate || null, columns: (d) => d.columns || [],
   bookmarks: (d) => (d.outlineDirty ? d.bookmarks : null), 'page labels': (d) => (d.labelsDirty ? d.pageLabels : null),
-  'stitched view': (d) => d.stitch || null, layers: (d) => [d.removedLayers || [], d.renamedLayers || [], d.layerStatesTouched ? d.layerStates : null],
+  'stitched view': (d) => d.stitch || null, layers: (d) => [d.layersAtOpen && d.layersAtOpen !== layerFacts(d) ? layerFacts(d) : null, d.layerStatesTouched ? d.layerStates : null],
 };
+// What a save writes of the layers, but for which ones show. Kept as it was before the first change to them
+// (layersChange): they're read only after a PDF has opened, and each markup's layer is listed by itself.
+const layerFacts = (d) => JSON.stringify(d.layers.map((l) => [l.name, !!l.locked, ...['print', 'export'].map((k) => (l.mixed?.[k] ? 'mixed' : l[k] !== false))]).sort());
+const layersChange = () => { state.layersAtOpen ??= layerFacts(state); };
 const listsOf = (d) => Object.fromEntries(Object.entries(LISTS).map(([k, f]) => [k, JSON.stringify(f(d) ?? null)]));
 const listsChanged = (d = state) => { const now = listsOf(d); return d.listsAtOpen ? Object.keys(LISTS).filter((k) => now[k] !== d.listsAtOpen[k]) : []; };
 // Said before a signature is added to a PDF that only allows that and its form.
@@ -33591,6 +33595,7 @@ $('#lyNew').onclick = () => {
   if (!state.pdf) return;
   const name = newLayerName();
   if (!name) return;
+  layersChange();
   state.layers.push({ name, visible: true, content: false });
   state.activeLayer = name;
   markDirty(true);
@@ -33656,6 +33661,7 @@ $('#lyList').onclick = (e) => {
     begin();
     for (const it of state.items) if (it.layer === L.name) it.layer = name;
     commit();
+    layersChange();
     (state.renamedLayers ||= []).push([L.name, name]); // renamed in place in the PDF on save
     if (state.activeLayer === L.name) state.activeLayer = name;
     L.name = name;
@@ -33668,6 +33674,7 @@ $('#lyList').onclick = (e) => {
     begin();
     for (const it of state.items) if (it.layer === L.name) putOnLayer(it, '');
     commit();
+    layersChange();
     state.layers = state.layers.filter((l) => l !== L);
     (state.removedLayers ||= []).push(L.name);
     if (state.activeLayer === L.name) state.activeLayer = '';
@@ -33695,6 +33702,7 @@ $('#lyList').addEventListener('change', (e) => {
   const li = e.target.closest('li[data-layer]');
   if (!opt || !li) return;
   const names = layerSel.has(li.dataset.layer) && layerSel.size > 1 ? [...layerSel] : [li.dataset.layer];
+  layersChange();
   for (const L of state.layers) if (names.includes(L.name)) setLayer(L, opt, e.target.checked);
   if (opt === 'locked' && e.target.checked) {
     if (names.includes(state.activeLayer)) state.activeLayer = '';
@@ -33773,6 +33781,7 @@ function setItemLayer(it, name) {
   if (name === '__new') {
     name = newLayerName();
     if (!name) { renderProps(); return; }
+    layersChange();
     state.layers.push({ name, visible: true, content: false });
   }
   begin();
@@ -37814,7 +37823,7 @@ $('#cmpList').onclick = (e) => {
 const DOC_KEYS = [
   'pdf', 'baseBytes', 'readOnly', 'fileName', 'fileHandle', 'pages', 'zoom', 'items', 'sel', 'draft',
   'calloutFlow', 'countFlow', 'calibrating', 'cutoutFor', 'cloudFor', 'compare', 'align', 'flatCounts', 'textEdit',
-  'currentPage', 'dirty', 'layers', 'layerKeys', 'activeLayer', 'ocConfig', 'removedLayers', 'renamedLayers', 'layerStates', 'layerStateCur', 'layerStatesTouched',
+  'currentPage', 'dirty', 'layers', 'layersAtOpen', 'layerKeys', 'activeLayer', 'ocConfig', 'removedLayers', 'renamedLayers', 'layerStates', 'layerStateCur', 'layerStatesTouched',
   'bookmarks', 'pageLabels', 'outlineDirty', 'labelsDirty', 'columns', 'formValues', 'foreign', 'fsel',
   'crypt', 'fileStamp', 'editSeq', 'autoSeq', 'lastEditAt', 'diskSeen', 'saveDir', 'sigs', 'diskBytes', 'asOpened', 'viewMode', 'fit',
   'native', 'ocDefault', 'taking', 'sigLock', 'itemsAtOpen', 'listsAtOpen', 'idsGiven', 'idsSaved', 'hadRepeats', 'planAtOpen', 'pinsAtOpen', 'live', 'liveRemote', 'liveLeft', 'project', 'listView', 'stitch', 'takeEdits', 'looks',
@@ -37834,7 +37843,7 @@ const blankDoc = () => ({
   pdf: null, baseBytes: null, readOnly: false, fileName: '', fileHandle: null, pages: [], zoom: 1, items: [],
   sel: null, draft: null, calloutFlow: null, countFlow: null, calibrating: null, cutoutFor: null, cloudFor: null, compare: null,
   align: null, flatCounts: {}, textEdit: null, currentPage: 0, dirty: false,
-  layers: [], layerKeys: null, activeLayer: '', ocConfig: null, removedLayers: [], renamedLayers: [], layerStates: [], layerStateCur: '', layerStatesTouched: false,
+  layers: [], layersAtOpen: null, layerKeys: null, activeLayer: '', ocConfig: null, removedLayers: [], renamedLayers: [], layerStates: [], layerStateCur: '', layerStatesTouched: false,
   bookmarks: [], pageLabels: null, outlineDirty: false, labelsDirty: false, columns: [], formValues: {}, foreign: [], fsel: null,
   crypt: null, fileStamp: null, editSeq: 0, autoSeq: 0, lastEditAt: 0, diskSeen: null, saveDir: null, sigs: [], diskBytes: null, asOpened: null,
   viewMode: openViewMode(), fit: null, native: null, ocDefault: null, taking: [], sigLock: null, itemsAtOpen: undefined, listsAtOpen: null, idsGiven: null, idsSaved: false, hadRepeats: false, planAtOpen: undefined, pinsAtOpen: undefined, takeEdits: null, looks: null,
@@ -43255,10 +43264,12 @@ async function saveFront(saveAs, set) {
   endFlows();
   const lk = state.sigLock;
   const lists = lk?.p === 2 && !markupsChanged() ? listText(listsChanged()) : '';
+  let original = null; // (the signed PDF a copy must not replace)
   if (lk && (lk.p === 1 || (lk.p === 2 && markupsChanged()) || lists)) {
     const what = lk.p === 1 ? 'no changes can' : lists ? `changes to its ${lists} can't` : 'no markup changes can';
     if (!saveAs) { alert(`This PDF is ${sigLockText(lk)}, so ${what} be saved into it: that would break the signature.\n\nSave As makes a separate copy instead.${lists ? ' To save only its form, undo those changes first.' : ''}`); return false; }
     if (!confirm(`This PDF is ${sigLockText(lk)}.\n\nThe copy will still hold the signature, but readers will show it as changed after signing. Save the copy anyway?`)) return false;
+    original = state.fileHandle;
   }
   if (!payDataSaveOk(saveAs)) return false;
   const pendingRedactions = state.items.filter((it) => it.type === 'redact').length;
@@ -43279,7 +43290,7 @@ async function saveFront(saveAs, set) {
   const tab = active; // the document being saved: nothing may switch it away while this runs
   // (a redacted PDF is offered a name of its own; not once the redaction is undone or the pages change again)
   const redacted = saveAs && state.saveAsName && state.saveAsFor === state.baseBytes;
-  const suggest = redacted ? state.saveAsName : state.fileName;
+  const suggest = redacted ? state.saveAsName : original ? state.fileName.replace(/(\.pdf)?$/i, ' - copy.pdf') : state.fileName;
   busy('Saving…');
   try {
     const seq = state.editSeq;
@@ -43298,7 +43309,7 @@ async function saveFront(saveAs, set) {
       // The version on disk it may replace: the host checks the file is still that one at the moment
       // it writes (a sync can land in between), and refuses if not.
       const expect = !saveAs && onDisk ? (state.overwriteStamp || state.fileStamp || null) : null;
-      const r = await setHost({ cmd: 'save', data: await toBase64(bytes), name: saveAs ? suggest : state.fileName, path: saveAs ? null : state.fileHandle?.path || null, dir: state.fileHandle?.path?.replace(/[\\/][^\\/]*$/, '') || state.saveDir, ...(expect ? { expect } : {}) });
+      const r = await setHost({ cmd: 'save', data: await toBase64(bytes), name: saveAs ? suggest : state.fileName, path: saveAs ? null : state.fileHandle?.path || null, dir: state.fileHandle?.path?.replace(/[\\/][^\\/]*$/, '') || state.saveDir, ...(expect ? { expect } : {}), ...(original?.path ? { keep: original.path } : {}) });
       if (!r) return false;
       const stamp = r.mtime ? { mtime: r.mtime, size: r.size } : await diskStamp(r.path);
       if (active !== tab) {
@@ -43334,6 +43345,7 @@ async function saveFront(saveAs, set) {
       handle = await window.showSaveFilePicker({ suggestedName: suggest, types: PDF_TYPES });
       busy('Saving…');
     }
+    if (handle && original?.isSameEntry && await original.isSameEntry(handle)) throw new Error(`“${state.fileName}” is the signed PDF itself, so the copy wasn't saved over it. Give the copy another name.`);
     if (handle) {
       const w = await handle.createWritable();
       await w.write(bytes);

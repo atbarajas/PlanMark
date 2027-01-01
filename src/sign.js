@@ -488,6 +488,13 @@ function keepMarkups(prevDoc, doc, built, { pages = false, lists = true } = {}) 
     if (!built.catalog.has(key)) doc.catalog.delete(key);
     else if (!prevDoc.catalog.has(key) || !same(built.catalog.get(key), prevDoc.catalog.get(key))) doc.catalog.set(key, bring(built.catalog.get(key)));
   }
+  // (a layer's own name, and whether it prints or exports, are in the layer itself)
+  const layers = lists && built.catalog.lookupMaybe(N('OCProperties'), PDFDict)?.lookupMaybe(N('OCGs'), PDFArray);
+  for (const r of layers ? layers.asArray() : []) {
+    const [b, p, d] = [bc, pc, ctx].map((c) => c.lookup(r));
+    if (!(r instanceof PDFRef) || !fixed(r) || !(d instanceof PDFDict) || same(b, p)) continue;
+    for (const k of new Set([...b.keys(), ...p.keys()])) if (!b.has(k)) d.delete(k); else if (!p.has(k) || !same(b.get(k), p.get(k))) d.set(k, bring(b.get(k)));
+  }
   return true;
 }
 // Whether `built` has other work in what's kept with the document itself than the file (not how the Markups List is

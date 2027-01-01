@@ -155,6 +155,11 @@ static class Commands
                 }
                 var to = Dialogs.SaveAs(doc, S(b, "name", "Untitled.pdf"), "pdf", S(b, "dir"));
                 if (to == null) return null;
+                // keep: the signed PDF this is a copy of, which mustn't be replaced by it (also picked by another
+                // way to the same file: a short name, a link, a mapped drive).
+                if (S(b, "keep") is { Length: > 0 } keep && File.Exists(to) && File.Exists(keep)
+                    && string.Equals(PathRules.Real(to) ?? Path.GetFullPath(to), PathRules.Real(keep) ?? Path.GetFullPath(keep), StringComparison.OrdinalIgnoreCase))
+                    throw new HostError($"“{Path.GetFileName(to)}” is the signed PDF itself, so the copy wasn't saved over it. Give the copy another name.");
                 app.Recents.Add(to);
                 return Write(app, data, to);
             }
