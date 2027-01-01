@@ -2223,6 +2223,50 @@
       <menu><button type="button" id="peCsv">Export CSV</button><button type="button" id="peXlsx">Export Excel</button><button type="button" id="pePdf">Export PDF</button><span class="spacer"></span><button value="cancel" formnovalidate>Close</button></menu>
     </form>
   </dialog>
+  <dialog id="planDlg" class="wide">
+    <form method="dialog">
+      <h3>Plan change</h3>
+      <div class="isfilters">
+        <label>From <select id="pcScope"></select></label>
+        <label class="pcgrow">Plan change <select id="pcPick"></select></label>
+        <button type="button" id="pcNew">New…</button><button type="button" id="pcDelete">Delete</button>
+      </div>
+      <p id="pcNone" class="muted"></p>
+      <div id="pcMain" hidden>
+        <p id="pcSheets" class="muted small"></p>
+        <div class="pcinfo">
+          <label>Title <input id="pcTitle" data-pc="title" autocomplete="off" placeholder="e.g. Water main rerouted around the vault"></label>
+          <label>Reason <input id="pcReason" data-pc="reason" autocomplete="off" placeholder="e.g. RFI 14 response"></label>
+          <label title="How far an item can go over or under its bid quantity before the contract may change its price. Look it up in your contract; many public works contracts use 25%.">Contract's quantity limit, % <input id="pcLimit" data-pc="limit" inputmode="decimal" autocomplete="off" placeholder="e.g. 25"></label>
+          <div class="pcok"><label class="check"><input type="checkbox" id="pcOk"> <span>Approved</span></label><input type="date" id="pcOkDate" aria-label="Approved on" hidden></div>
+        </div>
+        <div class="pctotal"><b id="pcTotal"></b><span id="pcOpen"></span></div>
+        <p id="pcNotes" class="pcwarn small"></p>
+        <h4>A. Contract items, at bid prices</h4>
+        <div class="istable"><table class="petable"><thead><tr><th>Item</th><th>Description</th><th>Unit</th><th>Before</th><th>After</th><th>Change</th><th>Bid price</th><th>Amount</th></tr></thead><tbody id="pcItems"></tbody></table></div>
+        <p id="pcSame" class="muted small"></p>
+        <h4>B. Work with no bid item</h4>
+        <div class="istable"><table class="petable pcwork"><thead><tr><th>Work</th><th>Unit</th><th>Quantity</th><th>Our estimate, each</th><th>Agreed price, each</th><th>Amount</th><th></th></tr></thead><tbody id="pcWork"></tbody></table></div>
+        <button type="button" id="pcAdd" class="small">Add work</button>
+        <h4>C. Check against the bid quantities</h4>
+        <div class="istable"><table class="petable"><thead><tr><th>Item</th><th>Description</th><th>Unit</th><th>Bid quantity</th><th>Earlier changes</th><th>This change</th><th>New total</th><th>% of bid</th><th></th></tr></thead><tbody id="pcCheck"></tbody></table></div>
+        <p id="pcPast" class="pcwarn small"></p>
+      </div>
+      <menu><button type="button" id="pcAgain" title="Measures the old sheets again, after you put right a takeoff or a scale there">Measure the old sheets again…</button><span class="spacer"></span><button type="button" id="pcPdf">Export PDF</button><button value="cancel" formnovalidate>Close</button></menu>
+    </form>
+  </dialog>
+  <dialog id="pnDlg">
+    <form method="dialog">
+      <h3>New plan change</h3>
+      <div class="radios">
+        <label><input type="radio" name="pnHow" value="old"> Compare the old sheets kept here with the new ones in front of them</label>
+        <label><input type="radio" name="pnHow" value="now"> Keep the quantities as they are now, before you change them</label>
+      </div>
+      <div class="pnhead"><span>Sheets</span><button type="button" class="small" id="pnAll">All</button><button type="button" class="small" id="pnNone">None</button></div>
+      <div id="pnList"></div>
+      <menu><span class="spacer"></span><button value="cancel" formnovalidate>Cancel</button><button value="ok" id="pnOk" class="primary">Start</button></menu>
+    </form>
+  </dialog>
   <dialog id="neDlg">
     <form method="dialog">
       <h3 id="neTitle">Point 1 of 2</h3>

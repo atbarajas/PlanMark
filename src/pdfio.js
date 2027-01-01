@@ -509,6 +509,8 @@ export async function importPdf(bytes, colorFor, { password = '' } = {}) {
   try { const c = doc.catalog.get(PDFName.of('PMAssemblies')); if (c) assemblies = JSON.parse(decode(c)); } catch { /* damaged */ }
   let stitch = null; // its stitching: regions and match lines (see stitchplan.js)
   try { const c = doc.catalog.get(PDFName.of('PMStitch')); if (c) stitch = JSON.parse(decode(c)); } catch { /* damaged */ }
+  let planChanges = null; // its plan changes, priced for change orders (see planchange.js); undefined: there, but can't be read (left as it is)
+  try { const c = doc.catalog.get(PDFName.of('PMPlanChanges')); if (c) planChanges = JSON.parse(decode(c)); } catch { planChanges = undefined; }
   { // symbols of your own, saved as their parts, back as one each
     const pageList = doc.getPages();
     const one = collapseSymbols(items, (pi) => pageList[pi]?.getRotation().angle || 0);
@@ -527,7 +529,7 @@ export async function importPdf(bytes, colorFor, { password = '' } = {}) {
     }
   }
   assets.push(...await keptAssets(looks));
-  return { bytes: out, items, readOnly, crypt, assets, columns, listView, payItems, estimate, assemblies, stitch, pageCount: doc.getPageCount(), foreignCount, looks };
+  return { bytes: out, items, readOnly, crypt, assets, columns, listView, payItems, estimate, assemblies, stitch, planChanges, pageCount: doc.getPageCount(), foreignCount, looks };
 }
 
 // '#rrggbb' (or '#rgb') to PDF color numbers; anything else is black, never NaN in the file.
@@ -2724,7 +2726,7 @@ function storeAssets(doc, res, items = [], getAsset = null, { prunePhotos = fals
   }
 }
 
-export async function exportPdf(baseBytes, items, { getAsset, layers, layerStates, removeLayers, renameLayers, outline, pageLabels, columns, columnValue, listView, payItems, payColumn, estimate, assemblies, stitch, formValues, getFont, looks = null, pace = null } = {}) {
+export async function exportPdf(baseBytes, items, { getAsset, layers, layerStates, removeLayers, renameLayers, outline, pageLabels, columns, columnValue, listView, payItems, payColumn, estimate, assemblies, stitch, planChanges, formValues, getFont, looks = null, pace = null } = {}) {
   // (pace: made a little at a time, so the screen keeps moving: gentle.js)
   const doc = await PDFDocument.load(baseBytes, { updateMetadata: false, parseSpeed: pace ? pace.speed : ParseSpeeds.Fastest });
   const ctx = doc.context;
@@ -2780,6 +2782,8 @@ export async function exportPdf(baseBytes, items, { getAsset, layers, layerState
   // Stitching (regions and match lines on the sheets): kept while there is any.
   if (stitch?.regions?.length || stitch?.lines?.length) doc.catalog.set(PDFName.of('PMStitch'), hexText(JSON.stringify(stitch)));
   else if (stitch) doc.catalog.delete(PDFName.of('PMStitch'));
+  if (planChanges?.list?.length || planChanges?.limit != null) doc.catalog.set(PDFName.of('PMPlanChanges'), hexText(JSON.stringify(planChanges)));
+  else if (planChanges !== undefined) doc.catalog.delete(PDFName.of('PMPlanChanges'));
   const toWrite = writeMarkupAnnots(doc, res, items, layerRefs, { bbOrder, columnData, add: (page, ref) => page.node.addAnnot(ref) });
   await applyForm(doc, items.filter((it) => it.type === 'field'), formValues, getFont);
   storeAssets(doc, res, items, getAsset, { prunePhotos: true });

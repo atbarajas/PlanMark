@@ -14,6 +14,7 @@ import { matchSlipSheet, slipOrder, slipRemap } from './slipsheet.js';
 import { sheetChanges, markupsToCheck, revisionReportPdf } from './revreport.js';
 import { ocrPage, ocrRegion } from './ocr.js';
 import { summaryPdf } from './summary.js';
+import { emptyPlan, cleanPlan, nextPlanNo, withChange, withoutChange, planFigures, planChangePdf, planName, revText, limitText, workKey, redactPlan, followPages, signedQty, signedMoney, COLORS as PLAN_COLORS } from './planchange.js';
 import { letterPdf, LETTER_KINDS } from './letter.js';
 import { peekText, replaceText, inQuad, standardFontFor } from './textedit.js';
 import { textLineAt, textParagraphAt } from './textblocks.js';
@@ -25,7 +26,7 @@ import {
 import {
   uid, normRect, rectCorners, rectContains, dist, frame, frameRect, axes, bbox, expand, bendMid, bendThrough, bentPoints, FINE_ARC,
 } from './geometry.js';
-import { splitCounts, countTotals, countIndex, countPass, countPassEnd, setCountShown, viewportAt, viewportFor, measureInfo, SLOPE_KINDS, TYPE_NAMES, setRotationLookup, setUnitLookup, paperUnit, withRotations, realLength, profileAt, formatStation, parseStation, profileUnit, stationOf, pointAtStation, formatStaOff, coordTransform, formatNE, netArea, setUnitPrefs, oldSheets } from './measure.js';
+import { splitCounts, countTotals, countIndex, countPass, countPassEnd, setCountShown, viewportAt, viewportFor, measureInfo, SLOPE_KINDS, TYPE_NAMES, setRotationLookup, setUnitLookup, paperUnit, withRotations, realLength, profileAt, formatStation, parseStation, profileUnit, stationOf, pointAtStation, formatStaOff, coordTransform, formatNE, netArea, setUnitPrefs, oldSheets, outlineOf as measuredLine } from './measure.js';
 import {
   cloudNames, cloudNameOff, cloudNameAdded, measureEnds, setMeasureEnds,
   primitives, primPoints, textFont, setDefaultLooks, stampFrame, dimPlace, draftPoints, turnPoint, LINE_TYPES, LEGEND_GROUPS, setLegendGroupNamer, lineTypeById, textBoxGeometry, textBoxLeaders, turnedTextBox, BOX_SHAPES, textBoxHeightShare, padOf, textRuns, setTextRuns, legendLayout, legendAllRows, legendRows, legendSubjectsOf, newLegendScope, subjectOf, legendKey, legendCountable, setLegendColumnSource, legendExtraColumns, legendColumnKeys, LEGEND_BASE_COLS, setRedactPreview, setCountLabelsOff, isTextBox, RECT_TYPES, CLOSED_TYPES, PAD, LH, lineHeightOf, LINE_STYLES, NO_BORDER_TYPES, LINE_ENDS, replaceNotePrims, primsTouch, FILL_PATTERNS, symbolPieces, symbolFromPieces,
@@ -783,7 +784,8 @@ function normalizeItem(it) {
 
 // ---------- undo (snapshots include the PDF bytes so page edits undo too) ----------
 
-const snap = () => ({ n: active ? historyOf(active).n : 0, items: JSON.stringify(state.items), bytes: state.baseBytes, nav: JSON.stringify([state.bookmarks, state.pageLabels, state.outlineDirty, state.labelsDirty, state.columns, state.formValues, state.stitch || null, state.project?.pageMap || null]) });
+// (plan: state.planChanges as it is: it's never changed in place, so it needs no copy)
+const snap = () => ({ plan: state.planChanges, n: active ? historyOf(active).n : 0, items: JSON.stringify(state.items), bytes: state.baseBytes, nav: JSON.stringify([state.bookmarks, state.pageLabels, state.outlineDirty, state.labelsDirty, state.columns, state.formValues, state.stitch || null, state.project?.pageMap || null]) });
 function begin() { if (!pending) { pending = snap(); if (mcpActive) aiQtyBefore = aiQuantities(); } }
 // Each count point is a markup of its own: a count holding several points (an older file, another
 // app's) is split on opening, with the same totals (checked; a difference is logged). Not an undo
@@ -836,7 +838,7 @@ function commit() {
     seqTilesSoon(); // (the Library's numbered tools show their next number)
   }
   const now = snap();
-  if (now.items !== pending.items || now.bytes !== pending.bytes || now.nav !== pending.nav) {
+  if (now.items !== pending.items || now.bytes !== pending.bytes || now.nav !== pending.nav || now.plan !== pending.plan) {
     undoStack.push(pending);
     if (undoStack.length > 100) undoStack.shift();
     redoStack = [];
@@ -862,6 +864,7 @@ async function restore(from, to) {
   to.push(snap());
   const s = from.pop();
   state.items = JSON.parse(s.items);
+  state.planChanges = s.plan;
   if (s.nav) { let st; let pm; [state.bookmarks, state.pageLabels, state.outlineDirty, state.labelsDirty, state.columns = state.columns, state.formValues = state.formValues, st, pm] = JSON.parse(s.nav); state.stitch = cleanStitch(st); if (state.project?.working && Array.isArray(pm)) state.project.pageMap = pm; } // (a checked-out copy: where its pages went, as at that step)
   for (const p of state.pages) p.formKey = '';
   if (state.sel && !find(state.sel.id)) state.sel = null;
@@ -999,6 +1002,7 @@ async function openBytesNow(bytes, name, handle, opts = {}) {
       looks: res.looks || null, // (its text boxes' kept drawings, for fonts not on this computer: pdfio.js rememberLook)
       listView: res.listView || null,
       stitch: cleanStitch(res.stitch),
+      planChanges: res.planChanges === undefined ? undefined : followPages(cleanPlan(res.planChanges), res.items, res.pageCount),
       viewMode: openViewMode(), // (Preferences › Page layout, as set now: the tab may have been made before)
     });
     adoptAssemblies(res.assemblies);
@@ -4433,6 +4437,7 @@ const CAT_ACTIONS = {
     ['points', 'Export points', 'Export Count markers and N/E labels as a point file (Point, Northing, Easting, Elevation, Description) for a survey crew or CAD', () => exportPointsCsv()],
     ['payitems', 'Pay items', 'The contract\'s pay items (bid schedule): number, description, unit, unit price, contract quantity. Paste them from Excel.', () => openPayItems()],
     ['payest', 'Pay estimate', 'Quantities and amounts per pay item, this month and to date, for this PDF or the whole set; export CSV or PDF', () => openPayEstimate()],
+    ['planchange', 'Plan change', 'Price a change order: what a new revision does to each pay item, before and after, at the bid prices; export a PDF with before and after pictures', () => openPlanChange()],
     ['issues', 'Issues', 'Issues: markups with a status, an assignee or a due date, for this PDF or the whole set; filter, open, export', () => openIssues()],
     ['merge', 'Merge markups', 'Bring in the markups from coworkers\' copies of this PDF', () => mergeMarkupsDialog()],
     ['open', 'Import markups', 'Bring in markups exported from another markup app (a .bax or .fdf file): Bluebeam\'s Markups › Export, Foxit\'s Comment › Export', () => importBax()],
@@ -5405,7 +5410,7 @@ function ribbonTab(id) {
       rbGroup('Together', [rA('live', state.live ? 'Session' : 'Live session', state.live ? 'The live session: who\'s in, chat, and what each person did' : 'Mark up this PDF with others at the same time: signed in to Microsoft, in a OneDrive folder you share by link; otherwise from their own copy of the shared folder', () => liveButton(), { big: true, on: !!state.live, id: 'b:live' }), rA('link', 'Join a session', 'Join a live session: one you were invited to, or from a link (needs your Microsoft sign-in; experimental)', () => joinLiveLink(), { big: true }), rA('liverec', 'Session records', 'Past live sessions on this PDF: who took part, what each person did and the chat; save one as a PDF', () => openSessionRecords(), { big: true })]),
       rbGroup('Markup files', [rCat('review', 'open', { big: true }), rCat('review', 'exportbax', { big: true }), rCat('review', 'exportfdf', { big: true }), rCat('review', 'merge', { big: true }), rCat('review', 'report', { big: true })]),
       rbGroup('Export', [rCat('review', 'csv'), rCat('review', 'points')]),
-      rbGroup('Pay', [rCat('review', 'payitems'), rCat('review', 'payest')]),
+      rbGroup('Pay', [rCat('review', 'payitems'), rCat('review', 'payest'), rCat('review', 'planchange')]),
       rbGroup('Finish', [rCat('review', 'flatten', { big: true }), rA('unflatten', 'Unflatten', 'Bring flattened markups back as markups you can edit', () => openUnflatten(), { big: true })]),
     ];
     case 'stamps': {
@@ -10462,7 +10467,8 @@ async function payBuiltOk(bytes, d = state) {
   const want = payDataOf(d);
   // (with no pay data open, only a file that had some is read back: one with none can't gain any unseen
   // without a markup of it carrying pay data, which the list below would show)
-  if (!hasPayData(want) && !hasPayData(payBackupOf(d))) {
+  const plan = d.planChanges?.list?.length ? JSON.stringify(d.planChanges) : ''; // (its plan changes: the quantities before a change are nowhere else)
+  if (!plan && !hasPayData(want) && !hasPayData(payBackupOf(d))) {
     // (none here and none kept: not read back, which takes a while on a big set; but a file that has
     // pay data going in, when there's none here, is stopped the same way)
     const w = bytes.payWritten;
@@ -10474,6 +10480,7 @@ async function payBuiltOk(bytes, d = state) {
   try {
     const r = await importPdf(bytes, () => '#ff0000', { password: cryptPw(d.crypt) || '' });
     got = payDataOf({ payItems: r.payItems || [], items: loadedItems(r.items.map(normalizeItem)) });
+    got.plan = r.planChanges ? JSON.stringify(r.planChanges) : '';
   } catch (err) { got = null; console.error(err); }
   const row = (p) => JSON.stringify([String(p.no ?? ''), p.desc ?? '', p.unit ?? '', p.price ?? null, p.qty ?? null]);
   const wrong = [];
@@ -10481,6 +10488,7 @@ async function payBuiltOk(bytes, d = state) {
   else {
     const have = new Set(got.items.map(row));
     const items = want.items.filter((p) => !have.has(row(p))).length;
+    if (plan && got.plan !== plan) wrong.push('the plan changes');
     if (items || got.items.length !== want.items.length) wrong.push('the pay items list');
     // (both ways: missing or changed here, and any the new file has that isn't here)
     const ids = new Set([...Object.keys(want.tags), ...Object.keys(got.tags)]);
@@ -10682,6 +10690,514 @@ $('#pePdf').onclick = async () => {
     busy(null);
     await saveExport(bytes, `${estName(est, period)}.pdf`, 'pdf', 'application/pdf');
   } catch (err) { alert(`Couldn't make the report.\n\n${err.message || err}`); } finally { busy(null); }
+};
+
+// ---------- plan changes, priced for a change order (see planchange.js) ----------
+//
+// The old sheet's quantities are kept when a new revision goes in (Slip Sheet, Add drawings), so what
+// was there before never moves. Review › Plan change compares them with the new sheet, item by item.
+// Kept in the PDF, or in the set for its sheets. state.planChanges is never changed in place: each edit
+// puts a new one there, so Undo can hold on to the old one.
+const PLAN_KEPT = 'The quantities before the change were kept (Review › Plan change). ';
+
+// The quantities on a page, a row for each markup: `items` are its file's, `sid` is its sheet in the change.
+function planRows(items, page, sid, list) {
+  const out = [];
+  const near = (p) => [Math.round(p[0] * 10) / 10, Math.round(p[1] * 10) / 10];
+  for (const m of items) {
+    if (m.page !== page || m.superseded || !canPay(m)) continue;
+    const no = m.payItem != null ? String(m.payItem).trim() : '';
+    const k = EST_KIND[m.type] || '';
+    if (!no && (!k || m.hidden)) continue;
+    const r = { id: m.id, s: sid, no, name: String(subjectOf(m)).slice(0, 120), k };
+    if (m.payPeriod) r.in = m.payPeriod;
+    if (m.unsure) r.x = 'unsure';
+    else if (m.type === 'count') { r.v = m.pts?.length || 0; r.u = 'ea'; }
+    else if (payMeasured(m)) {
+      const info = measureInfo(items, m);
+      if (!info?.viewport) r.x = 'noscale'; else { r.v = info.value; r.u = info.unit; if (inDoubt(items, m)) r.d = 1; }
+    } else {
+      const q = payQty({ ...m, payItem: list.find((p) => payKey(p.no) === payKey(no))?.no ?? no }, items, list);
+      if (q && !q.needQty && !q.mismatch) { r.v = q.qty; r.pay = 1; } else r.x = 'noqty';
+    }
+    // Its shape only, for the before and after pictures (no words: those may be redacted later).
+    const line = m.type === 'count' ? m.pts : m.pts?.length ? (['measure', 'dim'].includes(m.type) ? m.pts.slice(0, 2) : measuredLine(m)) : m.rect ? rectCorners(m.rect) : null;
+    if (line?.length) r.g = { t: m.type === 'count' ? 'c' : k === 'area' || k === 'vol' || !m.pts ? 'a' : 'l', p: line.map(near), ...(m.cutouts?.length ? { h: m.cutouts.map((h) => h.map(near)) } : {}) };
+    out.push(r);
+  }
+  return out;
+}
+const hasPage = (p) => Number.isInteger(p) && p >= 0 && p < state.pages.length;
+
+// Where a page edit `r` takes each page (undefined: it's gone).
+function pageMoves(r) {
+  if (r.plan?.at) return r.plan.at;
+  const probes = state.pages.map((_, i) => ({ id: `__probe${i}`, page: i, type: '__probe' }));
+  const to = new Map();
+  for (const p of r.remap(probes)) if (p.id?.startsWith('__probe') && !to.has(+p.id.slice(7))) to.set(+p.id.slice(7), p.page);
+  return (p) => to.get(p);
+}
+// The plan changes as they'll be after a page edit. A change not approved yet whose new sheet goes, or
+// gets a newer revision, keeps the quantities it has now. (Before the edit: they're measured here.)
+function planBeforePages(r) {
+  const plan = state.planChanges;
+  if (!plan?.list?.length) return plan;
+  const at = pageMoves(r);
+  const over = r.plan?.over;
+  return {
+    ...plan, list: plan.list.map((c) => {
+      const mine = c.sheets.map((x) => x.page).filter(hasPage);
+      const why = mine.some((p) => over?.has(p)) ? 'rev' : mine.some((p) => at(p) === undefined) ? 'gone' : null;
+      const after = c.after || (why && { at: nowIso(), why, rows: c.sheets.flatMap((x) => (hasPage(x.page) ? planRows(state.items, x.page, x.id, payItems()) : [])) }) || null;
+      const go = (p) => (Number.isInteger(p) ? at(p) ?? null : p);
+      return { ...c, after, sheets: c.sheets.map((x) => ({ ...x, page: go(x.page), old: go(x.old) })) };
+    }),
+  };
+}
+const planAfterPages = (plan, r) => {
+  const c = r.plan?.add?.();
+  const p = c ? withChange(plan, c) : plan;
+  return r.plan?.fix && p ? r.plan.fix(p) : p;
+};
+const newPlanChange = (plan, how, sheets, before) => ({ id: uid(), no: nextPlanNo(plan), at: nowIso(), how, title: '', reason: '', ok: null, sheets, before, after: null, work: {}, extra: [] });
+
+// The plan change a slip sheet starts, or null (nothing was measured on the old sheets). rows: see
+// runSlipSheet, with the places the pages will have; the markups are still on the old ones.
+async function planForSlip(rows, oldAt) {
+  const sheets = [];
+  const before = [];
+  for (const r of rows) {
+    if (!Number.isInteger(r.target) && r.target !== 'add') continue;
+    const x = { id: uid(), name: (Number.isInteger(r.target) && hasLabels() && state.pageLabels[r.target]) || r.number || `page ${r.final + 1}`, from: '', to: r.rev || '', page: r.final, old: null };
+    if (Number.isInteger(r.target)) {
+      x.old = oldAt.get(r.target) ?? null;
+      before.push(...planRows(state.items, r.target, x.id, payItems()));
+      try { x.from = detectSheet(await pageRuns(state.pages[r.target].pdfPage), { titleBlock: dset?.titleBlock }).rev || ''; } catch { /* no text to read it from */ }
+    }
+    sheets.push(x);
+  }
+  return before.length ? newPlanChange(state.planChanges, 'slip', sheets, before) : null;
+}
+
+// The same for a set, before its drawings are added (plan: what planRevisions gives; loadDoc: reads one of
+// its PDFs, once for this and for adding them): reads what the current sheets have. finish(to), once they're in: puts the change in the set; true if there's one.
+async function planForSet(plan, loadDoc) {
+  const set = dset;
+  const read = planReader(async (path) => { const d = await loadDoc(path); return { items: d.items, pdf: d.pdf, rot: {}, units: {} }; });
+  const had = new Set(set.sheets);
+  const was = new Map(); // sheet -> its version before
+  for (const p of plan) {
+    if (!p.sheet || p.older || was.has(p.sheet)) continue;
+    const v = currentVersion(p.sheet);
+    // (saved over the old file: what was on the old sheet is gone already)
+    if (v && !(resolvePath(set.path, v.file) === p.r.path && (v.page || 0) === p.r.page)) was.set(p.sheet, v);
+  }
+  if (!was.size) return null;
+  const sheets = [];
+  const before = [];
+  for (const [sh, v] of was) {
+    const x = { id: uid(), name: sh.number || '', from: v.rev || '', to: '', sheet: sh.id, ver: null, oldVer: v.id };
+    try { before.push(...await planFileRows(v, x.id, read)); } catch { x.bad = 1; }
+    sheets.push(x);
+  }
+  // Changes not approved yet on these sheets keep the quantities they have now.
+  const gone = new Set([...was.values()].map((v) => v.id));
+  let kept = cleanPlan(set.planChanges);
+  for (const c of kept?.list || []) {
+    if (c.after || !c.sheets.some((x) => gone.has(x.ver))) continue;
+    const r = await planMeasured(c, 'set', read);
+    if (!r.bad.length) kept = withChange(kept, { ...c, after: { at: nowIso(), why: 'rev', rows: r.rows } });
+  }
+  busy('Updating the set…');
+  return {
+    finish(to) {
+      const last = (id) => { let n = id; while (to.has(n)) n = to.get(n); return n; };
+      if (before.length) {
+        for (const x of sheets) { const v = currentVersion(set.sheets.find((s) => s.id === x.sheet)); x.ver = v.id; x.to = v.rev || ''; }
+        for (const sh of set.sheets) if (!had.has(sh)) { const v = currentVersion(sh); sheets.push({ id: uid(), name: sh.number || '', from: '', to: v.rev || '', sheet: sh.id, ver: v.id, oldVer: null }); }
+        kept = withChange(kept, newPlanChange(kept, 'set', sheets, before.map((b) => (to.has(b.id) ? { ...b, to: last(b.id) } : b))));
+      }
+      if (kept) set.planChanges = kept;
+      return !!before.length;
+    },
+  };
+}
+// Reads the set's files, each once: from its tab if it's open, else as `load` does.
+function planReader(load = readSetFile) {
+  const files = new Map();
+  return async (path, page) => {
+    if (!files.has(path)) files.set(path, await (findOpen(path) ? readSetFile(path) : load(path)));
+    const f = files.get(path);
+    if (f.pdf && !(page in f.rot)) { const pg = await f.pdf.getPage(page + 1); f.rot[page] = pg.rotate || 0; f.units[page] = pg.userUnit || 1; }
+    return f;
+  };
+}
+// One revision of a set's sheet, measured in its own file.
+async function planFileRows(v, sid, read) {
+  const path = resolvePath(dset.path, v.file);
+  if (!path) throw new Error('not found');
+  const f = await read(path, v.page || 0);
+  return withRotations(rotOf(f), () => planRows(f.items, v.page || 0, sid, dset.payItems || []), unitsOf(f));
+}
+const setVersion = (x, id = x.ver) => dset?.sheets.find((s) => s.id === x.sheet)?.versions.find((v) => v.id === id) || null;
+// What's on a change's new sheets: { rows, bad: the sheets that can't be read }.
+async function planMeasured(c, scope, read = planReader()) {
+  if (c.after) return { rows: c.after.rows, bad: [] };
+  const rows = []; const bad = [];
+  for (const x of c.sheets) {
+    try {
+      if (scope === 'set') { const v = setVersion(x); if (!v) throw new Error('gone'); rows.push(...await planFileRows(v, x.id, read)); }
+      else if (hasPage(x.page)) rows.push(...planRows(state.items, x.page, x.id, payItems()));
+      else throw new Error('gone');
+    } catch { bad.push(x.name); }
+  }
+  busy(null);
+  return { rows, bad };
+}
+
+// -- the window --
+const pcLoad = scopeLoad({ scope: '#pcScope', outs: ['#pcPdf'] }, (text) => { $('#pcMain').hidden = true; $('#pcNone').hidden = false; $('#pcNone').textContent = text; });
+let pcId = null; // the change shown
+const pcPlan = (scope = $('#pcScope').value) => (scope === 'set' ? cleanPlan(dset?.planChanges) : state.planChanges) || emptyPlan();
+const pcList = (scope) => (scope === 'set' ? dset.payItems || [] : payItems());
+const pcChange = () => pcLoad.now?.plan.list.find((c) => c.id === pcId) || null;
+async function openPlanChange() {
+  if (!state.pdf && !dset) { alert('Open a PDF or a drawing set first.'); return; }
+  if (state.pdf && state.planChanges === undefined) { alert('This PDF\'s plan changes couldn\'t be read, so they\'re left as they are. A newer PlanMark may be able to read them.'); return; }
+  finishEdit();
+  $('#pcScope').innerHTML = `${state.pdf ? '<option value="doc">This PDF</option>' : ''}${dset ? `<option value="set">The whole set (${esc(dset.name)})</option>` : ''}`;
+  // (this PDF's own, if it has some and the set has none)
+  $('#pcScope').value = payOnSet() && !(state.planChanges?.list.length && !dset.planChanges?.list?.length) ? 'set' : 'doc';
+  pcId = null;
+  await loadPlanChange();
+  if (!$('#planDlg').open) $('#planDlg').showModal();
+}
+async function loadPlanChange() {
+  if (await pcLoad.load(async (scope) => {
+    const plan = pcPlan(scope);
+    const c = plan.list.find((x) => x.id === pcId) || plan.list[plan.list.length - 1] || null;
+    pcId = c?.id ?? null;
+    return { plan, list: pcList(scope), ...(c ? await planMeasured(c, scope) : { rows: [], bad: [] }) };
+  })) renderPlanChange();
+}
+const pcFigures = () => { const n = pcLoad.now; const c = pcChange(); return c && planFigures(c, n.rows, n.list, n.plan); };
+function renderPlanChange() {
+  const n = pcLoad.now;
+  if (!n) return;
+  // (a box being typed in is left alone: what's in it counts once they leave it)
+  const put = (el, v) => { if (el !== document.activeElement) el.value = v; };
+  const c = pcChange();
+  $('#pcPick').innerHTML = n.plan.list.map((x) => `<option value="${esc(x.id)}"${x.id === pcId ? ' selected' : ''}>${esc(`${planName(x)}${x.title ? '' : ` (${x.sheets.slice(0, 3).map((s) => s.name).join(', ')}${x.sheets.length > 3 ? '…' : ''})`} · ${x.ok ? 'approved' : 'not approved'}`)}</option>`).join('');
+  $('#pcPick').disabled = !c;
+  $('#pcMain').hidden = !c; $('#pcNone').hidden = !!c;
+  for (const b of ['#pcDelete', '#pcAgain', '#pcPdf']) $(b).disabled = !c;
+  if (!c) { $('#pcNone').textContent = 'No plan changes yet. PlanMark starts one by itself when a new revision goes in over a sheet with takeoffs on it (Page › Slip Sheet, or Add drawings in the Sets panel). To start one yourself, click New.'; return; }
+  const f = pcFigures();
+  const off = c.ok ? ' disabled' : '';
+  put($('#pcTitle'), c.title || ''); put($('#pcReason'), c.reason || ''); $('#pcOk').checked = !!c.ok; put($('#pcOkDate'), c.ok || ''); $('#pcOkDate').hidden = !c.ok;
+  put($('#pcLimit'), n.plan.limit ?? '');
+  $('#pcSheets').textContent = `${c.sheets.map((x) => [x.name, revText(x)].filter(Boolean).join(', ')).join('; ')}. Quantities before kept ${fmtWhen(c.at)}.`;
+  const td = (v, cls = 'n') => `<td class="${cls}">${esc(v)}</td>`;
+  $('#pcItems').innerHTML = f.lines.length ? `${f.lines.map((l) => `<tr>${td(l.no, '')}${td(l.desc, 'txt')}${td(l.unit, '')}${td(fmtQty(l.before))}${td(fmtQty(l.after))}<td class="n ${l.change > 0 ? 'pcup' : 'pcdown'}">${esc(signedQty(l.change))}</td>${td(l.price == null ? '' : fmtMoney(l.price))}${td(l.amount == null ? 'no price' : signedMoney(l.amount))}</tr>`).join('')}<tr class="tot"><td colspan="7">Net change at bid prices</td>${td(signedMoney(f.net) || fmtMoney(0))}</tr>`
+    : `<tr><td colspan="8" class="muted">${n.list.length ? 'No pay item’s quantity changes yet. Update the takeoffs on the new sheet and they show here.' : 'No pay items yet: add the bid items in Review › Pay items, and put the takeoffs on them.'}</td></tr>`;
+  $('#pcSame').textContent = f.same.length ? `No change: ${f.same.map((l) => `item ${l.no} ${l.desc} (${fmtQty(l.qty)} ${l.unit})`).join('; ')}.` : '';
+  const inp = (k, v, more = '') => `<input data-pc="${esc(k)}" value="${esc(v ?? '')}" autocomplete="off"${more}${off}>`;
+  const work = f.work.map((w) => {
+    const k = w.id ? `x:${w.id}` : `w:${w.key}`;
+    const extra = !!w.id;
+    return `<tr class="${w.skip ? 'pcskip' : ''}"><td>${inp(`${k}:desc`, w.desc, ' aria-label="Work"')}</td><td>${extra ? inp(`${k}:unit`, w.unit, ' aria-label="Unit"') : esc(w.unit)}</td><td class="n">${extra ? inp(`${k}:qty`, w.qty, ' inputmode="decimal" aria-label="Quantity"') : esc(signedQty(w.qty))}</td>
+      <td class="n">${inp(`${k}:est`, w.est, ' inputmode="decimal" aria-label="Our estimate, each"')}</td><td class="n">${inp(`${k}:price`, w.price, ' inputmode="decimal" aria-label="Agreed price, each"')}</td><td class="n">${w.skip ? 'left out' : w.amount == null ? 'not agreed yet' : esc(signedMoney(w.amount))}</td>
+      <td><button type="button" class="small" data-drop="${esc(k)}"${off}>${extra ? 'Remove' : w.skip ? 'Put back' : 'Leave out'}</button></td></tr>`;
+  }).join('') || '<tr><td colspan="7" class="muted">None. Takeoffs on the new sheet with no pay item show here by themselves.</td></tr>';
+  // (the same boxes as before: only what's in them changes, so the one being typed in stays)
+  const made = document.createElement('tbody');
+  made.innerHTML = work;
+  const boxes = (t) => [...t.querySelectorAll('input')];
+  const keys = (t) => `${c.id} ${boxes(t).map((b) => b.dataset.pc).join()}`;
+  if ($('#pcWork').dataset.keys === keys(made)) {
+    boxes(made).forEach((b, i) => { const was = boxes($('#pcWork'))[i]; put(was, b.value); was.disabled = b.disabled; });
+    [...made.rows].forEach((tr, i) => { const was = $('#pcWork').rows[i]; was.className = tr.className; [...tr.cells].forEach((td2, j) => { if (!td2.querySelector('input') && was.cells[j].innerHTML !== td2.innerHTML) was.cells[j].innerHTML = td2.innerHTML; }); });
+  } else { $('#pcWork').innerHTML = work; $('#pcWork').dataset.keys = keys(made); }
+  $('#pcAdd').disabled = !!c.ok;
+  const bid = f.lines.filter((l) => l.bid);
+  $('#pcCheck').innerHTML = bid.length ? bid.map((l) => `<tr>${td(l.no, '')}${td(l.desc, 'txt')}${td(l.unit, '')}${td(fmtQty(l.bid))}${td(l.earlier ? signedQty(l.earlier) : '0')}${td(signedQty(l.change))}${td(fmtQty(l.total))}<td class="n${l.past ? ' overq' : ''}">${esc(l.pct.toFixed(1))}%</td><td class="${l.past ? 'overq' : 'muted'}">${esc(f.limit == null ? '' : l.past ? `${fmtQty(Math.abs(l.past))} ${l.unit} past the limit` : `within ${f.limit}%`)}</td></tr>`).join('')
+    : '<tr><td colspan="9" class="muted">Nothing to check: no changed item has a contract quantity in Pay Items.</td></tr>';
+  $('#pcPast').textContent = bid.filter((l) => l.past).map((l) => `Item ${l.no}: ${limitText(l, f.limit)}`).join('\n');
+  const notes = [...f.notes, ...n.bad.map((b) => `${b}: its new sheet can't be read, so its quantities are missing here. It may have been moved or taken out.`)];
+  if (f.doubt) notes.push(doubtfulText(f.doubt));
+  if (c.after?.why === 'rev') notes.push(`A still newer revision went in ${fmtWhen(c.after.at)}. The quantities after this change are the ones from just before that.`);
+  if (c.after?.why === 'gone') notes.push(`Its sheet was taken out of the PDF ${fmtWhen(c.after.at)}. The quantities after this change are the ones from just before that.`);
+  $('#pcNotes').textContent = notes.join('\n');
+  $('#pcTotal').textContent = `${f.open.length ? 'Total so far' : 'Total'}: ${signedMoney(f.total) || fmtMoney(0)}`;
+  $('#pcOpen').textContent = f.open.length ? `Still open: ${f.open.join(', and ')}.` : '';
+  for (const s of ['#pcTitle', '#pcReason', '#pcAgain']) $(s).disabled = !!c.ok;
+  if (n.bad.length) { $('#pcPdf').disabled = true; $('#pcOk').disabled = !c.ok; } else $('#pcOk').disabled = false;
+}
+// Keeps the plan changes as `plan`: in the PDF (an undo step), or the set (saved at once). False: not kept.
+let pcSaving = Promise.resolve();
+async function keepPlan(plan) {
+  const n = pcLoad.now;
+  if (!n) return false;
+  if (n.scope === 'set') {
+    const set = dset; const was = set.planChanges;
+    set.planChanges = plan; n.plan = plan;
+    const mine = pcSaving.then(() => saveSet());
+    pcSaving = mine.catch(() => {});
+    try {
+      if (await mine) return true;
+      if (dset === set) set.planChanges = was;
+    } catch (err) {
+      if (set.planChanges === plan) set.planChanges = was;
+      alert(`The plan change couldn't be saved in the set, so that last edit wasn't kept.\n\n${err.message || err}`);
+    }
+    await loadPlanChange();
+    return false;
+  }
+  if (state.live) { alert('Plan changes can be looked at, but not changed, during a live session. End or leave the session first.'); renderPlanChange(); return false; }
+  begin();
+  state.planChanges = plan; n.plan = plan;
+  commit();
+  return true;
+}
+// Changes the change shown and draws it again.
+async function editPlan(fn, reload = false) {
+  const c = pcChange();
+  if (!c) return;
+  const ok = await keepPlan(withChange(pcLoad.now.plan, fn(c)));
+  if (ok && reload) await loadPlanChange(); else renderPlanChange();
+}
+$('#pcScope').onchange = () => { pcId = null; loadPlanChange(); };
+$('#pcPick').onchange = () => { pcId = $('#pcPick').value; loadPlanChange(); };
+$('#pcTitle').onchange = () => editPlan((c) => ({ ...c, title: $('#pcTitle').value.trim() }));
+$('#pcReason').onchange = () => editPlan((c) => ({ ...c, reason: $('#pcReason').value.trim() }));
+$('#pcLimit').onchange = async () => {
+  const v = num($('#pcLimit').value);
+  await keepPlan({ ...pcLoad.now.plan, limit: Number.isFinite(v) && v > 0 && v <= 100 ? v : null });
+  renderPlanChange();
+};
+$('#planDlg').addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.matches('input')) { e.preventDefault(); e.target.blur(); } }); // (not the window's first button)
+$('#planDlg').addEventListener('cancel', () => { if (document.activeElement?.matches('#planDlg input')) document.activeElement.blur(); }); // (Esc: what was typed counts)
+$('#pcWork').onchange = (e) => {
+  const k = e.target.dataset.pc;
+  if (!k) return;
+  const f = k.slice(k.lastIndexOf(':') + 1);
+  const id = k.slice(2, k.lastIndexOf(':'));
+  const text = e.target.value.trim();
+  const v = f === 'desc' || f === 'unit' ? text : Number.isFinite(num(text)) ? num(text) : null;
+  if (v === null && text) $('#hint').textContent = 'That isn’t a number, so it was left empty.';
+  editPlan((c) => (k[0] === 'x' ? { ...c, extra: c.extra.map((x) => (x.id === id ? { ...x, [f]: v } : x)) } : { ...c, work: { ...c.work, [id]: { ...c.work[id], [f]: v } } }));
+};
+$('#pcWork').onclick = (e) => {
+  const k = e.target.closest('[data-drop]')?.dataset.drop;
+  if (!k) return;
+  const id = k.slice(2);
+  editPlan((c) => (k[0] === 'x' ? { ...c, extra: c.extra.filter((x) => x.id !== id) } : { ...c, work: { ...c.work, [id]: { ...c.work[id], skip: !c.work[id]?.skip } } }));
+};
+$('#pcAdd').onclick = async () => {
+  const id = uid();
+  await editPlan((c) => ({ ...c, extra: [...c.extra, { id, desc: '', unit: 'LS', qty: 1, est: null, price: null }] }));
+  [...$('#pcWork').querySelectorAll('[data-pc]')].find((x) => x.dataset.pc === `x:${id}:desc`)?.focus();
+};
+$('#pcOk').onchange = async () => {
+  const c = pcChange(); const n = pcLoad.now;
+  if (!c) return;
+  if (!$('#pcOk').checked) { await editPlan(({ prices, ...x }) => ({ ...x, ok: null, after: x.after?.why === 'ok' ? null : x.after }), true); return; }
+  const f = pcFigures();
+  const wait = f.open.filter((o) => !/limit$/.test(o));
+  if (wait.length && !confirm(`There's still ${wait.join(', and ')}.\n\nMark this plan change approved anyway?`)) { renderPlanChange(); return; }
+  // (its quantities and prices stay as they are now, whatever is changed later)
+  const used = new Set([...c.before, ...n.rows].map((r) => payKey(r.no)));
+  await editPlan((x) => ({ ...x, ok: todayYmd(), after: x.after || { at: nowIso(), why: 'ok', rows: n.rows }, prices: n.list.filter((p) => used.has(payKey(p.no))).map((p) => ({ ...p })) }), true);
+};
+$('#pcOkDate').onchange = () => { const v = $('#pcOkDate').value; if (/^\d{4}-\d\d-\d\d$/.test(v)) editPlan((c) => ({ ...c, ok: v })); else renderPlanChange(); };
+$('#pcDelete').onclick = async () => {
+  const c = pcChange();
+  if (!c || !confirm(`Delete plan change ${planName(c)}?\n\nThe quantities kept from before the change go with it. The drawings and takeoffs stay as they are.${pcLoad.now.scope === 'set' ? ' This can\'t be undone.' : ''}`)) return;
+  if (await keepPlan(withoutChange(pcLoad.now.plan, c.id))) { pcId = null; await loadPlanChange(); }
+};
+// Measures the old sheets again, where they're still there (a takeoff or a scale on one was put right).
+$('#pcAgain').onclick = async () => {
+  const c = pcChange(); const n = pcLoad.now;
+  if (!c) return;
+  const read = planReader();
+  const before = []; let can = 0;
+  const to = new Map(c.before.map((r) => [r.id, r.to]));
+  let sheets = c.sheets;
+  for (const x of c.sheets) {
+    let rows = null;
+    try {
+      if (n.scope === 'set') { const v = x.oldVer && setVersion(x, x.oldVer); if (v) rows = await planFileRows(v, x.id, read); } else if (hasPage(x.old)) rows = planRows(state.items, x.old, x.id, n.list);
+    } catch { /* can't be read: as it was kept */ }
+    if (rows) { can++; sheets = sheets.map((s) => (s === x ? (({ bad, ...rest }) => rest)(s) : s)); }
+    before.push(...(rows ? rows.map((r) => (to.get(r.id) ? { ...r, to: to.get(r.id) } : r)) : c.before.filter((r) => r.s === x.id)));
+  }
+  busy(null);
+  if (!can) { alert('The old sheets aren\'t here any more, so the quantities before the change stay as they were kept.'); return; }
+  if (!confirm(`Measure the old sheet${can === 1 ? '' : 's'} again?\n\nThe quantities kept from before the change are replaced with what's on the old sheet${can === 1 ? '' : 's'} now. Do this after putting right a takeoff or a scale there.`)) return;
+  await editPlan((x) => ({ ...x, before, sheets }));
+};
+$('#pcNew').onclick = () => newPlanDialog();
+
+// New: from old sheets that are still there behind their new revisions, or from the quantities as they are now.
+async function newPlanDialog() {
+  const n = pcLoad.now;
+  if (!n) return;
+  if (n.scope === 'doc' && state.live) { alert('Plan changes can\'t be started during a live session. End or leave the session first.'); return; }
+  const olds = []; const nows = [];
+  if (n.scope === 'set') {
+    for (const sh of setOrder()) {
+      const v = currentVersion(sh); const o = sh.versions[sh.versions.length - 2];
+      const x = { name: sh.number || '', from: o?.rev || '', to: v.rev || '', sheet: sh.id, ver: v.id, oldVer: o?.id || null };
+      if (o) olds.push(x);
+      nows.push({ ...x, from: '', to: '', oldVer: null });
+    }
+  } else {
+    const gone = oldSheets(state.items, state.pages.length);
+    let cur = null;
+    state.pages.forEach((_, i) => {
+      if (gone.has(i)) { if (cur && !cur.used) { cur.used = true; olds.push({ name: cur.name, from: '', to: '', page: cur.page, old: i }); } return; }
+      cur = { name: slipPageName(i), page: i };
+      nows.push({ name: cur.name, from: '', to: '', page: i, old: null });
+    });
+  }
+  const here = n.scope === 'set' ? activeSheet()?.sheet?.id : state.currentPage;
+  const isHere = (x) => (n.scope === 'set' ? x.sheet === here : x.page === here || x.old === here);
+  const taken = (x) => n.plan.list.find((c) => c.sheets.some((s) => (n.scope === 'set' ? s.ver === x.ver && s.oldVer === x.oldVer : s.page === x.page && s.old === x.old)));
+  const list = () => ($('#pnDlg').querySelector('[name=pnHow]:checked').value === 'old' ? olds : nows);
+  const draw = () => {
+    const l = list();
+    $('#pnList').innerHTML = l.length ? l.map((x, i) => `<label class="check"><input type="checkbox" value="${i}"${isHere(x) ? ' checked' : ''}> <span>${esc([x.name, revText(x)].filter(Boolean).join(', '))}${taken(x) ? esc(` (in plan change ${taken(x).no})`) : ''}</span></label>`).join('')
+      : '<p class="muted small">There are no old sheets here with a newer one in front.</p>';
+    sync();
+  };
+  const ticked = () => [...$('#pnList').querySelectorAll('input:checked')].map((b) => list()[+b.value]);
+  const sync = () => { $('#pnOk').disabled = !ticked().length; };
+  $('#pnDlg').querySelector(`[name=pnHow][value=${olds.length ? 'old' : 'now'}]`).checked = true;
+  $('#pnDlg').querySelectorAll('[name=pnHow]').forEach((r) => { r.onchange = draw; });
+  $('#pnList').onchange = sync;
+  const all = (on) => { $('#pnList').querySelectorAll('input').forEach((b) => { b.checked = on; }); sync(); };
+  $('#pnAll').onclick = () => all(true); $('#pnNone').onclick = () => all(false);
+  draw();
+  if ((await showDialog($('#pnDlg'))) !== 'ok') return;
+  const how = $('#pnDlg').querySelector('[name=pnHow]:checked').value;
+  const sheets = ticked().map((x) => ({ id: uid(), ...x }));
+  const read = planReader(); const before = []; const bad = [];
+  for (const x of sheets) {
+    try {
+      if (n.scope === 'set') before.push(...await planFileRows(setVersion(x, how === 'old' ? x.oldVer : x.ver), x.id, read));
+      else before.push(...planRows(state.items, how === 'old' ? x.old : x.page, x.id, n.list));
+    } catch { bad.push(x.name); }
+  }
+  busy(null);
+  if (bad.length) { alert(`Not started: ${bad.join(', ')} couldn't be read.`); return; }
+  const c = newPlanChange(n.plan, how, sheets, before);
+  if (await keepPlan(withChange(n.plan, c))) { pcId = c.id; await loadPlanChange(); }
+}
+
+// -- the PDF --
+// The changed work on a sheet, drawn on a piece of its page: `to` takes page points to the picture's.
+function drawPlanShapes(ctx, rows, to, k) {
+  const path = (pts, close) => { pts.forEach((p, i) => { const q = to(p); if (i) ctx.lineTo(...q); else ctx.moveTo(...q); }); if (close) ctx.closePath(); };
+  for (const kind of ['a', 'l', 'c']) { // (areas under lines, markers on top)
+    for (const { g, color } of rows) {
+      if (g?.t !== kind) continue;
+      ctx.fillStyle = color; ctx.strokeStyle = color; ctx.lineJoin = 'round';
+      if (kind === 'c') { for (const p of g.p) { ctx.beginPath(); ctx.arc(...to(p), 4.5 * k, 0, 2 * Math.PI); ctx.fill(); } continue; }
+      ctx.beginPath(); path(g.p, kind === 'a');
+      for (const h of g.h || []) path(h, true);
+      if (kind === 'a') { ctx.globalAlpha = 0.3; ctx.fill('evenodd'); ctx.globalAlpha = 1; }
+      ctx.lineWidth = (kind === 'a' ? 0.8 : 2) * k; ctx.stroke();
+    }
+  }
+}
+// { sheet, before, after, overlay } for each sheet where something changed.
+async function planPictures(c, f, scope, colors) {
+  const out = []; const opened = []; const docs = new Map();
+  const colorOf = (r) => colors[f.items.has(payKey(r.no)) ? payKey(r.no) : workKey(r)];
+  const pageOf = async (x, old) => {
+    if (scope === 'doc') { const p = old ? x.old : x.page; return hasPage(p) ? state.pages[p].pdfPage : null; }
+    const v = setVersion(x, old ? x.oldVer : x.ver);
+    const path = v && resolvePath(dset.path, v.file);
+    if (!path) return null;
+    if (!docs.has(path)) {
+      const s = findOpen(path);
+      if (s) docs.set(path, (i) => get(s, 'pages')[i]?.pdfPage || null);
+      else { const pdf = await pdfjsLib.getDocument({ data: (await readPath(path)).bytes, isEvalSupported: false }).promise; opened.push(pdf); docs.set(path, (i) => (i < pdf.numPages ? pdf.getPage(i + 1) : null)); }
+    }
+    return docs.get(path)(v.page || 0);
+  };
+  const jpg = async (cv) => ({ jpg: new Uint8Array(await (await new Promise((r) => cv.toBlob(r, 'image/jpeg', 0.88))).arrayBuffer()), w: cv.width, h: cv.height });
+  try {
+    for (const x of c.sheets) {
+      if (!f.measured[x.id].some((r) => r.change)) continue;
+      busy(`Drawing ${x.name}…`);
+      const p = { sheet: x, before: null, after: null, overlay: null };
+      out.push(p);
+      let now = null; let old = null;
+      try { now = await pageOf(x, false); } catch (e) { console.warn(e); }
+      try { old = c.how === 'now' ? now : await pageOf(x, true); } catch (e) { console.warn(e); }
+      if (!now) { now = old; if (!now) continue; } // (drawn on the sheet that's left)
+      const only = !old || old === now;
+      let T = IDENTITY;
+      if (!only) T = (await alignSheets(old, now).catch(() => null))?.T || pageMatrix(old, now);
+      const mapT = (q) => apply(T, q);
+      const side = (i) => f.pairs.map((q) => q[i]).filter((r) => r && r.s === x.id && r.g && colorOf(r)).map((r) => ({ g: i ? r.g : { ...r.g, p: r.g.p.map(mapT), ...(r.g.h ? { h: r.g.h.map((h) => h.map(mapT)) } : {}) }, color: colorOf(r) }));
+      const was = side(0); const is = side(1);
+      const pts = [...was, ...is].flatMap((r) => r.g.p);
+      if (!pts.length) continue;
+      const base = now.getViewport({ scale: 1 });
+      const b = bbox(pts.map((q) => base.convertToViewportPoint(...q)));
+      // A piece of the page around them, `aspect` wide for its height, that stays on the page.
+      const frameOf = (aspect, q = b) => {
+        let w = Math.max((q[2] - q[0]) * 1.2, 160); let h = Math.max((q[3] - q[1]) * 1.25, 90);
+        if (w / h < aspect) w = h * aspect; else h = w / aspect;
+        w = Math.min(w, base.width); h = Math.min(h, base.height);
+        const put = (mid, size, full) => Math.max(0, Math.min(full - size, mid - size / 2));
+        return [put((q[0] + q[2]) / 2, w, base.width), put((q[1] + q[3]) / 2, h, base.height), w, h];
+      };
+      const shot = async (page, [fx, fy, fw, fh], px, M2) => {
+        const k = Math.min(4, px / Math.max(fw, fh));
+        const vp = now.getViewport({ scale: k, offsetX: -fx * k, offsetY: -fy * k });
+        return { cv: await renderMapped(page, Math.max(1, Math.round(fw * k)), Math.max(1, Math.round(fh * k)), M2 ? mul(vp.transform, M2) : vp.transform), vp, k };
+      };
+      const wide = frameOf(3.4);
+      if (c.how === 'now' || (old && now !== old)) { const s = await shot(old, wide, 2000, T); drawPlanShapes(s.cv.getContext('2d'), was, (q) => s.vp.convertToViewportPoint(...q), Math.max(1, s.cv.width / 712)); p.before = await jpg(s.cv); }
+      { const s = await shot(now, wide, 2000); drawPlanShapes(s.cv.getContext('2d'), is, (q) => s.vp.convertToViewportPoint(...q), Math.max(1, s.cv.width / 712)); p.after = await jpg(s.cv); }
+      if (!only) {
+        const both = async (fr) => [await shot(now, fr, 1500), await shot(old, fr, 1500, T)];
+        const fr = frameOf(0.8);
+        let [a, o] = await both(fr);
+        // Closer in on where the drawing itself changed by that work, when that's a smaller piece of it.
+        const near = changeBoxes(a.cv, o.cv).map((q) => [q[0] / a.k + fr[0], q[1] / a.k + fr[1], q[2] / a.k + fr[0], q[3] / a.k + fr[1]])
+          .filter((q) => q[0] <= b[2] + 9 && q[2] >= b[0] - 9 && q[1] <= b[3] + 9 && q[3] >= b[1] - 9);
+        if (near.length) {
+          const in1 = frameOf(0.8, bbox(near.flatMap((q) => [[q[0], q[1]], [q[2], q[3]]])));
+          if (in1[2] * in1[3] < fr[2] * fr[3] * 0.7) [a, o] = await both(in1);
+        }
+        const cv = document.createElement('canvas');
+        composite(cv, a.cv, o.cv, 'overlay');
+        p.overlay = await jpg(cv);
+      }
+    }
+  } finally { for (const d of opened) d.destroy(); busy(null); }
+  return out;
+}
+$('#pcPdf').onclick = async () => {
+  const n = pcLoad.out(loadPlanChange); const c = pcChange();
+  if (!n || !c) return;
+  const f = pcFigures();
+  if (!quantitiesOk(f.doubt)) return;
+  const colors = {};
+  for (const k of [...f.lines.map((l) => payKey(l.no)), ...f.work.filter((w) => w.key && !w.skip).map((w) => w.key)]) colors[k] = PLAN_COLORS[Object.keys(colors).length % PLAN_COLORS.length];
+  try {
+    busy('Making the change order backup…');
+    const pics = await planPictures(c, f, n.scope, colors);
+    busy('Making the change order backup…');
+    const day = (v) => { const [y, m, d] = v.split('-').map(Number); return new Date(y, m - 1, d).toLocaleDateString(undefined, { dateStyle: 'long' }); };
+    const bytes = await planChangePdf({ change: c, fig: f, pics, colors, meta: { job: n.name, by: authorName || '', date: day(todayYmd()), okDate: c.ok ? day(c.ok) : '' } });
+    busy(null);
+    await saveExport(bytes, `${n.name || 'PlanMark'} - plan change ${c.no}.pdf`.replace(/[\\/:*?"<>|]/g, '-'), 'pdf', 'application/pdf');
+  } catch (err) { console.error(err); alert(`Couldn't make the change order backup.\n\n${err.message || err}`); } finally { busy(null); }
 };
 
 // ---------- estimates (see estimate.js) ----------
@@ -14053,6 +14569,7 @@ async function runPageOpNow(label, fn, focusPage, need) {
     const size = () => state.pages.map((p) => `${p.base.width.toFixed(1)}x${p.base.height.toFixed(1)}/${p.rotate}`).join();
     const wasSize = size();
     const wasItems = JSON.stringify(state.items);
+    const plan = planBeforePages(r); // (measured while the pages are as they were)
     remapNav(r); // before the items: it reads the old page list
     r.after?.(); // (page labels the edit sets itself, e.g. Slip Sheet)
     if (state.project?.working && state.project.pageMap) state.project.pageMap = projPageMap(state.project.pageMap, r.remap, state.pages.length);
@@ -14061,6 +14578,7 @@ async function runPageOpNow(label, fn, focusPage, need) {
     const T = liveOut.get(active); // (nothing noted while it loads: a step can end meanwhile)
     if (T) T.hold = true;
     state.stitch = remapStitch(state.stitch, r.remap); // (its regions and match lines move with their pages)
+    state.planChanges = planAfterPages(plan, r);
     if (state.sel && !find(state.sel.id)) state.sel = null;
     await loadDoc(r.bytes, true);
     const same = samePages && sameItems && size() === wasSize;
@@ -14420,8 +14938,10 @@ async function runSlipSheet(files, rows, opts) {
   let carried = 0;
   let lined = 0;
   const opened = [];
+  const planTo = new Map(); // each carried markup's copy on the new sheet
+  let plan = null; // the plan change this starts, with the quantities before it
   const ok = await pageOp('Slip sheeting…', async (bytes) => {
-    carried = 0; lined = 0;
+    carried = 0; lined = 0; planTo.clear();
     let out = bytes;
     let count = n;
     const imp = [];
@@ -14479,8 +14999,11 @@ async function runSlipSheet(files, rows, opts) {
     };
     const copy = (it, r) => {
       if (it.type !== 'viewport' && it.type !== 'link') carried++;
-      return moveItem(it, r.map, r.final, it.type === 'viewport' || it.type === 'link' ? {} : { carriedFrom: r.from });
+      const c = moveItem(it, r.map, r.final, it.type === 'viewport' || it.type === 'link' ? {} : { carriedFrom: r.from });
+      planTo.set(it.id, c.id);
+      return c;
     };
+    plan = await planForSlip(rows, oldAt);
     // Page labels: a new sheet takes its old one's; the old one behind it is marked as such; one
     // added at the end gets its own sheet number.
     const after = () => {
@@ -14494,7 +15017,8 @@ async function runSlipSheet(files, rows, opts) {
       for (let i = 0; i < order.length; i++) if (!state.pageLabels[i]) state.pageLabels[i] = String(i + 1);
       state.labelsDirty = true;
     };
-    return { bytes: out, remap: slipRemap({ rows, newAt, oldAt, keep: opts.keep, carry: opts.carry, copy, extras }), after };
+    return { bytes: out, remap: slipRemap({ rows, newAt, oldAt, keep: opts.keep, carry: opts.carry, copy, extras }), after,
+      plan: { at: (p) => oldAt.get(p), over: targets, add: () => plan && { ...plan, before: plan.before.map((b) => (planTo.has(b.id) ? { ...b, to: planTo.get(b.id) } : b)) } } };
   });
   for (const pdf of opened) pdf.destroy();
   if (!ok) return;
@@ -14509,7 +15033,7 @@ async function runSlipSheet(files, rows, opts) {
   if (carried) parts.push(`${carried} markup${carried === 1 ? '' : 's'} copied to the new sheets`);
   if (lined) parts.push(`lined up ${lined} sheet${lined === 1 ? '' : 's'} whose drawing had moved`);
   if (leftBehind) parts.push(`${leftBehind} markup${leftBehind === 1 ? '' : 's'} from another app couldn't be copied`);
-  $('#hint').textContent = `${parts.join(', ')}. Undo puts it all back.`;
+  $('#hint').textContent = `${parts.join(', ')}. ${plan ? PLAN_KEPT : ''}Undo puts it all back.`;
 }
 const slipPageName = (i) => (hasLabels() && state.pageLabels[i] ? state.pageLabels[i] : `page ${i + 1}`);
 
@@ -15307,6 +15831,7 @@ async function applyRedactionMarks(only = null) {
       bytes: result.bytes,
       remap: (items) => items.filter((it) => !ids.has(it.id) && !(alsoMarkups && near.touched.has(it.id)))
         .map((it) => (alsoMarkups && near.unnamed.has(it.id) ? { ...it, showName: false } : it)),
+      plan: { fix: (p) => redactPlan(p, byPage) }, // (what plan changes kept of markups there)
       // (the bookmarks PlanMark holds would be written back with the next save)
       ...(hidden ? { after: () => { state.bookmarks = []; state.outlineDirty = false; } } : {}),
     };
@@ -34027,7 +34552,7 @@ async function applyDrawings(rows, opts) {
   // All or nothing: if a PDF or the set can't be saved, the PDFs already changed and the set's list go
   // back to how they were, so no sheet is stamped without its new revision in the set (or the reverse).
   const set0 = dset;
-  const before = JSON.stringify({ sheets: dset.sheets, categories: dset.categories, view: dset.view });
+  const before = JSON.stringify({ sheets: dset.sheets, categories: dset.categories, view: dset.view, planChanges: dset.planChanges });
   const written = [];
   let saved = false;
   const undoAll = async () => {
@@ -34036,7 +34561,7 @@ async function applyDrawings(rows, opts) {
     for (const path of written.splice(0)) try { await writePath(path, docs.get(path).was, { payLoss: true }); } catch (e) { console.error(e); stuck.push(baseName(path)); }
     const b = JSON.parse(before);
     set0.sheets = b.sheets;
-    for (const k of ['categories', 'view']) if (b[k]) set0[k] = b[k]; else delete set0[k];
+    for (const k of ['categories', 'view', 'planChanges']) if (b[k]) set0[k] = b[k]; else delete set0[k];
     renderSetPanel();
     return stuck.length ? `\n\nThese PDFs were changed and couldn't be put back: ${stuck.join(', ')}.` : '\n\nNothing was added, and your PDFs are as they were.';
   };
@@ -34067,6 +34592,10 @@ async function applyDrawings(rows, opts) {
       if (d.disk) throw new Error(`${d.name} is digitally signed. Adding a page would break its signature, so add the drawings as their own files instead.`);
       if (d.crypt && !d.crypt.owner && !d.crypt.perms.assemble) throw new Error(`${d.name} is password-protected and its security settings don't allow pages to be added.`);
     }
+    // The quantities before the change, and what earlier plan changes had on these sheets: read while the
+    // old sheets are still the current ones.
+    const planNow = await planForSet(plan, loadDoc);
+    const planTo = new Map(); // each carried markup's copy on the new sheet
     const made = new Map(); // new sheets, by the plan's key
     // Puts r's page into `old` (the PDF at `file`) as page `at`; everything from there on moves down.
     const putPage = async (old, file, at, r, ver, plan1) => {
@@ -34148,6 +34677,7 @@ async function applyDrawings(rows, opts) {
             if (it.page !== at + 1 || it.superseded || it.type === 'link' || it.type === 'field' || (it.type === 'viewport' && hasVp)) continue;
             const c = moveItem(it, map, at, it.type === 'viewport' ? {} : { carriedFrom: from });
             old.items.push(c);
+            planTo.set(it.id, c.id);
             if (it.type !== 'viewport') { carried++; rep1.carried++; rep1.carriedItems.push(c); }
           }
         }
@@ -34167,6 +34697,7 @@ async function applyDrawings(rows, opts) {
             if (it.page !== prev.page || it.superseded || it.type === 'link' || it.type === 'field' || (it.type === 'viewport' && hasVp)) continue;
             const c = moveItem(it, map, r.page, it.type === 'viewport' ? {} : { carriedFrom: from });
             nd.items.push(c);
+            planTo.set(it.id, c.id);
             over.push(c);
             if (it.type !== 'viewport') { carried++; rep1.carried++; rep1.carriedItems.push(c); }
           }
@@ -34192,6 +34723,7 @@ async function applyDrawings(rows, opts) {
     const outs = [];
     for (const path of touched) outs.push([path, await setPdfBytes(docs.get(path))]);
     for (const [path, out] of outs) { await writePath(path, out); written.push(path); }
+    const planned = planNow?.finish(planTo);
     if (!(await saveSet())) { // (someone else changed the set, and you opened theirs instead)
       const note = await undoAll();
       busy(null);
@@ -34211,6 +34743,7 @@ async function applyDrawings(rows, opts) {
     if (behind) parts.push(`${behind} older revision${behind === 1 ? '' : 's'} put behind the current one`);
     if (merged) parts.push(`${merged} put with the old sheet in its PDF`);
     if (lined) parts.push(`lined up ${lined} sheet${lined === 1 ? '' : 's'} whose drawing had moved`);
+    if (planned) parts.push('the quantities before the change were kept (Review › Plan change)');
     if (reportPath) {
       const { bytes, name } = await readPath(reportPath);
       await openBytes(bytes, name, { path: reportPath });
@@ -35529,6 +36062,7 @@ const DOC_KEYS = [
   'bookmarks', 'pageLabels', 'outlineDirty', 'labelsDirty', 'columns', 'formValues', 'foreign', 'fsel',
   'crypt', 'fileStamp', 'editSeq', 'autoSeq', 'lastEditAt', 'diskSeen', 'saveDir', 'sigs', 'diskBytes', 'viewMode', 'fit',
   'native', 'ocDefault', 'taking', 'sigLock', 'itemsAtOpen', 'live', 'liveRemote', 'liveLeft', 'project', 'listView', 'stitch', 'takeEdits', 'looks',
+  'planChanges', // (its plan changes: see planchange.js)
   // Each PDF's own pay items, estimate and assemblies (2026-12-14: they weren't parked, so with two PDFs
   // open, switching tabs left the other PDF's list in front: pay items seemed gone, or the wrong list
   // was saved into a file. That was how the owner's pay data went missing.)
@@ -35547,7 +36081,7 @@ const blankDoc = () => ({
   bookmarks: [], pageLabels: null, outlineDirty: false, labelsDirty: false, columns: [], formValues: {}, foreign: [], fsel: null,
   crypt: null, fileStamp: null, editSeq: 0, autoSeq: 0, lastEditAt: 0, diskSeen: null, saveDir: null, sigs: [], diskBytes: null,
   viewMode: openViewMode(), fit: null, native: null, ocDefault: null, taking: [], sigLock: null, itemsAtOpen: undefined, takeEdits: null, looks: null,
-  payItems: [], payItemsDirty: false, estimate: null, estimateDirty: false, assemblies: [],
+  payItems: [], payItemsDirty: false, estimate: null, estimateDirty: false, assemblies: [], planChanges: null,
   multi: null, csel: null, textSel: null, overwriteStamp: null,
   saveAsName: '', saveAsFor: null,
 });
@@ -39438,6 +39972,7 @@ const layerOpts = (d = state, set = dset) => ({
   estimate: d.estimateDirty ? d.estimate || null : undefined,
   assemblies: usedAssemblies(d),
   stitch: d.stitch || undefined,
+  planChanges: d.planChanges, // (undefined: couldn't be read, so the file's own stay)
   formValues: Object.keys(d.formValues).length ? d.formValues : undefined,
   getFont: HOST ? fontFile : null, // installed fonts picked for fields made in PlanMark
 });
@@ -39447,7 +39982,7 @@ const buildPdf = async (d = state, set = dset) => exportPdf(await settleTaking(d
 // password don't reach it. (Pictures and the PDF's own bytes are never changed in place, so they're
 // shared, not copied.)
 const COPIED_KEYS = ['items', 'layers', 'layerStates', 'removedLayers', 'renamedLayers', 'bookmarks', 'pageLabels', 'columns',
-  'listView', 'payItems', 'estimate', 'assemblies', 'stitch', 'formValues', 'taking'];
+  'listView', 'payItems', 'estimate', 'assemblies', 'stitch', 'planChanges', 'formValues', 'taking'];
 function captureDoc(d) {
   const c = Object.fromEntries(DOC_KEYS.map((k) => [k, d[k]]));
   c.pages = [...(d.pages || [])];
@@ -41218,6 +41753,7 @@ function hostCmds() {
     exportSet: () => exportSetPdf(),
     payItems: () => openPayItems(),
     payEstimate: () => openPayEstimate(),
+    planChange: () => openPlanChange(),
     cropPreset: () => cropPresetDialog(),
     legend: () => state.pdf && startLegend({ fromTool: true }),
     batchLink: () => openBatchLink(),
@@ -41313,7 +41849,7 @@ var MENU_EXTRAS = { // var: the Tools menu can be built before this line runs
 // the Tools menu now (ids as planmarkHost.command takes them, after "tool:"). Not in MENU_EXTRAS, which
 // command search lists too: these are in it already.
 var MENU_MOVED = {
-  measure: [['cmd:payItems', 'Pay Items…'], ['cmd:payEstimate', 'Pay Estimate…'], ['cmd:takeMeasurements', 'Make Other Apps\' Measurements Editable']],
+  measure: [['cmd:payItems', 'Pay Items…'], ['cmd:payEstimate', 'Pay Estimate…'], ['cmd:planChange', 'Plan Change…'], ['cmd:takeMeasurements', 'Make Other Apps\' Measurements Editable']],
   // ("Selected": the Copy content and Cut content tools are in the same submenu)
   content: [['cmd:contentRotl', 'Turn Selected Content Left'], ['cmd:contentRotr', 'Turn Selected Content Right'], ['cmd:contentFlipH', 'Flip Selected Content Across'], ['cmd:contentFlipV', 'Flip Selected Content Up/Down'],
     ['cmd:contentCopy', 'Copy Selected Content'], ['cmd:contentCut', 'Cut Selected Content'], ['cmd:contentDelete', 'Delete Selected Content'], ['cmd:contentMarkups', 'Make Markups from Selected Content'],
@@ -41592,7 +42128,7 @@ const MENU_COMMANDS = [
   ['zoomIn', 'Zoom In', '⌘='], ['zoomOut', 'Zoom Out', '⌘−'], ['fitPage', 'Fit Page', '⌘9'], ['fit', 'Fit Width', '⌘0'],
   ['rulers', 'Rulers (show / hide)', '⌘R'], ['split', 'Split View', '⌘2'], ['toggleSync', 'Sync Split View (on / off)'], ['toggleRibbon', 'Ribbon toolbar (on / off)'], ['present', 'Present (full screen)', '⌘↩'], ['fadeDrawing', 'Fade Drawing (on / off)'], ['thinLines', 'Thin Lines (on / off)'], ['countLabels', 'Count Labels (show / hide)'], ['checkTakeoff', 'Check Takeoff'], ['takeMeasurements', 'Make measurements from other apps editable'], ['presentStart', 'Present from First Page', '⇧⌘↩'], ['singlePage', 'Single Page view', '⌘4'], ['continuous', 'Continuous view', '⌘5'],
   ['nextPage', 'Next Page', '⌘→'], ['prevPage', 'Previous Page', '⌘←'], ['goBack', 'Back (previous view)', '⌥←'], ['bookmarks', 'Bookmarks', '⌥B'], ['addBookmark', 'Add Bookmark', '⌘B'],
-  ['markupsTable', 'Markups Table', '⌥L'], ['goToPage', 'Go to Page', '⌘L'], ['headerFooter', 'Headers & Footers'], ['batesNumbers', 'Bates Numbering'], ['uncrop', 'Uncrop Pages'], ['reduceSize', 'Reduce File Size'], ['security', 'Security (Passwords and Permissions)'], ['mergeMarkups', 'Merge Markups from Copies'], ['importBax', 'Import Markups (.bax or .fdf file)'], ['exportFdf', 'Export Markups (.fdf file)'], ['assemblies', 'Assemblies (takeoff recipes)'], ['assemblyTakeoff', 'Assembly Takeoff (materials and cost)'], ['estimate', 'Estimate (priced bid)'], ['issues', 'Issues'], ['exportSet', 'Export Set as One PDF'], ['payItems', 'Pay Items'], ['payEstimate', 'Pay Estimate'], ['cropPreset', 'Crop with a Preset'], ['legend', 'Place a Legend'], ['batchLink', 'Batch Link'], ['shortcuts', 'Keyboard Shortcuts', '⌘/'], ['nextSheet', 'Next Sheet in Set', '⌥⌘]'], ['prevSheet', 'Previous Sheet in Set', '⌥⌘['],
+  ['markupsTable', 'Markups Table', '⌥L'], ['goToPage', 'Go to Page', '⌘L'], ['headerFooter', 'Headers & Footers'], ['batesNumbers', 'Bates Numbering'], ['uncrop', 'Uncrop Pages'], ['reduceSize', 'Reduce File Size'], ['security', 'Security (Passwords and Permissions)'], ['mergeMarkups', 'Merge Markups from Copies'], ['importBax', 'Import Markups (.bax or .fdf file)'], ['exportFdf', 'Export Markups (.fdf file)'], ['assemblies', 'Assemblies (takeoff recipes)'], ['assemblyTakeoff', 'Assembly Takeoff (materials and cost)'], ['estimate', 'Estimate (priced bid)'], ['issues', 'Issues'], ['exportSet', 'Export Set as One PDF'], ['payItems', 'Pay Items'], ['payEstimate', 'Pay Estimate'], ['planChange', 'Plan Change'], ['cropPreset', 'Crop with a Preset'], ['legend', 'Place a Legend'], ['batchLink', 'Batch Link'], ['shortcuts', 'Keyboard Shortcuts', '⌘/'], ['nextSheet', 'Next Sheet in Set', '⌥⌘]'], ['prevSheet', 'Previous Sheet in Set', '⌥⌘['],
   ['setPageScale', 'Page Scale (this page, all pages or a range)'], ['actualSize', 'Actual Size (100%)', '⌘8'], ['unsplit', 'Unsplit', '⇧⌘2'], ['splitSide', 'Split View: side by side'], ['splitStack', 'Split View: one above the other'],
   ['bringFront', 'Bring to Front', '⇧⌘J'], ['bringForward', 'Bring Forward', '⌘J'], ['sendBackward', 'Send Backward', '⌘['], ['sendBack', 'Send to Back', '⇧⌘['],
   ['alignLeft', 'Align Left', '⌥⌘L'], ['alignCenter', 'Align Center', '⌥⌘E'], ['alignRight', 'Align Right', '⌥⌘R'],
@@ -41651,7 +42187,7 @@ const MENU_SAME = {
   'act:insert:autolink': 'cmd:autoLink', 'act:insert:batchlink': 'cmd:batchLink', 'act:insert:labels': 'cmd:pageLabels', 'act:insert:bookmark': 'cmd:bookmarks',
   'act:insert:ocr': 'cmd:ocr', 'act:insert:reduce': 'cmd:reduceSize', 'act:insert:security': 'cmd:security', 'act:stamps:batch': 'cmd:batchStamp',
   'act:review:list': 'panel:markups', 'act:review:columns': 'cmd:columns', 'act:review:legend': 'cmd:legend', 'act:review:compare': 'cmd:compare',
-  'act:review:flatten': 'cmd:flatten', 'act:review:csv': 'cmd:exportCsv', 'act:review:payitems': 'cmd:payItems', 'act:review:payest': 'cmd:payEstimate',
+  'act:review:flatten': 'cmd:flatten', 'act:review:csv': 'cmd:exportCsv', 'act:review:payitems': 'cmd:payItems', 'act:review:payest': 'cmd:payEstimate', 'act:review:planchange': 'cmd:planChange',
   'act:review:merge': 'cmd:mergeMarkups', 'act:review:open': 'cmd:importBax', 'act:review:exportbax': 'cmd:exportBax', 'act:review:exportfdf': 'cmd:exportFdf',
 };
 // The Tools menu as it is now (it follows the toolbar): its ids ("act:measure:estimate", "cmd:payItems",

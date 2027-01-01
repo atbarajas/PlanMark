@@ -16411,6 +16411,116 @@ test('with an installed font missing, in a symbol, a group, a Bluebeam tool set,
   eq(inOrder((await importPdf(into.bytes, color)).items), inOrder([hex]), 'an FDF');
 });
 
+section('Plan changes');
+const PLIST = [{ no: '12', desc: 'Water main', unit: 'LF', price: 185, qty: 1240 }, { no: '13', desc: 'Bends', unit: 'EA', price: 650, qty: 8 }, { no: '14', desc: 'Valve', unit: 'EA', price: 2400, qty: 6 }, { no: '22', desc: 'Sidewalk', unit: 'SY', price: 90, qty: 100 }];
+const prow = (id, no, v, more = {}) => ({ id, s: 's', no, name: more.name || `Work ${no}`, k: 'len', v, u: 'ft', ...more });
+const pchange = (more) => ({ id: 'c1', no: 1, at: '2027-01-01T00:00:00Z', how: 'slip', title: '', reason: '', ok: null, sheets: [{ id: 's', name: 'U-3', page: 0, old: 1 }], before: [], after: null, work: {}, extra: [], ...more });
+test('plan change: before, after, change and amount, in each item\'s own unit', async () => {
+  const P = await import('../src/planchange.js');
+  const c = pchange({ before: [prow('a', '12', 412, { to: 'A' }), prow('b', '13', 2, { k: 'count', u: 'ea' }), prow('v', '14', 2, { k: 'count', u: 'ea' }), prow('w', '22', 900, { k: 'area', u: 'sq ft', in: '2026-12' })] });
+  const rows = [prow('A', '12', 455), prow('B', '13', 6, { k: 'count', u: 'ea' }), prow('V', '14', 2, { k: 'count', u: 'ea' }), prow('W', '22', 450, { k: 'area', u: 'sq ft' })];
+  const f = P.planFigures(c, rows, PLIST, { limit: 25, list: [c] });
+  eq(f.lines.map((l) => [l.no, l.before, l.after, l.change, l.amount]), [['12', 412, 455, 43, 7955], ['13', 2, 6, 4, 2600], ['22', 100, 50, -50, -4500]]);
+  eq(f.same.map((l) => [l.no, l.qty]), [['14', 2]]);
+  eq([f.net, f.total], [6055, 6055]);
+  eq(f.lines.map((l) => [l.no, l.total, l.past]), [['12', 1283, 0], ['13', 12, 2], ['22', 50, -25]], 'past 125% or 75% of the bid quantity');
+  eq(f.lines.map((l) => l.over), [0, 0, 100], 'more was installed than what\'s left');
+  ok(/125% is 10 EA/.test(P.limitText(f.lines[1], 25)) && /\$1,300\.00 of it/.test(P.limitText(f.lines[1], 25)), P.limitText(f.lines[1], 25));
+  ok(P.planFigures(c, rows, PLIST, { limit: null, list: [c] }).lines.every((l) => !l.past), 'no limit typed: nothing pointed out');
+});
+test('plan change: exactly at the limit isn\'t past it', async () => {
+  const P = await import('../src/planchange.js');
+  const c = pchange({});
+  eq(P.planFigures(c, [prow('B', '13', 2, { k: 'count', u: 'ea' })], PLIST, { limit: 25, list: [c] }).lines[0].past, 0);
+});
+test('plan change: earlier approved changes count toward the limit, not ones waiting', async () => {
+  const P = await import('../src/planchange.js');
+  const b = (id, v) => prow(id, '13', v, { k: 'count', u: 'ea' });
+  const one = pchange({ id: 'c1', ok: '2027-01-05', after: { why: 'ok', rows: [b('x', 1)] }, prices: PLIST });
+  const wait = pchange({ id: 'c2', no: 2, after: { why: 'rev', rows: [b('x', 5)] } });
+  const c = pchange({ id: 'c3', no: 3 });
+  const plan = { limit: 25, list: [one, wait, c] };
+  const l = P.planFigures(c, [b('y', 2)], PLIST, plan).lines[0];
+  eq([l.earlier, l.change, l.total, l.past], [1, 2, 11, 1]);
+  eq(P.planFigures(one, one.after.rows, PLIST, plan).lines[0].earlier, 0, 'the first one has none before it');
+});
+test('plan change: an approved one keeps its prices', async () => {
+  const P = await import('../src/planchange.js');
+  const c = pchange({ ok: '2027-01-05', after: { why: 'ok', rows: [prow('A', '12', 10)] }, prices: [PLIST[0]] });
+  eq(P.planFigures(c, c.after.rows, [{ ...PLIST[0], price: 999 }], { limit: null, list: [c] }).net, 1850);
+});
+test('plan change: work with no bid item, its agreed price, and typed work', async () => {
+  const P = await import('../src/planchange.js');
+  const c = pchange({ before: [prow('e', '', 10, { name: 'Encase' })], extra: [{ id: 'x', desc: 'Traffic control', unit: 'LS', qty: 1, est: null, price: 500 }] });
+  const rows = [prow('E', '', 30, { name: 'Encase' }), prow('p', '', 2, { k: 'count', u: 'ea', name: 'Pothole' }), prow('q', '99', 5, { name: 'Gone' })];
+  const k = 'count|EA|Pothole';
+  let f = P.planFigures({ ...c, work: { [k]: { price: 850 } } }, rows, PLIST, { limit: null, list: [c] });
+  eq(f.work.map((w) => [w.desc, w.qty, w.amount]), [['Encase', 20, null], ['Pothole', 2, 1700], ['Item 99 (not in Pay Items): Gone', 5, null], ['Traffic control', 1, 500]]);
+  eq(f.total, 2200);
+  ok(/2 kinds of work with no agreed price/.test(f.open.join()), f.open.join());
+  f = P.planFigures({ ...c, work: { [k]: { price: 850, skip: true } } }, rows, PLIST, { limit: null, list: [c] });
+  eq(f.total, 500, 'left out');
+});
+test('plan change: a takeoff put on its pay item later counts there before the change too', async () => {
+  const P = await import('../src/planchange.js');
+  const c = pchange({ before: [prow('a', '', 412, { to: 'A', name: 'Main' })] });
+  let f = P.planFigures(c, [prow('A', '12', 455, { name: 'Main' })], PLIST, { limit: null, list: [c] });
+  eq([f.lines.map((l) => [l.before, l.after]), f.work.length], [[[412, 455]], 0]);
+  f = P.planFigures(pchange({ before: [prow('a', '12', 412, { to: 'A' })] }), [prow('A', '14', 412)], PLIST, { limit: null, list: [c] });
+  eq(f.lines.map((l) => [l.no, l.change]), [['12', -412]], 'moved from one item to another is a change');
+});
+test('plan change: what can\'t be counted is said, not dropped', async () => {
+  const P = await import('../src/planchange.js');
+  const c = pchange({});
+  const f = P.planFigures(c, [prow('a', '12', 1, { x: 'noscale' }), prow('b', '12', 1, { x: 'unsure' }), prow('c', '22', 5), prow('d', '13', 0, { x: 'noqty' })], PLIST, { limit: null, list: [c] });
+  eq([f.lines.length, f.notes.length], [0, 4]);
+});
+test('plan change: old and new pairs, by copy, then alike, then the only one left', async () => {
+  const P = await import('../src/planchange.js');
+  const pairs = P.pairRows([prow('a', '12', 5, { to: 'Z' }), prow('b', '12', 7), prow('c', '12', 9), prow('d', '13', 1)], [prow('N', '12', 100), prow('M', '12', 7), prow('Z', '12', 6), prow('O', '14', 1)]);
+  eq(pairs.map(([x, y]) => [x?.id ?? null, y?.id ?? null]), [['a', 'Z'], ['b', 'M'], ['c', 'N'], ['d', null], [null, 'O']]);
+});
+test('plan change: saved in the PDF and read back; damaged ones are left as they are; none is none', async () => {
+  const doc = await PDFDocument.create();
+  doc.addPage([600, 800]);
+  const plan = { v: 1, limit: 25, later: 'kept', list: [pchange({ title: 'Ünïcode – ok', before: [prow('a', '12', 412)], also: { x: 1 } })] };
+  const bytes = await exportPdf(await doc.save(), [], { planChanges: plan });
+  const { cleanPlan } = await import('../src/planchange.js');
+  eq((await importPdf(bytes, () => '#000')).planChanges, plan);
+  eq([cleanPlan(plan).later, cleanPlan(plan).list[0].also], ['kept', { x: 1 }], 'what a later version adds is kept');
+  eq((await importPdf(await exportPdf(bytes, [], {}), () => '#000')).planChanges, plan, 'a save that knows nothing of them leaves them');
+  eq((await importPdf(await exportPdf(bytes, [], { planChanges: null }), () => '#000')).planChanges, null);
+  const bad = await PDFDocument.load(bytes);
+  bad.catalog.set(PDFName.of('PMPlanChanges'), PDFHexString.fromText('{oops'));
+  eq((await importPdf(await bad.save(), () => '#000')).planChanges, undefined);
+});
+test('plan change: a redaction takes the names and shapes kept under it, not the quantities', async () => {
+  const { redactPlan } = await import('../src/planchange.js');
+  const g = (x) => ({ t: 'l', p: [[x, 10], [x + 20, 10]] });
+  const plan = { v: 1, limit: null, list: [pchange({ before: [prow('a', '12', 5, { g: g(0), name: 'Secret' }), prow('b', '12', 6, { g: g(300) })] })] };
+  const r = redactPlan(plan, new Map([[1, [{ rect: [0, 0, 50, 50] }]]])).list[0].before;
+  eq(r.map((x) => [x.name, !!x.g, x.v]), [['Redacted', false, 5], ['Work 12', true, 6]]);
+  eq(plan.list[0].before[0].name, 'Secret', 'never changed in place');
+});
+test('plan change: pages moved by another app are found again by their markups', async () => {
+  const { followPages } = await import('../src/planchange.js');
+  const plan = { v: 1, limit: null, list: [pchange({ before: [prow('a', '12', 5, { to: 'A' })] })] };
+  const at = (items, n) => followPages(plan, items, n).list[0].sheets.map((x) => [x.page, x.old])[0];
+  eq(at([{ id: 'A', page: 0 }, { id: 'a', page: 1 }], 2), [0, 1]);
+  eq(at([{ id: 'A', page: 3 }, { id: 'a', page: 4 }], 5), [3, 4]);
+  eq(at([], 1), [0, null], 'a page that isn\'t there any more');
+  eq(at([], 5), [0, 1], 'nothing to go by: as it was');
+});
+test('plan change PDF: a long one runs onto more pages, with every item on it', async () => {
+  const P = await import('../src/planchange.js');
+  const list = Array.from({ length: 70 }, (_, i) => ({ no: String(i + 1), desc: `Work number ${i + 1}`, unit: 'LF', price: 1, qty: 10 }));
+  const c = pchange({ title: 'Long' });
+  const rows = list.map((p) => prow(`r${p.no}`, p.no, 5, { name: `Takeoff ${p.no}` }));
+  const f = P.planFigures(c, rows, list, { limit: 25, list: [c] });
+  const d = await PDFDocument.load(await P.planChangePdf({ change: c, fig: f, pics: [{ sheet: c.sheets[0], before: null, after: null, overlay: null }], colors: {}, meta: { job: 'Job', by: '', date: 'today', okDate: '' } }));
+  ok(d.getPageCount() > 8, d.getPageCount());
+});
+
 await initFonts(); // text metrics for text boxes and labels
 
 const out = document.getElementById('out');

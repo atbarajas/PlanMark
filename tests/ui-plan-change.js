@@ -1,0 +1,280 @@
+// UI check: Review › Plan change. C-102 of samples/sheet-links-test.pdf has a 100 ft pipe on pay item 1 and
+// a hydrant on pay item 2. Its new revision goes in over it, the pipe is drawn longer, and a change order
+// is priced from the two:
+//   slip     Slip Sheet keeps the quantities before; edits and deletes on the old sheet don't move them;
+//            Undo and Redo; typing in the window; saved and opened again; the exported PDF
+//   replace  the old pages replaced: the quantities before are still there
+//   approve  an approved change keeps its quantities and prices; it counts toward the next one's limit;
+//            a newer revision over one not approved keeps what it had; deleting its page too
+//   tabs     two PDFs open: each keeps its own plan changes
+//   old      a change made afterwards from old sheets still there, or started by hand; redaction
+//   set      a set's Add drawings keeps them too; one that fails to save leaves everything as it was;
+//            an edit the set can't save isn't kept
+// Run with serve.py running: node tests/ui-plan-change.js [case ...]
+const { chromium } = require('playwright');
+const fs = require('fs');
+const path = require('path');
+
+const URL = 'http://127.0.0.1:8765/index.html';
+const OLD = fs.readFileSync(path.join(__dirname, '..', 'samples', 'sheet-links-test.pdf'));
+const REV = path.join(__dirname, 'fixtures', 'slip-revision.pdf');
+const PAY = [{ no: '1', desc: 'Pipe', unit: 'LF', price: 10, qty: 100 }, { no: '2', desc: 'Hydrant', unit: 'EA', price: 1000, qty: 5 }];
+let failed = 0;
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+(async () => {
+  const browser = await chromium.launch();
+  const root = fs.mkdtempSync(path.join(__dirname, '.tmp-plan-'));
+  async function start(name) {
+    const p = await (await browser.newContext({ viewport: { width: 1400, height: 950 }, acceptDownloads: true })).newPage();
+    p.setDefaultTimeout(15000);
+    const check = (ok, what, got) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${what}${ok ? '' : `: ${JSON.stringify(got)}`}`); if (!ok) failed++; };
+    p.on('pageerror', (e) => check(false, 'no page error', e.message));
+    const said = [];
+    p.on('dialog', (d) => { said.push(d.message()); return d.accept(d.type() === 'prompt' ? d.defaultValue() : undefined); });
+    await p.addInitScript(() => { delete window.showSaveFilePicker; window.__exportSink = (bytes, n) => { window.__out = { n, bytes: [...bytes] }; }; });
+    const later = async () => { await p.waitForTimeout(500); if (await p.$('#recoverDlg[open]')) await p.click('#recoverDlg button[value="later"]'); };
+    const run = (cmd) => p.evaluate((n) => window.planmarkHost.command(n), cmd);
+    await p.goto(URL); await later();
+    const t = { p, check, said, run, later };
+    t.make = (items) => p.evaluate(async ([bytes, list, pay]) => {
+      const { exportPdf } = await import('/src/pdfio.js');
+      const { initFonts } = await import('/src/fonts.js');
+      await initFonts();
+      return [...await exportPdf(new Uint8Array(bytes), list, { payItems: pay })];
+    }, [[...OLD], items, PAY]);
+    t.open = async (bytes, file = 'Job.pdf') => {
+      await p.setInputFiles('#fileInput', { name: file, mimeType: 'application/pdf', buffer: Buffer.from(bytes) });
+      await p.waitForFunction((n) => window.planmark.state.fileName === n && window.planmark.state.pages.length, file);
+      await later();
+    };
+    t.slip = async (mode = 'keep') => {
+      await p.evaluate(() => { document.querySelector('#hint').textContent = ''; });
+      await run('slipSheet'); await p.waitForSelector('#slipDlg[open]');
+      await p.check(`input[name=slMode][value=${mode}]`);
+      await p.setInputFiles('#slipInput', REV);
+      await p.waitForFunction(() => document.querySelectorAll('#slRows select').length === 2);
+      await p.click('#slOk');
+      await p.waitForFunction(() => /Slip sheet done/.test(document.querySelector('#hint').textContent));
+    };
+    // The pipe on a page, drawn `ft` long (4 points a foot... 72 points is 25 ft).
+    t.pipe = (page, ft) => p.evaluate(([pg, f]) => { const s = window.planmark.state; const m = s.items.find((i) => i.page === pg && i.subject === 'Pipe'); m.pts = [m.pts[0], [m.pts[0][0] + f * 2.88, m.pts[0][1]]]; window.planmark.markDirty(); }, [page, ft]);
+    // The window's rows: [item, before, after, change, amount], its total and the check's last column.
+    t.look = async (stay = false) => {
+      if (!await p.$('#planDlg[open]')) { await run('planChange'); await p.waitForSelector('#planDlg[open]'); }
+      await p.waitForTimeout(250);
+      const r = await p.evaluate(() => {
+        const c = (tr, l) => l.map((i) => tr.children[i]?.textContent.trim());
+        return {
+          items: [...document.querySelectorAll('#pcItems tr:not(.tot)')].map((tr) => c(tr, [0, 3, 4, 5, 7])), total: document.querySelector('#pcTotal').textContent, open: document.querySelector('#pcOpen').textContent,
+          checks: [...document.querySelectorAll('#pcCheck tr')].map((tr) => c(tr, [0, 4, 6, 8])), notes: document.querySelector('#pcNotes').textContent, none: !document.querySelector('#pcNone').hidden,
+          picks: [...document.querySelectorAll('#pcPick option')].map((o) => o.textContent), work: [...document.querySelectorAll('#pcWork tr')].map((tr) => [...tr.querySelectorAll('input')].map((i) => i.value)),
+        };
+      });
+      if (!stay) await t.close();
+      return r;
+    };
+    t.close = () => p.evaluate(() => document.querySelectorAll('dialog[open]').forEach((d) => d.close()));
+    t.type = async (sel, text) => { await p.fill(sel, text); await p.press(sel, 'Tab'); await p.waitForTimeout(150); };
+    t.plan = () => p.evaluate(() => window.planmark.state.planChanges);
+    t.saved = async () => { const dl = p.waitForEvent('download'); await run('save'); return fs.readFileSync(await (await dl).path()); };
+    return t;
+  }
+  const scale = (page) => ({ id: `v${page}`, type: 'viewport', pageScale: true, page, rect: [0, 0, 792, 612], name: 'Page scale', color: '#868e96', scale: { inchesPerPt: 300 / 72, display: 'ft', label: '1" = 25\'' } });
+  const pipe = { id: 'pipe', type: 'measure', page: 1, pts: [[144, 300], [432, 300]], color: '#1c62b9', width: 1, opacity: 1, subject: 'Pipe', payItem: '1' };
+  const hyd = { id: 'hyd', type: 'count', page: 1, pts: [[200, 250]], color: '#e03131', size: 10, opacity: 1, subject: 'Hydrant', name: 'Hydrant', payItem: '2' };
+  const JOB = [scale(0), scale(1), scale(2), pipe, hyd];
+  const ROW = [['1', '100', '130', '+30', '+$300.00']];
+
+  const cases = {
+    slip: async () => {
+      const t = await start('slip'); const { p, check } = t;
+      await t.open(await t.make(JOB));
+      check((await t.look()).none, 'no plan changes to begin with');
+      await t.slip();
+      check(/quantities before the change were kept/.test(await p.textContent('#hint')), 'the slip sheet says they were kept');
+      let r = await t.look();
+      check(r.picks.length === 1 && /C-102|page 2/.test(r.picks[0]) && r.total === 'Total: $0.00', 'one plan change, nothing changed yet', r);
+      await t.pipe(1, 130);
+      r = await t.look();
+      check(same(r.items, ROW) && r.total === 'Total: +$300.00', 'the new pipe is 30 ft longer: +$300', r);
+      // The old sheet's pipe changed, then everything on it deleted: what was before stays.
+      await t.pipe(2, 40);
+      check(same((await t.look()).items, ROW), 'the old sheet\'s pipe made shorter: still 100 before', null);
+      await p.evaluate(() => { const s = window.planmark.state; s.items = s.items.filter((i) => i.page !== 2 || i.superseded); window.planmark.markDirty(); });
+      r = await t.look(true);
+      check(same(r.items, ROW), 'the old sheet\'s markups deleted: still 100 before', r);
+      // Typed straight on, box to box, as people do.
+      await p.click('#pcTitle'); await p.keyboard.type('Longer <b>pipe</b>'); await p.keyboard.press('Tab'); await p.keyboard.type('RFI 14'); await p.keyboard.press('Tab'); await p.keyboard.type('25'); await p.keyboard.press('Enter');
+      r = await t.look(true);
+      let c = (await t.plan());
+      check(c.list[0].title === 'Longer <b>pipe</b>' && c.list[0].reason === 'RFI 14' && c.limit === 25, 'typed from box to box: nothing lost', [c.list[0].title, c.list[0].reason, c.limit]);
+      check(same(r.checks, [['1', '0', '130', '5 LF past the limit']]) && /1 item past the contract's 25% limit/.test(r.open), '30 over a bid of 100: past 125%', r);
+      await p.fill('#pcReason', 'RFI 15'); await p.keyboard.press('Escape'); await p.waitForTimeout(200);
+      check((await t.plan()).list[0].reason === 'RFI 15', 'closed with Esc while typing: kept', (await t.plan()).list[0].reason);
+      await t.look(true); await p.fill('#pcReason', 'RFI 14'); await p.press('#pcReason', 'Tab'); c = await t.plan();
+      await p.click('#pcAdd'); await p.keyboard.type('Traffic control'); await p.keyboard.press('Tab');
+      await t.type('#pcWork tr:last-child td:nth-child(5) input', '$1,250');
+      r = await t.look(true);
+      check(r.total === 'Total so far: +$1,550.00' && r.work[0][0] === 'Traffic control', 'typed work at its agreed price', r);
+      // The PDF.
+      await p.click('#pcPdf'); await p.waitForFunction(() => window.__out);
+      const out = await p.evaluate(async () => {
+        const d = await (await import('/vendor/pdf.min.mjs')).getDocument({ data: new Uint8Array(window.__out.bytes) }).promise;
+        const pages = [];
+        for (let i = 1; i <= d.numPages; i++) { const pg = await d.getPage(i); pages.push([(await pg.getTextContent()).items.map((x) => x.str).join(' '), (await pg.getOperatorList()).fnArray.filter((f) => f === 85).length]); }
+        return { n: window.__out.n, pages };
+      });
+      const text = out.pages.map((x) => x[0]).join(' ');
+      check(out.n === 'Job - plan change 1.pdf' && out.pages.length === 4, 'the PDF: its name and 4 pages', [out.n, out.pages.length]);
+      check(['Longer <b>pipe</b>', 'RFI 14', '+$300.00', '+$1,550.00', 'Traffic control', '5 LF past 125%', 'BEFORE', 'AFTER'].every((w) => text.includes(w)), 'and what it says', text);
+      check(same(out.pages.map((x) => x[1]), [0, 0, 2, 1]), 'two pictures before and after, one of what moved', out.pages.map((x) => x[1]));
+      await t.close();
+      // Undo, one step at a time, back to before the slip sheet, and forward again.
+      let n = 0;
+      while ((await t.plan()) && n++ < 20) { await t.run('undo'); await p.waitForTimeout(150); }
+      check(n < 20 && await p.evaluate(() => window.planmark.state.pages.length) === 3, 'undone with the slip sheet', n);
+      for (let i = 0; i < n; i++) { await t.run('redo'); await p.waitForTimeout(150); }
+      await p.waitForTimeout(400);
+      check(same(await t.plan(), { ...c, list: [{ ...c.list[0], extra: (await t.plan())?.list[0].extra }] }) && (await t.plan()).list[0].extra[0]?.price === 1250, 'and back with redo', await t.plan());
+      const kept = await t.plan();
+      const file = await t.saved();
+      await p.goto(URL); await t.later(); await t.open(file);
+      check(same(await t.plan(), kept), 'saved and opened again: the same', null);
+      // All deleted: gone from the file too.
+      await t.look(true); await p.click('#pcDelete'); await p.waitForTimeout(300);
+      check((await t.look()).none, 'deleted');
+      await t.run('undo'); await p.waitForTimeout(300);
+      check((await t.look()).picks.length === 1, 'and back with Undo');
+    },
+    replace: async () => {
+      const t = await start('replace'); const { check } = t;
+      await t.open(await t.make(JOB)); await t.slip('replace'); await t.pipe(1, 130);
+      const r = await t.look(true);
+      check(same(r.items, ROW), 'the old sheet is gone, its quantities aren\'t', r);
+      await t.p.click('#pcAgain'); await t.p.waitForTimeout(200);
+      check(/aren't here any more/.test(t.said.at(-1)) && same((await t.look(true)).items, ROW), 'nothing to measure again', t.said);
+      await t.p.click('#pcPdf'); await t.p.waitForFunction(() => window.__out);
+      check((await t.p.evaluate(() => window.__out.bytes.length)) > 5000, 'the PDF is made without a picture of it');
+    },
+    approve: async () => {
+      const t = await start('approve'); const { p, check } = t;
+      await t.open(await t.make(JOB)); await t.slip(); await t.pipe(1, 120);
+      await t.look(true); await t.type('#pcLimit', '25'); await p.check('#pcOk'); await p.waitForTimeout(300); await t.close();
+      await t.pipe(1, 500);
+      await p.evaluate(() => { window.planmark.state.payItems[0].price = 99; });
+      let r = await t.look();
+      check(same(r.items, [['1', '100', '120', '+20', '+$200.00']]) && /approved/.test(r.picks[0]), 'approved: its quantity and price stay', r);
+      await t.pipe(1, 120);
+      await p.evaluate(() => { window.planmark.state.payItems[0].price = 10; });
+      await t.slip(); await t.pipe(1, 130);
+      r = await t.look();
+      check(r.picks.length === 2 && same(r.items, [['1', '120', '130', '+10', '+$100.00']]), 'the next revision starts from 120', r);
+      check(same(r.checks, [['1', '+20', '130', '5 LF past the limit']]), 'and the earlier change counts toward the limit', r.checks);
+      await t.slip(); await t.pipe(1, 300);
+      r = await t.look(true);
+      check(same(r.items, [['1', '130', '300', '+170', '+$1,700.00']]), 'a third one over it', r);
+      await p.selectOption('#pcPick', { index: 1 }); await p.waitForTimeout(300);
+      r = await t.look();
+      check(same(r.items, [['1', '120', '130', '+10', '+$100.00']]) && /still newer revision went in/.test(r.notes), 'the second, not approved, keeps what it had', r);
+      // The third one's new sheet deleted: what it had stays.
+      await p.evaluate(() => window.planmark.deletePagesForTest([1])); await p.waitForTimeout(900);
+      r = await t.look();
+      check(same(r.items, [['1', '130', '300', '+170', '+$1,700.00']]) && /taken out of the PDF/.test(r.notes), 'its page deleted: its quantities stay', r);
+      const sheets = (await t.plan()).list.map((c) => c.sheets[0]);
+      check(sheets[2].page === null && sheets[1].page === 1 && sheets[0].page === 2, 'the other changes follow their pages', sheets);
+    },
+    tabs: async () => {
+      const t = await start('tabs'); const { p, check } = t;
+      await t.open(await t.make(JOB)); await t.slip(); await t.pipe(1, 130);
+      await t.open(await t.make(JOB), 'Other.pdf');
+      check((await t.look()).none, 'the other PDF has none');
+      const back = await p.evaluate(() => { const n = [...document.querySelectorAll('.tab')].find((e) => /Job\.pdf/.test(e.textContent)); n?.click(); return !!n; });
+      await p.waitForFunction(() => window.planmark.state.fileName === 'Job.pdf');
+      check(back && same((await t.look()).items, ROW), 'the first still has its own', back);
+    },
+    old: async () => {
+      const t = await start('old'); const { p, check } = t;
+      await t.open(await t.make(JOB)); await t.slip(); await t.pipe(1, 130);
+      await p.evaluate(() => { window.planmark.state.planChanges = null; }); // (as a PDF slip-sheeted before there were plan changes)
+      await t.look(true); await p.click('#pcNew'); await p.waitForSelector('#pnDlg[open]');
+      check(await p.isChecked('[name=pnHow][value=old]') && await p.locator('#pnList input').count() === 1, 'the old sheet is offered');
+      await p.click('#pnAll'); await p.click('#pnOk'); await p.waitForTimeout(400);
+      let r = await t.look(true);
+      check(same(r.items, ROW), 'made from the old sheet still there', r);
+      // By hand: now, then changed.
+      await p.click('#pcNew'); await p.check('[name=pnHow][value=now]'); await p.click('#pnAll'); await p.click('#pnOk'); await p.waitForTimeout(400); await t.close();
+      await t.pipe(1, 150);
+      r = await t.look(true);
+      check(r.picks.length === 2 && same(r.items, [['1', '130', '150', '+20', '+$200.00']]), 'started by hand, then the pipe drawn longer', r);
+      // The old sheet's takeoff put right, and measured again.
+      await t.close(); await t.pipe(2, 90); await t.look(true);
+      await p.selectOption('#pcPick', { index: 0 }); await p.waitForTimeout(300); await p.click('#pcAgain'); await p.waitForTimeout(300);
+      check(same((await t.look()).items, [['1', '90', '150', '+60', '+$600.00']]), 'measured again: 90 before', null);
+      // Redacted over the pipe: its name and shape go from what was kept.
+      await p.evaluate(() => { const s = window.planmark.state; s.items.push({ id: 'rd', type: 'redact', page: 1, quads: [[[100, 320], [500, 320], [500, 280], [100, 280]]], color: '#000000' }); });
+      await t.run('applyRedactions'); await p.waitForSelector('#redactDlg[open]'); await p.uncheck('#rdCopy').catch(() => {}); await p.click('#redactDlg button[value=ok]');
+      await p.waitForFunction(() => /^Redacted/.test(document.querySelector('#hint').textContent), null, { timeout: 30000 });
+      const names = (await t.plan()).list.map((c) => c.before.filter((x) => x.no === '1').map((x) => [x.name, !!x.g, Math.round(x.v)]));
+      check(same(names, [[['Redacted', false, 90]], [['Redacted', false, 130]]]), 'redacted: the words and shape go, the quantity stays', names);
+    },
+    set: async () => {
+      const t = await start('set'); const { p, check, said } = t;
+      fs.writeFileSync(path.join(root, 'Job.pdf'), Buffer.from(await t.make(JOB)));
+      fs.copyFileSync(REV, path.join(root, 'New.pdf'));
+      const file = path.join(root, 'Whole.planmarkset');
+      const v = (page) => ({ id: `v${page}`, file: 'Job.pdf', page, rev: '0' });
+      fs.writeFileSync(file, JSON.stringify({ planmarkSet: 1, name: 'Whole job', payItems: PAY, sheets: [{ id: 's1', number: 'C-101', title: '', versions: [v(0)] }, { id: 's2', number: 'C-102', title: '', versions: [v(1)] }] }));
+      const onDisk = () => JSON.parse(fs.readFileSync(file, 'utf8'));
+      const refuse = { on: false };
+      await p.route('**/__host', async (route) => {
+        const m = JSON.parse(route.request().postData() || '{}');
+        if (refuse.on && m.cmd === 'saveFile' && /planmarkset$/.test(m.path || m.name || '')) { await route.fulfill({ json: { error: 'The disk is full.' } }); return; }
+        await route.continue();
+      });
+      await p.evaluate((f) => { localStorage.setItem('planmark.recentSets', JSON.stringify([f])); }, file);
+      await p.goto(URL); await t.later();
+      await p.evaluate((f) => { window.__devSetPath = f; }, file);
+      if (!await p.isVisible('#dsRecent')) await p.click('[data-ltab="sets"]');
+      await p.click('#dsRecent li[data-path] .rcn'); await p.waitForSelector('#dsList li.sheet');
+      const add = async () => {
+        await p.evaluate((f) => { window.__devPick = () => [f]; document.querySelector('#hint').textContent = ''; }, path.join(root, 'New.pdf'));
+        await p.click('#dsAdd'); await p.waitForSelector('#addDlg[open]'); await p.uncheck('#daReport', { force: true }).catch(() => {});
+        const rows = await p.locator('#daRows tr').count();
+        for (let i = 1; i <= rows; i++) { const s = p.locator(`#daRows tr:nth-child(${i}) [data-f="rev"]`); if (await s.count() && !(await s.inputValue())) { await s.fill('1'); await s.press('Tab'); } }
+        const n = said.length;
+        await p.click('#addDlg button[value="ok"]');
+        for (let i = 0; i < 300 && said.length === n && !/^Added/.test(await p.textContent('#hint')); i++) await p.waitForTimeout(50);
+        await p.waitForTimeout(300);
+      };
+      const was = fs.readFileSync(file, 'utf8');
+      refuse.on = true; await add(); refuse.on = false;
+      check(/disk is full/.test(said.at(-1)) && fs.readFileSync(file, 'utf8') === was && (await t.look()).none, 'the set can\'t be saved: no plan change either', said.at(-1));
+      await add();
+      check(/quantities before the change were kept/.test(await p.textContent('#hint')), 'Add drawings says they were kept', await p.textContent('#hint'));
+      const c = onDisk().planChanges?.list[0];
+      check(c && c.before.length === 2 && c.before.every((r) => r.to) && c.sheets.some((x) => x.name === 'C-102' && x.oldVer === 'v1' && x.ver), 'and they\'re in the set file', c);
+      let r = await t.look(true);
+      check(r.picks.length === 1 && r.total === 'Total: $0.00', 'nothing changed yet', r);
+      await t.close();
+      // The new sheet's own PDF, its pipe drawn longer.
+      const ver = onDisk().sheets.find((s) => s.number === 'C-102').versions.at(-1);
+      await p.locator('#dsList li.sheet').nth(1).click(); await p.waitForFunction((f) => window.planmark.state.fileName === f, path.basename(ver.file)); await p.waitForTimeout(500);
+      await t.pipe(ver.page, 130);
+      r = await t.look(true);
+      check(same(r.items, ROW), 'the whole set: the new pipe is 30 ft longer', r);
+      await p.evaluate(() => { window.__out = null; }); await p.click('#pcPdf'); await p.waitForFunction(() => window.__out);
+      check((await p.evaluate(() => window.__out.n)) === 'Whole job - plan change 1.pdf', 'its PDF has the set\'s name');
+      await t.type('#pcTitle', 'Kept');
+      for (let i = 0; i < 40 && onDisk().planChanges.list[0].title !== 'Kept'; i++) await p.waitForTimeout(50);
+      check(onDisk().planChanges.list[0].title === 'Kept', 'the title is saved in the set at once');
+      refuse.on = true; await t.type('#pcTitle', 'Lost'); await p.waitForTimeout(500); refuse.on = false;
+      check(/couldn't be saved in the set/.test(said.at(-1)) && await p.inputValue('#pcTitle') === 'Kept' && onDisk().planChanges.list[0].title === 'Kept', 'one that can\'t be saved says so, and shows what is', [said.at(-1), await p.inputValue('#pcTitle')]);
+    },
+  };
+  const want = process.argv.slice(2);
+  const list = Object.entries(cases).filter(([n]) => !want.length || want.includes(n));
+  await Promise.all([0, 1, 2].map(async () => { for (let c; (c = list.shift());) try { await c[1](); } catch (e) { failed++; console.log(`FAIL ${c[0]}: ${e.message.slice(0, 600)}`); } }));
+  await browser.close(); fs.rmSync(root, { recursive: true, force: true });
+  console.log(failed ? `${failed} failed` : 'all passed'); process.exit(failed ? 1 : 0);
+})();
