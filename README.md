@@ -142,7 +142,7 @@ and a site plan at 1" = 20' on one sheet.
 | U | Volume | Same as Area, then set the **depth** in Properties. Shows cu yd, cu ft or m³ (always m³ on metric scales). Cutouts work here too |
 | O | Radius / diameter | Drag from a circle's center to its edge. Switch between radius and diameter in Properties |
 | | Angle | Click three points: one arm, the vertex, then the other arm (Measure toolbar) |
-| G | Snapshot | Drag a box: a picture of it is copied (paste here, or into Mail, Word…) |
+| G | Snapshot | Drag a box: it's copied as it shows, sharp at any zoom here (and as a picture for Mail, Word…) |
 | ⇧G | Snapshot content | Drag a box: its linework and text are copied, sharp at any zoom |
 | ⌥⇧C | Count | Click each item. ⌥-click a marker to remove it. Enter or Esc finishes. A **Counting** box at the top of the drawing names the count: type it once (Fire hydrant) and every click, on any page or sheet, adds to the count with that name, with the same color and subject. Go to another page and keep clicking: the count carries on there. Each marker shows its number, and the numbers carry on from page to page (page 2 starts at 4 if page 1 has 3), like Bluebeam's sequences; Details › **Number each marker** turns them off for that count name. The label shows this page's count and, when the name is on other pages too, the running total (Fire hydrant: 3 · 12 total). Leave the box empty for Count 1, Count 2… |
 |  | Dimension | Click the two points to dimension, then where the dimension line goes: witness lines, arrows, and the length at the scale there (or your own text, in Details). Saved as a PDF dimension line, so other apps show it. Not counted in takeoff totals |
@@ -1213,7 +1213,7 @@ The **Content** tab works on the drawing itself (not markups):
 - **Recolor:** makes the drawing on this page, all pages or a range one color (e.g. gray, so markups
   stand out when printed). White stays white; pictures, gradients and patterns keep their colors.
 - **Unflatten:** brings flattened markups back as markups.
-- **Snapshot (G)** copies a picture of an area. The older content tools (Snapshot content ⇧G, Cut
+- **Snapshot (G)** copies an area as it shows. The older content tools (Snapshot content ⇧G, Cut
   content, Erase content) still work from their keys and the command search; Select content plus
   Copy / Cut / Delete does the same from the tab.
 
@@ -1221,9 +1221,15 @@ Drag a box with each, or switch **Shape**
 to **Polygon** and click the corners of any shape (click the first point, or double-click, to
 finish). A polygon's edges are exact: the copy is clipped to it, and an erase removes the text and
 linework inside it and clips the drawing at its edges.
-- **Snapshot (G):** copies a picture of the area (about 200 dpi), markups and all, as they show on
-  screen (Highlight shapes stay see-through; markups on hidden layers are left out). Paste it in
-  PlanMark, or in any other app (Mail, Word, Messages).
+- **Snapshot (G):** copies the area, markups and all, as they show on screen (Highlight shapes stay
+  see-through; markups on hidden layers are left out). Pasted in PlanMark it's the drawing itself, so it
+  stays sharp at any size and zoom, hatching and slanted outlines too, and it holds nothing from outside
+  the area. Pasted in any other app (Mail, Word, Messages) it's a picture, about 200 dpi.
+  - Now and then PlanMark can't be sure it can copy something exactly (an outline that crosses itself, a
+    pattern with words in it that only partly shows). It then keeps a picture, says so, and that one blurs
+    if it's made much bigger.
+  - A letter that the edge of the area runs through is left out. A scan is only as sharp as the scan is.
+  - Snapshots kept as a picture by an older version stay that way: take them again to get them sharp.
 - **Snapshot content (⇧G):** copies the area's own linework and text (not a picture), so it stays
   sharp at any zoom and prints as vectors.
 - **Cut content:** copies the area's content, then removes it from the page; paste it elsewhere to

@@ -30,8 +30,10 @@ const others = (k) => ({ text: k.text === false, graphics: k.graphics === false,
 // erases it, takes each letter on the edge exactly once instead of losing it).
 // background: the page stays responsive while it's made (see applyRedactions).
 // poly (strict only): a polygon area inside `rect` whose sides run straight across or up and down:
-// what's outside it is taken out exactly too, not only clipped (a clip hides, it doesn't remove);
-// any other polygon throws (see snapshotContentPoly and Snapshot: those become pictures).
+// what's outside it is taken out exactly too, not only clipped (a clip hides, it doesn't remove).
+// One with slanted sides is cut along those as well (outlineCuts); it throws for one that can't be
+// (it crosses itself, or has very many corners): see snapshotContentPoly and Snapshot, which then
+// keep a picture.
 // What's left keeps only the resources it uses (a picture or form outside the area isn't carried
 // along unseen), in a fresh file holding nothing else; if that can't be made sure of, it throws.
 // strict: throw rather than keep resources it couldn't check (a Snapshot: kept in files as artwork).
@@ -44,8 +46,10 @@ export async function snapshotContent(bytes, pageIndex, rect, approxWidth, kinds
   page.node.delete(PDFName.of('Annots'));
   const one = await out.save();
   // Everything outside the box is removed (not just hidden), so the snapshot stays small.
-  const away = [...outside(r), ...(poly?.length > 2 && strict ? outsidePolygon(poly, r) : [])];
-  let { bytes: trimmed } = await applyRedactions(one, new Map([[0, away.map((b) => ({ rect: b, fill: null, text: byMiddle }))]]), { approxWidth, background, sanitize: strict, area: poly?.length > 2 ? null : r });
+  const outline = poly?.length > 2 && strict ? poly : null;
+  const slanted = outline && !rectilinear(outline);
+  const away = [...outside(r), ...(outline && !slanted ? outsidePolygon(outline, r) : [])];
+  let { bytes: trimmed } = await applyRedactions(one, new Map([[0, away.map((b) => ({ rect: b, fill: null, text: byMiddle }))]]), { approxWidth, background, sanitize: strict, area: r, outline, cuts: slanted ? outlineCuts(outline) : [] });
   // Only some kinds: the others inside go too. (Content filtering only, after the cleaning above:
   // forms are gone into, keeping the kinds asked for in them; pictures left out go whole.)
   if (!allKinds(kinds)) ({ bytes: trimmed } = await applyRedactions(trimmed, new Map([[0, [{ rect: r, fill: null }]]]), { approxWidth, kinds: others(kinds), background, whole: strict }));
@@ -135,6 +139,83 @@ export function checkRefs(doc) {
 // A polygon whose sides all run straight across or straight up and down (an L, a U, steps): what's
 // outside it is boxes exactly, so it can be taken out exactly.
 export const rectilinear = (poly) => poly.length > 2 && poly.every((a, i) => { const b = poly[(i + 1) % poly.length]; return Math.abs(a[0] - b[0]) < 1e-6 || Math.abs(a[1] - b[1]) < 1e-6; });
+
+// What's outside a polygon of any shape, as cuts that can be made exactly: each a box in a space of its
+// own, { m: from the page to that space, box }. Beyond each side of the hull around it: everything past
+// a line, so a box in a space turned to that line. What's between the hull and a dent in the outline is
+// made triangles, and a triangle is just three parallelograms, one at each corner, half its sides long:
+// boxes in spaces whose axes run along those two sides. A line drawn right along the outline itself
+// stays (half of it is inside); one along a hull side across a dent goes.
+// Throws if the outline crosses itself, or needs more cuts than are worth making (each goes through
+// the drawing once).
+const MAX_CUTS = 64;
+export function outlineCuts(poly) {
+  const cross = (a, b, c) => (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+  const dist = (a, b) => Math.hypot(b[0] - a[0], b[1] - a[1]);
+  // (the same point twice, or one on a straight side: no corner)
+  let P = poly.filter((p, i) => dist(p, poly[(i + 1) % poly.length]) > 1e-3);
+  for (let k = P.length; k--;) {
+    const a = P[(k + P.length - 1) % P.length];
+    const b = P[(k + 1) % P.length];
+    if (P.length > 3 && Math.abs(cross(a, b, P[k])) < 1e-3 * dist(a, b) && dist(a, P[k]) + dist(P[k], b) < dist(a, b) + 1e-3) P.splice(k, 1);
+  }
+  const area = P.reduce((s, p, i) => { const q = P[(i + 1) % P.length]; return s + p[0] * q[1] - q[0] * p[1]; }, 0) / 2;
+  if (P.length < 3 || Math.abs(area) < 0.01) throw new Error('an outline with nothing in it');
+  if (area < 0) P.reverse(); // (counterclockwise)
+  const n = P.length;
+  if (n > 200) throw new Error('an outline with too many corners to cut');
+  // Sides that touch or cross others than their neighbours.
+  const meets = (a, b, c, d) => {
+    const s = (v) => (Math.abs(v) < 1e-9 ? 0 : Math.sign(v));
+    const [o1, o2, o3, o4] = [s(cross(a, b, c)), s(cross(a, b, d)), s(cross(c, d, a)), s(cross(c, d, b))];
+    if (o1 !== o2 && o3 !== o4) return true;
+    const on = (p, q, r, o) => o === 0 && r[0] >= Math.min(p[0], q[0]) && r[0] <= Math.max(p[0], q[0]) && r[1] >= Math.min(p[1], q[1]) && r[1] <= Math.max(p[1], q[1]);
+    return on(a, b, c, o1) || on(a, b, d, o2) || on(c, d, a, o3) || on(c, d, b, o4);
+  };
+  for (let i = 0; i < n; i++) for (let j = i + 2; j < n; j++) if (!(i === 0 && j === n - 1) && meets(P[i], P[(i + 1) % n], P[j], P[(j + 1) % n])) throw new Error('an outline that crosses itself');
+  // (a side back along the one before it: a spike)
+  for (let i = 0; i < n; i++) { const [a, b, c] = [P[i], P[(i + 1) % n], P[(i + 2) % n]]; if (Math.abs(cross(a, b, c)) < 1e-9 * dist(a, b) * dist(b, c) && (b[0] - a[0]) * (c[0] - b[0]) + (b[1] - a[1]) * (c[1] - b[1]) < 0) throw new Error('an outline that folds back on itself'); }
+  const E = 1e-3; // (how much a cut stops short of a side of the outline, or goes over where it's only a cut's own side)
+  const F = FAR;
+  // From the page to the space at `o` whose axes run along e and f (each one point long).
+  const into = (o, e, f) => { const d = e[0] * f[1] - e[1] * f[0]; return [f[1] / d, -e[1] / d, -f[0] / d, e[0] / d, (f[0] * o[1] - f[1] * o[0]) / d, (e[1] * o[0] - e[0] * o[1]) / d]; };
+  const unit = (a, b) => { const l = dist(a, b); return [(b[0] - a[0]) / l, (b[1] - a[1]) / l]; };
+  // The hull, as the corners' places in P (going around it, they come in the same order). A corner right
+  // on a side of it counts as one of its corners too.
+  const byX = P.map((_, i) => i).sort((i, j) => P[i][0] - P[j][0] || P[i][1] - P[j][1]);
+  const half = (list) => { const h = []; for (const i of list) { while (h.length > 1 && cross(P[h[h.length - 2]], P[h[h.length - 1]], P[i]) <= 0) h.pop(); h.push(i); } return h; };
+  const ring = [...half(byX).slice(0, -1), ...half([...byX].reverse()).slice(0, -1)];
+  const hull = P.map((_, i) => i).filter((i) => ring.includes(i) || ring.some((a, k) => { const c = ring[(k + 1) % ring.length]; return Math.abs(cross(P[a], P[c], P[i])) < 1e-6 * dist(P[a], P[c]); }));
+  const cuts = [];
+  const isSide = (i, j) => (i + 1) % n === j || (j + 1) % n === i;
+  hull.forEach((i, k) => {
+    const j = hull[(k + 1) % hull.length];
+    const e = unit(P[i], P[j]);
+    cuts.push({ m: into(P[i], e, [-e[1], e[0]]), box: [-F, -F, F, isSide(i, j) ? -E : E] });
+    if (isSide(i, j)) return;
+    // The dent between them, corner by corner (the other way around, so it's counterclockwise too).
+    const dent = [];
+    for (let c = j; ; c = (c + n - 1) % n) { dent.push(c); if (c === i) break; }
+    while (dent.length > 2) {
+      const ear = dent.findIndex((b, q) => {
+        const a = dent[(q + dent.length - 1) % dent.length];
+        const c = dent[(q + 1) % dent.length];
+        if (cross(P[a], P[b], P[c]) <= 1e-9) return false;
+        return !dent.some((d) => d !== a && d !== b && d !== c && cross(P[a], P[b], P[d]) >= -1e-9 && cross(P[b], P[c], P[d]) >= -1e-9 && cross(P[c], P[a], P[d]) >= -1e-9);
+      });
+      if (ear < 0) throw new Error('an outline that couldn\'t be followed');
+      const t = [dent[(ear + dent.length - 1) % dent.length], dent[ear], dent[(ear + 1) % dent.length]];
+      for (let q = 0; q < 3; q++) {
+        const [a, b, c] = [t[q], t[(q + 1) % 3], t[(q + 2) % 3]];
+        const low = (x) => (isSide(a, x) ? E : -E);
+        cuts.push({ m: into(P[a], unit(P[a], P[b]), unit(P[a], P[c])), box: [low(c), low(b), dist(P[a], P[b]) / 2 + E, dist(P[a], P[c]) / 2 + E] });
+      }
+      dent.splice(ear, 1);
+    }
+  });
+  if (cuts.length > MAX_CUTS) throw new Error('an outline with too many corners to cut');
+  return cuts;
+}
 
 // Exact only for a rectilinear polygon (bands from corner to corner, no margin); throws otherwise.
 export function outsidePolygon(poly, r, bands = 64) {
@@ -452,12 +533,14 @@ export async function snapshotContentPoly(bytes, pageIndex, poly, approxWidth, k
   const xs = poly.map((p) => p[0]);
   const ys = poly.map((p) => p[1]);
   const r = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
-  // Kept (a Snapshot Content): exact for an outline with straight-across and up-and-down sides; any
-  // other outline is kept as a picture of what's inside it (what's beside a slanted side can't be
-  // taken out exactly, and a clip only hides it). Moved (not strict): clipped, as it's drawn back in.
-  // (drawn straight from the page cut to the box, masked to the outline: nothing that shows inside
-  // it is lost to trimming first. With some kinds left out, those are taken out first.)
+  // Kept (a Snapshot Content): cut exactly along the outline. Moved (not strict): clipped, as it's drawn
+  // back in. One with slanted sides that can't be cut exactly (see snapshotContent) is kept as a picture
+  // of what's inside it, drawn straight from the page cut to the box and masked to the outline. (With
+  // some kinds left out, those are taken out first.)
   if (strict && !rectilinear(poly)) {
+    try {
+      return await clipPageContent(await snapshotContent(bytes, pageIndex, r, approxWidth, kinds, byMiddle, { poly, strict }), 0, poly, 'inside');
+    } catch (err) { console.warn('Content kept as a picture:', err); }
     const all = !kinds || (kinds.text !== false && kinds.graphics !== false && kinds.images !== false);
     return pictureCopy(all ? await cropPage(bytes, pageIndex, r) : await snapshotContent(bytes, pageIndex, r, approxWidth, kinds, byMiddle), 200, poly);
   }
