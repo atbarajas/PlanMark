@@ -12536,6 +12536,38 @@ test('feedback: GitHub and email links for a report, the drawing report shortene
   ok(gh.github.startsWith('https://github.com/me/fb/') && gh.email === '' && gh.cut.email === false, 'GitHub link only');
 });
 
+test('as-built closeout: the stamp, what a sheet still needs, and the clear spot', async () => {
+  const A = await import('../src/asbuilt.js');
+  const info = A.asBuiltInfo({ asBuilt: { contract: ' SAMPLE-1 ', engineer: 'A. Sample', accepted: '2026-11-20' } });
+  eq([info.contract, info.corner, info.scale].join(), 'SAMPLE-1,br,100', 'details, with the usual corner and size');
+  eq(JSON.stringify(A.asBuiltInfo({ asBuilt: { contract: {}, accepted: 'soon', corner: '__proto__', scale: 9e9 } })), '{"contract":"","engineer":"","accepted":"","corner":"br","scale":100}', 'odd details in a set file are dropped');
+  const it = A.asBuiltItem(info, 'yes');
+  eq(it.fields.map((f) => f.v).join('|'), 'SAMPLE-1|A. Sample|11/20/2026|Has field changes', 'what the stamp says');
+  eq(A.answerOnStamp(it), 'yes', 'its answer read back');
+  const { legendInScope } = await import('../src/shapes.js');
+  const mark = { type: 'legend', page: 0 };
+  eq([{ ...it, page: 0 }, { type: 'rect', page: 0, color: '#ff0000' }].map((m) => legendInScope(mark, m)).join(), 'false,true', 'a legend on the sheet doesn\'t count the stamp');
+  const need = (o) => A.sheetNeeds({ info, answer: 'yes', stamps: [it], ...o });
+  eq(JSON.stringify(need({})), '{"stamp":"yes","needs":[]}', 'a finished sheet needs nothing');
+  eq(need({ stamps: [] }).needs[0], 'No as-built stamp', 'missing');
+  ok(/Rev 2 was added after Rev 1 was stamped/.test(need({ stamps: [], before: '1', rev: '2' }).needs[0]), 'a revision after stamping');
+  ok(/different contract number \(SAMPLE-1\)/.test(A.sheetNeeds({ info: { ...info, contract: 'X' }, answer: 'yes', stamps: [it] }).needs[0]), 'another contract number');
+  ok(/says “Has field changes”/.test(need({ answer: 'no' }).needs[0]), 'another answer');
+  ok(need({ stamps: [A.asBuiltItem(info, '')] }).needs.length === 1, 'a stamp from before the sheet was answered');
+  eq(need({ issues: 2, issue: 'RFI 7' }).needs[0], '2 open issues: RFI 7', 'open issues');
+  eq(A.sheetNeeds({ info, error: 'gone' }).stamp, 'unknown', 'a file that can\'t be read is never called ready');
+  ok(A.isPlainAsBuilt({ type: 'stamp', text: 'AS-BUILT' }) && !A.isPlainAsBuilt(it) && !A.isPlainAsBuilt({ type: 'stamp', text: 'HAS BUILT' }), 'the plain stamp is told apart');
+  ok((await import('../src/slipsheet.js')).carriesOver(it, false) === false, 'not copied onto a new revision');
+  // A 100 x 60 sheet with a title block all down its right side, and something in the bottom-left corner.
+  const ink = new Uint8Array(6000);
+  for (let y = 0; y < 60; y++) for (let x = 0; x < 100; x++) if (x >= 80 || (x < 20 && y > 40)) ink[y * 100 + x] = 1;
+  const at = (c, w = 20, h = 10) => A.clearSpot(ink, 100, 60, w, h, c, { margin: 2, pad: 1, step: 1 });
+  const br = at('br');
+  eq([br.x, br.y, br.covers].join(), '59,48,0', 'bottom right: beside the title block, not on it');
+  eq(at('bl').covers, 0, 'bottom left: past what is drawn there');
+  ok(at('br', 90, 50).covers > 0, 'no room: says it covers something');
+});
+
 test('review stamps: identical ones share one drawing; each keeps its own appearance and layer', async () => {
   const F = await import('../src/formstamp.js');
   const SF = await import('../src/stampfonts.js');

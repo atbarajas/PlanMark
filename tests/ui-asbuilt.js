@@ -1,0 +1,196 @@
+// UI check: Sets panel ⋯ › As-built closeout. Stamps the current revision of every sheet, in a clear spot,
+// says what each sheet still needs, and leaves every file whole when a save fails or the set was changed.
+// Run with serve.py running: node tests/ui-asbuilt.js  (SHOTS=folder saves pictures)
+const { chromium } = require('playwright');
+const fs = require('fs');
+const path = require('path');
+
+// A small PDF: a page per [sheet number, /Rotate], with a border, a title block on the right and a drawing.
+function pdf(pages) {
+  const o = [null, '<</Type/Catalog/Pages 2 0 R>>', `<</Type/Pages/Count ${pages.length}/Kids[${pages.map((_, i) => `${3 + i * 2} 0 R`).join(' ')}]>>`];
+  const F = 3 + pages.length * 2;
+  pages.forEach(([n, rot = 0], i) => {
+    const s = `1 w 20 20 1184 752 re S 1060 20 144 752 re S BT /F 30 Tf 1080 60 Td (${n}) Tj ET 60 300 m 1000 300 l S 60 420 m 1000 420 l S 700 30 340 40 re S`;
+    o.push(`<</Type/Page/Parent 2 0 R/MediaBox[0 0 1224 792]/Rotate ${rot}/Resources<</Font<</F ${F} 0 R>>>>/Contents ${4 + i * 2} 0 R>>`, `<</Length ${s.length}>>stream\n${s}\nendstream`);
+  });
+  o.push('<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>');
+  let b = '%PDF-1.4\n';
+  const at = [];
+  for (let i = 1; i < o.length; i++) { at.push(b.length); b += `${i} 0 obj\n${o[i]}\nendobj\n`; }
+  const st = b.length;
+  return Buffer.from(`${b}xref\n0 ${o.length}\n0000000000 65535 f \n${at.map((v) => `${String(v).padStart(10, '0')} 00000 n \n`).join('')}trailer<</Size ${o.length}/Root 1 0 R>>\nstartxref\n${st}\n%%EOF`, 'latin1');
+}
+
+let failed = 0;
+const same = (a, b, what) => { const ok = JSON.stringify(a) === JSON.stringify(b); console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}${ok ? '' : `\n     got  ${JSON.stringify(a)}\n     want ${JSON.stringify(b)}`}`); if (!ok) failed++; };
+const ver = (id, file, page = 0, rev = '0') => ({ id, file, page, rev });
+const sheet = (n, title, ...versions) => ({ id: n, number: n, title, versions });
+
+(async () => {
+  const root = fs.mkdtempSync(path.join(__dirname, '.tmp-asbuilt-'));
+  const browser = await chromium.launch();
+  // Four sheets: C-1 and C-2 in one PDF (C-2 turned, with a redline), C-3 with an open issue, C-4 plain.
+  async function open(name) {
+    const dir = path.join(root, name);
+    fs.mkdirSync(dir);
+    const setPath = path.join(dir, 'S.planmarkset');
+    fs.writeFileSync(setPath, JSON.stringify({ planmarkSet: 1, name: 'Sample Ave', sheets: [
+      sheet('C-1', 'Title sheet', ver('a', 'both.pdf')), sheet('C-2', 'Water plan', ver('b', 'both.pdf', 1)),
+      sheet('C-3', 'Details', ver('c', 'c3.pdf')), sheet('C-4', 'Striping', ver('d', 'c4.pdf'))] }));
+    const page = await (await browser.newContext({ viewport: { width: 1400, height: 900 } })).newPage();
+    page.setDefaultTimeout(20000);
+    const t = { page, dir, setPath, said: [], answer: true, file: (f) => path.join(dir, f), bytes: (f) => fs.readFileSync(path.join(dir, f)) };
+    page.on('pageerror', (e) => { console.log(`page error (${name}):`, e.message); failed++; });
+    page.on('dialog', (d) => { t.said.push(d.message()); return t.answer ? d.accept() : d.dismiss(); });
+    await page.addInitScript((p) => localStorage.setItem('planmark.recentSets', JSON.stringify([p])), setPath);
+    await page.goto('http://127.0.0.1:8765/index.html');
+    await page.waitForTimeout(800);
+    if (await page.$('#recoverDlg[open]')) await page.click('#recoverDlg button[value="later"]');
+    const withMarks = (bytes, items) => page.evaluate(async ([b, m]) => [...await (await import('/src/pdfio.js')).exportPdf(new Uint8Array(b), m, {})], [[...bytes], items]).then((b) => Buffer.from(b));
+    const rect = (id, pg, more = {}) => ({ id, type: 'rect', page: pg, rect: [300, 320, 400, 380], color: '#e03131', width: 2, author: 'A', created: '2026-01-01T00:00:00.000Z', ...more });
+    fs.writeFileSync(t.file('both.pdf'), await withMarks(pdf([['C-1'], ['C-2', 90]]), [rect('red', 1)]));
+    fs.writeFileSync(t.file('c3.pdf'), await withMarks(pdf([['C-3']]), [rect('rfi', 0, { status: 'open', comment: 'RFI 7 not answered' })]));
+    fs.writeFileSync(t.file('c4.pdf'), pdf([['C-4']]));
+    await page.evaluate((s) => { window.__devSetPath = s; }, setPath);
+    await page.click('[data-ltab="sets"]');
+    await page.click('#dsRecent li[data-path] .rcn');
+    t.window = async () => { await page.click('#dsMore'); await page.click('#ctxMenu >> text=As-built closeout'); await page.waitForSelector('#asBuiltDlg[open]'); };
+    t.fill = async () => { await page.fill('#abContract', 'SAMPLE-0427'); await page.fill('#abEngineer', 'Alex Rivera, PE'); await page.fill('#abAccepted', '2026-11-20'); await page.press('#abAccepted', 'Tab'); };
+    t.rows = () => page.$$eval('#abBody tr', (l) => l.map((r) => [r.cells[0].textContent.trim(), r.cells[3].textContent, r.querySelector('select').value, r.cells[5].innerText.trim().replace(/\n+/g, '; ')]));
+    t.stamp = async () => { await page.evaluate(() => { document.querySelector('#abNote').textContent = ''; }); const n = t.said.length; await page.click('#abStamp'); await page.waitForFunction(() => /tamped/.test(document.querySelector('#abNote').textContent)); return t.said.slice(n); };
+    // The as-built stamps in a PDF on disk: [page, what the last field says].
+    t.stamps = (f) => page.evaluate(async (b) => (await (await import('/src/pdfio.js')).importPdf(new Uint8Array(b), () => '#000')).items.filter((i) => i.asBuilt).map((i) => [i.page, i.fields.map((x) => x.v).join('|'), i.rect.map(Math.round)]), [...t.bytes(f)]);
+    return t;
+  }
+  const shot = async (t, n) => { if (process.env.SHOTS) await t.page.screenshot({ path: path.join(process.env.SHOTS, `${n}.png`) }); };
+  const D = 'SAMPLE-0427|Alex Rivera, PE|11/20/2026';
+  const cases = {
+    whole: async () => {
+      const t = await open('whole');
+      await t.window();
+      same((await t.rows()).map((r) => r[1]), ['Missing', 'Missing', 'Missing', 'Missing'], 'no sheet has a stamp yet');
+      await t.page.click('#abStamp');
+      same(/contract number and the resident engineer and the acceptance date/.test(t.said.at(-1)), true, 'the details are needed first');
+      await t.fill();
+      await t.page.click('#abSuggest');
+      same((await t.rows()).map((r) => r[2]), ['no', 'yes', 'yes', 'no'], 'changes filled in from the markups');
+      await shot(t, 'before');
+      await t.stamp();
+      same(await t.rows(), [['C-1', 'Yes', 'no', 'Ready'], ['C-2', 'Yes', 'yes', 'Ready'], ['C-3', 'Yes', 'yes', '1 open issue: RFI 7 not answered'], ['C-4', 'Yes', 'no', 'Ready']], 'every sheet is stamped; the one with an open issue still says so');
+      await shot(t, 'after');
+      const both = await t.stamps('both.pdf');
+      same(both.map((s) => s.slice(0, 2)), [[0, `${D}|No changes`], [1, `${D}|Has field changes`]], 'each page has one stamp with its own answer');
+      same(both[0][2][2] <= 1060 && both[0][2][1] >= 70, true, 'beside the title block, above what is drawn in the corner');
+      const [w, h] = [0, 1].map((i) => both[1][2][i + 2] - both[1][2][i]);
+      same(h > w, true, 'on a turned sheet it reads upright');
+      const s = JSON.parse(fs.readFileSync(t.setPath, 'utf8'));
+      same([s.asBuilt.contract, s.sheets.map((x) => x.versions[0].asBuilt)], ['SAMPLE-0427', ['no', 'yes', 'yes', 'no']], 'the details and answers are in the set');
+      // Changed details: stamps are brought up to date in place, never doubled.
+      await t.page.fill('#abContract', 'SAMPLE-0428'); await t.page.press('#abContract', 'Tab');
+      same((await t.rows())[3].slice(1), ['Needs updating', 'no', 'The stamp has a different contract number (SAMPLE-0427)'], 'a different contract number shows');
+      await t.stamp();
+      const again = await t.stamps('both.pdf');
+      same([again.length, again[0][1].split('|')[0], again[0][2]], [2, 'SAMPLE-0428', both[0][2]], 'the same stamp, in the same place, with the new number');
+      // The list, and the combined set.
+      await t.page.evaluate(() => { window.__out = {}; window.__exportSink = async (b, n) => { const { getDocument } = await import('/vendor/pdf.min.mjs'); const d = await getDocument({ data: b.slice() }).promise; window.__out[n] = [d.numPages, (await (await d.getPage(1)).getTextContent()).items.map((i) => i.str).join(' ')]; window.__raw = [...b]; }; });
+      await t.page.click('#abList');
+      await t.page.waitForFunction(() => window.__out['Sample Ave - as-built closeout.pdf']);
+      const list = await t.page.evaluate(() => window.__out['Sample Ave - as-built closeout.pdf'][1]);
+      same([/3 of 4 sheets are ready/.test(list), /Needs attention/.test(list), /RFI 7/.test(list)], [true, true, true], 'the list as a PDF');
+      if (process.env.SHOTS) fs.writeFileSync(path.join(process.env.SHOTS, 'list.pdf'), Buffer.from(await t.page.evaluate(() => window.__raw)));
+      await t.page.click('#abExport');
+      await t.page.waitForSelector('#setPdfDlg[open]');
+      await t.page.click('#spGo');
+      await t.page.waitForFunction(() => window.__out['Sample Ave.pdf']);
+      same(await t.page.evaluate(() => window.__out['Sample Ave.pdf'][0]), 4, 'combined into one PDF with every sheet');
+      if (process.env.SHOTS) fs.writeFileSync(path.join(process.env.SHOTS, 'set.pdf'), Buffer.from(await t.page.evaluate(() => window.__raw)));
+      // Removing them leaves the other markups.
+      await t.window();
+      await t.page.click('#abRemove');
+      await t.page.waitForFunction(() => /Removed/.test(document.querySelector('#abNote').textContent));
+      same([(await t.stamps('both.pdf')).length, (await t.rows()).map((r) => r[2])], [0, ['no', 'yes', 'yes', 'no']], 'stamps removed, answers kept');
+    },
+    revision: async () => {
+      const t = await open('revision');
+      await t.window(); await t.fill(); await t.page.click('#abSuggest'); await t.stamp(); await t.page.click('#abClose');
+      const q = t.file('C-4 Rev 1.pdf');
+      fs.writeFileSync(q, pdf([['C-4']]));
+      await t.page.evaluate((f) => { window.__devPick = () => [f]; document.querySelector('#hint').textContent = ''; }, q);
+      await t.page.click('#dsAdd');
+      await t.page.waitForSelector('#addDlg[open]');
+      await t.page.uncheck('#daReport', { force: true }).catch(() => {});
+      await t.page.selectOption('#daRows [data-f="sheetId"]', 'C-4');
+      await t.page.fill('#daRows [data-f="rev"]', '1'); await t.page.press('#daRows [data-f="rev"]', 'Tab');
+      await t.page.click('#addDlg button[value="ok"]');
+      await t.page.waitForFunction(() => /^Added/.test(document.querySelector('#hint').textContent));
+      same((await t.stamps('C-4 Rev 1.pdf')).length, 0, 'a new revision does not take over the old one\'s stamp');
+      await t.window();
+      same((await t.rows())[3], ['C-4', 'Missing', '', 'Rev 1 was added after Rev 0 was stamped, and has no stamp; Not marked as having changes or not'], 'and the list says so');
+    },
+    fails: async () => {
+      const t = await open('fails');
+      await t.window(); await t.fill(); await t.page.click('#abSuggest');
+      const c3 = t.bytes('c3.pdf');
+      let dead = (m) => /c3\.pdf$/.test(m.path || '');
+      await t.page.route('**/__host', (route) => { const m = route.request().postDataJSON(); return /^save/.test(m.cmd) && dead(m) ? route.fulfill({ json: { error: 'The disk is full.' } }) : route.continue(); });
+      const said = await t.stamp();
+      same([/c3\.pdf: .*disk is full/.test(said.at(-1)), c3.equals(t.bytes('c3.pdf'))], [true, true], 'a PDF that can\'t be saved is named, and is as it was');
+      same((await t.rows()).map((r) => r[1]), ['Yes', 'Yes', 'Missing', 'Yes'], 'the others are stamped, and the list shows the one left');
+      dead = () => false;
+      await t.stamp();
+      same([(await t.rows()).map((r) => r[1]), (await t.stamps('both.pdf')).length, (await t.stamps('c3.pdf')).length], [['Yes', 'Yes', 'Yes', 'Yes'], 2, 1], 'stamping again does only that one');
+      // The set itself can't be saved: no PDF is touched.
+      await t.page.fill('#abContract', 'OTHER'); await t.page.press('#abContract', 'Tab');
+      const was = ['both.pdf', 'c3.pdf', 'c4.pdf'].map(t.bytes);
+      dead = (m) => /planmarkset$/.test(m.path || '');
+      const n = t.said.length;
+      await t.page.click('#abStamp');
+      while (t.said.length < n + 2) await t.page.waitForTimeout(50);
+      same([/nothing was stamped/.test(t.said.at(-1)), ['both.pdf', 'c3.pdf', 'c4.pdf'].every((f, i) => was[i].equals(t.bytes(f)))], [true, true], 'if the set can\'t be saved, no sheet is stamped');
+    },
+    elsewhere: async () => {
+      const t = await open('elsewhere');
+      await t.window(); await t.fill(); await t.page.click('#abSuggest');
+      const was = t.bytes('c4.pdf');
+      // A coworker saves the sheet while it's being stamped.
+      let theirs = null;
+      await t.page.route('**/__host', (route) => { const m = route.request().postDataJSON(); if (m.cmd === 'save' && /c4\.pdf$/.test(m.path || '') && !theirs) { theirs = Buffer.concat([was, Buffer.from('\n% theirs\n')]); fs.writeFileSync(t.file('c4.pdf'), theirs); } return route.continue(); });
+      await t.stamp();
+      same([!!theirs, theirs?.equals(t.bytes('c4.pdf'))], [true, true], 'a sheet a coworker saves meanwhile is never written over');
+      same((await t.rows())[3][1], 'Missing', 'and is still on the list');
+      await t.page.unroute('**/__host');
+      // A coworker changed the set: theirs is opened, and nothing is stamped.
+      const s = JSON.parse(fs.readFileSync(t.setPath, 'utf8')); s.note = 'theirs';
+      await t.page.waitForTimeout(1100);
+      fs.writeFileSync(t.setPath, JSON.stringify(s));
+      const both = t.bytes('both.pdf');
+      await t.page.fill('#abContract', 'OTHER'); await t.page.press('#abContract', 'Tab');
+      await t.page.click('#abStamp');
+      await t.page.waitForFunction(() => !document.querySelector('#asBuiltDlg').open);
+      same([both.equals(t.bytes('both.pdf')), JSON.parse(fs.readFileSync(t.setPath, 'utf8')).note], [true, 'theirs'], 'a set changed by a coworker: theirs is opened and nothing is stamped');
+    },
+    unsaved: async () => {
+      const t = await open('unsaved');
+      await t.page.click('#dsList li.sheet >> text=C-4');
+      await t.page.waitForFunction(() => document.querySelector('#pages canvas, .page canvas'));
+      await t.page.waitForTimeout(500);
+      await t.page.keyboard.press('r');
+      const b = await (await t.page.$('.page')).boundingBox();
+      await t.page.mouse.move(b.x + 200, b.y + 200); await t.page.mouse.down(); await t.page.mouse.move(b.x + 300, b.y + 260, { steps: 5 }); await t.page.mouse.up();
+      await t.window(); await t.fill(); await t.page.click('#abSuggest');
+      same((await t.rows())[3][2], 'yes', 'markups not saved yet count as changes');
+      const was = t.bytes('c4.pdf');
+      await t.page.click('#abStamp');
+      await t.page.waitForTimeout(500);
+      same([/open with unsaved changes/.test(t.said.at(-1)), was.equals(t.bytes('c4.pdf')), (await t.stamps('both.pdf')).length], [true, true, 0], 'a sheet with unsaved changes stops it before anything is written');
+    },
+  };
+  try {
+    const only = process.argv.slice(2);
+    const list = Object.entries(cases).filter(([k]) => !only.length || only.includes(k));
+    // Three at a time: each has its own page, folder and set.
+    await Promise.all([0, 1, 2].map(async () => { for (let c; (c = list.shift());) try { await c[1](); } catch (e) { failed++; console.log(`FAIL ${c[0]}: ${e.message}`); } }));
+  } finally { await browser.close(); fs.rmSync(root, { recursive: true, force: true }); }
+  console.log(failed ? `${failed} failed` : 'All passed.');
+  process.exit(failed ? 1 : 0);
+})();

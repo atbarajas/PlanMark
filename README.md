@@ -1351,6 +1351,21 @@ right-click › Open With › PlanMark, or make PlanMark the default in Get Info
   **Compare** (overlays it on the current revision).
 - **⋯ › Stamp old revisions “SUPERSEDED”…** stamps every old revision in the set that isn't stamped
   yet, such as those in a set made in Bluebeam. Current sheets aren't touched.
+- **⋯ › As-built closeout…** stamps the set as-built and lists what each sheet still needs:
+  - Type the **contract number**, **resident engineer** and **acceptance date** once. They're kept in the set.
+  - Mark each sheet **Has field changes** or **No changes**. **Fill in changes from markups** suggests one
+    for each sheet not marked yet; look them over. A new revision has to be marked again.
+  - **Stamp** puts an as-built stamp with those details on the current revision of every sheet, saved in
+    its PDF. It goes in the nearest clear spot to the corner you pick. If a sheet has no clear spot,
+    PlanMark says which, so you can move the stamp. Stamping again brings old stamps up to date where
+    they are. **Remove stamps…** takes them off.
+  - **What it needs** shows sheets with no stamp, different contract details, open issues, no answer about
+    changes, or a new revision added after the old one was stamped. Click a sheet number to open it.
+  - **Save list as PDF…** saves the list. **Combine into one PDF…** makes the record set, with the
+    stamps and markups drawn into the sheets.
+  - PlanMark can't tell if the field changes were drawn correctly, and agencies differ in what they want
+    on an as-built: check yours. A signed sheet keeps its signature, but PDF apps then show that
+    something was added after signing.
 - **Arranging the list** (saved in the set):
   - **Group:** by **Category** (your own: Layout, Electrical, Details…), by **Discipline** (the
     sheet number's letters), or **None**. Click a group's heading to fold it.
@@ -2675,6 +2690,7 @@ wording you can change).
 - `src/icons.js`: every interface icon (Tabler Icons for generic controls, PlanMark's own for markup, measuring and PDF tools)
 - `src/estimate.js`: estimates (totals, the PDF quote, the workbook); `src/xlsx.js`: a small Excel (.xlsx) writer
 - `src/mcp.js`: the AI apps' protocol (MCP) and tool list; the tools are in `main.js`. `mac/mcp.swift` and `win/Mcp.cs`: the link and the `--mcp` relay
+- `src/asbuilt.js`: as-built closeout: the stamp, what each sheet still needs, and the clearest spot for it
 - `src/letter.js`: letters from review comments (RFI, plan check comments, punch list) as a PDF.
 - `src/sign.js`: digital signatures: incremental saves, signature fields and appearance, document time stamp fields, reading signatures (the apps sign and check them with the Mac Keychain (`mac/main.swift`) or the Windows certificate store (`win/Signing.cs`))
 - `src/cms.js`: builds PAdES signatures (CMS with the signing certificate attribute); the apps only sign its attributes with the digital ID's key
