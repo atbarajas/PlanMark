@@ -760,9 +760,9 @@ Tab `180` Enter, then double-click to close. It reads 1,000 sq ft.
   if it moved on the sheet. Markups made in Bluebeam or Foxit come along too. Bookmarks, page labels
   and links that pointed at an old sheet point at its new revision. It's one undo step.
 - **Totals count the new sheet only.** An old sheet kept behind it still has its markups, but they're left
-  out of the pay estimate, the Estimate, legends that count every page, and the totals of the Markups List
-  and the summary report, which say so where some are left out. The report marks their rows **Superseded sheet**. Filter the Markups List to the old sheet to
-  see its own totals. The Excel link's Totals still add up both.
+  out of the pay estimate, the Estimate, legends that count every page, and the totals of the Markups List,
+  the summary report and the Excel link, which say so where some are left out. The report marks their rows
+  **Superseded sheet**. Filter the Markups List to the old sheet to see its own totals.
 - For a drawing set whose sheets are separate files, use the Sets panel's **Add drawings** instead.
 
 ## Search the whole set
@@ -853,6 +853,9 @@ and one of its sheets showing, the estimate is kept with the set; otherwise it's
   A **Takeoff** sheet has one row per length, polylength, area, volume and count (ID, page, type,
   subject, label, quantity, unit, perimeter, depth, layer, status, assigned to, comment, and your
   markup columns), and a **Totals** sheet adds them up by subject and unit with live formulas.
+  A markup on an old sheet that Slip Sheet kept stays in Takeoff with your notes, but its unit says
+  **(superseded)**, so Totals don't count it again. A formula of your own that adds up the whole
+  Quantity column still does.
 - **PlanMark → Excel**: when markups change (drawn, moved, edited, undone), the workbook is written
   again a moment later. Excel can't take outside changes into a workbook it has open, so while it's
   open there PlanMark waits (the chip at the bottom says **Excel: close to update**) and writes it

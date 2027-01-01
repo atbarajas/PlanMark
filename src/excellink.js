@@ -476,7 +476,7 @@ const xml = (doc) => {
 
 // The workbook with PlanMark's takeoff in it. old: the linked workbook as it is now (null: a new
 // one). data: { pdf (the PDF's name), columns: [{ k, n, type, edit }] (fixed first, then the
-// markup columns), rows: [{ id, cells: { k: value } }] }.
+// markup columns), rows: [{ id, cells: { k: value }, old (on a superseded sheet: not in Totals) }] }.
 // Returns { bytes, left: [names of columns left out] } or { problem }.
 export async function writeLinked(old, data) {
   const fresh = !old;
@@ -604,13 +604,13 @@ export async function writeLinked(old, data) {
     const tput = new Map();
     const tAt = (r) => { if (!tput.has(r)) tput.set(r, new Map()); return tput.get(r); };
     tAt(0).set(0, { v: `Totals: ${data.pdf}`, s: 't' });
-    tAt(1).set(0, { v: 'Added up from the Takeoff sheet, by subject and unit. Point your own formulas here, or at the Takeoff sheet.', s: 'note' });
+    tAt(1).set(0, { v: `Added up from the Takeoff sheet, by subject and unit. Point your own formulas here, or at the Takeoff sheet.${data.rows.some((m) => m.old) ? ' Rows whose unit says (superseded) are on old sheets, and aren\'t added.' : ''}`, s: 'note' });
     ['Subject', 'Unit', 'Quantity', 'Markups'].forEach((n, i) => tAt(HEAD_ROW).set(i, { v: n, s: 'h', force: true }));
     const L = (k) => `${colName(colOf.get(k))}:$${colName(colOf.get(k))}`;
     const [S, Q, U] = [L('subject'), L('qty'), L('unit')];
     const keys = [];
     for (const m of data.rows) {
-      if (m.cells.qty === '' || m.cells.qty == null) continue;
+      if (m.old || m.cells.qty === '' || m.cells.qty == null) continue;
       const k = `${m.cells.subject ?? ''}\u0001${m.cells.unit ?? ''}`;
       if (!keys.includes(k)) keys.push(k);
     }

@@ -10269,6 +10269,22 @@ function xlTypeIn(parts, ref, text) {
   parts.set(path, new XMLSerializer().serializeToString(d));
 }
 
+test('Excel link: a markup on a superseded sheet keeps its row and notes, and Totals leave it out', async () => {
+  const w = await writeLinked(null, { pdf: 'Plan.pdf', columns: xlCols, rows: [xlRow('a1', 'Slab', 100)] });
+  const parts = await xlParts(w.bytes);
+  xlTypeIn(parts, 'Q4', 'my own note'); // (the person's own column, beside PlanMark's)
+  // Slip-sheeted: a1 is on the old sheet now, its copy b1 on the new one.
+  const rows = [{ ...xlRow('a1', 'Slab', 100, { unit: 'SF (superseded)', comment: 'typed note' }), old: true }, { ...xlRow('a2', 'Gone', 5, { unit: 'SF (superseded)' }), old: true }, xlRow('b1', 'Slab', 100)];
+  const w2 = await writeLinked(xlZip(parts), { pdf: 'Plan.pdf', columns: xlCols, rows });
+  const r = await readLinked(w2.bytes);
+  eq([r.rows.get('a1').type, r.rows.get('a1').comment, r.rows.get('a1').unit], ['Area', 'typed note', 'SF (superseded)'], 'not marked as deleted');
+  const first = await readXlsx(w2.bytes);
+  eq([first[3][0], first[3][16]], ['a1', 'my own note'], 'on the same row, beside the person\'s own note');
+  const t = (await xlParts(w2.bytes)).get('xl/worksheets/sheet2.xml');
+  eq((t.match(/SUMIFS/g) || []).length, 1, 'one total, Slab in SF: none for superseded rows');
+  ok(/aren't added/.test(t), 'and Totals says so');
+});
+
 test('Excel link: a new workbook reads back, and Excel edits are told from PlanMark\'s values', async () => {
   const rows = [xlRow('a1', 'Slab', 1200.5), xlRow('a2', 'Walk', 300, { status: 'Open', 'c:x2': '5' })];
   const w = await writeLinked(null, { pdf: 'Plan.pdf', columns: xlCols, rows });
