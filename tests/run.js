@@ -3733,13 +3733,22 @@ test('a page copied in another app, then certified for form fill-in only: saving
 test('a PDF whose markups came with the same ids says so once it has new ones, also when the copies are gone', async () => {
   const file = await withPageCopied(await exportPdf(await fetchBytes('../samples/form-test.pdf'), [base('rect', { id: 'box', rect: [100, 100, 200, 160] })]));
   const r = await importPdf(file, color);
-  eq([r.renamed.size, r.idsGiven], [1, false]);
+  eq([r.renamed.size, r.idsGiven], [1, true]);
   const saved = await importPdf(await exportPdf(r.bytes, r.items, { idsGiven: true }), color);
   eq([saved.renamed.size, saved.idsGiven], [0, true]);
-  eq((await importPdf(await exportPdf(r.bytes, r.items), color)).idsGiven, true, 'by any save, such as a drawing set\'s, that isn\'t told');
   const less = await importPdf(await exportPdf(saved.bytes, saved.items.filter((i) => i.id === 'box')), color);
   eq([less.items.length, less.idsGiven], [1, true]);
-  eq((await importPdf(await exportPdf(r.bytes, r.items, { idsAsWere: r.renamed, idsGiven: true }), color)).idsGiven, false, 'not where the ids are left as they were');
+  eq((await PDFDocument.load(await exportPdf(r.bytes, r.items, { idsAsWere: r.renamed, idsGiven: true }))).catalog.has(PDFName.of('PMIdsGiven')), false, 'not where the ids are left as they were');
+});
+test('a PDF certified for form fill-in only, with a name like a given one but each just once: filling its form adds nothing to the catalog', async () => {
+  const made = await PDFDocument.load(await exportPdf(await fetchBytes('../samples/form-test.pdf'), [base('rect', { id: 'box~copy2', rect: [100, 100, 200, 160] })]));
+  const file = await signFile(await made.save(), { lock: 'certify2' });
+  const r = await importPdf(file, color);
+  eq([r.renamed.size, r.idsGiven], [0, false]);
+  const keys = async (bytes) => (await PDFDocument.load(bytes, { updateMetadata: false })).catalog.keys().map(String).sort();
+  const filled = await appendChanges(file, await exportPdf(r.bytes, r.items, { looks: r.looks, idsGiven: r.idsGiven, formValues: { Inspector: 'Filled in' } }));
+  eq((await PDFDocument.load(filled)).getForm().getTextField('Inspector').getText(), 'Filled in');
+  eq(await keys(filled), await keys(file));
 });
 test('a page copied with a symbol of your own: its copy gets the same id every time, and a legend that picked it has both', async () => {
   const sym = { id: 'sy', type: 'symbol', page: 0, rect: [100, 100, 140, 120], box: [40, 20], from: [1, 0, 0, 1, 100, 120], fromRot: 0, opacity: 1, subject: 'Sign', parts: [

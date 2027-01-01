@@ -996,7 +996,7 @@ async function openBytesNow(bytes, name, handle, opts = {}) {
     lap('import');
     (res.assets || []).forEach(addAsset);
     Object.assign(state, {
-      readOnly: res.readOnly, crypt: res.crypt, idsGiven: res.renamed.size ? res.renamed : null, idsSaved: false, hadRepeats: res.renamed.size > 0 || res.idsGiven, fileName: name, fileHandle: handle, saveDir, fileStamp: null, diskSeen: null,
+      readOnly: res.readOnly, crypt: res.crypt, idsGiven: res.renamed.size ? res.renamed : null, idsSaved: false, hadRepeats: res.idsGiven, fileName: name, fileHandle: handle, saveDir, fileStamp: null, diskSeen: null,
       items: loadedItems(res.items.map(normalizeItem)), sel: null, draft: null, calloutFlow: null, countFlow: null, calibrating: null,
       layers: [], layerKeys: null, activeLayer: '', ocConfig: null, removedLayers: [], renamedLayers: [], layerStates: [], layerStateCur: '', layerStatesTouched: false,
       bookmarks: [], pageLabels: null, outlineDirty: false, labelsDirty: false, columns: mergeColumns(res.columns), formValues: {}, foreign: [], fsel: null, payItems: res.payItems || [], payItemsDirty: false, estimate: res.estimate || null, estimateDirty: false,
@@ -34437,7 +34437,7 @@ async function setsSetScale(sheets) {
         }
         await pdf.destroy();
         if (!changed) continue;
-        const out = await exportPdf(res.bytes, items, { getAsset, looks: res.looks });
+        const out = await exportPdf(res.bytes, items, { getAsset, looks: res.looks, idsGiven: res.idsGiven });
         const signed = (await readSignatures(bytes)).some((g) => g.signed);
         await writePath(path, signed ? await appendChanges(bytes, out) : res.crypt ? await encryptPdf(out, res.crypt) : out);
         set += changed;
@@ -34824,11 +34824,11 @@ async function loadSetPdf(path) {
   const pdf = await pdfjsLib.getDocument({ data: res.bytes.slice(), isEvalSupported: false }).promise;
   const sigs = await readSignatures(bytes);
   const signed = sigs.some((g) => g.signed);
-  return { sigLock: sigLockOf(sigs), bytes: res.bytes, items: res.items.map(normalizeItem), pdf, crypt: res.crypt, name: baseName(path), disk: signed ? bytes : null, was: bytes, looks: res.looks, planChanges: planFrom(res), payItems: res.payItems || [] };
+  return { sigLock: sigLockOf(sigs), bytes: res.bytes, items: res.items.map(normalizeItem), pdf, crypt: res.crypt, name: baseName(path), disk: signed ? bytes : null, was: bytes, looks: res.looks, idsGiven: res.idsGiven, planChanges: planFrom(res), payItems: res.payItems || [] };
 }
 async function setPdfBytes(d) {
   if (d.crypt && !d.crypt.owner && !d.crypt.perms.annotate) throw new Error(`${d.name} is password-protected and its security settings don't allow markups.`);
-  const out = await exportPdf(d.bytes, d.items, { getAsset, looks: d.looks, planChanges: d.planChanges });
+  const out = await exportPdf(d.bytes, d.items, { getAsset, looks: d.looks, idsGiven: d.idsGiven, planChanges: d.planChanges });
   // A signed sheet keeps its signatures: the changes are added at the end of the file.
   return d.disk ? appendChanges(d.disk, out) : d.crypt ? encryptPdf(out, d.crypt) : out;
 }
