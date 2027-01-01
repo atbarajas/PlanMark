@@ -533,7 +533,7 @@ export async function importPdf(bytes, colorFor, { password = '' } = {}) {
     }
   }
   assets.push(...await keptAssets(looks));
-  return { bytes: out, items, readOnly, crypt, assets, columns, listView, payItems, estimate, assemblies, stitch, planChanges, pageCount: doc.getPageCount(), foreignCount, looks, renamed };
+  return { bytes: out, items, readOnly, crypt, assets, columns, listView, payItems, estimate, assemblies, stitch, planChanges, idsGiven: doc.catalog.has(PMIDS), pageCount: doc.getPageCount(), foreignCount, looks, renamed };
 }
 
 // Pages copied or combined in another app bring the markups' names along, so one PDF can have two markups
@@ -569,13 +569,16 @@ export function ownIds(items) {
   return renamed;
 }
 
-// Whether this document has markups named by ownIds, now or since an earlier save.
-export const hadRepeats = (items) => items.some((it) => /~copy\d+~*$/.test(it.id));
+// Said in the PDF once it's saved with ids from ownIds, and for good: the markups may go, but someone can still have
+// it open, or a session started, from before.
+const PMIDS = PDFName.of('PMIdsGiven');
 
 // The markups as the file had them, under the ids they came with (renamed: from ownIds), for a save that may not
 // change any markup. Only where PlanMark writes an id, in annotations of its own: what people wrote is never looked
-// at, and other apps' annotations aren't touched. (Viewports: see viewportDict's caller.)
+// at, nor the names of their replies (any app's, so one can be just like a new id), and other apps' annotations
+// aren't touched. (Viewports: see viewportDict's caller.)
 function putBackIds(doc, renamed) {
+  const own = (s) => (renamed.has(s) ? renamed.get(s) : s);
   const back = (s) => {
     if (renamed.has(s)) return renamed.get(s);
     for (const [id, was] of renamed) if (String(s).startsWith(id) && /^(-|~\d)/.test(s.slice(id.length))) return was + s.slice(id.length); // (a part's: ab12~copy2-l0, ab12~copy2~0)
@@ -585,28 +588,29 @@ function putBackIds(doc, renamed) {
     const annots = page.node.lookupMaybe(ANNOTS, PDFArray);
     if (annots) for (let i = 0; i < annots.size(); i++) {
       const d = annots.lookupMaybe(i, PDFDict);
-      if (!d || !(d.has(PM) || d.has(PMREPLY))) continue;
+      if (!d || !(d.has(PM) || d.has(PMREPLY)) || (!d.has(PM) && isReplyNote(d))) continue;
+      let data = null; // (a markup's; a part of a symbol has its symbol's id with a number)
+      if (d.has(PM)) try { data = JSON.parse(decode(d.get(PM))); } catch { continue; /* not read: as it is */ }
+      const put = data && !data.symPart?.of ? own : back;
       for (const k of [N('NM'), PMOF]) {
         const v = d.lookup(k);
         if (!(v instanceof PDFString || v instanceof PDFHexString)) continue;
         const was = v.decodeText();
-        if (back(was) !== was) d.set(k, hexText(back(was)));
+        if (put(was) !== was) d.set(k, hexText(put(was)));
       }
       const group = d.lookupMaybe(N('GroupNesting'), PDFArray); // (its title, then its members' names)
       if (group) for (let n = 1; n < group.size(); n++) { const v = group.get(n); if (v instanceof PDFName) { const was = v.decodeText(); if (back(was) !== was) group.set(n, N(back(was))); } }
-      if (!d.has(PM)) continue;
-      try {
-        const it = JSON.parse(decode(d.get(PM)));
-        const was = JSON.stringify(it);
-        if (it.id != null) it.id = back(it.id);
-        if (it.symPart?.of) { // (a part of a symbol of your own: symbolAnnotItems)
-          if (it.group === `sym-${it.symPart.of}`) it.group = `sym-${back(it.symPart.of)}`;
-          it.symPart.of = back(it.symPart.of);
-          if (it.symbol?.id) it.symbol.id = back(it.symbol.id);
-        }
-        if (it.type === 'legend') for (const l of ['only', 'onlyOut', 'exclude']) if (Array.isArray(it[l])) it[l] = it[l].filter((id) => !renamed.has(id)); // (the copies weren't on its lists)
-        if (JSON.stringify(it) !== was) d.set(PM, hexText(JSON.stringify(it)));
-      } catch { /* not read: as it is */ }
+      if (!data) continue;
+      const it = data;
+      const was = JSON.stringify(it);
+      if (it.id != null) it.id = put(it.id);
+      if (it.symPart?.of) { // (a part of a symbol of your own: symbolAnnotItems)
+        if (it.group === `sym-${it.symPart.of}`) it.group = `sym-${back(it.symPart.of)}`;
+        it.symPart.of = back(it.symPart.of);
+        if (it.symbol?.id) it.symbol.id = back(it.symbol.id);
+      }
+      if (it.type === 'legend') for (const l of ['only', 'onlyOut', 'exclude']) if (Array.isArray(it[l])) it[l] = it[l].filter((id) => !renamed.has(id)); // (the copies weren't on its lists)
+      if (JSON.stringify(it) !== was) d.set(PM, hexText(JSON.stringify(it)));
     }
   }
 }
@@ -2817,7 +2821,7 @@ function storeAssets(doc, res, items = [], getAsset = null, { prunePhotos = fals
   }
 }
 
-export async function exportPdf(baseBytes, items, { getAsset, layers, layerStates, removeLayers, renameLayers, outline, pageLabels, columns, columnValue, listView, payItems, payColumn, estimate, assemblies, stitch, idsAsWere = null, planChanges, formValues, getFont, looks = null, pace = null } = {}) {
+export async function exportPdf(baseBytes, items, { getAsset, layers, layerStates, removeLayers, renameLayers, outline, pageLabels, columns, columnValue, listView, payItems, payColumn, estimate, assemblies, stitch, idsAsWere = null, idsGiven = false, planChanges, formValues, getFont, looks = null, pace = null } = {}) {
   // (pace: made a little at a time, so the screen keeps moving: gentle.js)
   const doc = await PDFDocument.load(baseBytes, { updateMetadata: false, parseSpeed: pace ? pace.speed : ParseSpeeds.Fastest });
   const ctx = doc.context;
@@ -2880,6 +2884,7 @@ export async function exportPdf(baseBytes, items, { getAsset, layers, layerState
   await applyForm(doc, items.filter((it) => it.type === 'field'), formValues, getFont);
   storeAssets(doc, res, items, getAsset, { prunePhotos: true });
   if (idsAsWere?.size) putBackIds(doc, idsAsWere);
+  else if (idsGiven) doc.catalog.set(PMIDS, doc.context.obj(true));
   forgetLayerKeys(doc); // (each annotation says its own layer now)
   // Form fields' looks are redrawn while saving (as new objects): the old ones go on the next save.
   // The stamps' PDF artwork (Snapshot, Snapshot Content, a signature saved as a PDF) is put in first:

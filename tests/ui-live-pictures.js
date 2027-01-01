@@ -284,6 +284,19 @@ function sync() {
       const again = JSON.parse(fs.readFileSync(path.join(DIR.A, 'Plan.pdf.planmark-session/session.json'), 'utf8'));
       check(!again.ended && again.id !== said1.id && again.sheets === 2 && again.pages === -1, 'saved and opened again: older versions are kept out of a new session too', JSON.stringify([again.pages, again.sheets]));
       await until(() => JSON.parse(fs.readFileSync(path.join(DIR.B, 'Plan.pdf.planmark-session/session.json'), 'utf8')).id === again.id);
+      // The copy deleted (its page stays), saved and opened again: nothing left to see it by, and still so.
+      await end(); await until(async () => !(await inSession('A')), 30000);
+      await page.A.evaluate(() => { const s = window.planmark.state; s.items = s.items.filter((i) => i.id !== 'pipe~copy2'); window.planmark.markDirty(); });
+      await page.A.evaluate(() => { window.planmarkHost.command('save'); });
+      check(await until(() => page.A.evaluate(() => !window.planmark.state.dirty)) && (await pipes('A')) === '0:pipe:120', 'the copy is deleted and that is saved', await pipes('A'));
+      await page.A.context().close(); await start('A'); await open('A');
+      check((await pipes('A')) === '0:pipe:120', 'opened again: one pipe');
+      const given = fs.readFileSync(path.join(DIR.A, 'Plan.pdf')); // (with ids of its own)
+      await page.A.evaluate(() => { window.planmarkHost.command('liveSession'); }); await name('A', 'Alex');
+      await until(() => inSession('A'));
+      const third = JSON.parse(fs.readFileSync(path.join(DIR.A, 'Plan.pdf.planmark-session/session.json'), 'utf8'));
+      check(third.id !== again.id && third.sheets === 2 && third.pages === -1, 'older versions are still kept out: one may have the PDF open from before', JSON.stringify([third.pages, third.sheets]));
+      await until(() => JSON.parse(fs.readFileSync(path.join(DIR.B, 'Plan.pdf.planmark-session/session.json'), 'utf8')).id === third.id);
       // The session started by an older PlanMark, on the PDF as it was: not joined.
       await page.B.context().close(); page.B = null;
       on.A = on.B = false;
@@ -296,6 +309,14 @@ function sync() {
       if (await page.B.locator('#liveStartDlg').isVisible()) await name('B', 'Riley');
       check(await until(() => said.B.some((t) => /older PlanMark/.test(t) && /Ask Alex/.test(t))) && !(await inSession('B')), 'an older PlanMark\'s session on such a PDF isn\'t joined, and it says why', said.B.join(' | '));
       check((await pipes('B')) === '0:pipe:200,1:pipe~copy2:200', 'its markups are as they were');
+      // Nor with the PDF saved here since: the older one may still have it from before.
+      await page.B.context().close(); page.B = null;
+      fs.writeFileSync(path.join(DIR.B, 'Plan.pdf'), given);
+      await start('B'); await open('B');
+      await until(() => page.B.locator('#liveBar').isVisible());
+      await page.B.click('#lvBarJoin');
+      if (await page.B.locator('#liveStartDlg').isVisible()) await name('B', 'Riley');
+      check(await until(() => said.B.some((t) => /older PlanMark/.test(t) && /Ask Alex/.test(t))) && !(await inSession('B')) && (await pipes('B')) === '0:pipe:120', 'nor with the PDF as it was saved since', said.B.join(' | '));
       on.A = on.B = true;
       for (const d of Object.values(DIR)) fs.writeFileSync(path.join(d, 'Plan.pdf'), plan);
     }

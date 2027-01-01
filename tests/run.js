@@ -3700,6 +3700,7 @@ test('a page copied in another app, then certified for form fill-in only: saving
     base('callout', { ...at, id: 'note', rect: [300, 100, 400, 140], text: 'See pipe~copy2', fontSize: 10, leaders: [{ id: 'a', tip: [250, 200] }] }),
     base('count', { ...at, id: 'hy', name: 'Hydrant', pts: [[50, 50], [80, 80]] }),
     base('cloudplus', { ...at, id: 'cl', rect: [300, 200, 400, 240], text: 'Revised', fontSize: 10, leaders: [], pts: [[100, 200], [200, 200], [200, 260], [100, 260]] }),
+    base('rect', { ...at, id: 'asked', rect: [420, 100, 480, 160], replies: [{ id: 'pipe~copy2', author: 'Pat', date: at.created, text: 'Is this the 8 inch?' }, { id: 'pipe~copy2-l0', author: 'Sam', date: at.created, text: 'Yes' }] }), // (replies from another app, named as it likes)
     { ...at, id: 'sy', type: 'symbol', page: 0, rect: [100, 100, 140, 120], box: [40, 20], from: [1, 0, 0, 1, 100, 120], fromRot: 0, opacity: 1, subject: 'Sign', parts: [{ ...part, type: 'rect', rect: [100, 100, 140, 120] }, { ...part, type: 'line', pts: [[100, 100], [140, 120]] }] },
     base('legend', { ...at, id: 'lg', rect: [300, 300, 400, 400], scope: 'page', only: ['pipe'] }),
   ];
@@ -3723,7 +3724,21 @@ test('a page copied in another app, then certified for form fill-in only: saving
   eq((await PDFDocument.load(kept)).getForm().getTextField('Inspector').getText(), 'Filled in');
   ok((await annots(await save({})))[1].join() !== (await annots(file))[1].join(), '(with the new ids they would be changed)');
   eq((await checks(kept)).map((g) => g.ok), [true]);
-  eq((await importPdf(kept, color)).items.map((i) => i.id), r.items.map((i) => i.id), 'opened again: the same ids as now');
+  const now = (await importPdf(kept, color)).items;
+  eq(now.map((i) => i.id), r.items.map((i) => i.id), 'opened again: the same ids as now');
+  const replies = (list) => list.filter((i) => i.replies).map((i) => i.replies.map((q) => [q.id, q.author, q.text].join(' ')));
+  eq(replies(now), replies(r.items), 'and every reply');
+  eq(replies(now)[0], ['pipe~copy2 Pat Is this the 8 inch?', 'pipe~copy2-l0 Sam Yes'], 'as written');
+});
+test('a PDF whose markups came with the same ids says so once it has new ones, also when the copies are gone', async () => {
+  const file = await withPageCopied(await exportPdf(await fetchBytes('../samples/form-test.pdf'), [base('rect', { id: 'box', rect: [100, 100, 200, 160] })]));
+  const r = await importPdf(file, color);
+  eq([r.renamed.size, r.idsGiven], [1, false]);
+  const saved = await importPdf(await exportPdf(r.bytes, r.items, { idsGiven: true }), color);
+  eq([saved.renamed.size, saved.idsGiven], [0, true]);
+  const less = await importPdf(await exportPdf(saved.bytes, saved.items.filter((i) => i.id === 'box')), color);
+  eq([less.items.length, less.idsGiven], [1, true]);
+  eq((await importPdf(await exportPdf(r.bytes, r.items, { idsAsWere: r.renamed, idsGiven: true }), color)).idsGiven, false, 'not where the ids are left as they were');
 });
 test('a page copied with a symbol of your own: its copy gets the same id every time, and a legend that picked it has both', async () => {
   const sym = { id: 'sy', type: 'symbol', page: 0, rect: [100, 100, 140, 120], box: [40, 20], from: [1, 0, 0, 1, 100, 120], fromRot: 0, opacity: 1, subject: 'Sign', parts: [

@@ -1,6 +1,6 @@
 import * as pdfjsLib from '../vendor/pdf.min.mjs';
 import {
-  importPdf, ownIds, hadRepeats, exportPdf, rewritePdf, flattenItems, unflattenPages, countFlattened, addOcrText, contentLayerNames, flattenForm, printPdf, combinePdfs,
+  importPdf, ownIds, exportPdf, rewritePdf, flattenItems, unflattenPages, countFlattened, addOcrText, contentLayerNames, flattenForm, printPdf, combinePdfs,
   listForeign, takeForeign, idsInUse, releaseLooks, editForeign, isoDate as pdfDateIso, readState,
   withLayerStates, readLayerProps, readLayerKeys, layerGroupShows, matchLayers, pageContentSizes, fieldsIntoPages, isPayColumn, payDataIn, pageUnit,
 } from './pdfio.js';
@@ -996,7 +996,7 @@ async function openBytesNow(bytes, name, handle, opts = {}) {
     lap('import');
     (res.assets || []).forEach(addAsset);
     Object.assign(state, {
-      readOnly: res.readOnly, crypt: res.crypt, idsGiven: res.renamed.size ? res.renamed : null, idsSaved: false, fileName: name, fileHandle: handle, saveDir, fileStamp: null, diskSeen: null,
+      readOnly: res.readOnly, crypt: res.crypt, idsGiven: res.renamed.size ? res.renamed : null, idsSaved: false, hadRepeats: res.renamed.size > 0 || res.idsGiven, fileName: name, fileHandle: handle, saveDir, fileStamp: null, diskSeen: null,
       items: loadedItems(res.items.map(normalizeItem)), sel: null, draft: null, calloutFlow: null, countFlow: null, calibrating: null,
       layers: [], layerKeys: null, activeLayer: '', ocConfig: null, removedLayers: [], renamedLayers: [], layerStates: [], layerStateCur: '', layerStatesTouched: false,
       bookmarks: [], pageLabels: null, outlineDirty: false, labelsDirty: false, columns: mergeColumns(res.columns), formValues: {}, foreign: [], fsel: null, payItems: res.payItems || [], payItemsDirty: false, estimate: res.estimate || null, estimateDirty: false,
@@ -1141,7 +1141,8 @@ const markupsChanged = () => state.itemsAtOpen !== undefined && (planChanged() |
 // Markups that came with one id each got their own on opening (idsGiven: ownIds in pdfio.js). In a PDF whose
 // markups may not be changed (its author's permissions, or a certification), a save of something else, such as
 // its form filled in, leaves them as the file has them: new ids would be a change to markups. Given again, the
-// same ones, each time it opens. idsSaved: the file has the new ones now.
+// same ones, each time it opens. idsSaved: the file has the new ones now. hadRepeats: it ever needed them (also in an
+// earlier opening).
 function idsHeld(d = state) {
   if (!d.idsGiven || d.idsSaved || withDoc(d, markupsChanged)) return false;
   const c = d.crypt;
@@ -24043,10 +24044,10 @@ async function liveSavedFirst(path) {
   return false;
 }
 
-// How many sheets the session's PDF has. Where markups came with one id (also in an earlier opening: someone can
+// How many sheets the session's PDF has. Where markups ever came with one id (hadRepeats: someone can
 // still have the PDF open from before it was saved), "pages" is a number no PDF has: older versions compare it
 // with their own copy and then don't join (they'd mix those markups up); "sheets" has it.
-const liveSheets = () => (state.idsGiven || hadRepeats(state.items) ? { pages: -1, sheets: state.pages.length } : { pages: state.pages.length });
+const liveSheets = () => (state.hadRepeats ? { pages: -1, sheets: state.pages.length } : { pages: state.pages.length });
 const sheetsOf = (info) => (Number.isInteger(info.sheets) ? info.sheets : info.pages);
 
 async function startLive() {
@@ -24296,8 +24297,8 @@ async function joinLive(info, host = false, client = newClientId()) {
   if (!host && !info.project && info.ended) { alert(`${info.host}'s live session on this PDF has ended. Reload the PDF to see everyone's changes.`); return; }
   // A PDF that came with the same markup id twice, in a session an older PlanMark started: there a change to
   // one of them lands on the other, or comes in as one more. (ids: this version saved the PDF with an id for
-  // each before it started.)
-  if (state.idsGiven && !info.ids && !info.project) {
+  // each before it started. Also where this copy has them already: the older one may have opened it before that.)
+  if (state.hadRepeats && !info.ids && !info.project) {
     const why = 'Some pages of this PDF were copied in another app, so some markups on them came with the same name. This live session was started by an older PlanMark, which mixes those up';
     if (!host) { alert(`${why}: quantities could go wrong for everyone.\n\nAsk ${info.host} to end the session, update PlanMark and start it again. Then reload this PDF and join.`); return; }
     if (!confirm(`${why}.\n\nOK: carry on hosting to get everyone's changes. Check the markups on the copied pages afterwards.\nCancel: don't carry on now.`)) return;
@@ -36857,7 +36858,7 @@ const DOC_KEYS = [
   'currentPage', 'dirty', 'layers', 'layerKeys', 'activeLayer', 'ocConfig', 'removedLayers', 'renamedLayers', 'layerStates', 'layerStateCur', 'layerStatesTouched',
   'bookmarks', 'pageLabels', 'outlineDirty', 'labelsDirty', 'columns', 'formValues', 'foreign', 'fsel',
   'crypt', 'fileStamp', 'editSeq', 'autoSeq', 'lastEditAt', 'diskSeen', 'saveDir', 'sigs', 'diskBytes', 'viewMode', 'fit',
-  'native', 'ocDefault', 'taking', 'sigLock', 'itemsAtOpen', 'idsGiven', 'idsSaved', 'planAtOpen', 'live', 'liveRemote', 'liveLeft', 'project', 'listView', 'stitch', 'takeEdits', 'looks',
+  'native', 'ocDefault', 'taking', 'sigLock', 'itemsAtOpen', 'idsGiven', 'idsSaved', 'hadRepeats', 'planAtOpen', 'live', 'liveRemote', 'liveLeft', 'project', 'listView', 'stitch', 'takeEdits', 'looks',
   'planChanges', // (its plan changes: see planchange.js)
   // Each PDF's own pay items, estimate and assemblies (2026-12-14: they weren't parked, so with two PDFs
   // open, switching tabs left the other PDF's list in front: pay items seemed gone, or the wrong list
@@ -36876,7 +36877,7 @@ const blankDoc = () => ({
   layers: [], layerKeys: null, activeLayer: '', ocConfig: null, removedLayers: [], renamedLayers: [], layerStates: [], layerStateCur: '', layerStatesTouched: false,
   bookmarks: [], pageLabels: null, outlineDirty: false, labelsDirty: false, columns: [], formValues: {}, foreign: [], fsel: null,
   crypt: null, fileStamp: null, editSeq: 0, autoSeq: 0, lastEditAt: 0, diskSeen: null, saveDir: null, sigs: [], diskBytes: null,
-  viewMode: openViewMode(), fit: null, native: null, ocDefault: null, taking: [], sigLock: null, itemsAtOpen: undefined, idsGiven: null, idsSaved: false, planAtOpen: undefined, takeEdits: null, looks: null,
+  viewMode: openViewMode(), fit: null, native: null, ocDefault: null, taking: [], sigLock: null, itemsAtOpen: undefined, idsGiven: null, idsSaved: false, hadRepeats: false, planAtOpen: undefined, takeEdits: null, looks: null,
   payItems: [], payItemsDirty: false, estimate: null, estimateDirty: false, assemblies: [], planChanges: null,
   multi: null, csel: null, textSel: null, overwriteStamp: null,
   saveAsName: '', saveAsFor: null,
@@ -40770,7 +40771,7 @@ const layerOpts = (d = state, set = dset) => ({
   stitch: d.stitch || undefined,
   planChanges: d.planChanges, // (undefined: couldn't be read, so the file's own stay)
   formValues: Object.keys(d.formValues).length ? d.formValues : undefined,
-  idsAsWere: idsHeld(d) ? d.idsGiven : null,
+  idsAsWere: idsHeld(d) ? d.idsGiven : null, idsGiven: !!d.hadRepeats,
   getFont: HOST ? fontFile : null, // installed fonts picked for fields made in PlanMark
 });
 const itemsToWrite = (d) => d.items.filter((it) => !(isTextBox(it) && it.type !== 'cloudplus' && !it.text && !it.leaders.length));
