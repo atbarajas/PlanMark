@@ -13133,6 +13133,71 @@ test('print sheets: left-out pages aren\'t inside the file; other apps\' markups
   }
 });
 
+test('print sheets: a printed, flattened or markup-free copy holds no photos, artwork copies or flattened markups to bring back', async () => {
+  const one = layoutSheets([{ w: 612, h: 792 }], { paper: { w: 612, h: 792 }, margins: {}, orient: 'auto', mode: 'scale', scale: 'actual' });
+  const latin = (b) => new TextDecoder('latin1').decode(b);
+  // Every word and every byte in the file, compressed or not.
+  const everything = async (bytes) => {
+    const doc = await PDFDocument.load(bytes, { updateMetadata: false });
+    let all = '';
+    const walk = (o) => {
+      if (o instanceof PDFString || o instanceof PDFHexString) all += `${o.decodeText()}\n`;
+      else if (o instanceof PDFRawStream) { walk(o.dict); all += latin(o.contents); try { all += latin(decodePDFRawStream(o).decode()); } catch { /* a picture */ } }
+      else if (o instanceof PDFDict) for (const [, v] of o.entries()) walk(v);
+      else if (o instanceof PDFArray) o.asArray().forEach(walk);
+    };
+    for (const [, o] of doc.context.enumerateIndirectObjects()) walk(o);
+    return all;
+  };
+  const png = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='), (c) => c.charCodeAt(0));
+  const assets = {
+    seal: { id: 'seal', kind: 'png', name: 'PRIVATE SEAL NAME', bytes: png },
+    photo: { id: 'photo', kind: 'photo', name: 'PRIVATE PHOTO NAME', bytes: new Uint8Array([0xff, 0xd8, 0xff, 0xe0, ...new TextEncoder().encode('PRIVATE PHOTO BYTES'), 0xff, 0xd9]) },
+  };
+  const getAsset = (id) => assets[id] || null;
+  const secret = { payItem: 'PRIVATE PAY', cols: { k: 'PRIVATE VALUE' }, comment: 'PRIVATE COMMENT', author: 'PRIVATE AUTHOR', photos: [{ id: 'photo' }], replies: [{ id: 'r1', author: 'Pat', date: '2026-10-29T12:00:00Z', text: 'PRIVATE REPLY' }] };
+  const now = [base('rect', { ...secret, id: 'n1', rect: [300, 300, 400, 400], fill: '#e03131' }), base('stamp', { id: 'n2', kind: 'image', asset: 'seal', rect: [300, 500, 400, 600] }), base('rect', { ...secret, id: 'n3', rect: [450, 300, 500, 400], hidden: true })];
+  const before = [base('rect', { ...secret, id: 'f1', rect: [50, 300, 150, 400], fill: '#e03131' }), base('stamp', { id: 'f2', kind: 'image', asset: 'seal', rect: [50, 500, 150, 600] })];
+  const columns = [{ id: 'k', name: 'PRIVATE COLUMN', type: 'text' }];
+  const first = await exportPdf(await blankPages(), before, { getAsset, columns });
+  const in1 = await importPdf(first, () => '#000');
+  const flat = await flattenItems(in1.bytes, in1.items, in1.items, { getAsset });
+  const work = await exportPdf(flat, now, { getAsset, columns });
+  eq((await countFlattened(work))[0], 2, 'the working PDF can bring its flattened markups back');
+  ok((await everything(work)).includes('PRIVATE PHOTO BYTES'), 'and has the photo');
+  const open = await importPdf(work, () => '#000');
+  const ink = async (bytes) => { // how much is drawn in each of the four places: flattened before (shape, stamp), markups now (shape, stamp)
+    const doc = await pdfjsLib.getDocument({ data: bytes.slice() }).promise;
+    const p = await doc.getPage(1);
+    const vp = p.getViewport({ scale: 1 });
+    const c = document.createElement('canvas'); c.width = vp.width; c.height = vp.height;
+    await p.render({ canvasContext: c.getContext('2d'), viewport: vp, annotationMode: pdfjsLib.AnnotationMode.DISABLE }).promise;
+    await doc.destroy();
+    return [[100, 350], [100, 550], [350, 350], [350, 550]].map(([x, y]) => { const d = c.getContext('2d').getImageData(x, vp.height - y, 1, 1).data; return d[0] + d[1] + d[2] < 700; });
+  };
+  for (const [what, o, seen] of [
+    ['flattened', {}, [true, true, true, true]], ['flattened, one page', { pages: [0] }, [true, true, true, true]],
+    ['drawing only', { markups: false }, [true, true, false, false]], ['drawing only, one page', { markups: false, pages: [0] }, [true, true, false, false]],
+    ['for paper', { bakeAnnots: true, pages: [0] }, [true, true, true, true]],
+  ]) {
+    const copy = await printPdf(open.bytes, open.items, { getAsset, ...o });
+    for (const [name, bytes] of [[what, copy], [`${what}, on sheets`, await imposePdf(copy, one, {})]]) {
+      eq([...new Set((await everything(bytes)).match(/PRIVATE [A-Z]+/g) || [])], [], `${name}: nothing private inside`);
+      eq(await countFlattened(bytes), {}, `${name}: nothing to unflatten`);
+      const un = await unflattenPages(bytes, [0]);
+      eq([un.items.length, un.melted], [0, 0], `${name}: unflattening brings nothing back`);
+      eq(await ink(bytes), seen, `${name}: what shows is still drawn`);
+    }
+    const into = await pageOps.addPagesTo(await blankPages(), copy, 'end');
+    eq([...new Set((await everything(into.bytes)).match(/PRIVATE [A-Z]+/g) || [])], [], `${what}, added to another PDF: nothing private inside`);
+  }
+  // One Bluebeam flattened: stays drawn, can't be brought back.
+  const bb = await fetchBytes('fixtures/bluebeam-melted.pdf');
+  ok((await countFlattened(bb))[0] > 0, 'Bluebeam\'s flattened markups can be unflattened');
+  const bbCopy = await printPdf(bb, [], {});
+  eq(await countFlattened(bbCopy), {}, 'not in the copy');
+});
+
 test('print sheets: shared resources, text boxes and arrows from other apps', async () => {
   const render = async (bytes) => {
     const doc = await pdfjsLib.getDocument({ data: bytes.slice(), isEvalSupported: false }).promise;
