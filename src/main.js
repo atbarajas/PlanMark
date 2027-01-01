@@ -854,6 +854,12 @@ function commit() {
     lastSplit = split;
   }
 }
+// What a step kept, put back (all but the PDF itself: its bytes are loaded after it).
+function putBack(s) {
+  state.items = JSON.parse(s.items);
+  state.planChanges = s.plan;
+  if (s.nav) { let st; let pm; [state.bookmarks, state.pageLabels, state.outlineDirty, state.labelsDirty, state.columns = state.columns, state.formValues = state.formValues, st, pm] = JSON.parse(s.nav); state.stitch = cleanStitch(st); if (state.project?.working && Array.isArray(pm)) state.project.pageMap = pm; } // (a checked-out copy: where its pages went, as at that step)
+}
 async function restore(from, to) {
   if (!from.length) return;
   // (a page change made before joining: undone now, this copy's sheets would no longer be the session's)
@@ -865,9 +871,7 @@ async function restore(from, to) {
   state.draft = null;
   to.push(snap());
   const s = from.pop();
-  state.items = JSON.parse(s.items);
-  state.planChanges = s.plan;
-  if (s.nav) { let st; let pm; [state.bookmarks, state.pageLabels, state.outlineDirty, state.labelsDirty, state.columns = state.columns, state.formValues = state.formValues, st, pm] = JSON.parse(s.nav); state.stitch = cleanStitch(st); if (state.project?.working && Array.isArray(pm)) state.project.pageMap = pm; } // (a checked-out copy: where its pages went, as at that step)
+  putBack(s);
   for (const p of state.pages) p.formKey = '';
   if (state.sel && !find(state.sel.id)) state.sel = null;
   if (s.bytes !== state.baseBytes) await loadDoc(s.bytes, true);
@@ -882,8 +886,10 @@ async function restore(from, to) {
 }
 // (a note being typed in, or a typing box left behind, is finished first: that can be an edit of its
 // own, which starts a new redo list, so the lists are taken only after it)
-const undo = () => { finishEdit(); return restore(undoStack, redoStack); };
-const redo = () => { finishEdit(); return restore(redoStack, undoStack); };
+// (Not in the middle of a page change: it's made from the PDF as it was when it started.)
+const midPageChange = () => { if (!pageOpsRunning) return false; $('#hint').textContent = 'One moment: the pages are being changed…'; return true; };
+const undo = () => { if (midPageChange()) return undefined; finishEdit(); return restore(undoStack, redoStack); };
+const redo = () => { if (midPageChange()) return undefined; finishEdit(); return restore(redoStack, undoStack); };
 
 // `refresh` just redraws the title and tabs (switching documents); otherwise d=true is an edit.
 function markDirty(d = true, refresh = false) {
@@ -938,9 +944,11 @@ function docJobEnd() { docJobs = Math.max(0, docJobs - 1); if (!docJobs) { docJo
 async function whenDocIdle() { while (docJobs) await new Promise((r) => docIdleWaiters.push(r)); }
 // Holds the tabs until the function it returns is called (once: calling it again does nothing).
 function holdDoc(what) {
+  const was = docJob;
   docJobStart(what);
   let held = true;
-  return () => { if (held) { held = false; docJobEnd(); } };
+  // (held inside another job, e.g. a seal stamped while signing: that one's name again afterwards)
+  return () => { if (held) { held = false; docJobEnd(); if (docJobs && docJob === what) docJob = was; } };
 }
 // After a window of settings was open: the PDF it was opened for, in front again (one opened from
 // Finder or File Explorer meanwhile comes to the front). False, and said, if it can't be.
@@ -14597,27 +14605,37 @@ function movePage(from, to) {
 // Page edits run one after another: each reloads the document, and two at once would collide.
 let pageOpQueue = Promise.resolve();
 function pageOp(label, fn, focusPage = null, need = 'modify') {
-  pageOpQueue = pageOpQueue.then(() => runPageOp(label, fn, focusPage, need), () => runPageOp(label, fn, focusPage, need));
+  const tab = active; // (the PDF it's for, whichever is in front when its turn comes)
+  const go = () => runPageOp(tab, label, fn, focusPage, need);
+  pageOpQueue = pageOpQueue.then(go, go);
   return pageOpQueue;
 }
-async function runPageOp(label, fn, focusPage = null, need = 'modify') {
+async function runPageOp(tab, label, fn, focusPage, need) {
   if (benchBusy()) return;
   pageOpsRunning++;
-  try { return await runPageOpNow(label, fn, focusPage, need); } finally { pageOpsRunning--; }
+  try { return await runPageOpNow(tab, label, fn, focusPage, need); } finally { pageOpsRunning--; }
 }
-async function runPageOpNow(label, fn, focusPage, need) {
+async function runPageOpNow(tab, label, fn, focusPage, need) {
+  const NOT_DONE = 'Not done: another PDF came to the front first. Try again.';
+  if (active !== tab) { $('#hint').textContent = NOT_DONE; return; }
   if (state.project?.old) { alert('This is an earlier version of a project drawing, to look at. To change the drawing, check it out (Projects panel).'); return; }
   if (state.live && state.project) { alert('To change the drawing itself (its pages, its content), check it out in the Projects panel, then Edit pages: everyone keeps the same pages meanwhile. Markups are fine.'); return; }
   if (state.live) { alert('Page changes (rotating, adding or removing pages, editing the drawing itself) wait until the live session ends, so everyone keeps the same pages. Markups are fine.'); return; }
   if (!(await allowed(need))) return;
   if (!wordsAllIn()) { $('#hint').textContent = WORDS_WAITING; return; }
+  if (active !== tab) { $('#hint').textContent = NOT_DONE; return; } // (a password was asked for meanwhile)
   endFlows();
   state.draft = null;
+  // This PDF stays in front until it's done: the new pages and the markups on them go into the one in
+  // front (Ctrl+Tab works behind "busy" too, and a file can be opened from Finder or File Explorer).
+  const release = holdDoc(label);
+  let base = null;
+  let T = null;
   busy(label);
   try {
     // (Its pages move the bookmarks and labels along. Another tab in front by then: not that one's pages.)
-    if (!await navReady()) { $('#hint').textContent = 'Not done: another PDF came to the front first. Try again.'; return; }
-    const base = await settledBase();
+    if (!await navReady()) { $('#hint').textContent = NOT_DONE; return; }
+    base = await settledBase();
     liveOutFlush();
     begin();
     const r = await fn(base); // (sameDrawing: it leaves what the pages show as it is: see drawings)
@@ -14634,12 +14652,12 @@ async function runPageOpNow(label, fn, focusPage, need) {
     if (state.project?.working && state.project.pageMap) state.project.pageMap = projPageMap(state.project.pageMap, r.remap, state.pages.length);
     state.items = r.remap(state.items);
     const sameItems = JSON.stringify(state.items) === wasItems; // (none moved, flattened, brought back…)
-    const T = liveOut.get(active); // (nothing noted while it loads: a step can end meanwhile)
+    T = liveOut.get(active); // (nothing noted while it loads: a step can end meanwhile)
     if (T) T.hold = true;
     state.stitch = remapStitch(state.stitch, r.remap); // (its regions and match lines move with their pages)
     state.planChanges = planAfterPages(plan, r);
     if (state.sel && !find(state.sel.id)) state.sel = null;
-    await loadDoc(r.bytes, true);
+    if (!await loadDoc(r.bytes, true)) throw new Error('The changed PDF couldn\'t be shown.');
     const same = samePages && sameItems && size() === wasSize;
     drawings.set(state.baseBytes, { sheets: same ? drawingOf(base).sheets : {}, edit: {} });
     if (T) T.hold = false;
@@ -14649,10 +14667,14 @@ async function runPageOpNow(label, fn, focusPage, need) {
     if (focusPage !== null) scrollToPage(focusPage);
     return true; // (done: pageOp's promise says so)
   } catch (err) {
+    // The changed PDF couldn't be read: its markups, labels and bookmarks go back to the pages still here.
+    if (pending && state.baseBytes === base) { putBack(pending); renderAll(); }
     pending = null;
     console.error(err);
     alert(`Couldn't change the pages.\n\n${err.message || err}`);
   } finally {
+    if (T) T.hold = false;
+    release();
     busy(null);
   }
 }
