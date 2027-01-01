@@ -113,62 +113,24 @@ export function traceAs(items, it, want) {
   return g;
 }
 
-// Where the words of `m`, made from `it`, go so that they can be read: markups on one trace would have
-// theirs in the same place. Beside the line when they'd sit on it, each below the last. The way from their
-// usual place (lblOff), or null to leave them there. Words stay where they are if the user moves them.
+// ---- where the words go ----
+// Markups on one trace would have their words in the same place, and a narrow area's edges run through the
+// line's own. placeLabels finds each a place where it can be read: clear of the other words, the lines and
+// edges of this trace, and the dashed lines that lead to words once they're away from their usual place.
 const middle = (pts) => [0, 1].map((k) => pts.reduce((t, p) => t + p[k], 0) / pts.length);
-export function clearLabel(items, it, m, rot) {
-  const fs = labelSizeOf(m);
-  const { U, V } = axes(rot);
-  const dot = (a, b) => a[0] * b[0] + a[1] * b[1];
-  const line = LINES.has(m.type);
-  // (a curved side's points count too, as where the words sit does)
-  const spot = (x) => (line ? x.pts[x.pts.length - 1] : middle(bentPoints(x.pts, x.bend, true)));
-  const at = spot(m);
-  const here = items.filter((x) => x.page === m.page && x.id !== m.id && !x.hideLabel && (line ? LINES : SHAPES).has(x.type) && x.pts?.length > 1 && dist(spot(x), at) < 1 && (!line || dist(x.pts[x.pts.length - 2], m.pts[m.pts.length - 2]) < 1)); // (the ones already there)
-  const step = 1.14 * fs * here.length; // (a line of words; any more, and the second would get a dashed line back)
-  if (line) { // (its words run along its last side: further off that side)
-    if (!here.length) return null;
-    const [a, b] = m.pts.slice(-2); const L = dist(a, b) || 1;
-    let n = [-(b[1] - a[1]) / L, (b[0] - a[0]) / L];
-    if (dot(n, V) < -1e-6 || (Math.abs(dot(n, V)) <= 1e-6 && dot(n, U) > 0)) n = [-n[0], -n[1]];
-    // (the first free place: theirs may have stepped aside for an area's edge, see stepAside)
-    const taken = here.map((x) => dot(x.lblOff || [0, 0], n));
-    let k = 0;
-    for (let t; (t = taken.find((v) => Math.abs(v - k) < 1.13 * fs)) !== undefined;) k = t + 1.14 * fs;
-    return k ? [n[0] * k, n[1] * k] : null;
-  }
-  const off = [-V[0] * step, -V[1] * step];
-  if (traceKind(it) === 'line') {
-    const path = bentPoints(it.pts, it.type === 'measure' ? null : it.bend);
-    let near = null;
-    for (let i = 1; i < path.length; i++) {
-      const [a, b] = [path[i - 1], path[i]]; const d = [b[0] - a[0], b[1] - a[1]]; const L = Math.hypot(...d);
-      if (!(L > SAME)) continue;
-      const t = Math.max(0, Math.min(1, dot([at[0] - a[0], at[1] - a[1]], d) / (L * L)));
-      const away = dist(at, [a[0] + d[0] * t, a[1] + d[1] * t]);
-      if (!near || away < near.away) near = { away, n: [-d[1] / L, d[0] / L] };
-    }
-    const w = Math.max(...[m, ...here].map((x) => textWidth(measureInfo(items, x)?.label || '', labelSizeOf(x)))) / 2;
-    if (near) {
-      let { n } = near; // (the side that's lower on the sheet, or to the right of a line straight up)
-      if (dot(n, V) > 1e-6 || (Math.abs(dot(n, V)) <= 1e-6 && dot(n, U) < 0)) n = [-n[0], -n[1]];
-      const half = Math.max(...[m, ...here].map((x) => dist(x.pts[0], x.pts[x.pts.length - 1]))) / 2; // (a strip's end is its width; the widest one's, and the longest words', so they stay in order)
-      const clear = half + Math.abs(dot(n, U)) * w + Math.abs(dot(n, V)) * fs + 2;
-      if (near.away < clear) { off[0] += n[0] * clear; off[1] += n[1] * clear; }
-    }
-  }
-  return Math.hypot(...off) > 0.5 ? off : null;
-}
-
-// The words' own box (no margins) of a markup as it's drawn: its corners, in order, or null without words.
-function wordsBox(items, it, rot) {
-  const t = primitives(it, { items, rot }).find((p) => p.mlabel);
+const plus = (p, q) => [p[0] + q[0], p[1] + q[1]];
+const LEAD = 8; // (words further than this from their usual place get a dashed line: shapes.js)
+const pathOf = (m) => bentPoints(m.pts, m.type === 'measure' ? null : m.bend, SHAPES.has(m.type));
+const sidesOf = (m) => { const p = pathOf(m); const s = p.slice(1).map((q, i) => [p[i], q]); return SHAPES.has(m.type) ? [...s, [p[p.length - 1], p[0]]] : s; };
+// The words of a markup at their usual place: that place, their box's corners in order (no margins), and
+// which way is up for them. Null without words.
+function wordsOf(items, it, rot) {
+  const t = primitives({ ...it, lblOff: undefined }, { items, rot }).find((p) => p.mlabel);
   if (!t) return null;
   const [u0, u1] = [Math.min(...t.lines.map((l) => l.u)), Math.max(...t.lines.map((l) => l.u + textWidth(l.s, t.fs)))];
   const [v0, v1] = [Math.min(...t.lines.map((l) => l.v)), Math.max(...t.lines.map((l) => l.v)) + 0.75 * t.fs];
   const M = t.M;
-  return { up: [M[2], M[3]], box: [[u0, v0], [u1, v0], [u1, v1], [u0, v1]].map(([u, v]) => [M[0] * u + M[2] * v + M[4], M[1] * u + M[3] * v + M[5]]) };
+  return { home: [M[4], M[5]], w: u1 - u0, up: [M[2], M[3]], box: [[u0, v0], [u1, v0], [u1, v1], [u0, v1]].map(([u, v]) => [M[0] * u + M[2] * v + M[4], M[1] * u + M[3] * v + M[5]]) };
 }
 // Do two convex shapes (boxes, or a line's two ends) come closer than `gap`?
 function touch(a, b, gap) {
@@ -182,31 +144,92 @@ function touch(a, b, gap) {
   });
   return !apart(a, b) && !apart(b, a);
 }
-// A narrow area made from a line can have its edge through the line's own words. How far those (and the
-// words of any lengths made with it, `made` being all that was made from `it`) go further off the line to be
-// read: [x, y] to add to their lblOff, or null to leave them, as when the user has put them somewhere.
-export function stepAside(items, it, made, rot) {
-  if (traceKind(it) !== 'line' || it.hideLabel) return null;
-  const pathOf = (m) => bentPoints(m.pts, m.type === 'measure' ? null : m.bend, SHAPES.has(m.type));
-  const sides = (pts, closed) => pts.slice(closed ? 0 : 1).map((p, i) => [closed ? pts[(i + pts.length - 1) % pts.length] : pts[i], p]);
-  const edges = made.filter((m) => SHAPES.has(m.type)).flatMap((m) => sides(pathOf(m), true));
-  const moving = [it, ...made.filter((m) => LINES.has(m.type))];
-  const words = moving.map((m) => wordsBox(items, m, rot)).filter(Boolean);
-  const gap = 1; // (pt, between words and an edge)
-  if (!words.length || !words.some((w) => edges.some((e) => touch(w.box, e, 0)))) return null;
-  const line = pathOf(it);
-  const [a, b] = it.type === 'measure' ? it.pts : line.slice(-2); const L = dist(a, b);
-  if (!(L > SAME)) return null;
-  const d = [(b[0] - a[0]) / L, (b[1] - a[1]) / L];
-  if (it.lblOff && Math.abs(it.lblOff[0] * d[0] + it.lblOff[1] * d[1]) > 0.5) return null; // (put there by the user)
-  let n = [-d[1], d[0]];
-  if (n[0] * words[0].up[0] + n[1] * words[0].up[1] < 0) n = [-n[0], -n[1]];
-  const others = items.filter((x) => x.page === it.page && !moving.includes(x) && (LINES.has(x.type) || made.includes(x)) && !x.hideLabel && x.pts?.length > 1 && dist(x.pts[x.pts.length - 1], it.pts[it.pts.length - 1]) < 1).map((x) => wordsBox(items, x, rot)?.box).filter(Boolean);
-  const inWay = [...edges, ...sides(line), ...others];
-  const most = 3 * labelSizeOf(it);
-  for (let k = 0.5; k <= most; k += 0.5) {
-    const at = words.map((w) => w.box.map((p) => [p[0] + n[0] * k, p[1] + n[1] * k]));
-    if (!at.some((w) => inWay.some((e) => touch(w, e, gap)))) return [n[0] * k, n[1] * k];
+// Places the words of `made` (all made from `it`, and already in `items`): sets their lblOff. Returns the
+// line's own new lblOff, or null to leave its words where they are, as when the user put them somewhere or
+// it can't be changed (still).
+export function placeLabels(items, it, made, rot, still = false) {
+  const { U, V } = axes(rot);
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1];
+  const GAP = 1;
+  const isLine = (x) => LINES.has(x.type);
+  const end = (x) => x.pts[x.pts.length - 1];
+  const spot = (x) => middle(bentPoints(x.pts, x.bend, true)); // (a curved side's points count too, as where the words sit does)
+  const all = [it, ...made];
+  // (what's on this trace already, from an earlier time)
+  const ends = (x, l) => sidesOf(x).some(([p, q]) => dist(middle([p, q]), end(l)) < 1); // (an area along l: its square end is at l's)
+  const same = (x, m) => (isLine(x) && isLine(m) ? dist(end(x), end(m)) < 1 && dist(x.pts[x.pts.length - 2], m.pts[m.pts.length - 2]) < 1 : isLine(m) ? ends(x, m) : !isLine(x) && dist(spot(x), spot(m)) < 1);
+  const before = items.filter((x) => x.page === it.page && x.pts?.length > 1 && !x.alignment && !all.includes(x) && (isLine(x) || SHAPES.has(x.type)) && all.some((m) => same(x, m)));
+  const words = new Map([...all, ...before].map((x) => [x, wordsOf(items, x, rot)]));
+  const sides = [...all, ...before].flatMap(sidesOf);
+  const placed = []; // the words with a place: { box, lead }
+  const at = (x, off) => { const w = words.get(x); return { box: w.box.map((p) => plus(p, off)), lead: Math.hypot(...off) > LEAD ? [w.home, plus(w.home, off)] : null }; };
+  const put = (x, off) => { if (words.get(x)) placed.push(at(x, off)); };
+  const clear = (a, leads = true) => !sides.some((s) => touch(a.box, s, GAP)) && !placed.some((b) => touch(a.box, b.box, GAP) || (leads && ((b.lead && touch(a.box, b.lead, GAP)) || (a.lead && touch(a.lead, b.box, GAP)))));
+  // The nearest clear place to `base` (clear of `lines` too): so far along `x` and `y`, each with its cost.
+  const nearest = (m, base, x, y, xs, ys, lines = []) => {
+    const tries = xs.flatMap(([a, ca]) => ys.map(([b, cb]) => ({ off: [base[0] + x[0] * a + y[0] * b, base[1] + x[1] * a + y[1] * b], cost: ca + cb }))).sort((p, q) => p.cost - q.cost);
+    const off = (t) => lines.some((l) => touch(at(m, t.off).box, l, GAP));
+    return (tries.find((t) => clear(at(m, t.off)) && !off(t)) || tries.find((t) => clear(at(m, t.off), false) && !off(t)))?.off;
+  };
+  const steps = (to, by, back) => { const out = []; for (let k = 0; k <= to; k += by) { out.push([k, k]); if (k && back !== undefined) out.push([-k, k + back]); } return out; };
+  const along = (w) => [[0, 0], ...[0.6, 1.1].flatMap((k) => [[k * w, k * w * 1.2], [-k * w, k * w * 1.2]])];
+
+  // Where an area's words start from: the middle of it, or beside the line when they'd sit on that (on the
+  // side that's lower on the sheet, or to the right of a line straight up).
+  const fromLine = traceKind(it) === 'line';
+  const baseOf = (m) => {
+    if (!fromLine) return [0, 0];
+    const c = spot(m); const fs = labelSizeOf(m);
+    let near = null;
+    for (const [a, b] of sidesOf(it)) {
+      const d = [b[0] - a[0], b[1] - a[1]]; const L = Math.hypot(...d);
+      if (!(L > SAME)) continue;
+      const t = Math.max(0, Math.min(1, dot([c[0] - a[0], c[1] - a[1]], d) / (L * L)));
+      const away = dist(c, [a[0] + d[0] * t, a[1] + d[1] * t]);
+      if (!near || away < near.away) near = { away, n: [-d[1] / L, d[0] / L] };
+    }
+    if (!near) return [0, 0];
+    let { n } = near;
+    if (dot(n, V) > 1e-6 || (Math.abs(dot(n, V)) <= 1e-6 && dot(n, U) < 0)) n = [-n[0], -n[1]];
+    const shapes = [...made, ...before].filter((x) => SHAPES.has(x.type));
+    const half = Math.max(...shapes.map((x) => dist(x.pts[0], end(x)))) / 2; // (a strip's end is its width)
+    const off = half + (Math.abs(dot(n, U)) * words.get(m).w) / 2 + Math.abs(dot(n, V)) * fs + 2;
+    return near.away < off ? [n[0] * off, n[1] * off] : [0, 0];
+  };
+  const shapes = made.filter((m) => SHAPES.has(m.type) && words.get(m)).map((m) => ({ m, base: baseOf(m) }));
+  for (const x of before) put(x, x.lblOff || [0, 0]);
+
+  // The line's own words first: off the line, only if something is in their way.
+  let moved = null;
+  const mine = words.get(it);
+  const now = it.lblOff || [0, 0];
+  let n = null; let d = null;
+  if (fromLine && mine) {
+    const s = sidesOf(it); const [a, b] = it.type === 'measure' ? it.pts : s[s.length - 1]; const L = dist(a, b) || 1;
+    d = [(b[0] - a[0]) / L, (b[1] - a[1]) / L];
+    n = [-d[1], d[0]];
+    if (dot(n, mine.up) < 0) n = [-n[0], -n[1]];
+    const leads = shapes.map(({ m, base }) => [words.get(m).home, plus(words.get(m).home, base)]).filter(([p, q]) => dist(p, q) > LEAD);
+    const edges = [...leads, ...made.filter((m) => SHAPES.has(m.type)).flatMap(sidesOf)];
+    const own = Math.abs(dot(now, d)) > 0.5; // (the user put them there)
+    if (!still && !own && edges.some((e) => touch(at(it, now).box, e, GAP))) {
+      moved = nearest(it, now, d, n, along(mine.w), steps(3 * labelSizeOf(it), 0.5, 4), leads) || null;
+    }
   }
-  return null;
+  put(it, moved || now);
+
+  const give = (m, off) => { if (off && Math.hypot(...off) > 0.5) m.lblOff = off; put(m, off || [0, 0]); };
+  // (two in one open place: one over the other about the middle, so neither needs a dashed line)
+  if (shapes.length === 2 && shapes.every((s) => !Math.hypot(...s.base)) && !before.some((x) => SHAPES.has(x.type)) && fromLine) {
+    const up = (0.57 * (labelSizeOf(shapes[0].m) + labelSizeOf(shapes[1].m))) / 2;
+    shapes.forEach((s, i) => give(s.m, [V[0] * (i ? -up : up), V[1] * (i ? -up : up)]));
+  } else for (const { m, base } of shapes) give(m, nearest(m, base, U, [-V[0], -V[1]], along(words.get(m).w), steps(8 * labelSizeOf(m), 0.57 * labelSizeOf(m))));
+  for (const m of made.filter((x) => isLine(x) && words.get(x))) {
+    const s = sidesOf(m); const [a, b] = m.type === 'measure' ? m.pts : s[s.length - 1]; const L = dist(a, b) || 1;
+    const u = [(b[0] - a[0]) / L, (b[1] - a[1]) / L];
+    let v = [-u[1], u[0]];
+    if (dot(v, words.get(m).up) < 0) v = [-v[0], -v[1]];
+    give(m, nearest(m, [0, 0], u, v, along(words.get(m).w), steps(8 * labelSizeOf(m), 0.5, 4)));
+  }
+  return moved;
 }

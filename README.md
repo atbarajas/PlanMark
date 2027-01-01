@@ -172,7 +172,7 @@ excavation (a width and a depth); an outline becomes the length around it, or a 
 name, color and pay item, and shows its quantity as you type. **+ Add another** makes several at once, and one
 Undo takes them all away. Select several lines to do them together.
 - The trace isn't changed, and what's made doesn't follow it: move or reshape the line, and the others stay.
-  (Only the line's label steps aside when a new edge would run through it.)
+  (Only the line's label steps aside when a new edge would run through it, unless you've placed it yourself.)
 - An area made from a line is the line's length times the width, at corners and curves too.
 - A slope on a line carries over to its areas and lengths. Volumes are measured in plan.
 - On a pay item, each gets the trace's **Installed** month, or this month if the trace isn't on an item.

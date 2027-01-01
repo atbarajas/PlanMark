@@ -34,7 +34,7 @@ import { primsToSvg, pushSharpView, popSharpView } from './render-svg.js';
 import { formLayout, formStampPrims, formNaturalRect, reviewStampItem, STAMP_STYLES, lineDefaults, REVIEW_ACTIONS, formAsks, formFaces } from './formstamp.js';
 import { setStampFontListener, loadStampFonts } from './stampfonts.js';
 import { layoutSheets, imposePdf, PAPERS } from './printlayout.js';
-import { traceKind, traceAs, clearLabel, stepAside } from './reuse.js';
+import { traceKind, traceAs, placeLabels } from './reuse.js';
 import { pageDimensions, dimensionsNear, verifyResult, checkTakeoff, nearestStandard, scaleNotes, sheetScaleGuess, scaleBars, vectorSegments, dimensionReadings, dimensionScale, checkScale } from './scalecheck.js';
 import { proposeViews } from './viewscales.js';
 import { redactChecked, cutWords } from './textcheck.js';
@@ -28364,17 +28364,12 @@ async function openReuse(picked) {
     // (under their trace, so the line can still be clicked)
     src.forEach((it, i) => sets.forEach((x) => {
       const m = x.made[i];
-      const off = clearLabel(state.items, it, m, state.pages[it.page].rotate);
-      if (off) m.lblOff = off;
       state.items.splice(state.items.findIndex((o) => o.id === it.id), 0, m);
     }));
-    // (the line's own words, clear of a new edge that would run through them)
+    // (words where they can be read: the line's own step aside for a new edge, if it can be changed)
     src.forEach((it, i) => {
-      const mine = sets.map((x) => x.made[i]);
-      const by = takeEditable(it) && stepAside(state.items, it, mine, state.pages[it.page].rotate);
-      if (!by) return;
-      for (const m of [it, ...mine.filter((x) => traceKind(x) === 'line')]) m.lblOff = [(m.lblOff?.[0] || 0) + by[0], (m.lblOff?.[1] || 0) + by[1]];
-      it.modified = nowIso();
+      const to = placeLabels(state.items, it, sets.map((x) => x.made[i]), state.pages[it.page].rotate, !takeEditable(it));
+      if (to) { it.lblOff = to; it.modified = nowIso(); }
     });
     commit();
     const made = sets.flatMap((x) => x.made);
