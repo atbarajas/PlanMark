@@ -4021,15 +4021,19 @@ export async function printPdf(baseBytes, items, { pages, markups = true, drawin
   }
   forgetLayerKeys(doc);
   for (const key of WORKING_LISTS) doc.catalog.delete(PDFName.of(key));
-  // (and Bluebeam's copy of the columns, unless another app's markup left on a page has values in them)
-  const inColumns = (pg) => { const a = pg.node.lookupMaybe(ANNOTS, PDFArray); return (a?.asArray() || []).some((r) => { const d = doc.context.lookup(r); return d instanceof PDFDict && d.has(PDFName.of('BSIColumnData')); }); };
-  if (!doc.getPages().some(inColumns)) doc.catalog.delete(PDFName.of('BSIAnnotColumns'));
+  // (Bluebeam's copy of the columns too, with the values in other apps' markups left on a page)
+  doc.catalog.delete(PDFName.of('BSIAnnotColumns'));
+  for (const pg of doc.getPages()) for (const r of pg.node.lookupMaybe(ANNOTS, PDFArray)?.asArray() || []) {
+    const d = doc.context.lookup(r);
+    if (d instanceof PDFDict) d.delete(PDFName.of('BSIColumnData'));
+  }
+  dropUnreachable(doc); // (taken off the list isn't enough: nothing of them stays inside the file)
   return doc.save({ updateFieldAppearances: formOk });
 }
 
 // PlanMark's own lists about the whole PDF, for working on it. A printed, flattened or markup-free copy
 // has no markups left for them to be about, so it's made without them.
-const WORKING_LISTS = ['PMPayItems', 'PMEstimate', 'PMAssemblies', 'PMPlanChanges', 'PMPins', 'PMColumns', 'PMListView'];
+const WORKING_LISTS = ['PMPayItems', 'PMEstimate', 'PMAssemblies', 'PMPlanChanges', 'PMPins', 'PMColumns', 'PMListView', 'PMStitch'];
 
 // Whether a form field on these pages has a value but nothing drawn for it (one that prints, or with view
 // one that shows: as printAnnots goes by). Signatures aren't given a look: one without is invisible.

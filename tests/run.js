@@ -13192,24 +13192,43 @@ test('print sheets: shared resources, text boxes and arrows from other apps', as
     const box = base('rect', { id: 'w1', rect: [50, 50, 100, 100], payItem: '6' });
     const work = await exportPdf(await d.save(), [box], {
       payItems: [{ no: '6', desc: 'PRIVATE ITEM', unit: 'EA', price: 12345, qty: 1 }], estimate: { note: 'PRIVATE ESTIMATE' }, assemblies: [{ id: 'a', name: 'PRIVATE ASSEMBLY' }],
-      planChanges: { list: [{ id: 'c', note: 'PRIVATE CHANGE', sheets: [] }] }, pinLog: { list: [{ id: 'p', kind: 'rfi', no: '1', title: 'PRIVATE RFI' }] }, columns: [{ id: 'k', name: 'PRIVATE COLUMN', type: 'text' }], listView: { note: 'PRIVATE VIEW' },
+      planChanges: { list: [{ id: 'c', note: 'PRIVATE CHANGE', sheets: [] }] }, pinLog: { list: [{ id: 'p', kind: 'rfi', no: '1', title: 'PRIVATE RFI' }] }, columns: [{ id: 'k', name: 'PRIVATE COLUMN', type: 'choice', choices: ['PRIVATE CHOICE'] }], stitch: { regions: [{ id: 's', page: 0, name: 'PRIVATE REGION' }], lines: [] }, listView: { note: 'PRIVATE VIEW' },
     });
     const keys = async (b) => (await PDFDocument.load(b)).catalog.keys().map((k) => k.decodeText());
-    const lists = ['PMPayItems', 'PMEstimate', 'PMAssemblies', 'PMPlanChanges', 'PMPins', 'PMColumns', 'PMListView', 'BSIAnnotColumns'];
+    const lists = ['PMPayItems', 'PMEstimate', 'PMAssemblies', 'PMPlanChanges', 'PMPins', 'PMColumns', 'PMListView', 'PMStitch', 'BSIAnnotColumns'];
+    // every string anywhere in the file, used or not
+    const words = async (bytes) => {
+      const doc = await PDFDocument.load(bytes);
+      const all = [];
+      const walk = (o) => {
+        if (o instanceof PDFString || o instanceof PDFHexString) all.push(o.decodeText());
+        else if (o instanceof PDFRawStream) walk(o.dict);
+        else if (o instanceof PDFDict) for (const [, v] of o.entries()) walk(v);
+        else if (o instanceof PDFArray) o.asArray().forEach(walk);
+      };
+      for (const [, o] of doc.context.enumerateIndirectObjects()) walk(o);
+      return all.filter((t) => t.includes('PRIVATE'));
+    };
     const had = await keys(work);
     eq(lists.filter((k) => !had.includes(k)), [], 'the working PDF has every list');
     const open = await importPdf(work, () => '#000'); // as PlanMark holds it: its markups read off the pages
     for (const [what, o] of [['flattened', {}], ['no markups', { markups: false }], ['one page', { pages: [0] }], ['markups only', { drawing: false }]]) {
-      const has = await keys(await printPdf(open.bytes, open.items, o));
-      eq(has.filter((k) => lists.includes(k)), [], `a copy (${what}) is made without them`);
+      const copy = await printPdf(open.bytes, open.items, o);
+      eq((await keys(copy)).filter((k) => lists.includes(k)), [], `a copy (${what}) is made without them`);
+      eq(await words(copy), [], `a copy (${what}): none of their words are left inside the file`);
     }
-    { // another app's markup with values in Bluebeam's columns, left on its page: the columns stay with it
+    ok((await words(work)).length >= 7, 'the working PDF has them all');
+    { // another app's markup left on its page: it stays, its column values don't
       const t = await PDFDocument.load(open.bytes);
-      t.getPage(0).node.set(PDFName.of('Annots'), t.context.obj([t.context.register(t.context.obj({ Type: 'Annot', Subtype: 'Movie', Rect: [0, 0, 9, 9], BSIColumnData: [PDFString.of('x')] }))]));
-      ok((await keys(await printPdf(await t.save(), open.items, {}))).includes('BSIAnnotColumns'), 'columns another app\'s markup uses stay');
+      t.getPage(0).node.set(PDFName.of('Annots'), t.context.obj([t.context.register(t.context.obj({ Type: 'Annot', Subtype: 'Movie', Rect: [0, 0, 9, 9], BSIColumnData: [PDFString.of('PRIVATE VALUE')] }))]));
+      const copy = await printPdf(await t.save(), open.items, {});
+      eq(await words(copy), [], 'nor values in another app\'s markup');
+      eq((await PDFDocument.load(copy)).getPage(0).node.lookup(PDFName.of('Annots')).size(), 1, 'which itself stays');
     }
     for (const from of [work, await printPdf(open.bytes, open.items, { bakeAnnots: true })]) {
-      const has = await keys(await imposePdf(from, one, {}));
+      const sheets = await imposePdf(from, one, {});
+      const has = await keys(sheets);
+      eq(await words(sheets), [], 'printed sheets: none of their words are left inside the file');
       eq(has.filter((k) => !['Type', 'Pages', 'Metadata', 'OCProperties'].includes(k)), [], 'printed sheets keep only what draws them');
     }
     eq(open.payItems.length, 1, 'and the working PDF is left as it was');
