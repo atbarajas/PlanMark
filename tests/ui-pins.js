@@ -292,6 +292,16 @@ const sheet = (n, title, file, page = 0) => ({ id: n, number: n, title, versions
       same(await t.page.$$eval('#pneItem optgroup', (l) => l.length), 0, 'nothing in the list yet: no headings for it');
       await t.item({ '#pneTitle': 'Depth?', '#pneDue': '2099-01-05' });
       same(await t.page.$$eval('#pinDlg input[type=date]', (l) => l.map((d) => d.classList.contains('nodate'))), [true, false, true], 'the empty dates are marked (the Mac app would show today\'s in them)');
+      // A date typed only in part: not dropped unsaid, still seen, and not in the next item's window.
+      const box = async () => t.page.$eval('#pneSent', (d) => [d.value, d.validity.badInput, d.classList.contains('nodate')]);
+      await t.page.focus('#pneSent'); await t.page.keyboard.type('03'); await t.page.focus('#pneTitle');
+      same(await box(), ['', true, false], 'a half-typed date isn\'t taken for an empty one');
+      await t.page.click('#pneSave');
+      same([await t.page.textContent('#pneErr'), t.set().pinLog], ['The sent date isn\'t complete. Finish it, or clear it.', undefined], 'and isn\'t dropped unsaid');
+      await t.page.click('#pinDlg button[value=cancel]');
+      await t.cmd('tool:pin'); await t.click([300, 300]); await t.page.waitForSelector('#pinDlg[open]');
+      same(await box(), ['', false, true], 'nor left in the next item\'s window');
+      await t.item({ '#pneTitle': 'Depth?', '#pneDue': '2099-01-05' });
       await t.save(); await t.save1();
       const id = t.set().pinLog.list[0].id;
       await t.sheet('C-1');

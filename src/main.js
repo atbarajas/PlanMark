@@ -11540,6 +11540,7 @@ async function pinDialog(e, { placing = false, pins = [], more = null, found = [
     $('#pneStatus').innerHTML = pinStatusOptions(cur);
     $('#pneWho').value = cur.who || '';
     $('#pneSentL').textContent = k.sent; $('#pneBackL').textContent = k.back;
+    for (const d of dlg.querySelectorAll('input[type=date]')) { d.type = 'text'; d.value = ''; d.type = 'date'; } // (a half-typed date stays in the box when it's only set to nothing, and would be seen in the next item)
     $('#pneSent').value = cur.sent || ''; $('#pneDue').value = cur.due || ''; $('#pneBack').value = cur.back || '';
     $('#pneText').value = cur.text || '';
     $('#pneAmtRow').hidden = $('#pnePlanRow').hidden = cur.k !== 'co';
@@ -11567,7 +11568,8 @@ async function pinDialog(e, { placing = false, pins = [], more = null, found = [
   };
   // (an empty date: WebKit, in the Mac app, shows today's in gray, which looks filled in. Styles hide it.)
   const dates = () => { for (const d of dlg.querySelectorAll('input[type=date]')) d.classList.toggle('nodate', !d.value && !d.validity.badInput); };
-  dlg.oninput = dlg.onchange = dates;
+  dlg.oninput = dlg.onchange = dlg.onkeyup = dates; // (no input event for a date that's half typed)
+  for (const d of dlg.querySelectorAll('input[type=date]')) d.onblur = dates;
   const docShown = () => { $('#pneDoc').textContent = doc ? baseName(doc) : 'None'; $('#pneDocGo').hidden = $('#pneDocX').hidden = !doc; };
   const people = [...new Set(list.map((x) => x.who).filter(Boolean))].sort();
   $('#pnePeople').innerHTML = people.map((n) => `<option value="${esc(n)}"></option>`).join('');
@@ -11600,6 +11602,8 @@ async function pinDialog(e, { placing = false, pins = [], more = null, found = [
     const had = e || list.find((y) => y.id === x.id); // (two that came with one number can each still be changed)
     const same = (!had || had.n !== x.n) && list.find((y) => y.id !== x.id && pinKey(y.k, y.n) === pinKey(x.k, x.n));
     if (same) { err(`${pinName(same)} is in the list already${same.t ? `: ${same.t}` : ''}. Use another number${placing ? ', or pick it under Item' : ''}.`, $('#pneNo')); return; }
+    const half = [...dlg.querySelectorAll('input[type=date]')].find((d) => d.validity.badInput);
+    if (half) { err(`The ${half.parentElement.textContent.trim().toLowerCase()} date isn't complete. Finish it, or clear it.`, half); return; }
     if (x.amt !== null && x.amt !== undefined && !Number.isFinite(x.amt)) { err('The amount isn\'t a number.', $('#pneAmt')); return; }
     out = { act, e: x, was: had ? { ...newEntry(had.k), ...had } : null, isNew: !had, ...more };
     dlg.close('ok');
