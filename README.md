@@ -586,7 +586,8 @@ Settings › **Toolbar › Mac** (the Standard and Compact layouts became this o
 - **Markups List across the whole window**: it runs along the bottom under both side bars.
 - **Review tab**: Summary moved to Markup files (Import, Export, Merge markups, Summary); the Reports
   group is now **Compare** (overlay a previous revision, red removed / green added). Tally was removed
-  (a Legend's Count by does the same).
+  (a Legend's Count by does the same). One **Markups List** button opens and closes the list; the ribbon's
+  second button for it, Markups, is gone.
 - **Counts in the Markups List, one row per point**: a count of 12 hydrants is 12 rows, each 1 ea with its
   own page, coordinates and station, all under the count's own Subject; the Label column numbers them
   straight across the pages (counts with the same subject carry on from each other, always). Totals,

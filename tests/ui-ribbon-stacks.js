@@ -1,6 +1,7 @@
 // Click-through check of the ribbon's stacked buttons, in a real browser: on Markup, Polygon, Cloud and Hatch
-// patterns beside the large Rectangle and Ellipse, and Flag, Note and RFI pin; on Review, Export FDF, Merge
-// markups and Summary. Each is three small buttons in one column that still do their job.
+// patterns beside the large Rectangle and Ellipse, and Flag, Note and RFI pin; on Review, Columns,
+// Issues and RFIs & submittals beside one large Markups List, and Export FDF, Merge markups and Summary.
+// Each is three small buttons in one column that still do their job.
 // Run: python3 serve.py (port 8765), then: node tests/ui-ribbon-stacks.js
 // Needs Playwright (require('playwright')). Exits 1 if a check fails. SHOT=file.png saves a picture.
 const { chromium } = require('playwright');
@@ -59,8 +60,18 @@ const check = (cond, what) => { console.log(`${cond ? 'ok  ' : 'FAIL'} ${what}`)
   await p.evaluate(() => document.querySelector('#htDlg').close());
 
   await p.click('#cats [data-cat=review]');
+  const lists = await looks('Lists', ['Markups List'], ['Columns', 'Issues', 'RFIs & submittals']);
+  const listOpen = () => p.locator('#mkTable').isVisible();
+  const was = await listOpen();
+  await lists.getByText('Markups List').click();
+  const then = await listOpen();
+  await lists.getByText('Markups List').click();
+  check(then === !was && await listOpen() === was, 'Markups List opens and closes the list');
   const files = await looks('Markup files', ['Import markups', 'Export markups'], ['Export FDF', 'Merge markups', 'Summary']);
-  if (process.env.SHOT) await files.screenshot({ path: process.env.SHOT.replace(/\.png$/, '-files.png') });
+  if (process.env.SHOT) {
+    const a = await lists.boundingBox(), z = await files.boundingBox();
+    await p.screenshot({ path: process.env.SHOT.replace(/\.png$/, '-review.png'), clip: { x: a.x, y: a.y - 4, width: z.x + z.width - a.x, height: a.height + 8 } });
+  }
   await files.getByText('Summary').click();
   await p.waitForTimeout(300);
   check(await p.locator('dialog[open]').count() === 1, 'Summary opens its window');

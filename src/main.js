@@ -5499,7 +5499,7 @@ function ribbonTab(id) {
       rbGroup('Form data', [rCat('forms', 'clear'), rCat('forms', 'csv'), rCat('forms', 'flatten')]),
     ];
     case 'review': return [
-      rbGroup('Lists', [rCat('review', 'list', { big: true }), rCat('review', 'table'), rCat('review', 'columns'), rCat('review', 'issues'), rCat('review', 'pins')]),
+      rbGroup('Lists', [rCat('review', 'table', { big: true }), rCat('review', 'columns'), rCat('review', 'issues'), rCat('review', 'pins')]),
       rbGroup('Compare', [rCat('review', 'compare', { big: true })]),
       rbGroup('Together', [rA('live', state.live ? 'Session' : 'Live session', state.live ? 'The live session: who\'s in, chat, and what each person did' : 'Mark up this PDF with others at the same time: signed in to Microsoft, in a OneDrive folder you share by link; otherwise from their own copy of the shared folder', () => liveButton(), { big: true, on: !!state.live, id: 'b:live' }), rA('link', 'Join a session', 'Join a live session: one you were invited to, or from a link (needs your Microsoft sign-in; experimental)', () => joinLiveLink(), { big: true }), rA('liverec', 'Session records', 'Past live sessions on this PDF: who took part, what each person did and the chat; save one as a PDF', () => openSessionRecords(), { big: true })]),
       rbGroup('Markup files', [rCat('review', 'open', { big: true }), rCat('review', 'exportbax', { big: true }), rCat('review', 'exportfdf'), rCat('review', 'merge'), rCat('review', 'report')]),
