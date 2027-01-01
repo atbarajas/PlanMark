@@ -10897,7 +10897,8 @@ let pcId = null; // the change shown
 const pcRaw = (scope) => (scope === 'set' ? dset?.planChanges : state.planChanges);
 // What's shown is still what it was read from: the same change, of the same PDF or set. Reading files
 // takes a while, and another one can be picked meanwhile: what was read then goes nowhere.
-const pcAt = () => ({ n: pcLoad.now, id: pcId });
+// raw: the plan changes themselves (never changed in place), to tell an edit or approval made meanwhile.
+const pcAt = () => ({ n: pcLoad.now, id: pcId, raw: pcLoad.now?.raw });
 const pcStill = ({ n, id }) => !!n && pcLoad.now === n && pcId === id && (n.scope === 'set' ? n.set === dset : n.pdf === state.pdf);
 const pcList = (scope) => (scope === 'set' ? dset.payItems || [] : payItems());
 const pcChange = () => pcLoad.now?.plan.list.find((c) => c.id === pcId) || null;
@@ -10980,12 +10981,10 @@ function renderPlanChange() {
 }
 // Keeps the plan changes as `plan`: in the PDF (an undo step), or the set (saved at once). False: not kept.
 // at: what was shown when this was asked for (pcAt), when something was read since.
-let pcSaving = Promise.resolve();
-let pcWaiting = 0; // (edits whose save isn't done)
-const pcOnDisk = new WeakMap(); // a set -> its plan changes as last saved (an edit that fails goes back to them)
+const pcOnDisk = new WeakMap(); // a set -> its plan changes as last read or saved (an edit that fails goes back to them)
 async function keepPlan(plan, at = pcAt()) {
   const n = at.n;
-  if (!pcStill(at) || pcRaw(n.scope) !== n.raw) {
+  if (!pcStill(at) || pcRaw(n.scope) !== at.raw) {
     alert('Another plan change, PDF or set came up meanwhile, so nothing was changed. Try again.');
     await loadPlanChange();
     return false;
@@ -10993,15 +10992,12 @@ async function keepPlan(plan, at = pcAt()) {
   if (state.live) { alert('Plan changes can be looked at, but not changed, during a live session. End or leave the session first.'); renderPlanChange(); return false; }
   if (n.scope === 'set') {
     const set = n.set;
-    if (!pcWaiting++) pcOnDisk.set(set, set.planChanges);
+    if (!pcOnDisk.has(set)) pcOnDisk.set(set, set.planChanges); // (a set made just now)
     set.planChanges = plan; n.plan = plan; n.raw = plan;
-    let went = null; // (what's in the set when its turn comes: a later edit goes along)
-    const mine = pcSaving.then(() => saveSet(set, () => { went = set.planChanges; }));
-    pcSaving = mine.catch(() => {});
     let why = '';
     try {
-      if (await mine) { pcOnDisk.set(set, went); return true; }
-    } catch (err) { why = err.message || String(err); } finally { pcWaiting--; }
+      if (await saveSet(set)) return true;
+    } catch (err) { why = err.message || String(err); }
     if (set.planChanges !== plan) return false; // (an edit made since has this one in it, and waits for its own turn to be saved)
     if (pcOnDisk.get(set)) set.planChanges = pcOnDisk.get(set); else delete set.planChanges;
     if (why) alert(`The plan change couldn't be saved in the set, so that last edit wasn't kept.\n\n${why}`);
@@ -11087,7 +11083,7 @@ $('#pcAgain').onclick = async () => {
     before.push(...(rows ? rows.map((r) => (to.get(r.id) ? { ...r, to: to.get(r.id) } : r)) : c.before.filter((r) => r.s === x.id)));
   }
   busy(null);
-  if (!pcStill(shown)) { $('#hint').textContent = 'Not measured again: another plan change, PDF or set came up meanwhile.'; return; }
+  if (!pcStill(shown) || n.raw !== shown.raw) { $('#hint').textContent = 'Not measured again: the plan changes were edited, or another PDF or set came up, meanwhile.'; return; }
   if (!can) { alert('The old sheets aren\'t here any more, so the quantities before the change stay as they were kept.'); return; }
   if (!confirm(`Measure the old sheet${can === 1 ? '' : 's'} again?\n\nThe quantities kept from before the change are replaced with what's on the old sheet${can === 1 ? '' : 's'} now. Do this after putting right a takeoff or a scale there.`)) return;
   await editPlan((x) => ({ ...x, before, sheets }), false, shown);
@@ -11149,7 +11145,7 @@ async function newPlanDialog() {
   if (!pcStill(shown)) { $('#hint').textContent = 'Not started: another plan change, PDF or set came up meanwhile.'; return; }
   if (bad.length) { alert(`Not started: ${bad.join(', ')} couldn't be read.`); return; }
   const c = newPlanChange(n.plan, how, sheets, before);
-  if (await keepPlan(withChange(n.plan, c), shown)) { pcId = c.id; await loadPlanChange(); }
+  if (await keepPlan(withChange(n.plan, c))) { pcId = c.id; await loadPlanChange(); }
 }
 
 // -- the PDF --
@@ -15856,7 +15852,9 @@ async function applyRedactionMarks(only = null) {
   const pageName = (i) => (hasLabels() ? `sheet ${pageLabel(i)}` : `page ${i + 1}`);
   sayCutWords(marks, pageName);
   $('#rdSet').hidden = !planInSet(pages);
+  $('#rdPlan').hidden = !state.planChanges?.list.length;
   if ((await showDialog($('#redactDlg'))) !== 'ok') return;
+  if (state.planChanges === undefined && !confirm('This PDF has plan changes (the quantities from before a revision, for change orders) that this PlanMark can\'t read. A newer PlanMark may be able to.\n\nThey can\'t be checked for what you\'re redacting, so ALL of them are taken out of the redacted PDF. Keep a copy of the original: those quantities may not be anywhere else.\n\nOK: redact and take them out. Cancel: leave the PDF as it is.')) return;
   // A signed PDF is saved by adding the changes after the signed version, which stays in the file
   // whole: what's redacted could be read back from it. Redacting for real means writing it anew.
   if (state.diskBytes) {
@@ -32696,10 +32694,21 @@ async function setChangedElsewhere(path, set = dset) {
   } catch { /* couldn't keep a copy: saving anyway, as asked */ }
   return 'ok';
 }
-// set: the one to save (the open one, unless it was closed while this waited its turn). taken: told once what's going in is settled.
-async function saveSet(set = dset, taken = null) {
-  if ((await setChangedElsewhere(set?.path, set)) === 'reloaded') return false;
-  taken?.();
+// set: the one to save (the open one, unless it was closed while this waited its turn). One save at a
+// time: two at once would take each other for a change made somewhere else.
+let setSaving = Promise.resolve();
+function saveSet(set = dset) {
+  const mine = setSaving.then(async () => {
+    if ((await setChangedElsewhere(set?.path, set)) === 'reloaded') return false;
+    const went = set.planChanges; // (as it goes in: an edit made while it's being written waits for its own save)
+    const ok = await writeSet(set);
+    if (ok) pcOnDisk.set(set, went);
+    return ok;
+  });
+  setSaving = mine.catch(() => {});
+  return mine;
+}
+async function writeSet(set) {
   const { path, bexRaw, stamp: _stamp, ...data } = set;
   // A set kept in a Bluebeam .bex saves straight back into it (its own settings left as they were).
   if (isBexPath(path)) {
@@ -32801,6 +32810,7 @@ async function loadSet(path) {
     if (!set.sheets.length) throw new Error('This .bex set file has no sheets in it.');
     dset = { ...set, path, bexRaw: text, stamp };
   } else dset = { ...parseSet(text), path, stamp };
+  pcOnDisk.set(dset, dset.planChanges);
   if (ensureCatRules()) saveSetQuietly();
   setTextCache.clear();
   store.set('lastSet', path);

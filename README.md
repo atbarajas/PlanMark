@@ -921,11 +921,13 @@ at the bid prices. It needs pay items, with takeoffs on them (see above).
   they can be looked at, not changed. Bluebeam and Foxit don't show them. **Export set as one PDF**
   doesn't carry them: they stay with the set.
 - Redacting also takes out the names and shapes kept of markups under the redaction, and what was typed as
-  the name of that work. The quantities and prices stay. A drawing set is a file of its own, and isn't
+  the name of that work, also where other takeoffs of the same work are left. The quantities and prices
+  stay, and so do titles, reasons and work added by hand: check those yourself. A drawing set is a file of its own, and isn't
   redacted: the Apply window says so when the set's plan changes keep something from those sheets.
 - If an item's unit is changed after a change was approved, that change is converted for the check (LF to M,
   SF to SY). When it can't be (LF to EA), the check says so.
-- Plan changes that this version can't read are left in the PDF or the set as they are, and none is added.
+- Plan changes that this version can't read are left in the PDF or the set as they are, and none is added. Only a
+  redaction takes them out, all of them, and it asks first.
 
 ## Issues
 

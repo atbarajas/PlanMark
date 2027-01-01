@@ -16570,6 +16570,21 @@ test('plan change: a redaction takes the name out of what priced work goes by, a
     eq(JSON.stringify(back).includes('Secret'), false, 'nor in the file');
     eq(P.redactPlan(r, new Map([[0, [{ rect: [0, 0, 400, 50] }]]])).list[0].after.rows.map((x) => x.name), ['Redacted', 'Redacted 2', 'Redacted 3'], 'redacted again');
   }
+  // Only one of two takeoffs of the same work, or another markup with that Subject left in the PDF: what was
+  // typed for that work goes all the same, and the total stays.
+  for (const day of ['2027-01-05', null]) {
+    for (const [far, names] of [[300, new Set()], [0, new Set(['Pipe'])]]) {
+      const two = [prow('A', '', 10, { name: 'Pipe', g: g(0) }), prow('B', '', 20, { name: 'Pipe', g: g(far) })];
+      const c2 = pchange({ ok: day, after: { why: day ? 'ok' : 'redact', rows: two }, prices: PLIST, work: { [k('Pipe')]: { desc: 'Parcel 1234', price: 100, est: 90 } } });
+      const p2 = { v: 1, limit: null, list: [c2] };
+      const r2 = P.redactPlan(p2, new Map([[0, [{ rect: [0, 0, 50, 50] }]]]), names);
+      const doc = await PDFDocument.create(); doc.addPage([600, 800]);
+      const back = (await importPdf(await exportPdf(await doc.save(), [], { planChanges: r2 }), () => '#000')).planChanges;
+      eq(JSON.stringify(back).includes('1234'), false, JSON.stringify(back));
+      eq(P.planFigures(back.list[0], back.list[0].after.rows, PLIST, back).total, 3000);
+      eq(c2.work[k('Pipe')].desc, 'Parcel 1234', 'never changed in place');
+    }
+  }
   // The markup itself left in the PDF, or only the old sheet redacted: still the same work.
   const c = pchange({ before: [prow('a', '', 10, { to: 'A', name: 'Main', g: g(0) })], work: { [k('Main')]: { price: 100 } } });
   const live = [prow('A', '', 14, { name: 'Main' })];

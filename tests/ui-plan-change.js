@@ -360,6 +360,7 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
         if (m.cmd === 'fileToken' && /Old\.pdf$/.test(m.path || '') && hold.read) await new Promise((r) => setTimeout(r, hold.read));
         if (m.cmd === 'saveFile' && /planmarkset$/.test(m.path || '')) {
           if (hold.save) await new Promise((r) => setTimeout(r, hold.save));
+          if (hold.failIn && m.path === hold.failIn) { await route.fulfill({ json: { error: 'The disk is full.' } }); return; }
           if (hold.fail) { hold.fail--; await route.fulfill({ json: { error: 'The disk is full.' } }); return; }
         }
         await route.continue();
@@ -394,6 +395,24 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
       await p.evaluate(() => { const e = document.querySelector('#pcTitle'); e.value = 'For R'; e.dispatchEvent(new Event('change')); document.querySelector('#planDlg').close(); });
       await p.evaluate((f) => window.planmark.loadSetForTest(f), other); await p.waitForTimeout(1500); hold.save = 0;
       check(onDisk().planChanges.list[0].title === 'For R' && same(before(other), [['A', 'A', [60]]]), 'another set opened meanwhile: the edit goes into its own', [before(), before(other)]);
+      // R waits to be saved, and an edit to the other set can't be: each goes back to its own.
+      await p.evaluate((f) => window.planmark.loadSetForTest(f), file); await t.look(true); await pick(0); await p.waitForTimeout(800);
+      hold.save = 1500; hold.failIn = other;
+      await p.evaluate(() => { const e = document.querySelector('#pcTitle'); e.value = 'R again'; e.dispatchEvent(new Event('change')); document.querySelector('#planDlg').close(); });
+      await p.evaluate((f) => window.planmark.loadSetForTest(f), other); await t.look(true);
+      const s0 = said.length;
+      await p.evaluate(() => { const e = document.querySelector('#pcTitle'); e.value = 'Not kept'; e.dispatchEvent(new Event('change')); });
+      check(onDisk().planChanges.list[0].title === 'For R', '(R is still waiting)');
+      await p.waitForTimeout(4000); hold.save = 0; hold.failIn = '';
+      check(/disk is full/.test(said.slice(s0).join()) && await p.inputValue('#pcTitle') === 'A', 'the other set\'s edit fails: what it had is shown again', [said.slice(s0), await p.inputValue('#pcTitle')]);
+      await t.type('#pcReason', 'Saved later'); await p.waitForTimeout(800);
+      check(onDisk().planChanges.list[0].title === 'R again' && same(before(other), [['A', 'A', [60]]]) && onDisk(other).planChanges.list[0].reason === 'Saved later', 'and its next save still has all of it', [before(), before(other)]);
+      // Approved while it's being measured again, with the approval slow to save.
+      hold.read = 1500; hold.save = 3000;
+      await p.evaluate(() => { document.querySelector('#pcAgain').click(); const e = document.querySelector('#pcOk'); e.checked = true; e.dispatchEvent(new Event('change')); });
+      await p.waitForTimeout(6500); hold.read = 0; hold.save = 0;
+      c = onDisk(other).planChanges.list[0];
+      check(c.ok && same(before(other), [['A', 'A', [60]]]), 'approved while it\'s measured again: the approved quantities stay', [c.ok, before(other)]);
     },
     // A plan change kept in a PDF, and the set puts a new sheet into that PDF before its page.
     insert: async () => {
@@ -457,7 +476,7 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
       await p.evaluate(() => { window.planmark.state.live = null; });
     },
     unread: async () => {
-      const t = await start('unread'); const { p, check } = t;
+      const t = await start('unread'); const { p, check, said } = t;
       const odd = JSON.stringify({ v: 9, list: { later: 'a newer PlanMark' } });
       const bytes = await p.evaluate(async ([b, text]) => { const { PDFDocument, PDFName, PDFHexString } = await import('/vendor/pdf-lib.esm.min.js'); const d = await PDFDocument.load(new Uint8Array(b)); d.catalog.set(PDFName.of('PMPlanChanges'), PDFHexString.fromText(text)); return [...await d.save()]; }, [await t.make(JOB), odd]);
       const inFile = (b) => p.evaluate(async (x) => { const { PDFDocument, PDFName } = await import('/vendor/pdf-lib.esm.min.js'); return (await PDFDocument.load(new Uint8Array(x))).catalog.get(PDFName.of('PMPlanChanges'))?.decodeText() ?? null; }, [...b]);
@@ -467,10 +486,16 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
       const r = await t.look(true);
       check(r.none && /left as they are/.test(await p.textContent('#pcNone')), 'the window says so', await p.textContent('#pcNone'));
       await t.close();
-      // A redaction can't look into them, so they go.
+      // A redaction can't look into them, so they go, once that's agreed to.
       await p.evaluate(() => { const s = window.planmark.state; s.items.push({ id: 'rd', type: 'redact', page: 1, quads: [[[100, 320], [500, 320], [500, 280], [100, 280]]], color: '#000000' }); });
-      await t.run('applyRedactions'); await p.waitForSelector('#redactDlg[open]'); await p.uncheck('#rdCopy').catch(() => {}); await p.click('#redactDlg button[value=ok]');
+      const redact = async () => { await t.run('applyRedactions'); await p.waitForSelector('#redactDlg[open]'); await p.uncheck('#rdCopy').catch(() => {}); await p.click('#redactDlg button[value=ok]'); };
+      await p.evaluate(() => { const was = window.confirm; window.confirm = (m) => { window.__asked = m; window.confirm = was; return false; }; });
+      await redact(); await p.waitForTimeout(800);
+      check(/ALL of them are taken out/.test(await p.evaluate(() => window.__asked)) && await inFile(await t.saved()) === odd && await p.evaluate(() => window.planmark.state.items.some((i) => i.id === 'rd')), 'a redaction asks first: Cancel leaves everything');
+      const asked = said.length;
+      await redact();
       await p.waitForFunction(() => /^Redacted/.test(document.querySelector('#hint').textContent), null, { timeout: 30000 });
+      check(said.slice(asked).some((m) => /ALL of them are taken out/.test(m)), 'asked again', said.slice(asked));
       check(await inFile(await t.saved()) === null, 'after a redaction they\'re gone from the file');
     },
     // Priced work with no bid item, redacted: no trace of its name in the file, and the same total.

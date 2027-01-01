@@ -260,7 +260,8 @@ function measuredOf(change, S) {
 }
 
 // A redaction takes what's kept of the markups under it too: their names and shapes, before and after, and
-// the name in what their work goes by (workKey), with anything typed over it. Quantities and prices stay.
+// the name in what their work goes by (workKey), with anything typed over it, also where other takeoffs of
+// the same work are left. Quantities and prices stay.
 // byPage: page -> [{ rect }]. names: the Subjects still on markups in the PDF (their work keeps its prices
 // under its own name too).
 export function redactPlan(plan, byPage, names = new Set()) {
@@ -284,10 +285,11 @@ export function redactPlan(plan, byPage, names = new Set()) {
       const stay = new Set(all.filter((r) => !gone.has(r)).map(workKey));
       for (const r of gone) {
         const k = workKey(r); const k2 = workKey(clean(r));
-        if (k === k2 || !Object.hasOwn(c.work, k)) continue;
-        const { desc, ...money1 } = c.work[k];
-        work[k2] = money1;
-        if (!stay.has(k) && !names.has(r.name)) delete work[k];
+        if (!Object.hasOwn(c.work, k)) continue;
+        const { desc, ...rest } = c.work[k];
+        work[k2] = rest;
+        if (k === k2) continue;
+        if (stay.has(k) || names.has(r.name)) work[k] = rest; else delete work[k];
       }
       return { ...c, work, before: c.before.map(clean), after: c.after && { ...c.after, rows: c.after.rows.map(clean) } };
     }),
