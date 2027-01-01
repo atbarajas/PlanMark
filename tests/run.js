@@ -7,7 +7,7 @@ import * as pdfjsLib from '../vendor/pdf.min.mjs';
 import { applyOutsideEdits, collapseSymbols, ownIds, keptLookShown, backgroundFromAppearance, importPdf, exportPdf, editForeign, listForeign, takeForeign, measureScaleOf, combinePdfs, contentLayerNames, readState, readLayerProps, withLayerStates, statusState, isoDate as pdfDateIso, upgradeItem, flattenItems, unflattenPages, countFlattened, flattenForm, printPdf, contentUses, parentTreeWork, payDataIn, matchLayers } from '../src/pdfio.js';
 import { md5, rc4, aesCbc, decryptPdf, encryptPdf, protectPdf, checkOwnerPassword, newSecurity, permissionBits, permissionChoices } from '../src/crypt.js';
 import { calOfItems, pasteGeometry, realPasteAt, pasteMap } from '../src/pastecal.js';
-import { withRotations, paperUnit } from '../src/measure.js';
+import { withRotations, paperUnit, realLength } from '../src/measure.js';
 import { stripAlong, traceAs, traceKind, placeLabels } from '../src/reuse.js';
 import { splitCounts, countTotals, measureInfo, segmentLabels, formatStation, parseStation, profileAt, stationOf, pointAtStation, formatStaOff, coordTransform, formatNE, netArea, setUnitPrefs } from '../src/measure.js';
 import { pageVectors, vectorKind, vectorInBox, vectorShows, tracePath } from '../src/vectors.js';
@@ -53,7 +53,7 @@ import * as cad from '../src/cad.js';
 import * as sess from '../src/session.js';
 import { COPY, pickForCopy } from '../src/recovery.js';
 import { toPayUnit, payUnitKnown, payUnitKind, parseLength, ratioToInchesPerPt, scaleLabel, parseScaleLabel, SCALE_PRESETS } from '../src/units.js';
-import { scaleDoubt, doubtMatters, doubtLeft, scaleForPage, scaleItem, swapScale, stitchedScale, stitchMisfits, stitchedBox, scaleChanges } from '../src/pagescale.js';
+import { carriedScale, scaleDoubt, doubtMatters, doubtLeft, scaleForPage, scaleItem, swapScale, stitchedScale, stitchMisfits, stitchedBox, scaleChanges } from '../src/pagescale.js';
 import { PDFDocument, StandardFonts, PDFName, PDFString, PDFHexString, PDFRef, PDFArray, PDFDict, PDFRawStream, decodePDFRawStream, PDFParser, PDFStreamWriter } from '../vendor/pdf-lib.esm.min.js';
 import * as pdfLibAll from '../vendor/pdf-lib.esm.min.js';
 import { layoutSheets, imposePdf } from '../src/printlayout.js';
@@ -9306,6 +9306,200 @@ test('lining up a new revision whose drawing moved (by its words, and by its lin
   near(scan.dx, -36, 1.5, 'left'); near(scan.dy, 18, 1.5, 'up');
   const blank = await sets.alignSheets(await firstPage(await sheetPdf()), await firstPage(await sheetPdf()));
   ok(blank.how === null || blank.how === 'same', `an empty sheet stays put (${blank.how})`);
+});
+
+test('a scale carried to a new sheet of another size, or turned, keeps every real length', async () => {
+  const ft20 = { inchesPerPt: 240 / 72, display: 'ft', label: '1" = 20\'' };
+  const tall = { ...ft20, yInchesPerPt: 48 / 72, xLabel: '1" = 20\'', yLabel: '1" = 4\'', label: 'H 1" = 20\' · V 1" = 4\'' };
+  const at = (p) => ({ turn: p.rotate || 0, unit: p.userUnit || 1 });
+  const lines = [[[100, 100], [300, 100]], [[100, 100], [100, 250]], [[120, 90], [310, 260]]];
+  const long = (items, page, turn) => withRotations(() => turn, () => lines.map((pts) => realLength(pts[0], pts[1], items.scale, page)));
+  const oldPage = await firstPage(await sheetPdf({ size: [792, 612] }));
+  for (const [size, rotate, sc, label] of [
+    [[1584, 1224], 0, ft20, '1" = 10\''], [[396, 306], 0, tall, 'H 1" = 40\' · V 1" = 8\''], [[1224, 792], 0, ft20, 'H 1" = 12.9412\' · V 1" = 15.4545\''],
+    [[792, 612], 0, ft20, '1" = 20\''], [[792, 612], 90, tall, 'H 1" = 4\' · V 1" = 20\''], [[792, 612], 90, ft20, '1" = 20\''],
+  ]) {
+    const newPage = await firstPage(await sheetPdf({ size, rotate }));
+    const T = sets.pageMatrix(oldPage, newPage);
+    const map = sets.pageMapper(oldPage, newPage);
+    const v = { id: 'v', type: 'viewport', page: 0, rect: [0, 0, 792, 612], scale: sc, profile: { pt: [72, 72], sta: 0, elev: 10 } };
+    const c = carriedScale(v, T, at(oldPage), at(newPage));
+    eq(c.scale.label, label, `${size} turned ${rotate}`);
+    // (stations run across the sheet as it's shown: turned, the same point would read another station and elevation)
+    if (rotate) eq([c.profile, c.lost], [undefined, ['profile']], 'a profile isn\'t carried onto a turned sheet');
+    else {
+      eq(c.profile.pt, map([72, 72]), 'its known point goes with the drawing');
+      const [a, b] = [profileAt(v, 0, [220, 300]), profileAt({ ...v, ...c }, 0, map([220, 300]))];
+      near(b.sta, a.sta, 0.05, 'a third point: station'); near(b.elev, a.elev, 0.05, 'and elevation');
+    }
+    eq(!!c.resized, label !== sc.label, 'said to have changed only when it did');
+    const was = long(v, 0, 0);
+    const now = withRotations(() => rotate, () => lines.map(([a, b]) => realLength(map(a), map(b), c.scale, 0)));
+    was.forEach((n, i) => near(now[i] / n, 1, 1e-4, `line ${i + 1}`));
+  }
+  eq(carriedScale({ type: 'viewport', page: 0 }, [2, 0, 0, 2, 0, 0], {}, {}), {}, 'an area with no scale has none to change');
+});
+
+test('a scale carried to a stretched or turned sheet: what was doubtful stays with its own direction, and coordinates only where they still read right', () => {
+  const one = { inchesPerPt: 1, display: 'ft', label: '1" = 6\'' };
+  const go = (scale, T, turn = 0, unit = 1) => carriedScale({ type: 'viewport', page: 0, scale }, T, { turn: 0, unit }, { turn, unit: 1 }).scale;
+  const xy = (s) => [s.doubt?.x, s.doubt?.y, s.doubt?.unknown];
+  eq(xy(go({ ...one, doubt: { label: 'a', x: 2, y: 1 } }, [1, 0, 0, 2, 0, 0])), [2, 2, undefined], 'one scale both ways, stretched: both are off');
+  eq(xy(go({ ...one, doubt: { label: 'a', x: 1, y: 1, unknown: 'x' } }, [1, 0, 0, 2, 0, 0])), [1, 1, 'xy'], 'nor can either be checked');
+  eq(xy(go({ ...one, doubt: { label: 'a', x: 2, y: 1 } }, [2, 0, 0, 2, 0, 0])), [2, 1, undefined], 'still one scale: as it was');
+  for (const y of [3, 1]) {
+    const two = { ...one, yInchesPerPt: y, xLabel: 'X', yLabel: 'Y', doubt: { label: 'a', x: 2, y: 1, unknown: 'x' } };
+    eq(xy(go(two, [1, 0, 0, 1, 0, 0], 90)), [1, 2, 'y'], `two scales, turned: they change places (V ${y})`);
+    eq(xy(go(two, [1, 0, 0, 1, 0, 0], 180)), [2, 1, 'x'], 'upside down: they don\'t');
+  }
+  const v = { type: 'viewport', page: 0, scale: one, coords: { a: { pt: [0, 0], e: 1000, n: 1000 }, b: { pt: [100, 0], e: 1100, n: 1000 } } };
+  for (const [T, kept] of [[[2, 0, 0, 2, 5, 9], true], [[0, 1, -1, 0, 30, 0], true], [[1, 0, 0, 2, 0, 0], false]]) {
+    const c = carriedScale(v, T, {}, {});
+    eq([!!c.coords, c.lost], [kept, kept ? undefined : ['coords']], `${T}`);
+    if (kept) { const q = coordTransform(c).at([T[2] * 100 + T[4], T[3] * 100 + T[5]]); near(q.e, 1000, 0.05, 'a third point: E'); near(q.n, 1100, 0.05, 'N'); }
+  }
+});
+
+test('curved takeoffs carried onto a stretched sheet come to the same quantities', async () => {
+  const scale = { inchesPerPt: 12, display: 'ft', label: '1 pt = 1\'' };
+  const box = (T) => ({ id: `v${T}`, type: 'viewport', page: 0, rect: [-5000, -5000, 5000, 5000], scale: T ? carriedScale({ scale, page: 0 }, T, {}, {}).scale : scale });
+  const area = { pts: [[100, 100], [300, 100], [300, 20], [100, 20]], bend: [0.5, 0, -0.2, 0], cutouts: [[[150, 50], [180, 50], [180, 80]]] };
+  for (const it of [base('polylength', { pts: [[100, 100], [300, 100], [350, 180]], bend: [0.5, -0.3] }), base('area', area), base('volume', { ...area, depth: 12 })]) {
+    const was = measureInfo([box()], it);
+    for (const T of [[1, 0, 0, 2, 0, 0], [1.5, 0, 0, 1, 10, 20], [0, 1.3, -1, 0, 400, 0]]) {
+      const c = sets.moveItem(it, (p) => [+(T[0] * p[0] + T[2] * p[1] + T[4]).toFixed(3), +(T[1] * p[0] + T[3] * p[1] + T[5]).toFixed(3)], 0);
+      near(measureInfo([box(T)], c).value / was.value, 1, 3e-4, `${it.type} ${T}`);
+      ok(!c.bend && c.pts.length > 50, 'its curves are short straight sides now');
+      near(measureInfo([box(T)], c).value / was.value, 1, 1e-7, 'to the cent');
+      const back = (await roundTrip(await fetchBytes('../samples/sample-plan.pdf'), [c])).items.find((i) => i.type === it.type);
+      near(measureInfo([box(T)], back).value / was.value, 1, 1e-7, 'saved and opened again');
+    }
+    eq(sets.moveItem(it, (p) => [p[0] * 2, p[1] * 2], 0).bend, it.bend, 'an even size: still curves');
+    eq(sets.moveItem(it, (p) => [-p[1] + 400, p[0]], 0).bend, it.bend, 'turned: still curves');
+  }
+  eq(sets.moveItem(base('line', { pts: [[0, 0], [100, 0]], bend: [0.5] }), (p) => [p[0], p[1] * 2], 0).type, 'polyline', 'an arc');
+});
+
+test('a curved takeoff carried onto a stretched sheet still goes by the scale it was drawn in, and nothing is priced', async () => {
+  const at = (inches, rect) => ({ id: `v${inches}`, type: 'viewport', page: 0, rect, scale: inches ? { inchesPerPt: inches, display: 'ft', label: 'x' } : null });
+  const T = [1, 0, 0, 2, 0, 0];
+  const map = (p) => [+p[0].toFixed(3), +(p[1] * 2).toFixed(3)];
+  const arc = { pts: [[100, 100], [300, 100]], bend: [0.5] };
+  const area = { pts: [[100, 100], [300, 100], [300, 20], [100, 20]], bend: [0.5, 0, 0, 0] };
+  for (const [big, small] of [[1, 2], [1200 / 72, 0], [1200 / 72, 7]]) {
+    const views = [at(big, [0, 0, 612, 792]), at(small, [90, 125, 310, 210])]; // (the small one is over the curve, not its ends)
+    const moved = views.map((v) => ({ ...sets.moveItem(v, map, 0), ...carriedScale(v, T, {}, {}) }));
+    for (const it of [base('polylength', { ...arc, alignment: { name: 'CL', sta0: 1000 } }), base('area', area), base('volume', { ...area, depth: 12 })]) {
+      const was = measureInfo(views, it);
+      const c = sets.moveItem(it, map, 0);
+      const [back] = (await roundTrip(await fetchBytes('../samples/sample-plan.pdf'), [c])).items;
+      for (const now of [c, back]) {
+        const q = measureInfo(moved, now).value;
+        near(q / was.value, 1, 1e-7, `${it.type}, ${big} and ${small}`);
+        eq((q * 30).toFixed(2), (was.value * 30).toFixed(2), 'the same price');
+      }
+      if (it.alignment) near(stationOf(moved, c, [300, 200]).sta, stationOf(views, it, [300, 100]).sta, 0.001, 'the same station');
+    }
+  }
+});
+
+test('a curved takeoff carried onto a stretched sheet, then edited, still goes by the scale it was drawn in', async () => {
+  const { addPoint, removePoint, viewportFor } = await import('../src/measure.js');
+  const at = (id, inches, rect) => ({ id, type: 'viewport', page: 0, rect, scale: { inchesPerPt: inches, display: 'ft', label: 'x' } });
+  const T = [1, 0, 0, 2, 0, 0];
+  const map = (p) => [+p[0].toFixed(3), +(p[1] * 2).toFixed(3)];
+  const views = [at('big', 1, [0, 0, 600, 600]), at('small', 2, [90, 125, 310, 210])];
+  const moved = views.map((v) => ({ ...sets.moveItem(v, map, 0), ...carriedScale(v, T, {}, {}), id: v.id }));
+  const value = (it) => measureInfo(moved, it).value;
+  for (const src of [base('polylength', { pts: [[100, 100], [300, 100]], bend: [0.5] }), base('area', { pts: [[100, 100], [300, 100], [300, 20], [100, 20]], bend: [0.5, 0, 0, 0] })]) {
+    const c = sets.moveItem(src, map, 0);
+    const was = value(c);
+    const mid = (i) => [(c.pts[i][0] + c.pts[i + 1][0]) / 2, (c.pts[i][1] + c.pts[i + 1][1]) / 2];
+    addPoint(c, 100, mid(100));
+    near(value(c) / was, 1, 1e-9, `${src.type}: a point added on a side`);
+    const back = (await roundTrip(await fetchBytes('../samples/sample-plan.pdf'), [c])).items[0];
+    near(value(back) / was, 1, 1e-7, 'saved and opened again');
+    near(value({ ...sets.moveItem(c, (p) => p, 0) }) / was, 1, 1e-7, 'carried again');
+    removePoint(c, 101);
+    near(value(c) / was, 1, 1e-9, 'and taken out again');
+    removePoint(c, 0); // (the end, or a corner)
+    eq(viewportFor(moved, c).id, 'big', 'its end taken off');
+    const cut = { ...c, pts: c.pts.slice(0, -40) }; // (cut by something that doesn't know of the list)
+    eq(viewportFor(moved, cut).id, 'big', 'cut short');
+    for (const kind of ['length', 'area']) { const g = traceAs(moved, { ...sets.moveItem(src, map, 0) }, { kind, width: 12 }); if (src.type === 'area') eq([g.error, viewportFor(moved, { page: 0, ...g }).id], [undefined, 'big'], `used for another item's ${kind}`); else if (kind === 'length') eq(viewportFor(moved, { page: 0, ...g }).id, 'big'); }
+  }
+});
+
+test('lining up on another paper size: fitted evenly, or the size it was', async () => {
+  const onto = async (size, k, dx = 0, dy = 0) => {
+    const src = await PDFDocument.create();
+    const pg = src.addPage(size);
+    const font = await src.embedFont(StandardFonts.Helvetica);
+    for (let i = 0; i < 5; i++) for (let j = 0; j < 3; j++) pg.drawText(`ROOM ${100 + i * 10 + j}`, { x: (130 + i * 170) * k + dx, y: (270 + j * 170) * k + dy, size: 10 * k, font });
+    return firstPage(await src.save());
+  };
+  const old = await onto([1224, 792], 1);
+  for (const [size, k, dx, dy] of [[[612, 396], 0.5, 0, 0], [[792, 612], 792 / 1224, 0, 49.76], [[1728, 1224], 1, 30, 20]]) {
+    const al = await sets.alignSheets(old, await onto(size, k, dx, dy));
+    const [a, b] = [[200, 300], [1000, 700]].map(sets.pageMapper(old, null, al.T));
+    near(a[0], 200 * k + dx, 0.5, `${size} x`); near(a[1], 300 * k + dy, 0.5, `${size} y`);
+    near(b[0], 1000 * k + dx, 0.5); near(b[1], 700 * k + dy, 0.5);
+  }
+});
+
+test('another paper size: words in a row, or close together, don\'t decide by themselves how the drawing was put on it', async () => {
+  // The same drawing at k, its lower left at dx, dy; words where the list says; lines only if thick.
+  const sheet = async (size, { k = 1, dx = 0, dy = 0, words = [], thick = 2, wide = 1, unit = 0 } = {}) => {
+    const doc = await PDFDocument.create();
+    const pg = doc.addPage(size);
+    if (unit) pg.node.set(PDFName.of('UserUnit'), doc.context.obj(unit));
+    const font = await doc.embedFont(StandardFonts.Helvetica);
+    const at = ([x, y]) => ({ x: x * k * wide + dx, y: y * k + dy });
+    if (thick) for (const [a, b] of [[[100, 200], [100, 320]], [[100, 320], [260, 320]], [[300, 220], [400, 220]], [[400, 220], [400, 280]], [[440, 140], [520, 280]], [[150, 150], [420, 190]]]) pg.drawLine({ start: at(a), end: at(b), thickness: thick * k });
+    words.forEach((p, i) => pg.drawText(`TIE-${i + 10}`, { ...at(p), size: 10 * k, font }));
+    return firstPage(await doc.save());
+  };
+  const lands = (al, k, dx, dy, pts) => pts.forEach((p) => { const q = sets.pageMapper(null, null, al.T)(p); near(q[0], p[0] * k + dx, 1, 'x'); near(q[1], p[1] * k + dy, 1, 'y'); });
+  const row = [75, 175, 275, 375, 475, 525].map((x) => [x, 100]);
+  // All in one row, the paper only wider: the lines tell.
+  let al = await sets.alignSheets(await sheet([600, 400], { words: row }), await sheet([720, 400], { words: row }));
+  eq([al.how, !!al.unsure], ['image', false]); lands(al, 1, 0, 0, [[100, 200], [100, 320], [500, 380]]);
+  // Stretched for real: the lines tell that too.
+  al = await sets.alignSheets(await sheet([600, 400], { words: row }), await sheet([720, 400], { words: row, wide: 1.2 }));
+  lands({ T: [al.T[0] / 1.2, ...al.T.slice(1)] }, 1, 0, 0, [[100, 200], [500, 380]]); ok(!al.unsure, 'stretched');
+  // Little to go by: right, or it says it can't tell.
+  al = await sets.alignSheets(await sheet([600, 400], { words: row, thick: 0 }), await sheet([720, 400], { words: row, thick: 0 }));
+  if (!al.unsure) lands(al, 1, 0, 0, [[100, 200], [500, 380]]);
+  al = await sets.alignSheets(await sheet([600, 400], { thick: 0 }), await sheet([720, 400], { thick: 0 }));
+  eq([al.how, al.unsure], [null, true], 'nothing to go by');
+  al = await sets.alignSheets(await sheet([600, 400], { thick: 0 }), await sheet([600, 400], { thick: 0 }));
+  ok(!al.unsure, 'the same size: nothing to ask');
+  // Words close together in one corner, 24x36 fitted evenly onto 11x17: a stretch nearly fits them too.
+  const corner = [[75, 100], [175, 100], [275, 100], [375, 100], [475, 100], [75, 145], [155, 250], [375, 350], [475, 205], [270, 375], [70, 360], [355, 165]];
+  const k = 792 / 1728;
+  al = await sets.alignSheets(await sheet([2592, 1728], { words: corner }), await sheet([1224, 792], { k, dx: 18, words: corner }));
+  eq(al.how, 'text'); lands(al, k, 18, 0, [[2200, 1300]]);
+  // Scans: the size it was on bigger paper.
+  al = await sets.alignSheets(await sheet([600, 400], { thick: 4 }), await sheet([720, 400], { thick: 4 }));
+  eq(al.how, 'image'); lands(al, 1, 0, 0, [[400, 280]]);
+  // Big paper only a little wider (under 1%): 20 points is still a lot. Faint lines too.
+  const big = async (w, thick) => { const pg = { words: [], thick, k: 4.3 }; return sheet([w, 1728], pg); };
+  for (const thick of [4, 0.2]) {
+    al = await sets.alignSheets(await big(2592, thick), await big(2612, thick));
+    if (!al.unsure) al.T && [[100, 200], [20, 300], [560, 390]].forEach((p) => { const q = [p[0] * 4.3, p[1] * 4.3]; const r = sets.pageMapper(null, null, al.T)(q); near(r[0], q[0], 3, `x, ${thick}`); near(r[1], q[1], 3, `y, ${thick}`); });
+    ok(thick < 1 || !al.unsure, 'the lines tell');
+  }
+  // The same paper, counted in units of 10 points: the new sheet, both, or the old one.
+  for (const [u0, u1] of [[1, 10], [10, 10], [10, 1]]) for (const words of [[], row]) {
+    const on = (w, u) => sheet([w / u, 1728 / u], { words, thick: 4, k: 4.3 / u, unit: u });
+    al = await sets.alignSheets(await on(2592, u0), await on(2612, u1));
+    ok(!al.unsure || words.length, `units ${u0} and ${u1}`);
+    if (al.unsure) continue; // (words in a row fit both, and the lines nearly: asked)
+    for (const p of [[100, 200], [20, 300], [560, 390]]) { const r = sets.pageMapper(null, null, al.T)([p[0] * 4.3 / u0, p[1] * 4.3 / u0]); near(r[0] * u1, p[0] * 4.3, 3, `x, units ${u0} and ${u1}`); near(r[1] * u1, p[1] * 4.3, 3, `y, units ${u0} and ${u1}`); }
+  }
+  // Scans a few points apart in size: near enough, and not worth asking about.
+  al = await sets.alignSheets(await big(2592, 4), await big(2595, 4));
+  ok(!al.unsure, 'a few points apart');
 });
 
 test('carried Cloud Callouts keep every cloud, bend and joined leg', async () => {

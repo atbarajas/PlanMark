@@ -201,8 +201,27 @@ export const netArea = (it) => {
 
 // The scale a markup measures at: the viewport most of its points are in (the first point's when
 // it's a tie), so a first point dropped just outside a viewport doesn't change the whole measurement.
+// (Curves made into short straight sides, see moveItem in sets.js: only the points it was drawn with count.)
+// Which of its points those are, or null for one that has them all. After an edit that didn't keep the list right
+// (points trimmed off, joined on): its ends, and where it turns, as the short sides hardly do.
+export function ownCorners(it) {
+  const { corners, pts } = it;
+  if (!corners || !pts?.length) return null;
+  if (corners.of === pts.length && Array.isArray(corners.at) && corners.at.length > 1 && corners.at.every((i) => pts[i])) return corners.at;
+  const closed = ['polygon', 'area', 'volume', 'cloud'].includes(it.type);
+  const n = pts.length;
+  const at = [];
+  for (let i = 0; i < n; i++) {
+    if (!closed && (i === 0 || i === n - 1)) { at.push(i); continue; }
+    const [a, b, c] = [pts[(i - 1 + n) % n], pts[i], pts[(i + 1) % n]];
+    const [ux, uy, vx, vy] = [b[0] - a[0], b[1] - a[1], c[0] - b[0], c[1] - b[1]];
+    if (Math.abs(Math.atan2(ux * vy - uy * vx, ux * vx + uy * vy)) > 3 * Math.PI / 180) at.push(i);
+  }
+  return at.length > 1 ? at : null;
+}
 export function viewportFor(items, it) {
-  const pts = it.pts || [];
+  const own = ownCorners(it);
+  const pts = own ? own.map((i) => it.pts[i]) : it.pts || [];
   if (!pts.length) return null;
   const first = viewportAt(items, it.page, pts[0]);
   if (pts.length < 3) return first;
@@ -211,6 +230,29 @@ export function viewportFor(items, it) {
   let best = first; let n = count.get(first) || 0;
   for (const [v, c] of count) if (c > n) { best = v; n = c; }
   return best;
+}
+
+// A point put in on side `seg`, or taken out. The same points go on saying which scale it goes by.
+export function addPoint(it, seg, at) {
+  const own = ownCorners(it);
+  it.pts.splice(seg + 1, 0, [...at]);
+  if (own) it.corners = { of: it.pts.length, at: own.map((i) => (i > seg ? i + 1 : i)) };
+  if (it.bend) { it.bend.splice(seg, 1, 0, 0); if (!it.bend.some((x) => x)) delete it.bend; } // the side split in two goes straight
+}
+export function removePoint(it, vi) {
+  const closed = ['polygon', 'area', 'volume', 'cloud'].includes(it.type);
+  const own = ownCorners(it);
+  it.pts.splice(vi, 1);
+  if (own) {
+    const left = own.filter((i) => i !== vi).map((i) => (i > vi ? i - 1 : i));
+    it.corners = { of: it.pts.length, at: [...new Set([...left, ...(closed ? [] : [0, it.pts.length - 1])])].sort((a, b) => a - b) }; // (an end is always one)
+  }
+  if (it.bend) { // the two sides that met there become one straight side
+    const b = it.pts.map((_, k) => it.bend[k >= vi ? k + 1 : k] || 0);
+    if (closed || vi > 0) b[(vi - 1 + b.length) % b.length] = 0;
+    it.bend = b;
+    if (!it.bend.some((x) => x)) delete it.bend;
+  }
 }
 
 export function angleDeg(pts) {
