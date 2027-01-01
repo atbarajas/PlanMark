@@ -7645,7 +7645,7 @@ export async function flattenItems(baseBytes, items, all, { keepData = true, get
   for (const it of items) if (it.type === 'stamp' && it.kind !== 'text' && it.asset && !it.hidden && !res.xobjs.has(it.asset) && (!told || told.has(pageOf ? pageOf(it.page) : it.page))) skipped?.push('StampArtwork');
   const layerRefs = applyLayers(doc, { layers, items, rename: renameLayers, leaveOut });
   const pages = doc.getPages();
-  if (!pageOf) setPageCount(all, pages.length); // (with pageOf, the pages here aren't all the document's)
+  if (all && !pageOf) setPageCount(all, pages.length); // (with pageOf, the pages here aren't all the document's)
   const byPage = new Map();
   for (const it of items) {
     const pi = pageOf ? pageOf(it.page) : it.page;
