@@ -2654,7 +2654,8 @@ panel under **From other apps**.
 - **Legends in Bluebeam** keep counting there, like its own: once a markup it counts is changed in
   Bluebeam, it redraws the legend in its own style. Some legends stay a picture there instead, so their
   numbers stay as PlanMark saved them: a tally by status, author or layer, markups picked or left out by hand,
-  and one with radius, volume or grade measurements, symbols of your own, grouped markups, or looks Bluebeam
+  and one with radius, volume or grade measurements, dimensions with words of their own, lengths along a slope,
+  measurements shown in other units (Preferences), symbols of your own, grouped markups, or looks Bluebeam
   isn't known to count.
 
 ## Keeping your work safe

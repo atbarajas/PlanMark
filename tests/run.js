@@ -11459,7 +11459,6 @@ test('legends: the rows PlanMark tells Bluebeam are the very ones Bluebeam write
     ['measure', line, 45, 'ft', 28.33, { ...C, BlendMode: 0, LineType: 2, ...ends(6, 6) }], // (ticks: no fill, and no "None")
     ['measure', { ...line, endPair: ['arrow', 'slash'] }, 45, 'ft', 28.33, { ...F, BlendMode: 0, LineType: 2, ...ends(4, 9) }],
     ['dim', { pts: [[100, 100], [190, 100], [100, 120]] }, 45, 'ft', 25, { ...F, BlendMode: 0, LineType: 2, ...ends(4, 4) }],
-    ['dim', { pts: [[100, 100], [190, 100], [100, 120]], text: '12 ft' }, 7, 'Count', 1, { ...F, BlendMode: 0, LineType: 2, ...ends(4, 4) }],
     ['polyline', { pts: [[100, 100], [150, 130], [200, 100]] }, 12, 'Count', 1, { ...C, BlendMode: 0, ...flat, ...ends(5, 5) }],
     ['polyline', { pts: [[100, 100], [150, 130], [200, 100]], freehand: true }, 24, 'Count', 1, { ...C, BlendMode: 0 }],
     ['polylength', { pts: [[100, 100], [150, 130], [200, 100]] }, 39, 'ft', 32.39, { ...C, BlendMode: 0, ...flat, ...ends(5, 5) }],
@@ -11502,10 +11501,28 @@ test('legends: the rows PlanMark tells Bluebeam are the very ones Bluebeam write
   // Looks whose Bluebeam key isn't known, or that it would count another way: a picture, never an empty legend.
   const pic = async (why, ...items) => eq(await live([...items, base('rect', { id: 'also', subject: 'Curb', ...box })]), null, why);
   await pic('a radius (Bluebeam adds up its length)', base('radius', { pts: [[100, 100], [120, 100]] }));
+  await pic('a dimension with words of its own (counted there, its length added up here)', base('dim', { pts: [[100, 100], [190, 100], [100, 120]], text: '12 ft' }));
+  await pic('a length along a slope', base('measure', { ...line, slope: { v: 2, as: 'ratio' } }));
   await pic('a volume', base('volume', { ...quad, depth: 2 }));
   await pic('a callout with no box border (a group there)', base('callout', { ...call, noBox: true }));
   await pic('markups grouped by hand', base('line', { id: 'g1', ...line, group: 'g' }), base('line', { id: 'g2', ...line, group: 'g' }));
   await pic('text boxes that say different things (a row each there)', base('text', { id: 'a', ...words, width: 1, subject: 'T' }), base('text', { id: 'b', ...words, width: 1, subject: 'T', text: 'OTHER' }));
+  // Amounts and units always agree: live when Bluebeam's own amount is the one shown, whoever chose the unit,
+  // and a picture when Preferences shows it in another (Bluebeam goes by the markup's unit or its scale's).
+  const pipe = (more = {}) => base('measure', { id: 'p', subject: 'Pipe', pts: [[100, 100], [172, 100]], ...more });
+  const pave = (more = {}) => base('area', { id: 'a', subject: 'Paving', pts: [[100, 200], [172, 200], [172, 272], [100, 272]], ...more });
+  const totals = async (...items) => { const L = await live(items); return L && L.Keys.map((k, i) => `${L.Sums.QuantityColumn[i]} ${k.AdditionalData[2]}`); };
+  const { setUnitPrefs } = await import('../src/measure.js');
+  try {
+    eq(await totals(pipe(), pave()), ['20 ft', '400 sf']);
+    eq(await totals(pipe({ lenUnit: 'm' }), pave({ areaUnit: 'sy' })), ['6.1 m', '44.44 sq yd'], 'units picked for the markup itself');
+    eq((await totals(base('polylength', { pts: [[100, 100], [172, 100], [172, 172]], bend: [0.4, -0.3] }), pave({ bend: [0.3, 0, -0.2, 0] })))?.length, 2, 'curved sides, saved as points along them');
+    eq(await totals(pave({ cutouts: [[[110, 210], [146, 210], [146, 246], [110, 246]]] })), ['300 sf'], 'less its cut-out');
+    setUnitPrefs({ len: 'm', area: 'sy' });
+    eq([await totals(pipe()), await totals(pave()), await totals(pipe(), pave())], [null, null, null], 'other units in Preferences: a picture');
+    eq(await totals(pipe({ lenUnit: 'm' }), pave({ areaUnit: 'sy' })), ['6.1 m', '44.44 sq yd'], 'the same units picked for the markup: live');
+    eq(await totals(pipe({ lenUnit: 'ft' })), ['20 ft'], 'the markup\'s own unit over Preferences');
+  } finally { setUnitPrefs({ len: null, area: null, vol: null }); }
 });
 
 section('Symbol search');

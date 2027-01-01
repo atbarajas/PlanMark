@@ -20,7 +20,7 @@ import './pdfrepair.js'; // before any PDF is read: see pdfrepair.js
 import { UNIT_IN, displayBaseUnit, AREA_UNITS, VOLUME_UNITS, areaKey, SCALE_PRESETS, ratioToInchesPerPt, inchesPerPtToRatio, scaleLabel, FTIN_DENOMS } from './units.js';
 import { labelSizeOf, cloudSizeOf, cloudTipsAt, markerScale, cloudNames, measureEnds, setMeasureEnds, primitives, primPoints, stampFrame, borderDash, linePatternOf, patternLines, padOf, lineHeightOf, isTextBox, textFont, textRuns, setTextRuns, textBoxLeaders, textBoxLeaderLines, turnedTextBox, setKeptLookSource, setLineTypeReader, keptAssetOf, textTurns, legendRows, legendTotals, legendAllRows, linkVisible, subjectOf, dimGeom, symbolPieces, symbolFromPieces, PART_DROP, hatchId, FILL_PATTERNS, BLUEBEAM_SHAPES, LINE_FADES, ownBoxShape, boxShapePieces } from './shapes.js';
 import { BUILTIN_TILES, tilePattern, specFromTile, specId, cleanSpec, clipSpec } from './hatch.js';
-import { measureInfo, TYPE_NAMES, oldSheets, setPageCount } from './measure.js';
+import { measureInfo, polyArea, TYPE_NAMES, oldSheets, setPageCount } from './measure.js';
 import { withPages } from './planchange.js';
 import { bbox, expand, normRect, uid, frameMatrix, applyM, bentPoints, bendArc, bendThrough, hasBends, FINE_ARC } from './geometry.js';
 import { sanitizeText, textWidth, FACE_NAMES, installedFontsReady, loadFace, markUnusable, coverageRuns, fontProblem, familyOfPs, installedFamily, loadFallback } from './fonts.js';
@@ -1642,10 +1642,19 @@ function bbLegendKey(d, unit, cloud = null) {
   if ([12, 39, 40].includes(type)) { const e = ends(true); return e && { ...out, ...e }; }
   return out;
 }
-// The unit a saved measurement says it's in ("sf"): null in two at once (feet and inches), not seen in a key.
-function savedUnit(d, area) {
-  const f = d.lookupMaybe(N('Measure'), PDFDict)?.lookupMaybe(N(area ? 'A' : 'D'), PDFArray);
-  return f?.size() === 1 ? text(f.lookup(0, PDFDict), 'U') || null : null;
+// What Bluebeam adds up for a length or area as it's saved, from its points and its own /Measure: { value, unit }.
+// null when that isn't known: no scale, a separate vertical scale, or two units at once (feet and inches).
+function savedAmount(d, area) {
+  const m = d.lookupMaybe(N('Measure'), PDFDict);
+  const f = (k) => { const a = m?.lookupMaybe(N(k), PDFArray); const x = a?.size() === 1 ? a.lookup(0, PDFDict) : null; return x && { unit: text(x, 'U'), c: x.lookupMaybe(N('C'), PDFNumber)?.asNumber() }; };
+  const x = f('X');
+  const u = f(area ? 'A' : 'D');
+  const pts = pairs(nums(d, area ? 'Vertices' : d.has(N('L')) ? 'L' : 'Vertices') || []);
+  if (!x || !u?.unit || m.has(N('Y')) || pts.length < 2) return null;
+  let paper = area ? polyArea(pts) : pts.slice(1).reduce((n, q, i) => n + Math.hypot(q[0] - pts[i][0], q[1] - pts[i][1]), 0);
+  if (area) for (let i = 0, holes = d.lookupMaybe(N('Cutouts'), PDFArray); i < (holes?.size() || 0); i++) paper -= polyArea(pairs(holes.lookup(i, PDFArray).asArray().map((n) => d.context.lookup(n).asNumber())));
+  const value = paper * x.c ** (area ? 2 : 1) * u.c;
+  return Number.isFinite(value) ? { value, unit: u.unit } : null;
 }
 // The legend's /BSILegend (as a plain object), or null when Bluebeam couldn't keep it current.
 // saved: each markup's annotation as written, by id ({ d, clouds }; absent: not written here).
@@ -1667,12 +1676,12 @@ function bsiLegend(it, items, pageCount, saved) {
     if (m.type === 'radius' || m.type === 'grade' || m.type === 'volume') return null;
     const info = measureInfo(items, m);
     const measured = info && m.type !== 'count' && m.type !== 'angle' && Number.isFinite(info.value);
-    const typed = m.type === 'dim' && !!m.text;
-    const unit = m.type === 'angle' ? '°' : measured && !typed ? savedUnit(s.d, m.type === 'area') : 'Count';
-    const key = unit && bbLegendKey(s.d, unit, s.cloud);
-    if (!key) return null;
-    if (typed) key.Type = 7; // (a length with words of its own: a dimension, counted)
-    return { key, name: JSON.stringify(key), quantity: m.type === 'count' ? m.pts.length : measured && !typed ? info.value : 1 };
+    // A length or area goes in only when Bluebeam's own amount for it is the one PlanMark's legend shows:
+    // not in other units (Preferences), along a slope, or for a dimension with words of its own, which it counts.
+    const own = measured ? savedAmount(s.d, m.type === 'area') : null;
+    if (measured && !(own && Math.abs(own.value - info.value) <= Math.max(0.005, Math.abs(info.value) * 0.001))) return null;
+    const key = bbLegendKey(s.d, m.type === 'angle' ? '°' : own ? own.unit : 'Count', s.cloud);
+    return key && { key, name: JSON.stringify(key), quantity: m.type === 'count' ? m.pts.length : own ? info.value : 1 };
   };
   const keys = new Map(); // name -> { key, quantity }
   for (const r of all.filter(shown)) {
