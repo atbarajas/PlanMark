@@ -23,6 +23,7 @@
 //   elsewhere  another tab looked at while Slip Sheet lines up the sheets
 //   late     Ctrl+Tab and Undo while the pages are being changed: this PDF stays in front, no other is touched; and a
 //            changed PDF that can't be read leaves everything as it was
+//   moved    the pages put in another order just as Slip Sheet starts (as many as before): not done, no sheet is replaced
 //   merge    a set whose new revisions go into the same PDF; two at once; a later one over them
 // Run with serve.py running: node tests/ui-plan-change.js [case ...]
 const { chromium } = require('playwright');
@@ -502,6 +503,35 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
         }
         await p.waitForFunction(() => document.querySelector('#busy').hidden);
         await tab('Other.pdf'); check(await look() === other, `${when}: the other PDF is untouched, and can be looked at again`, [await look(), other]);
+      }
+    },
+    // A page moved after the sheets were picked: the numbers picked are other sheets now.
+    moved: async () => {
+      const t = await start('moved'); const { p, check } = t;
+      const job = await t.make([...JOB, { id: 'r0', type: 'rect', page: 0, rect: [100, 100, 200, 160], color: '#e03131', width: 1, opacity: 1, subject: 'Box' }]);
+      const look = () => p.evaluate(async () => { const s = window.planmark.state; const text = []; for (const g of s.pages) text.push((await g.pdfPage.getTextContent()).items.map((i) => i.str).join(' ')); return [text, s.items.map((i) => [i.id, i.page, i.carriedFrom || '', i.type])]; });
+      for (const how of ['moved', 'undone']) {
+        await t.open(job, `${how}.pdf`);
+        const move = (a, b) => p.evaluate(([x, y]) => { window.planmark.movePageForTest(x, y); }, [a, b]);
+        const first = (w) => p.waitForFunction((v) => window.planmark.state.items.find((i) => i.id === 'r0').page === v && document.querySelector('#busy').hidden, w);
+        const [text, items] = await look();
+        if (how === 'undone') { await move(0, 1); await first(1); }
+        await t.run('slipSheet'); await p.waitForSelector('#slipDlg[open]'); await p.check('input[name=slMode][value=replace]');
+        await p.setInputFiles('#slipInput', REV); await p.waitForFunction(() => document.querySelectorAll('#slRows select').length === 2);
+        for (const [i, v] of [[0, '0'], [1, 'skip']]) await p.locator('#slRows select').nth(i).selectOption(v);
+        // The lining up waits at the new sheet, and the page change gets in first.
+        await p.evaluate(() => {
+          const P = Object.getPrototypeOf(window.planmark.state.pdf); window.__go = null; window.__wait = true;
+          if (!window.__held) { window.__held = true; const real = P.getPage; P.getPage = async function (n) { if (window.__wait && this.numPages === 2) { window.__wait = false; await new Promise((ok) => { window.__go = ok; }); } return real.call(this, n); }; }
+          document.querySelector('#hint').textContent = '';
+        });
+        await p.click('#slOk'); await p.waitForFunction(() => window.__go);
+        if (how === 'moved') { await move(0, 1); await first(1); } else { await p.keyboard.press('Control+z'); await p.waitForFunction(() => window.planmark.state.items.find((i) => i.id === 'r0').page === 0); await p.waitForTimeout(300); }
+        await p.evaluate(() => window.__go());
+        await p.waitForFunction(() => /^Not done|Slip sheet done/.test(document.querySelector('#hint').textContent));
+        const [text2, items2] = await look(); const sw = (g) => (how === 'moved' ? [1, 0, 2][g] : g);
+        check(/^Not done/.test(await p.textContent('#hint')), `${how}: not done, and said`, await p.textContent('#hint'));
+        check(same(text2, text.map((_, i) => text[sw(i)])) && same(items2, items.map(([id, g, ...r]) => [id, sw(g), ...r])), `${how}: every sheet is still there with its own markups`, [text2.map((x) => x.slice(0, 40)), items2]);
       }
     },
     // Each new revision goes into the same PDF, in front of the old sheet (the other sheets' pages move down).

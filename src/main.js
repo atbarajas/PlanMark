@@ -860,6 +860,11 @@ function putBack(s) {
   state.planChanges = s.plan;
   if (s.nav) { let st; let pm; [state.bookmarks, state.pageLabels, state.outlineDirty, state.labelsDirty, state.columns = state.columns, state.formValues = state.formValues, st, pm] = JSON.parse(s.nav); state.stitch = cleanStitch(st); if (state.project?.working && Array.isArray(pm)) state.project.pageMap = pm; } // (a checked-out copy: where its pages went, as at that step)
 }
+// How many times a tab's pages were changed (or a change undone): what was picked by page number before
+// one may be another sheet after it, also when there are as many pages as before.
+const pageTurns = new WeakMap();
+const pageTurn = (tab) => pageTurns.get(tab) || 0;
+const pagesChanged = () => { pageTurns.set(active, pageTurn(active) + 1); };
 async function restore(from, to) {
   if (!from.length) return;
   // (a page change made before joining: undone now, this copy's sheets would no longer be the session's)
@@ -874,7 +879,7 @@ async function restore(from, to) {
   putBack(s);
   for (const p of state.pages) p.formKey = '';
   if (state.sel && !find(state.sel.id)) state.sel = null;
-  if (s.bytes !== state.baseBytes) await loadDoc(s.bytes, true);
+  if (s.bytes !== state.baseBytes) { pagesChanged(); await loadDoc(s.bytes, true); }
   keepTaking();
   renderBookmarks();
   updatePageNav();
@@ -14667,6 +14672,7 @@ async function runPageOpNow(tab, label, fn, focusPage, need) {
     state.stitch = remapStitch(state.stitch, r.remap); // (its regions and match lines move with their pages)
     state.planChanges = planAfterPages(plan, r);
     if (state.sel && !find(state.sel.id)) state.sel = null;
+    pagesChanged();
     if (!await loadDoc(r.bytes, true)) throw new Error('The changed PDF couldn\'t be shown.');
     const same = samePages && sameItems && size() === wasSize;
     drawings.set(state.baseBytes, { sheets: same ? drawingOf(base).sheets : {}, edit: {} });
@@ -14875,6 +14881,7 @@ let slip = null; // the dialog's files and rows while it's open
 async function slipSheetDialog() {
   if (!state.pdf) return;
   slip = { files: [], rows: [], current: null };
+  const at = { tab: active, turn: pageTurn(active) }; // (the PDF, and its pages as they are: what the rows go by)
   const dlg = $('#slipDlg');
   const pageName = (i) => {
     const c = slip.current?.[i];
@@ -14983,7 +14990,7 @@ async function slipSheetDialog() {
   store.set('slipOpts', opts);
   const { files, rows } = slip;
   slip = null;
-  await runSlipSheet(files, rows, opts);
+  await runSlipSheet(files, rows, opts, at);
 }
 
 // Each page of a new revision: { number, title } read off it (Bluebeam's sheet tags, its page label
@@ -15007,7 +15014,7 @@ async function slipReadPages(bytes, name) {
 
 // files: [{ name, bytes }]; rows: the new pages, { src, page, number, target } (target: an old page,
 // 'add' or 'skip'). opts: { keep, stamp, carry, align }.
-async function runSlipSheet(files, rows, opts) {
+async function runSlipSheet(files, rows, opts, { tab, turn }) {
   // Earlier revisions sent with a later one are kept (behind it) only when old pages are kept, and
   // only if the later one goes in. Rows are copied; `under` names the copy.
   const live = (r, seen = new Set()) => r.target !== 'skip' && !seen.has(r) && (!r.target?.under || (opts.keep && live(r.target.under, seen.add(r))));
@@ -15018,10 +15025,10 @@ async function runSlipSheet(files, rows, opts) {
   const targets = new Set(rows.filter((r) => Number.isInteger(r.target)).map((r) => r.target));
   // Where each old sheet's drawing is on its new one, before anything is changed: it may have to ask.
   // (It goes by the pages as they are now, also if another tab is looked at meanwhile.)
-  const tab = active;
   const n = state.pages.length;
   const olds = new Map([...targets].map((pg) => [pg, state.pages[pg]?.pdfPage]));
-  const elsewhere = () => { if (active === tab && state.pages.length === n) return false; $('#hint').textContent = 'Not done: another PDF came to the front first, or its pages were changed. Try again.'; return true; };
+  const elsewhere = () => { if (active === tab && pageTurn(tab) === turn) return false; $('#hint').textContent = 'Not done: another PDF came to the front first, or its pages were changed. Try again.'; return true; };
+  if (elsewhere()) return; // (since the sheets were picked)
   const unsure = []; // new sheets where that couldn't be told
   if (opts.carry && opts.align) {
     const nameOf = (r) => r.number || names.get(r.target);
