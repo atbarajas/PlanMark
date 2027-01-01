@@ -856,6 +856,8 @@ and one of its sheets showing, the estimate is kept with the set; otherwise it's
   A markup on an old sheet that Slip Sheet kept stays in Takeoff with your notes, but its unit says
   **(superseded)**, so Totals don't count it again. A formula of your own that adds up the whole
   Quantity column still does.
+  Excel takes **Pipe** and **PIPE** for the same, so they're one line in Totals. A workbook that already had a
+  line for each keeps both, with the second at 0.
 - **PlanMark → Excel**: when markups change (drawn, moved, edited, undone), the workbook is written
   again a moment later. Excel can't take outside changes into a workbook it has open, so while it's
   open there PlanMark waits (the chip at the bottom says **Excel: close to update**) and writes it

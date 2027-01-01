@@ -10285,6 +10285,31 @@ test('Excel link: a markup on a superseded sheet keeps its row and notes, and To
   ok(/aren't added/.test(t), 'and Totals says so');
 });
 
+// (Excel's SUMIFS takes Pipe and PIPE for the same)
+test('Excel link: one total for a subject spelled in capitals or not, also in a workbook that had two', async () => {
+  const go = async (old, rows) => {
+    const w = await writeLinked(old, { pdf: 'Plan.pdf', columns: xlCols, rows });
+    ok(!w.problem, w.problem);
+    const d = new DOMParser().parseFromString((await xlParts(w.bytes)).get('xl/worksheets/sheet2.xml'), 'application/xml');
+    return { bytes: w.bytes, rows: [...d.getElementsByTagName('row')].slice(3).map((r) => [...r.getElementsByTagName('c')].map((c) => (c.getElementsByTagName('f')[0] ? 'sum' : c.textContent))) };
+  };
+  let t = await go(null, [xlRow('a', 'Pipe', 50), xlRow('b', 'PIPE', 25), xlRow('c', 'Curb', 5)]);
+  eq(t.rows, [['Curb', 'SF', 'sum', 'sum'], ['Pipe', 'SF', 'sum', 'sum']]);
+  t = await go(t.bytes, [xlRow('a', 'PIPE', 50), xlRow('c', 'Curb', 5)]);
+  eq(t.rows, [['Curb', 'SF', 'sum', 'sum'], ['PIPE', 'SF', 'sum', 'sum']], 'renamed: the same row, so formulas pointing at it still work');
+  // As an older PlanMark left it: a row for each spelling.
+  const two = await go(null, [xlRow('a', 'Pipe', 50), xlRow('b', 'Pope', 25)]);
+  const was = new Map([...await xlParts(two.bytes)].map(([n, x]) => [n, x.replaceAll('Pope', 'PIPE')]));
+  t = await go(xlZip(was), [xlRow('a', 'Pipe', 50), xlRow('b', 'PIPE', 25)]);
+  eq(t.rows, [['Pipe', 'SF', 'sum', 'sum'], ['PIPE', 'SF', '0', '0']], 'the second stays where it is, at zero');
+  eq((await go(t.bytes, [xlRow('b', 'PIPE', 25)])).rows, t.rows, 'and stays so');
+});
+test('Excel link: a subject with * ? or < in it is looked for as it is written', async () => {
+  const w = await writeLinked(null, { pdf: 'Plan.pdf', columns: xlCols, rows: [xlRow('a', 'Pipe*', 50), xlRow('b', 'Pipe A', 25)] });
+  const x = (await xlParts(w.bytes)).get('xl/worksheets/sheet2.xml');
+  eq([(x.match(/SUMIFS/g) || []).length, (x.match(/SUBSTITUTE/g) || []).length], [2, 6], 'only the one that needs it');
+});
+
 test('Excel link: a new workbook reads back, and Excel edits are told from PlanMark\'s values', async () => {
   const rows = [xlRow('a1', 'Slab', 1200.5), xlRow('a2', 'Walk', 300, { status: 'Open', 'c:x2': '5' })];
   const w = await writeLinked(null, { pdf: 'Plan.pdf', columns: xlCols, rows });
