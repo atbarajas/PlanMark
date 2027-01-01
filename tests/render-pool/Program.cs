@@ -3,7 +3,7 @@ using System.Diagnostics;
 using PlanMark;
 
 // The Windows app's page-drawing helpers (win/RenderPool.cs) when they quit, freeze or answer halfway: whatever
-// happens, everything asked of them gets exactly one answer. Takes about 15 seconds:
+// happens, everything asked of them gets exactly one answer. Takes about 15 seconds (a minute in Windows):
 //
 //   dotnet run --project tests/render-pool
 //
@@ -11,7 +11,7 @@ using PlanMark;
 // says nothing about how pages look: that's win/pdfium-check.
 if (args.Length > 0 && args[0] == "--helper") { Helper.Run(args[1]); return 0; }
 
-using var watchdog = new Timer(_ => { Console.WriteLine("FAIL the tests themselves got stuck"); Environment.Exit(1); }, null, 90_000, Timeout.Infinite);
+using var watchdog = new Timer(_ => { Console.WriteLine("FAIL the tests themselves got stuck"); Environment.Exit(1); }, null, 240_000, Timeout.Infinite);
 int bad = 0, n = 0;
 var started = new ConcurrentBag<Process>(); // the helpers, held on to from their start: never another program with the same number
 var pdf = new byte[] { 2 }; // (the stand-in PDFium: the first byte is how many pages)
@@ -175,21 +175,24 @@ static byte[] Picture(int p, int w, int h) => Pdfium.Draw(new Pdfium.Doc(), p, 0
 
 {
     // A PDF that opens just as PlanMark gives up on it: kept by both drawers if it counts as open, else closed again.
+    // Opening takes a little longer after each one that was in time, and less after one that wasn't: so it stays
+    // around the moment of giving up, however exact this computer's clock is.
     int kept = 0, given = 0, wrong = 0;
-    for (var round = 0; round < 300; round++)
+    var ticks = 40_000L; // (4 ms)
+    for (var round = 0; round < 100; round++)
     {
-        var fakes = new[] { new Fake { OpenTicks = 30_000 + round * 100 }, new Fake { OpenTicks = 60_000 - round * 100 } }; // 3 to 6 ms
+        var fakes = new[] { new Fake { OpenTicks = ticks }, new Fake { OpenTicks = ticks + 1000 } };
         var asked = new Asked(new RenderPool(i => fakes[i], 2, TimeSpan.FromMilliseconds(4)));
         asked.Open("a", pdf);
         asked.All(Wait);
         var want = asked.Opens[0] == 2 ? 0 : 1;
-        if (want == 0) kept++; else given++;
+        if (want == 0) { kept++; ticks += ticks / 10; } else { given++; ticks -= ticks / 10; }
         bool Right() => fakes.All(f => f.Did.Count(x => x == "close:a") == want * f.Did.Count(x => x == "open:a"));
         foreach (var f in fakes) Within(1000, () => f.Opens == f.Did.Count(x => x == "open:a"));
         if (!Within(100, Right)) wrong++;
         foreach (var f in fakes) f.Live = false;
     }
-    Check($"a PDF that opens just as it's given up, 300 times ({kept} kept, {given} closed again)", wrong == 0 && kept > 0 && given > 0);
+    Check($"a PDF that opens just as it's given up, 100 times ({kept} kept, {given} closed again)", wrong == 0 && kept > 0 && given > 0);
 }
 
 // ---- Real helper programs ----
