@@ -152,7 +152,26 @@ const PAY = [{ no: '1', desc: 'Pipe', unit: 'LF', price: 10, qty: 500 }, { no: '
     await p.selectOption('select[data-filter=page]', { label: 'This page' }); await p.waitForTimeout(500);
     foot = await footer();
     check(/100\.00 ft/.test(foot[0]) && !/not in the totals/.test(foot[1]), 'the Page column filtered to the old sheet: its 100 ft', foot);
+    // Both sheets picked, with the pipe gone from the current one: its old copy doesn't come back.
+    await p.evaluate(() => { const s = window.planmark.state; s.items = window.__all.filter((i) => !(i.page === 1 && i.type === 'measure')); });
+    const pickPages = async (which) => {
+      await p.evaluate(() => { const s = document.querySelector('select[data-filter=page]'); s.value = [...s.options].find((o) => /Choose several/.test(o.textContent)).value; s.dispatchEvent(new Event('change', { bubbles: true })); });
+      await p.waitForSelector('.mlpick');
+      const got = await p.evaluate((w) => [...document.querySelectorAll('.mlpick-list label')].filter((l) => { const i = l.querySelector('input'); const want = w.includes(l.textContent.trim()); if (i.checked !== want) i.click(); return want; }).length, which);
+      await p.click('.mlpick [data-done]'); return got;
+    };
+    const n = await pickPages(['2', '3']);
+    await p.selectOption('select[data-filter=type]', { label: 'Pipe' }); await p.waitForTimeout(300);
+    foot = await footer();
+    check(n === 2 && !/100/.test(foot[0]) && /1 on superseded sheets, not in the totals/.test(foot[1]), 'both sheets picked, only the old pipe found: not added up', [n, foot]);
+    await pickPages(['3']); foot = await footer();
+    check(/100\.00 ft/.test(foot[0]), 'only the old sheet picked: its 100 ft', foot);
+    await p.selectOption('select[data-filter=type]', { label: 'All' });
     await p.selectOption('select[data-filter=page]', { label: 'All' });
+    // The old sheet first, the current ones after it with nothing on them: a legend for every page knows they're there.
+    await p.evaluate(() => { const s = window.planmark.state; s.items = window.__all.filter((i) => i.page === 2 || i.type === 'legend').map((i) => ({ ...i, page: 0 })); });
+    check(!(await legendNow()).some((x) => x[0] === 'Pipe'), 'a legend, with nothing on the current sheets: no old pipe', await legendNow());
+    await p.evaluate(() => { window.planmark.state.items = window.__all; });
 
     // The file as saved, for the set.
     const dl = p.waitForEvent('download'); await run('save');

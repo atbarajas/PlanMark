@@ -26,7 +26,7 @@ import {
 import {
   uid, normRect, rectCorners, rectContains, dist, frame, frameRect, axes, bbox, expand, bendMid, bendThrough, bentPoints, FINE_ARC,
 } from './geometry.js';
-import { splitCounts, countTotals, countIndex, countPass, countPassEnd, setCountShown, viewportAt, viewportFor, measureInfo, SLOPE_KINDS, TYPE_NAMES, setRotationLookup, setUnitLookup, paperUnit, withRotations, realLength, profileAt, formatStation, parseStation, profileUnit, stationOf, pointAtStation, formatStaOff, coordTransform, formatNE, netArea, setUnitPrefs, oldSheets, outlineOf as measuredLine } from './measure.js';
+import { splitCounts, countTotals, countIndex, countPass, countPassEnd, setCountShown, viewportAt, viewportFor, measureInfo, SLOPE_KINDS, TYPE_NAMES, setRotationLookup, setUnitLookup, setPageCountLookup, paperUnit, withRotations, realLength, profileAt, formatStation, parseStation, profileUnit, stationOf, pointAtStation, formatStaOff, coordTransform, formatNE, netArea, setUnitPrefs, oldSheets, outlineOf as measuredLine } from './measure.js';
 import {
   cloudNames, cloudNameOff, cloudNameAdded, measureEnds, setMeasureEnds,
   primitives, primPoints, textFont, setDefaultLooks, stampFrame, dimPlace, draftPoints, turnPoint, LINE_TYPES, LEGEND_GROUPS, setLegendGroupNamer, lineTypeById, textBoxGeometry, textBoxLeaders, turnedTextBox, BOX_SHAPES, textBoxHeightShare, padOf, textRuns, setTextRuns, legendLayout, legendAllRows, legendRows, legendSubjectsOf, newLegendScope, subjectOf, legendKey, legendCountable, setLegendColumnSource, legendExtraColumns, legendColumnKeys, LEGEND_BASE_COLS, setRedactPreview, setCountLabelsOff, isTextBox, RECT_TYPES, CLOSED_TYPES, PAD, LH, lineHeightOf, LINE_STYLES, NO_BORDER_TYPES, LINE_ENDS, replaceNotePrims, primsTouch, FILL_PATTERNS, symbolPieces, symbolFromPieces,
@@ -30493,12 +30493,19 @@ function mlCell(c, it) {
 }
 
 // The markups of a list that its totals add up: not those on old sheets kept behind their new revision
-// (they're on the new sheet too), unless the pages were picked (onPages) and only old ones have any: that
-// old sheet is what's being looked at. Any other filter that finds only old ones adds up nothing.
-function addedUp(list, onPages) {
+// (they're on the new sheet too), unless old sheets are all that was picked to look at (picked: the page
+// indexes picked, null when none were). What the other filters leave in the list makes no difference.
+function addedUp(list, picked) {
   const old = oldSheets(state.items, state.pages.length);
-  const now = old.size ? list.filter((it) => !old.has(it.page)) : list;
-  return now.length || !onPages ? now : list;
+  if (!old.size || (picked?.length && picked.every((i) => old.has(i)))) return list;
+  return list.filter((it) => !old.has(it.page));
+}
+// The pages the Markups List's Page column is filtered to (two pages can have one label), or null.
+function mlPickedPages() {
+  const want = mlWant('page');
+  if (!want.length) return null;
+  const c = allCols().find((x) => x.key === 'page');
+  return state.pages.map((_, i) => i).filter((i) => want.some((w) => (w === ML_THIS ? i === state.currentPage : w === mlVal(String(c.get({ page: i }))))));
 }
 
 // used: what the whole list adds up, when these are one group of it (so the groups add up to its total).
@@ -30684,7 +30691,7 @@ function renderTableNow() {
     return r;
   };
   let body = '';
-  const used = new Set(addedUp(list, mlWant('page').length > 0));
+  const used = new Set(addedUp(list, mlPickedPages()));
   // Sorting by a column that names a kind of thing (Subject, Page, Layer, Status, Author, Color, a text
   // or choice column) groups by it, with a heading and totals for each value; the second sort groups
   // within. Number columns (Area, Length…) just sort.
@@ -31206,7 +31213,7 @@ async function openSummary() {
     groups.get(g).push(it);
   }
   // (not those on old sheets kept behind the new ones: still listed, and marked so beside the totals)
-  const used = new Set(addedUp(list, $('#smWhich').value !== 'all' && $('#fPage').value === 'current'));
+  const used = new Set(addedUp(list, $('#smWhich').value !== 'all' && $('#fPage').value === 'current' ? [state.currentPage] : null));
   const wantTotals = $('#smTotals').checked;
   if (wantTotals && used.size < list.length) cols.push({ key: '_old', name: 'Not in the totals', get: (it) => (used.has(it) ? '' : 'Superseded sheet') });
   const totals = (rows) => {
@@ -42453,6 +42460,7 @@ initSets();
 setTableOpen(store.get('tableOpen', false));
 setRotationLookup((page) => state.pages[page]?.rotate || 0);
 setUnitLookup((page) => state.pages[page]?.pdfPage?.userUnit || 1);
+setPageCountLookup((items) => (items === state.items ? state.pages.length : 0));
 loadChest();
 renderChest();
 // (stamp artwork ready, or drawn sharper: both panes, as the other may have asked for it)

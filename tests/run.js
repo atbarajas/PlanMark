@@ -14188,6 +14188,32 @@ test('slip sheet: an old sheet kept behind the new one is left out of totals and
   const bsi = od.context.lookup(od.getPage(0).node.Annots().asArray().map((r) => od.context.lookup(r)).find((d) => d.get(N('BSILegend'))).get(N('BSILegend')));
   eq(od.context.lookup(bsi.get(N('PageRange'))).asArray().map((n) => n.asNumber()), [0, 2]);
 });
+test('slip sheet: the current sheet moved behind the old one, with no markups on it: legends still leave the old one out', async () => {
+  const { setPageCount } = await import('../src/measure.js');
+  const { legendAllRows, legendSubjectsOf } = await import('../src/shapes.js');
+  const k = (id, subject) => base('cloud', { id, pts: [[0, 0], [10, 0], [10, 10]], subject });
+  const stamp = base('stamp', { id: 's', rect: [0, 0, 50, 50], text: 'SUPERSEDED', superseded: true });
+  const lg = { id: 'lg', type: 'legend', page: 0, rect: [0, 0, 100, 100], scope: 'all', color: '#000000' };
+  const names = (items) => legendAllRows(lg, items).map((r) => r.name).filter((n) => n === 'Pipe');
+  const items = [k('old', 'Pipe'), stamp, lg];
+  setPageCount(items, 2);
+  eq([names(items), legendSubjectsOf(lg, items)], [[], []], 'two pages: the second is the current one');
+  setPageCount(items, 1);
+  eq(names(items), ['Pipe'], 'a PDF of the old sheet only: counted');
+  // As saved: what the legend's picture says, and Bluebeam's own legend.
+  const N = (x) => PDFName.of(x);
+  const saved = async (n, extra = []) => {
+    const doc = await PDFDocument.create();
+    for (let i = 0; i < n; i++) doc.addPage([600, 800]);
+    const od = await PDFDocument.load(await exportPdf(await doc.save(), [k('old', 'Pipe'), stamp, lg, ...extra]));
+    const d = od.getPage(0).node.Annots().asArray().map((r) => od.context.lookup(r)).find((x) => x.get(N('NM'))?.decodeText?.() === 'lg');
+    const bsi = od.context.lookup(d.get(N('BSILegend')));
+    return bsi ? [od.context.lookup(bsi.get(N('PageRange'))).asArray().map((x) => x.asNumber()), od.context.lookup(bsi.get(N('Keys'))).size()] : null;
+  };
+  eq(await saved(2), null, 'nothing to count: no live legend that would count the old sheet');
+  eq(await saved(3, [{ ...k('now', 'Valve'), page: 1 }]), [[1, 2], 1], 'only the current sheets, one of them empty');
+  ok((await saved(1))?.[0].join() === '0', 'the old sheet only: its own page');
+});
 test('slip sheet: page order when replacing and when keeping the old pages', () => {
   const rows = () => [{ target: 1, at: 3 }, { target: 'add', at: 4 }];
   let r = rows();
