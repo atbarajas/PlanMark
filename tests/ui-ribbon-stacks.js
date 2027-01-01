@@ -1,0 +1,71 @@
+// Click-through check of the ribbon's stacked buttons, in a real browser: on Markup, Polygon, Cloud and Hatch
+// patterns beside the large Rectangle and Ellipse, and Flag, Note and RFI pin; on Review, Export FDF, Merge
+// markups and Summary. Each is three small buttons in one column that still do their job.
+// Run: python3 serve.py (port 8765), then: node tests/ui-ribbon-stacks.js
+// Needs Playwright (require('playwright')). Exits 1 if a check fails. SHOT=file.png saves a picture.
+const { chromium } = require('playwright');
+const path = require('path');
+
+const URL = process.env.PLANMARK_URL || 'http://127.0.0.1:8765/index.html';
+let failed = 0;
+const check = (cond, what) => { console.log(`${cond ? 'ok  ' : 'FAIL'} ${what}`); if (!cond) failed++; };
+
+(async () => {
+  const b = await chromium.launch();
+  const p = await b.newPage({ viewport: { width: 1700, height: 800 }, deviceScaleFactor: 2 });
+  await p.addInitScript(() => { localStorage.setItem('planmark.toolbar', '"ribbon"'); localStorage.setItem('planmark.toolCat', '"markup"'); });
+  await p.goto(URL);
+  await p.waitForSelector('#tools', { state: 'attached' });
+  await p.waitForTimeout(600);
+  if (await p.$('#recoverDlg[open]')) { await p.click('#recoverDlg button[value=later]'); await p.waitForTimeout(100); }
+  await p.setInputFiles('#fileInput', path.join(__dirname, '../samples/sample-plan.pdf'));
+  await p.waitForTimeout(1500);
+
+  const groupOf = (cap) => p.locator('#tools .rgrp', { has: p.locator('.rg-cap', { hasText: new RegExp(`^${cap}$`) }) });
+  // A group's buttons in order: the large ones, then the small ones in one column, none cut off.
+  const looks = async (cap, big, small) => {
+    const g = groupOf(cap);
+    await g.waitFor({ timeout: 5000 });
+    const btns = await g.locator('button.rb').evaluateAll((els) => els.map((el) => {
+      const r = el.getBoundingClientRect();
+      return { name: el.textContent.trim(), big: el.classList.contains('big'), x: r.left, y: r.top, bottom: r.bottom, cut: el.scrollWidth > el.clientWidth + 1 };
+    }));
+    const body = await g.locator('.rg-body').evaluate((el) => { const r = el.getBoundingClientRect(); return { top: r.top, bottom: r.bottom }; });
+    check(btns.map((x) => x.name).join(', ') === [...big, ...small].join(', '), `${cap}: the buttons, in order: ${btns.map((x) => x.name).join(', ')}`);
+    check(btns.filter((x) => x.big).map((x) => x.name).join(', ') === big.join(', '), `${cap}: large buttons: ${big.join(', ') || 'none'}`);
+    const s = btns.slice(big.length);
+    check(s.every((x) => Math.abs(x.x - s[0].x) < 1) && s.every((x, i) => !i || x.y >= s[i - 1].bottom - 0.5), `${cap}: ${small.join(', ')} are in one column, one below the other`);
+    check(s.every((x) => !x.cut && x.y >= body.top - 1 && x.bottom <= body.bottom + 1), `${cap}: none of them is cut off`);
+    return g;
+  };
+  const group = await looks('Shapes', ['Rectangle', 'Ellipse'], ['Polygon', 'Cloud', 'Hatch patterns']);
+  const review = await looks('Review', [], ['Flag', 'Note', 'RFI pin']);
+  if (process.env.SHOT) {
+    const a = await group.boundingBox(), z = await review.boundingBox();
+    await p.screenshot({ path: process.env.SHOT, clip: { x: a.x - 90, y: a.y - 4, width: z.x + z.width - a.x + 180, height: a.height + 8 } });
+  }
+
+  for (const t of ['polygon', 'cloud']) {
+    await group.locator(`[data-tool=${t}]`).click();
+    check(await group.locator(`[data-tool=${t}].active`).count() === 1, `${t}: a click picks the tool, and its button lights up`);
+  }
+  for (const t of ['flag', 'note', 'pin']) {
+    await review.locator(`[data-tool=${t}]`).click();
+    check(await review.locator(`[data-tool=${t}].active`).count() === 1, `${t}: a click picks the tool, and its button lights up`);
+  }
+  await group.getByText('Hatch patterns').click();
+  check(await p.locator('#htDlg[open]').count() === 1, 'Hatch patterns opens its window');
+
+  await p.evaluate(() => document.querySelector('#htDlg').close());
+
+  await p.click('#cats [data-cat=review]');
+  const files = await looks('Markup files', ['Import markups', 'Export markups'], ['Export FDF', 'Merge markups', 'Summary']);
+  if (process.env.SHOT) await files.screenshot({ path: process.env.SHOT.replace(/\.png$/, '-files.png') });
+  await files.getByText('Summary').click();
+  await p.waitForTimeout(300);
+  check(await p.locator('dialog[open]').count() === 1, 'Summary opens its window');
+
+  await b.close();
+  console.log(failed ? `${failed} failed` : 'all passed');
+  process.exit(failed ? 1 : 0);
+})().catch((e) => { console.error(e); process.exit(1); });
