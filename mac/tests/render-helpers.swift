@@ -5,6 +5,15 @@ import Foundation
 // program is its own stand-in for the helpers. About 20 seconds.
 //   xcrun swiftc -parse-as-library -swift-version 5 mac/pdfium.swift mac/tests/render-helpers.swift -o /tmp/t && /tmp/t
 
+// A picture of n bytes that shows if a piece of it is missing or moved. (Made from a block: byte by byte takes a
+// busy computer longer than the time limit here.)
+private let block = Data((0..<256_000).map { UInt8(truncatingIfNeeded: $0 / 1000) })
+private func picture(_ n: Int) -> Data {
+    var d = Data(capacity: n + block.count)
+    while d.count < n { d.append(block) }
+    return d.prefix(n)
+}
+
 // The stand-in: does what the request's id says ("page:half picture" goes wrong at "page"), otherwise answers.
 private func standIn() -> Never {
     let out = FileHandle.standardOutput
@@ -29,7 +38,7 @@ private func standIn() -> Never {
         default:
             let n = op == "page" ? (q["w"] as! NSNumber).intValue * (q["h"] as! NSNumber).intValue * 4 : 0
             say("{\"ok\":true,\"len\":\(n)}\n")
-            if n > 0 { out.write(Data((0..<n).map { UInt8(truncatingIfNeeded: $0 / 1000) })) }
+            if n > 0 { out.write(picture(n)) }
         }
     }
     exit(0)
@@ -85,7 +94,7 @@ struct RenderHelpersTest {
         let h = helper()
         check(ask(h, ["op": "open", "id": "a", "path": "/x"])?.ok == true, "opens")
         let big = ask(h, page("a", 2000, 1000))
-        check(big?.body == Data((0..<8_000_000).map { UInt8(truncatingIfNeeded: $0 / 1000) }), "a big picture comes whole")
+        check(big?.body == picture(8_000_000), "a big picture comes whole")
         check(ask(h, page("page:can't"))?.ok == false && h.alive, "one that couldn't draw something is asked again")
         check(ask(h, page("page:slow"))?.ok == true && ask(h, page("page:slow"))?.ok == true, "the time limit is for each request by itself")
         check(ask(h, page("a"))?.size == 400 && h.alive, "and still draws")
