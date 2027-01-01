@@ -11,7 +11,7 @@
 import { textWidth, faceWidth, ownWidth, inkOf, hasFamily, installedFamily, pickFace, faceReady, fallbackReady, coverageRuns, runWidth } from './fonts.js';
 import { formStampPrims, formSummary } from './formstamp.js';
 import { frame, frameMatrix, axes, leaderPath, rectCorners, applyM, bendArc, bentPoints, hasBends, FINE_ARC } from './geometry.js';
-import { measureInfo, polyArea, TYPE_NAMES, viewportAt, segmentLabels, countIndex, paperUnit } from './measure.js';
+import { measureInfo, polyArea, TYPE_NAMES, viewportAt, segmentLabels, countIndex, paperUnit, oldSheets } from './measure.js';
 import { tsGeometry, tsName } from './truescale.js';
 import { symbolPrims, symbolById } from './symbols.js';
 import './quickmarks.js'; // the quick marks (√, ≈, numbers in circles…) are symbols too, wherever markups are drawn
@@ -2617,6 +2617,13 @@ function legendAreaOf(it, m) {
   if (it.subjects && !it.subjects.includes(subjectOf(m))) return false;
   return true;
 }
+// The markups a legend looks through: one for every page leaves out old sheets kept behind their new
+// revision (their markups are on the new sheet too), unless its markups were chosen one by one.
+export function legendPool(it, items) {
+  if (it.scope !== 'all' || it.only) return items;
+  const old = oldSheets(items);
+  return old.size ? items.filter((m) => !old.has(m.page)) : items;
+}
 // Where a new legend of chosen Subjects counts, placed on page `at`: opts.scope 'all' (every page), or
 // the pages its Subjects were picked from (opts.pages): its own page when that's where it's placed,
 // else those pages, so a legend placed on another sheet still counts the sheet it was built for.
@@ -2630,7 +2637,7 @@ export function newLegendScope(opts, at) {
 export function legendSubjectsOf(it, items) {
   const open = { ...it, subjects: undefined };
   const out = new Map();
-  for (const m of items) {
+  for (const m of legendPool(it, items)) {
     if (!legendAreaOf(open, m)) continue;
     const k = subjectOf(m);
     out.set(k, (out.get(k) || 0) + (m.type === 'count' ? m.pts?.length || 0 : 1));
@@ -2641,6 +2648,7 @@ export function legendSubjectsOf(it, items) {
 // Every row, hidden ones included (marked .hidden), before the hide/sort options are applied.
 export function legendAllRows(it, items) {
   const groups = new Map();
+  const pool = legendPool(it, items);
   const add = (g, m, sc) => {
     if (sc === 2) { g.out.push(m); return; } // left out by hand: listed (to tick back) but not counted
     g.members.push(m);
@@ -2656,7 +2664,7 @@ export function legendAllRows(it, items) {
       const key = `tool|${t.name}|${t.item.type}`;
       if (!groups.has(key)) groups.set(key, { key, sample: t.item, name: t.name, count: 0, qty: {}, members: [], out: [] });
     }
-    for (const m of items) {
+    for (const m of pool) {
       const sc = legendScopeOf(it, m);
       if (!sc) continue;
       const g = groups.get(`tool|${m.subject || ''}|${m.type}`);
@@ -2664,7 +2672,7 @@ export function legendAllRows(it, items) {
     }
   } else if (it.groupBy && LEGEND_GROUPS.some(([k]) => k === it.groupBy)) {
     // A tally: markups counted by one of their properties (status, author, color…), one row each.
-    for (const m of items) {
+    for (const m of pool) {
       const sc = legendScopeOf(it, m);
       if (!sc) continue;
       const v = groupValue(it.groupBy, m);
@@ -2675,7 +2683,7 @@ export function legendAllRows(it, items) {
   } else {
     const picked = it.source === 'picked' ? it.picked || [] : null;
     for (const p of picked || []) groups.set(p.key, { key: p.key, sample: p.sample, name: p.name, count: 0, qty: {}, members: [], out: [] });
-    for (const m of items) {
+    for (const m of pool) {
       const sc = legendScopeOf(it, m);
       if (!sc) continue;
       const key = legendKey(m);

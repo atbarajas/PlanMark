@@ -25,7 +25,7 @@ import {
 import {
   uid, normRect, rectCorners, rectContains, dist, frame, frameRect, axes, bbox, expand, bendMid, bendThrough, bentPoints, FINE_ARC,
 } from './geometry.js';
-import { splitCounts, countTotals, countIndex, countPass, countPassEnd, setCountShown, viewportAt, viewportFor, measureInfo, SLOPE_KINDS, TYPE_NAMES, setRotationLookup, setUnitLookup, paperUnit, withRotations, realLength, profileAt, formatStation, parseStation, profileUnit, stationOf, pointAtStation, formatStaOff, coordTransform, formatNE, netArea, setUnitPrefs } from './measure.js';
+import { splitCounts, countTotals, countIndex, countPass, countPassEnd, setCountShown, viewportAt, viewportFor, measureInfo, SLOPE_KINDS, TYPE_NAMES, setRotationLookup, setUnitLookup, setPageCountLookup, paperUnit, withRotations, realLength, profileAt, formatStation, parseStation, profileUnit, stationOf, pointAtStation, formatStaOff, coordTransform, formatNE, netArea, setUnitPrefs, oldSheets } from './measure.js';
 import {
   cloudNames, cloudNameOff, cloudNameAdded, measureEnds, setMeasureEnds,
   primitives, primPoints, textFont, setDefaultLooks, stampFrame, dimPlace, draftPoints, turnPoint, LINE_TYPES, LEGEND_GROUPS, setLegendGroupNamer, lineTypeById, textBoxGeometry, textBoxLeaders, turnedTextBox, BOX_SHAPES, textBoxHeightShare, padOf, textRuns, setTextRuns, legendLayout, legendAllRows, legendRows, legendSubjectsOf, newLegendScope, subjectOf, legendKey, legendCountable, setLegendColumnSource, legendExtraColumns, legendColumnKeys, LEGEND_BASE_COLS, setRedactPreview, setCountLabelsOff, isTextBox, RECT_TYPES, CLOSED_TYPES, PAD, LH, lineHeightOf, LINE_STYLES, NO_BORDER_TYPES, LINE_ENDS, replaceNotePrims, primsTouch, FILL_PATTERNS, symbolPieces, symbolFromPieces,
@@ -10115,7 +10115,10 @@ async function collectAsm(scope) {
       for (const [page, number] of pages) withRotations(rotOf(f), () => take(f.items.filter((m) => m.page === page), f.assemblies, number), unitsOf(f));
     }
     busy(null);
-  } else take(state.items, state.assemblies, '');
+  } else {
+    const old = oldSheets(state.items, state.pages.length);
+    take(state.items.filter((m) => !old.has(m.page)), state.assemblies, '');
+  }
   return { rows: out, noScale, unreadable, doubtful };
 }
 let atNoScale = 0;
@@ -10535,10 +10538,12 @@ const peLoad = scopeLoad({ scope: '#peScope', outs: ['#peCsv', '#peXlsx', '#pePd
 });
 // The pay estimate's markups. For a set: each current sheet's page of its file (a file read once,
 // only the pages that are current sheets: a page replaced by a newer file doesn't count twice).
+// One PDF: every page but old sheets Slip Sheet kept behind the new ones, whose markups were copied over.
 // out.unreadable: files that couldn't be read (moved, password-protected…): their markups are missing.
 async function collectPay(scope) {
   const out = []; // { m, items, list, where, rot }
   out.unreadable = [];
+  out.old = 0; // markups on old sheets kept behind their new revision: not counted again
   if (scope === 'set' && dset) {
     const list = dset.payItems || [];
     const { byPath, bad } = setFiles();
@@ -10550,7 +10555,11 @@ async function collectPay(scope) {
     }
     busy(null);
   } else {
-    for (const m of state.items) if (m.payItem && canPay(m) && !m.superseded) out.push({ m, items: state.items, list: payItems(), where: '' });
+    const old = oldSheets(state.items, state.pages.length);
+    for (const m of state.items) {
+      if (!m.payItem || !canPay(m) || m.superseded) continue;
+      if (old.has(m.page)) out.old++; else out.push({ m, items: state.items, list: payItems(), where: '' });
+    }
   }
   return out;
 }
@@ -10566,6 +10575,7 @@ const payDoubtful = (rows) => doubtfulCount(rows.filter((r) => {
   const q = p && payRowQty(r, p.no);
   return q && !q.mismatch && !q.needQty;
 }));
+const oldSheetText = (n) => `${plural(n, 'markup')} on superseded sheets ${n === 1 ? 'isn’t' : 'aren’t'} counted.`;
 function estimateTable(rows, list, period) {
   // takeoff: every markup on the item (the quantity drawn, installed or not); now / toDate: what was
   // installed (markups with a month), in this estimate's month and up to the end of it. A markup with a
@@ -10611,7 +10621,7 @@ function renderEstimate() {
   }).join('') + `<tr class="tot"><td colspan="9">Total${totContract ? ` (contract ${esc(fmtMoney(totContract))})` : ''}</td><td class="n">${esc(fmtMoney(totNow))}</td><td class="n">${esc(fmtMoney(totDate))}</td><td></td></tr>`
     : '<tr><td colspan="12" class="muted">No pay items yet: Review › Pay items.</td></tr>';
   const tagged = estRows.length;
-  $('#peNote').textContent = `${tagged} markup${tagged === 1 ? '' : 's'} with a pay item. "Takeoff" is everything drawn for the item; "this month" is what was installed in ${fmtMonth(period)} and "to date" everything installed up to the end of it (a markup with no Installed month is takeoff only). A row in red is over the contract quantity.${estRows.unreadable?.length ? ` ⚠ Not included (couldn't be read): ${estRows.unreadable.join(', ')}.` : ''}${payDoubtful(estRows) ? ` ⚠ ${doubtfulText(payDoubtful(estRows))}` : ''}`;
+  $('#peNote').textContent = `${tagged} markup${tagged === 1 ? '' : 's'} with a pay item. "Takeoff" is everything drawn for the item; "this month" is what was installed in ${fmtMonth(period)} and "to date" everything installed up to the end of it (a markup with no Installed month is takeoff only). A row in red is over the contract quantity.${estRows.old ? ` ${oldSheetText(estRows.old)}` : ''}${estRows.unreadable?.length ? ` ⚠ Not included (couldn't be read): ${estRows.unreadable.join(', ')}.` : ''}${payDoubtful(estRows) ? ` ⚠ ${doubtfulText(payDoubtful(estRows))}` : ''}`;
   return { t, period, list };
 }
 async function loadEstimate() {
@@ -10693,11 +10703,12 @@ const companyInfo = () => store.get('company', {}) || {};
 
 // Everything measurable in the scope, as sources: grp key "kind|subject" -> { name, kind, metric,
 // parts: [{ value, unit, where }] }; asm id -> { asm, kind, metric, entries, where: [...] }.
-async function collectEstimate(scope) {
+async function collectEstimate(scope, page = null) {
   const grp = new Map();
   const asm = new Map();
   let noScale = 0;
   let doubtful = 0;
+  const old = (scope === 'set' && dset) || page != null ? new Set() : oldSheets(state.items, state.pages.length); // (a page asked for by number: what's on it)
   const take = (items, assemblies, whereOf) => {
     for (const m of items) {
       const kind = EST_KIND[m.type];
@@ -10731,6 +10742,7 @@ async function collectEstimate(scope) {
     }
   };
   const unreadable = [];
+  const left = state.items.filter((m) => old.has(m.page) && EST_KIND[m.type] && !m.hidden && !m.unsure && !m.cal).length; // (on old sheets: not counted again)
   if (scope === 'set' && dset) {
     // Each file once, only its pages that are current sheets, each markup under its own sheet's
     // number, measured with that file's own page turns.
@@ -10742,8 +10754,8 @@ async function collectEstimate(scope) {
       withRotations(rotOf(f), () => take(f.items.filter((m) => pages.has(m.page)), f.assemblies, (m) => pages.get(m.page)), unitsOf(f));
     }
     busy(null);
-  } else take(state.items, state.assemblies, (m) => (state.pages.length > 1 || hasLabels() ? `${hasLabels() ? '' : 'p.'}${pageLabel(m.page)}` : ''));
-  return { grp, asm, noScale, unreadable, doubtful };
+  } else take(state.items.filter((m) => !old.has(m.page) && (page == null || m.page === page)), state.assemblies, (m) => (state.pages.length > 1 || hasLabels() ? `${hasLabels() ? '' : 'p.'}${pageLabel(m.page)}` : ''));
+  return { grp, asm, noScale, unreadable, doubtful, old: left };
 }
 const estDefaultUnit = (kind, metric) => (metric ? { len: 'M', area: 'M2', vol: 'M3', count: 'EA' } : { len: 'LF', area: 'SF', vol: 'CY', count: 'EA' })[kind];
 // An assembly's measurement in a unit: its main amount (length, area, volume or count).
@@ -10851,7 +10863,7 @@ function renderEstTotals() {
         <td class="n">${esc(money(t?.amount || 0))}</td><td class="acts"><button type="button" class="ib" data-adel title="Remove">${icon('x', 'xs')}</button></td></tr>`;
     }).join('')
     + `<tr class="grand"><td colspan="5">Total</td><td class="n">${esc(money(T.total))}</td><td></td></tr>`;
-  $('#esNote').textContent = !esLoad.now ? esWait : `${estSrc.noScale ? `${plural(estSrc.noScale, 'measurement')} on pages with no scale ${estSrc.noScale === 1 ? 'isn’t' : 'aren’t'} counted. ` : ''}Quantities from the takeoff stay up to date as you measure. Each % line is a percent of everything above it.${estSrc.unreadable?.length ? ` ⚠ Not included (couldn't be read): ${estSrc.unreadable.join(', ')}.` : ''}${estSrc.doubtful ? ` ⚠ ${doubtfulText(estSrc.doubtful)}` : ''}`;
+  $('#esNote').textContent = !esLoad.now ? esWait : `${estSrc.noScale ? `${plural(estSrc.noScale, 'measurement')} on pages with no scale ${estSrc.noScale === 1 ? 'isn’t' : 'aren’t'} counted. ` : ''}Quantities from the takeoff stay up to date as you measure. Each % line is a percent of everything above it.${estSrc.old ? ` ${oldSheetText(estSrc.old)}` : ''}${estSrc.unreadable?.length ? ` ⚠ Not included (couldn't be read): ${estSrc.unreadable.join(', ')}.` : ''}${estSrc.doubtful ? ` ⚠ ${doubtfulText(estSrc.doubtful)}` : ''}`;
   return T;
 }
 $('#esBody').addEventListener('input', (e) => {
@@ -12026,12 +12038,11 @@ const mcpTools = {
   },
   get_totals: async (args) => {
     mcpDoc(args);
-    const src = await collectEstimate('doc');
+    const src = await collectEstimate('doc', args.page ? Math.round(args.page) - 1 : null);
     const totals = [];
     for (const g of src.grp.values()) {
       const unit = estDefaultUnit(g.kind, g.metric);
-      const parts = args.page ? g.parts.filter((p) => p.where === (hasLabels() ? pageLabel(args.page - 1) : `p.${args.page}`) || (state.pages.length === 1)) : g.parts;
-      if (!parts.length) continue;
+      const { parts } = g;
       totals.push({ subject: g.name, kind: EST_KIND_NAME[g.kind], markups: parts.length, quantity: r2(parts.reduce((a, p) => a + (toPayUnit(p.value, p.unit, unit) ?? 0), 0)), unit });
     }
     for (const s of src.asm.values()) {
@@ -12040,7 +12051,7 @@ const mcpTools = {
       totals.push({ subject: s.asm.name, kind: 'assembly', markups: s.entries.length, quantity: r2(asmQty(s, unit).reduce((a, d) => a + (d.qty ?? 0), 0)), unit, cost: t ? r2(t.cost) : undefined });
     }
     const unsure = state.items.filter((m) => m.unsure && (!args.page || m.page === args.page - 1)).length;
-    return { totals, ...(src.noScale ? { note: `${src.noScale} measurement(s) are on pages with no scale and aren't counted.` } : {}), ...(src.doubtful ? { warning: doubtfulText(src.doubtful) } : {}), ...(unsure ? { unsure_left_out: `${unsure} AI markup(s) are waiting for the user's review and left out until they approve them.` } : {}) };
+    return { totals, ...(src.noScale ? { note: `${src.noScale} measurement(s) are on pages with no scale and aren't counted.` } : {}), ...(src.old ? { superseded_left_out: oldSheetText(src.old) } : {}), ...(src.doubtful ? { warning: doubtfulText(src.doubtful) } : {}), ...(unsure ? { unsure_left_out: `${unsure} AI markup(s) are waiting for the user's review and left out until they approve them.` } : {}) };
   },
   create_markups: async (args) => {
     mcpDoc(args);
@@ -12230,7 +12241,7 @@ const mcpTools = {
       return { no: p.no, desc: p.desc || '', unit: p.unit || '', price, contract_qty: p.qty ?? null, takeoff_qty: r2(e.takeoff), this_period_qty: r2(e.now), to_date_qty: r2(e.toDate), pct_of_contract: p.qty ? Math.round((e.toDate / p.qty) * 1000) / 10 : null, takeoff_amount: amt(e.takeoff), this_period_amount: amt(e.now), to_date_amount: amt(e.toDate), markups: e.drawn, installed_markups: e.n, ...(flags.length ? { flags } : {}) };
     });
     tot = Object.fromEntries(Object.entries(tot).map(([k, v]) => [k, r2(v)]));
-    return { period, scope, items, totals: tot, linked_markups: rows.length, ...(payDoubtful(rows) ? { warning: doubtfulText(payDoubtful(rows)) } : {}), ...(Object.keys(unknown).length ? { unknown_items: unknown } : {}), ...(rows.unreadable?.length ? { unreadable_sheets: rows.unreadable, note: 'Some sheets\' files couldn\'t be read (moved, or password-protected), so their markups aren\'t in these totals.' } : {}) };
+    return { period, scope, items, totals: tot, linked_markups: rows.length, ...(rows.old ? { superseded_left_out: oldSheetText(rows.old) } : {}), ...(payDoubtful(rows) ? { warning: doubtfulText(payDoubtful(rows)) } : {}), ...(Object.keys(unknown).length ? { unknown_items: unknown } : {}), ...(rows.unreadable?.length ? { unreadable_sheets: rows.unreadable, note: 'Some sheets\' files couldn\'t be read (moved, or password-protected), so their markups aren\'t in these totals.' } : {}) };
   },
   delete_markups: async (args) => {
     mcpDoc(args);
@@ -15475,7 +15486,8 @@ function legendToSubjects(L) {
 // The markups with this Subject a legend could count (its pages and layer, not AI ones not kept yet,
 // not ones left out of every legend: those only Show This Markup in Legends puts back).
 function subjectCandidates(L, name) {
-  const pageOk = (m) => (L.scope === 'all' ? true : L.scope === 'pages' ? (L.pages || []).includes(m.page) : m.page === L.page);
+  const old = oldSheets(state.items, state.pages.length);
+  const pageOk = (m) => (L.scope === 'all' ? !old.has(m.page) : L.scope === 'pages' ? (L.pages || []).includes(m.page) : m.page === L.page);
   const layerOk = (m) => !(L.countLayer === '__none' ? !!m.layer : L.countLayer && m.layer !== L.countLayer);
   return state.items.filter((m) => legendCountable(m) && m.id !== 'draft' && !m.unsure && !m.noLegend && subjectOf(m) === name && pageOk(m) && layerOk(m));
 }
@@ -15504,13 +15516,15 @@ function addToLegend(L, list) {
   const name = (L.title ?? 'Legend').trim() || 'the legend';
   // What no change here can fix is left alone (nothing changed for it): the legend counts only one
   // layer, or only its own page (a legend for one page), or the markup is an AI one not kept yet.
-  const why = (m) => (m.unsure || m.id === 'draft' ? 'unsure'
+  const old = L.scope === 'all' ? oldSheets(state.items, state.pages.length) : new Set();
+  const why = (m) => (m.unsure || m.id === 'draft' ? 'unsure' : old.has(m.page) ? 'old'
     : (L.countLayer === '__none' ? !!m.layer : L.countLayer && m.layer !== L.countLayer) ? 'layer'
       : L.scope !== 'all' && L.scope !== 'pages' && m.page !== L.page ? 'page' : '');
   const blocked = list.filter((m) => why(m));
   list = list.filter((m) => !why(m));
   const say = (m) => (why(m) === 'layer' ? `“${name}” only counts markups on ${L.countLayer === '__none' ? 'no layer' : `the “${L.countLayer}” layer`} (its Properties can change that)`
     : why(m) === 'page' ? `“${name}” only counts markups on its own page`
+      : why(m) === 'old' ? 'markups on superseded sheets aren’t counted again'
       : 'AI markups count once they’re kept');
   const reasons = () => [...new Set(blocked.map(say))].join('; ');
   if (!list.length) {
@@ -29954,7 +29968,25 @@ function mlCell(c, it) {
   return esc(c.get(it));
 }
 
-function mlTotals(cols, list) {
+// The markups of a list that its totals add up: not those on old sheets kept behind their new revision
+// (they're on the new sheet too), unless old sheets are all that was picked to look at (picked: the page
+// indexes picked, null when none were). What the other filters leave in the list makes no difference.
+function addedUp(list, picked) {
+  const old = oldSheets(state.items, state.pages.length);
+  if (!old.size || (picked?.length && picked.every((i) => old.has(i)))) return list;
+  return list.filter((it) => !old.has(it.page));
+}
+// The pages the Markups List's Page column is filtered to (two pages can have one label), or null.
+function mlPickedPages() {
+  const want = mlWant('page');
+  if (!want.length) return null;
+  const c = allCols().find((x) => x.key === 'page');
+  return state.pages.map((_, i) => i).filter((i) => want.some((w) => (w === ML_THIS ? i === state.currentPage : w === mlVal(String(c.get({ page: i }))))));
+}
+
+// used: what the whole list adds up, when these are one group of it (so the groups add up to its total).
+function mlTotals(cols, rows, used) {
+  const list = rows.filter((it) => used.has(it));
   return cols.map((c) => {
     if (c.key === 'measure' || c.unit) {
       const by = {};
@@ -30135,6 +30167,7 @@ function renderTableNow() {
     return r;
   };
   let body = '';
+  const used = new Set(addedUp(list, mlPickedPages()));
   // Sorting by a column that names a kind of thing (Subject, Page, Layer, Status, Author, Color, a text
   // or choice column) groups by it, with a heading and totals for each value; the second sort groups
   // within. Number columns (Area, Length…) just sort.
@@ -30153,7 +30186,7 @@ function renderTableNow() {
       const shut = ml.collapsed.has(key);
       // The group's name spans the columns up to the first one with a total; each total then sits
       // in its own column, right above the numbers it adds up.
-      const tots = mlTotals(cols, rows);
+      const tots = mlTotals(cols, rows, used);
       let first = tots.findIndex((t, i) => i > 0 && t);
       if (first < 0) first = cols.length;
       const chip = g.key === 'type' && rows[0] ? markChip(rows[0]) : '';
@@ -30168,16 +30201,18 @@ function renderTableNow() {
   mlOrder = (mlRowsHtml || []).map((h) => /^<tr data-row="([^"]*)"( data-pt)?/.exec(h)).filter((m) => m && !m[2]).map((m) => m[1]);
   if (mlRowsHtml) mlPaint(true);
   else $('#mtBody').innerHTML = `<tr><td colspan="${esc(cols.length)}" class="muted">${all.length ? 'No markups match the search or filters.' : 'No markups yet.'}</td></tr>`;
-  const tot = mlTotals(cols, list);
+  const tot = mlTotals(cols, list, used);
   $('#mtFoot').innerHTML = `<tr>${tot.map((t, i) => `<td class="${esc(cols[i].align === 'right' ? 'r' : '')}">${i === 0 ? '' : `<b>${esc(t)}</b>`}</td>`).join('')}</tr>`;
   $('#mtCount').textContent = list.length === all.length ? `${all.length} markup${all.length === 1 ? '' : 's'}` : `${list.length} of ${all.length}`;
+  const notAdded = list.length - used.size;
+  if (notAdded) $('#mtCount').textContent += ` (${notAdded} on superseded sheets, not in the totals)`;
   $('#mlFilterBtn').classList.toggle('on', ml.showFilters || Object.values(ml.filters).some(Boolean));
   // Sort by (the same as clicking a column heading) and totals that stay in view.
   $('#mlSort').innerHTML = allCols().filter((c) => !['checked', 'comments'].includes(c.key))
     .map((c) => `<option value="${esc(c.key)}"${(tableSort.key || 'page') === c.key ? ' selected' : ''}>${esc(c.title || c.name)}</option>`).join('');
   $('#mlSortDir').innerHTML = icon((tableSort.key ? tableSort.dir : 1) > 0 ? 'arrow-up' : 'arrow-down', 'sm');
   const picked = selectedItems().filter((it) => !ML_SKIP.has(it.type));
-  const totOf = picked.length > 1 ? picked : list;
+  const totOf = picked.length > 1 ? picked : list.filter((it) => used.has(it));
   const by = {};
   for (const it of totOf) {
     const i = measureInfo(state.items, it);
@@ -30653,7 +30688,12 @@ async function openSummary() {
     if (!groups.has(g)) groups.set(g, []);
     groups.get(g).push(it);
   }
-  const totals = (items) => {
+  // (not those on old sheets kept behind the new ones: still listed, and marked so beside the totals)
+  const used = new Set(addedUp(list, $('#smWhich').value !== 'all' && $('#fPage').value === 'current' ? [state.currentPage] : null));
+  const wantTotals = $('#smTotals').checked;
+  if (wantTotals && used.size < list.length) cols.push({ key: '_old', name: 'Not in the totals', get: (it) => (used.has(it) ? '' : 'Superseded sheet') });
+  const totals = (rows) => {
+    const items = rows.filter((it) => used.has(it));
     const t = {};
     for (const c of cols) {
       if (c.key === 'measure' || c.unit) { // (Length, Area, Volume… too: each unit on its own, at its precision)
@@ -30670,7 +30710,6 @@ async function openSummary() {
     return t;
   };
   if (!quantitiesOk(doubtfulCount(list.map((m) => ({ m, items: state.items }))))) return;
-  const wantTotals = $('#smTotals').checked;
   const fileBase = (state.fileName || 'markups').replace(/\.pdf$/i, '');
   const title = $('#smTitle').value.trim() || 'Markup summary';
   if ($('#smFormat').value === 'csv') {
@@ -30688,7 +30727,8 @@ async function openSummary() {
     });
     // Totals: one row per unit where a column mixes them (feet and meters, LF and ea), each a number
     // with its unit, so the spreadsheet can use every one; the other columns' totals on the first.
-    const totalRows = (items, label) => {
+    const totalRows = (all, label) => {
+      const items = all.filter((it) => used.has(it));
       const t = totals(items);
       if (!t) return [];
       const per = new Map();
@@ -30717,7 +30757,7 @@ async function openSummary() {
       for (const it of items) rows.push([...(group ? [g] : []), ...cells(it)]);
       if (wantTotals && group) for (const t of totalRows(items)) rows.push([`${g} total`, ...t]);
     }
-    if (wantTotals) for (const t of totalRows(list, `Total (${list.length})`)) rows.push([...(group ? ['Grand total'] : []), ...t]);
+    if (wantTotals) for (const t of totalRows(list, `Total (${used.size})`)) rows.push([...(group ? ['Grand total'] : []), ...t]);
     await saveExport(new TextEncoder().encode(`﻿${rows.map((r) => r.map(csvCell).join(',')).join('\r\n')}`), `${fileBase} - summary.csv`, 'csv', 'text/csv');
     return;
   }
@@ -42302,6 +42342,7 @@ initSets();
 setTableOpen(store.get('tableOpen', false));
 setRotationLookup((page) => state.pages[page]?.rotate || 0);
 setUnitLookup((page) => state.pages[page]?.pdfPage?.userUnit || 1);
+setPageCountLookup((items) => (items === state.items ? state.pages.length : 0));
 loadChest();
 renderChest();
 // (stamp artwork ready, or drawn sharper: both panes, as the other may have asked for it)

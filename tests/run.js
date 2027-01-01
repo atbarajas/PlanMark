@@ -14195,6 +14195,59 @@ test('slip sheet: several revisions of one sheet sent together make a chain, the
 test('slip sheet: by page order, superseded pages skipped, extra pages added', () => {
   eq(matchSlipSheet([{}, { old: true }, {}], [{}, {}, {}], 'order'), [0, 2, 'add']);
 });
+test('slip sheet: an old sheet kept behind the new one is left out of totals and legends for every page', async () => {
+  const { oldSheets } = await import('../src/measure.js');
+  const { legendAllRows, legendSubjectsOf } = await import('../src/shapes.js');
+  const k = (id, page) => base('cloud', { id, page, pts: [[0, 0], [10, 0], [10, 10]], subject: 'Revision' });
+  const stamp = base('stamp', { id: 's', page: 1, rect: [0, 0, 50, 50], text: 'SUPERSEDED', superseded: true });
+  const items = [k('new', 0), k('old', 1), stamp, k('other', 2)];
+  eq([...oldSheets(items)], [1]);
+  eq([...oldSheets(items.filter((m) => !m.superseded))], [], 'no stamp: nothing is old');
+  eq([...oldSheets([{ ...stamp, page: 0 }, k('old', 0)])], [], 'only old sheets: they count');
+  eq([...oldSheets([{ ...stamp, page: 0 }, k('old', 0)], 1)], [], 'the same, with the page count given');
+  eq([...oldSheets([k('old', 1), stamp], 2)], [1], 'a current sheet with nothing on it is still the current one');
+  eq([...oldSheets([k('old', 1), stamp])], [1], 'also told from the page numbers');
+  const lg = { id: 'lg', type: 'legend', page: 0, rect: [0, 0, 100, 100] };
+  const ids = (more) => legendAllRows({ ...lg, ...more }, items).find((r) => r.name === 'Revision').members.map((m) => m.id);
+  eq(ids({ scope: 'all' }), ['new', 'other']);
+  eq(ids({ scope: 'page', page: 1 }), ['old'], 'the old sheet\'s own legend still counts it');
+  eq(ids({ scope: 'pages', pages: [0, 1] }), ['new', 'old'], 'pages picked by number: as picked');
+  eq(ids({ scope: 'all', only: ['new', 'old'] }), ['new', 'old'], 'markups picked one by one: as picked');
+  eq(legendSubjectsOf({ ...lg, scope: 'all' }, items), [{ name: 'Revision', n: 2 }], 'the Subjects to pick from, counted the same way');
+  // In Bluebeam, which adds its legends up again itself: every page but the old one.
+  const doc = await PDFDocument.create();
+  for (let i = 0; i < 3; i++) doc.addPage([600, 800]);
+  const od = await PDFDocument.load(await exportPdf(await doc.save(), [...items, { ...lg, scope: 'all', color: '#000000' }]));
+  const N = (x) => PDFName.of(x);
+  const bsi = od.context.lookup(od.getPage(0).node.Annots().asArray().map((r) => od.context.lookup(r)).find((d) => d.get(N('BSILegend'))).get(N('BSILegend')));
+  eq(od.context.lookup(bsi.get(N('PageRange'))).asArray().map((n) => n.asNumber()), [0, 2]);
+});
+test('slip sheet: the current sheet moved behind the old one, with no markups on it: legends still leave the old one out', async () => {
+  const { setPageCount } = await import('../src/measure.js');
+  const { legendAllRows, legendSubjectsOf } = await import('../src/shapes.js');
+  const k = (id, subject) => base('cloud', { id, pts: [[0, 0], [10, 0], [10, 10]], subject });
+  const stamp = base('stamp', { id: 's', rect: [0, 0, 50, 50], text: 'SUPERSEDED', superseded: true });
+  const lg = { id: 'lg', type: 'legend', page: 0, rect: [0, 0, 100, 100], scope: 'all', color: '#000000' };
+  const names = (items) => legendAllRows(lg, items).map((r) => r.name).filter((n) => n === 'Pipe');
+  const items = [k('old', 'Pipe'), stamp, lg];
+  setPageCount(items, 2);
+  eq([names(items), legendSubjectsOf(lg, items)], [[], []], 'two pages: the second is the current one');
+  setPageCount(items, 1);
+  eq(names(items), ['Pipe'], 'a PDF of the old sheet only: counted');
+  // As saved: what the legend's picture says, and Bluebeam's own legend.
+  const N = (x) => PDFName.of(x);
+  const saved = async (n, extra = []) => {
+    const doc = await PDFDocument.create();
+    for (let i = 0; i < n; i++) doc.addPage([600, 800]);
+    const od = await PDFDocument.load(await exportPdf(await doc.save(), [k('old', 'Pipe'), stamp, lg, ...extra]));
+    const d = od.getPage(0).node.Annots().asArray().map((r) => od.context.lookup(r)).find((x) => x.get(N('NM'))?.decodeText?.() === 'lg');
+    const bsi = od.context.lookup(d.get(N('BSILegend')));
+    return bsi ? [od.context.lookup(bsi.get(N('PageRange'))).asArray().map((x) => x.asNumber()), od.context.lookup(bsi.get(N('Keys'))).size()] : null;
+  };
+  eq(await saved(2), null, 'nothing to count: no live legend that would count the old sheet');
+  eq(await saved(3, [{ ...k('now', 'Valve'), page: 1 }]), [[1, 2], 1], 'only the current sheets, one of them empty');
+  ok((await saved(1))?.[0].join() === '0', 'the old sheet only: its own page');
+});
 test('slip sheet: page order when replacing and when keeping the old pages', () => {
   const rows = () => [{ target: 1, at: 3 }, { target: 'add', at: 4 }];
   let r = rows();
