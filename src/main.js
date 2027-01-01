@@ -11495,18 +11495,18 @@ async function changePin(e, patch, pin = null) {
 const pinPatch = (was, now) => Object.fromEntries(Object.entries(now).filter(([k, v]) => JSON.stringify(v) !== JSON.stringify(was[k])));
 // The items in a PDF's own list, with their documents as found from the set's folder (they're kept as found from
 // the PDF's: from another folder that's another file, or none).
-function pinsOfPdf(log, path) {
+function pinsOfPdf(log, path, from = dset.path) { // (from: the set's file)
   return (log?.list || []).filter((e) => !log.gone.includes(e.id)).map((e) => {
     if (!e.doc) return e;
     const abs = path && resolvePath(path, e.doc);
-    return { ...e, doc: abs ? relativePath(dset.path, abs) : '' };
+    return { ...e, doc: abs ? relativePath(from, abs) : '' };
   });
 }
 
 // -- its document --
 const pinDocBase = () => (pinsOnSet() ? dset.path : state.fileHandle?.path) || '';
-async function openPinDoc(e) {
-  const path = e.doc && resolvePath(pinDocBase(), e.doc);
+async function openPinDoc(e, base = pinDocBase()) {
+  const path = e.doc && resolvePath(base, e.doc);
   if (!path || !/\.pdf$/i.test(path)) { alert('That document can\'t be opened from here. Choose it again in the item\'s window.'); return false; }
   try {
     busy(`Opening ${baseName(path)}…`);
@@ -11525,7 +11525,9 @@ let pinRowsNow = []; // (the rows of the list window, so an item's sheets can be
 async function pinDialog(e, { placing = false, pins = [], more = null, found = [], draft = null, say = '' } = {}) {
   const dlg = $('#pinDlg');
   if (dlg.open) return null;
+  // (the list it's for is the one in use now: another PDF can come to the front while it's open)
   const log = pinLogNow();
+  const base = pinDocBase(); const onSet = pinsOnSet();
   const mine = log?.list || [];
   const list = [...mine, ...found.filter((x) => x.id !== e?.id)];
   const plans = (pinsOnSet() ? cleanPlan(dset.planChanges) : state.planChanges)?.list || [];
@@ -11619,14 +11621,13 @@ async function pinDialog(e, { placing = false, pins = [], more = null, found = [
   $('#pneDocX').onclick = () => { doc = ''; docShown(); };
   $('#pneDelete').onclick = () => { out = { act: 'delete', e: cur }; dlg.close('ok'); };
   $('#pneDocPick').onclick = async () => {
-    const base = pinDocBase();
     if (!base) { err('Save this PDF first: its documents are found from the folder it\'s in.'); return; }
     let paths;
     try { paths = await pickPaths(['pdf'], false); } catch (x) { err(x.message || String(x)); return; }
     if (!paths?.length || !dlg.open) return;
     const rel = relativePath(base, paths[0]);
     // (a whole path would only work on this computer, and would put its folders' names in the PDF)
-    if (!resolvePath(base, rel) || (!pinsOnSet() && /^(\/|[A-Za-z]:)/.test(rel))) { err(`That PDF can't be linked from here. Put it on the same drive as the ${pinsOnSet() ? 'set' : 'drawing'}, in a folder next to it for example.`); return; }
+    if (!resolvePath(base, rel) || (!onSet && /^(\/|[A-Za-z]:)/.test(rel))) { err(`That PDF can't be linked from here. Put it on the same drive as the ${onSet ? 'set' : 'drawing'}, in a folder next to it for example.`); return; }
     doc = rel; docShown();
   };
   fill();
@@ -11648,13 +11649,17 @@ $('#pinDlg').addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.tar
 
 // The list a window was opened for, in use again when the window is done: a PDF opened from Finder or File Explorer
 // meanwhile comes to the front, and its list is another one. False, and said, if it can't be.
-const pinPlace = () => ({ tab: active, set: pinsOnSet() ? dset.path : null });
+const pinPlace = () => ({ tab: active, set: pinsOnSet() ? dset.path : null, base: pinDocBase() });
 async function samePinList(at, undone) {
   await whenDocIdle();
   if (at.set && dset?.path !== at.set) { alert(`Another drawing set was opened, so ${undone}.`); return false; }
   if (at.set ? pinsOnSet() : active === at.tab && !pinsOnSet()) return true;
-  return (await backInFront(at.tab, undone)) && pinsOnSet() === !!at.set;
+  if (!(await backInFront(at.tab, undone))) return false;
+  if (pinsOnSet() === !!at.set) return true;
+  alert(`Another PDF came to the front, so ${undone}.`);
+  return false;
 }
+// Use it again after every wait, right before the list is changed or something in it is opened.
 
 // Opens an item, and does what's picked there. rows: the list window's, when it's open.
 async function editPin(id, again = null) { // (again: { base, patch, say }: what was changed here, when the number typed was taken meanwhile)
@@ -11677,6 +11682,7 @@ async function editPin(id, again = null) { // (again: { base, patch, say }: what
   if (r.act === 'delete') {
     let all = pins;
     if (more) { busy('Looking for its sheets…'); try { all = (await more).pins; } finally { busy(null); } }
+    if (!(await samePinList(at, 'nothing was deleted'))) return; // (another PDF may have been opened while they were read)
     await deletePin(e, all);
     return;
   }
@@ -11685,13 +11691,15 @@ async function editPin(id, again = null) { // (again: { base, patch, say }: what
   try { if (Object.keys(patch).length && !(await changePin(e, patch, onSheet[0]?.pin))) return; } catch (err) {
     if (!(err instanceof PinTaken)) throw err;
     const { n: _taken, ...rest } = patch;
+    if (!(await samePinList(at, `the change to ${pinName(e)} wasn't kept`))) return;
     await editPin(id, { base: e, patch: rest, say: err.message });
     return;
   }
   if (r.act === 'save') { if ($('#pinsDlg').open) await loadPins(); return; }
+  if (!(await samePinList(at, 'nothing was opened'))) return; // (saving it can take a while)
   $('#pinsDlg').close();
   if (r.act === 'place') startPin(e.id);
-  else if (r.act === 'doc') await openPinDoc(r.e);
+  else if (r.act === 'doc') await openPinDoc(r.e, at.base);
   else if (r.act === 'plan') await openPlanChange(r.e.plan);
   else if (r.act === 'go') await goToPin(r.pin);
 }
@@ -11732,7 +11740,7 @@ async function collectPins(scope, { quiet = false, stop = () => false } = {}) {
     const pins = state.items.filter((it) => isPin(it) && !old.has(it.page)).map((it) => ({ it, where: hasLabels() ? pageLabel(it.page) : `p.${it.page + 1}` }));
     return { rows: pinRows(state.pinLog, pins), unread: [], stale: [], told: pins.filter((p) => pinTold(p.it)) };
   }
-  const log = setPins();
+  const log = setPins(); const from = dset.path; // (another set can be opened while its PDFs are read)
   const byPath = new Map();
   const unread = [];
   for (const sheet of setOrder()) {
@@ -11748,7 +11756,7 @@ async function collectPins(scope, { quiet = false, stop = () => false } = {}) {
       if (stop()) break;
       let f;
       try { f = await readPinFile(path, quiet); } catch (err) { console.warn('Pins', path, err); unread.push(baseName(path)); continue; }
-      more.push(...pinsOfPdf(f.log, path));
+      more.push(...pinsOfPdf(f.log, path, from));
       for (const it of f.pins) {
         const hit = sheets.find((x) => (x.ver.page || 0) === it.page);
         if (hit) pins.push({ it, path, ...hit, where: hit.sheet.number || baseName(path) });
@@ -11835,6 +11843,7 @@ $('#pnlNew').onclick = async () => {
     if (r?.act !== 'save' || !(await samePinList(at, 'the item wasn\'t added'))) return;
     try { if (await keepPins((log) => changeEntry(log, r.e, {}, true))) await loadPins(); } catch (err) {
       if (!(err instanceof PinTaken)) throw err;
+      if (!(await samePinList(at, `“${r.e.t || pinName(r.e)}” wasn't added`))) return;
       again = { draft: { ...r.e, n: '' }, say: `${err.message} This is the next one.` };
     }
   }
@@ -11884,15 +11893,15 @@ $('#pnlUpdate').onclick = async () => {
 // -- Excel and PDF --
 const pinsName = () => `${(pinScope() === 'set' ? dset.name : (state.fileName || 'PDF').replace(/\.pdf$/i, '')).replace(/[\\/:*?"<>|]+/g, '-')} - RFIs, submittals and change orders`;
 $('#pnlXlsx').onclick = async () => {
-  const list = shownPins();
+  const list = shownPins(); const title = pinsName();
   const all = pinsGot.rows.map((r) => r.e);
   const rows = [
-    [{ v: pinsName(), s: 't' }],
+    [{ v: title, s: 't' }],
     [`Saved from PlanMark ${new Date().toLocaleString()}. Change it here and bring it back with Import log: items are matched by kind and number.${pinsPart(list) ? ` ${pinsPart(list)}` : ''}`],
     PIN_COLUMNS.map((v) => ({ v, s: 'h' })),
     ...list.map((r) => pinCells(r, all)),
   ];
-  await saveExport(makeXlsx([{ name: 'Log', widths: [14, 9, 42, 20, 20, 14, 12, 16, 13, 11, 18, 44, 30], rows, freeze: 3 }]), `${pinsName()}.xlsx`, 'xlsx', XLSX_MIME);
+  await saveExport(makeXlsx([{ name: 'Log', widths: [14, 9, 42, 20, 20, 14, 12, 16, 13, 11, 18, 44, 30], rows, freeze: 3 }]), `${title}.xlsx`, 'xlsx', XLSX_MIME);
 };
 // What a saved list leaves out, in words ('' when it's the whole list).
 const pinsPart = (list) => {
@@ -11911,12 +11920,12 @@ const pinListPdf = (rows, name, all = rows, part = '') => summaryPdf({
   grand: null,
 });
 $('#pnlPdf').onclick = async () => {
-  const list = shownPins();
+  const list = shownPins(); const title = pinsName(); const dir = pinScope() === 'set' ? dirOf(dset.path) : undefined;
   try {
     busy('Making the list…');
     const bytes = await pinListPdf(list, pinScope() === 'set' ? dset.name : state.fileName || '', pinsGot.rows, pinsPart(list));
     busy(null);
-    await saveExport(bytes, `${pinsName()}.pdf`, 'pdf', 'application/pdf', pinScope() === 'set' ? dirOf(dset.path) : undefined);
+    await saveExport(bytes, `${title}.pdf`, 'pdf', 'application/pdf', dir);
   } catch (err) { alert(`Couldn't make the list.\n\n${err.message || err}`); } finally { busy(null); }
 };
 $('#pnlImport').onclick = async () => {

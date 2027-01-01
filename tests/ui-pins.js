@@ -12,6 +12,7 @@
 //   ownlist   a PDF that came with its own list: it follows the set's; a log doesn't make its items twice
 //   folders   an item's document in another folder than its PDF's, once the item is in the set
 //   windows   an item's window names every sheet; what a saved list leaves out; another PDF opened meanwhile
+//   switched  another PDF comes to the front in the middle of deleting, linking or saving an item
 //   redact    a redacted pin's words are gone from the file
 // Run with serve.py running: node tests/ui-pins.js [case ...]  (SHOTS=folder saves pictures)
 const { chromium } = require('playwright');
@@ -344,6 +345,54 @@ const sheet = (n, title, file, page = 0) => ({ id: n, number: n, title, versions
       await t.close();
       // The pin tool's button has a short name.
       same(await t.page.$$eval('[data-tool="pin"]', (l) => l.every((b) => b.textContent.length < 12)), true, 'the pin tool\'s button has a short name');
+    },
+
+    switched: async () => {
+      const t = await open('switched');
+      await t.openSet();
+      await t.sheet('C-1');
+      await t.cmd('tool:pin'); await t.click([400, 420]); await t.item({ '#pneTitle': 'Depth?' }); await t.save(); await t.save1();
+      const id = t.set().pinLog.list[0].id;
+      await t.sheet('C-3');
+      await t.cmd('tool:pin'); await t.click([300, 300]); await t.item({ '#pneItem': id }); await t.save(); await t.save1();
+      await t.sheet('C-1');
+      // A copy of the sheet, with the same item on it, that isn't in the set.
+      fs.copyFileSync(t.file('a.pdf'), t.file('copy.pdf'));
+      // (reading C-3's PDF waits until it's let go)
+      await t.P(() => { const real = window.fetch; window.__held = 0; const gate = new Promise((r) => { window.__go = r; }); window.fetch = async (u, o) => { if (typeof o?.body === 'string' && o.body.includes('c3.pdf')) { window.__held++; await gate; } return real(u, o); }; });
+      const openPin = async () => {
+        await t.cmd('tool:select'); await t.page.waitForTimeout(200);
+        const q = await t.page.evaluate(() => { const x = document.querySelector('.overlay [data-id]').getBoundingClientRect(); return [x.left + x.width / 2, x.top + x.height / 3]; });
+        await t.page.mouse.dblclick(...q); await t.page.click('#pPinOpen'); await t.page.waitForSelector('#pinDlg[open]');
+      };
+      await openPin();
+      await t.page.click('#pneDelete');
+      await t.page.waitForTimeout(300);
+      same([await t.P(() => window.__held > 0), t.set().pinLog.list.length, t.said.length], [true, 1, 0], 'Delete waits for the set\'s other sheets to be read');
+      await t.load('copy.pdf'); await t.page.waitForTimeout(300);
+      await t.P(() => window.__go());
+      await t.page.waitForTimeout(1500);
+      same([t.said.map((x) => x.split('\n')[0]), /C-1, C-3/.test(t.said[0]), t.set().pinLog.list.length, t.set().pinLog.gone], [['Delete RFI 1 from the list?'], true, 0, [id]], 'the item is deleted from the set it was opened in');
+      await t.load('copy.pdf'); await t.page.waitForTimeout(400);
+      same([await t.pins(), await t.P(() => window.planmark.state.pinLog)], [[['rfi', '1', 'Draft', 0]], null], 'not from the PDF that came to the front meanwhile');
+      await t.page.context().close();
+
+      // A document linked while another folder's PDF is in front.
+      const d = await open('linked', { set: false });
+      for (const x of ['Drawings', 'Letters', 'Phase2', 'Phase2/Drawings']) fs.mkdirSync(d.file(x));
+      fs.copyFileSync(d.file('a.pdf'), d.file('Drawings/C1.pdf')); fs.copyFileSync(d.file('a.pdf'), d.file('Phase2/Drawings/C2.pdf')); fs.copyFileSync(d.file('Answer.pdf'), d.file('Letters/RFI1.pdf'));
+      await d.load('Drawings/C1.pdf');
+      await d.list(); await d.page.click('#pnlNew'); await d.item({ '#pneTitle': 'Depth?' });
+      await d.load('Phase2/Drawings/C2.pdf'); await d.page.waitForTimeout(300);
+      await d.P((f) => { window.__devPick = () => [f]; }, d.file('Letters/RFI1.pdf'));
+      await d.page.click('#pneDocPick'); await d.page.waitForFunction(() => document.querySelector('#pneDoc').textContent !== 'None');
+      await d.save();
+      same(await d.P(() => [window.planmark.state.fileName, window.planmark.state.pinLog?.list.map((e) => e.doc)]), ['C1.pdf', ['../Letters/RFI1.pdf']], 'a document is linked from the PDF the item is in');
+      // And opened from there, with another PDF in front when it's asked for.
+      await d.page.click('#pnlBody tr[data-i="0"] td:nth-child(2)'); await d.page.waitForSelector('#pinDlg[open]');
+      await d.load('Phase2/Drawings/C2.pdf'); await d.page.waitForTimeout(300);
+      await d.page.click('#pneDocGo'); await d.page.waitForTimeout(900);
+      same([await d.P(() => window.planmark.state.fileName), d.said], ['RFI1.pdf', []], 'and opened from there');
     },
 
     revision: async () => {
