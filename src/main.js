@@ -33,6 +33,7 @@ import {
 } from './shapes.js';
 import { primsToSvg, pushSharpView, popSharpView } from './render-svg.js';
 import { formLayout, formStampPrims, formNaturalRect, reviewStampItem, STAMP_STYLES, lineDefaults, REVIEW_ACTIONS, formAsks, formFaces } from './formstamp.js';
+import { AS_BUILT_ANSWERS, AS_BUILT_CORNERS, ASK_AGAIN, asBuiltInfo, asBuiltItem, answerOf, answerOnStamp, isPlainAsBuilt, sheetNeeds, stampDate, stampDiffers, clearSpot } from './asbuilt.js';
 import { setStampFontListener, loadStampFonts } from './stampfonts.js';
 import { layoutSheets, imposePdf, PAPERS } from './printlayout.js';
 import { pageDimensions, dimensionsNear, verifyResult, checkTakeoff, nearestStandard, scaleNotes, sheetScaleGuess, scaleBars, vectorSegments, dimensionReadings, dimensionScale, checkScale } from './scalecheck.js';
@@ -31378,8 +31379,8 @@ async function openSummary() {
 const docDir = () => state.fileHandle?.path?.replace(/[\\/][^\\/]*$/, '') || state.saveDir || null;
 
 // Saves an exported file: a save panel in the Mac app, a download in the browser.
-async function saveExport(bytes, name, ext, mime) {
-  if (HOST) return host({ cmd: 'saveFile', data: await toBase64(bytes), name, ext, dir: docDir() });
+async function saveExport(bytes, name, ext, mime, dir = docDir()) {
+  if (HOST) return host({ cmd: 'saveFile', data: await toBase64(bytes), name, ext, dir });
   if (window.__exportSink) { window.__exportSink(bytes, name); return; } // used by tests
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([bytes], { type: mime }));
@@ -32656,7 +32657,8 @@ async function readPath(path) {
   return { bytes: await fetchHostFile(f), name: f.name };
 }
 
-async function writePath(path, bytes, { payLoss = false, expect = null } = {}) {
+// before: looked at last, when all is ready to be written; it throws to leave the file as it is.
+async function writePath(path, bytes, { payLoss = false, expect = null, before = null } = {}) {
   // A PDF written by a batch job is opened again first: one that doesn't open, or has no pages,
   // never replaces a file (the original stays as it was).
   if (/\.pdf$/i.test(path)) {
@@ -32672,7 +32674,9 @@ async function writePath(path, bytes, { payLoss = false, expect = null } = {}) {
     try { const pd = await pdfjsLib.getDocument({ data: bytes.slice(), isEvalSupported: false }).promise; pages = pd.numPages; await pd.destroy(); } catch (err) { pages = err?.name === 'PasswordException' ? 1 : 0; } // a password-protected one can't be looked into here
     if (!pages) throw new Error(`The new “${baseName(path)}” didn't come out right, so the file wasn't changed.`);
   }
-  return setHost({ cmd: 'save', data: await toBase64(bytes), name: baseName(path), path, ...(expect ? { expect } : {}) });
+  const data = await toBase64(bytes);
+  await before?.();
+  return setHost({ cmd: 'save', data, name: baseName(path), path, ...(expect ? { expect } : {}) });
 }
 
 const isBexPath = (p) => !!p && p.toLowerCase().endsWith(`.${BEX_EXT}`);
@@ -32696,9 +32700,11 @@ async function setChangedElsewhere(path, set = dset) {
 }
 // set: the one to save (the open one, unless it was closed while this waited its turn). One save at a
 // time: two at once would take each other for a change made somewhere else.
+// expect: the one version of the set file this may replace; if it's another by now, nothing is written and it
+// throws (without it, you're asked about a newer one first).
 let setSaving = Promise.resolve();
-function saveSet(set = dset) {
-  const mine = setSaving.then(() => saveSetNow(set));
+function saveSet(set = dset, { expect = null } = {}) {
+  const mine = setSaving.then(() => saveSetNow(set, expect));
   setSaving = mine.catch(() => {});
   return mine;
 }
@@ -32713,25 +32719,27 @@ async function holdSetSaves() {
   await before;
   return done;
 }
-async function saveSetNow(set) {
-  if ((await setChangedElsewhere(set?.path, set)) === 'reloaded') return false;
+async function saveSetNow(set, expect = null) {
+  if (!expect && (await setChangedElsewhere(set?.path, set)) === 'reloaded') return false;
   const went = set.planChanges; // (as it goes in: an edit made while it's being written waits for its own save)
-  const ok = await writeSet(set);
+  const ok = await writeSet(set, expect);
   if (ok) pcOnDisk.set(set, went);
   return ok;
 }
-async function writeSet(set) {
+// A file's version as the app gave it back when it wrote it (so a change right after it still shows).
+const writtenStamp = async (r, path) => (r?.mtime && r.size !== undefined ? { mtime: r.mtime, size: r.size } : diskStamp(path));
+async function writeSet(set, expect) {
   const { path, bexRaw, stamp: _stamp, ...data } = set;
   // A set kept in a Bluebeam .bex saves straight back into it (its own settings left as they were).
   if (isBexPath(path)) {
     const text = serializeBex(data, { setPath: path, bexPath: path, original: bexRaw });
-    const r = await setHost({ cmd: 'saveFile', data: await toBase64(new TextEncoder().encode(text)), name: baseName(path), ext: BEX_EXT, path });
-    if (r) { set.bexRaw = text; set.stamp = await diskStamp(path); if (set === dset) syncBluebeamTags(); }
+    const r = await setHost({ cmd: 'saveFile', data: await toBase64(new TextEncoder().encode(text)), name: baseName(path), ext: BEX_EXT, path, ...(expect ? { expect } : {}) });
+    if (r) { set.bexRaw = text; set.stamp = await writtenStamp(r, path); if (set === dset) syncBluebeamTags(); }
     return !!r;
   }
-  const r = await setHost({ cmd: 'saveFile', data: await toBase64(new TextEncoder().encode(serializeSet(data))), name: `${set.name}.${SET_EXT}`, ext: SET_EXT, path: path || null });
+  const r = await setHost({ cmd: 'saveFile', data: await toBase64(new TextEncoder().encode(serializeSet(data))), name: `${set.name}.${SET_EXT}`, ext: SET_EXT, path: path || null, ...(expect ? { expect } : {}) });
   if (r?.path) set.path = r.path;
-  if (r) set.stamp = await diskStamp(set.path);
+  if (r) set.stamp = await writtenStamp(r, set.path);
   return !!r;
 }
 
@@ -34373,6 +34381,7 @@ $('#dsMore').onclick = (e) => showMenu(e.currentTarget.getBoundingClientRect(), 
   ['Set options…', () => setOptionsDialog()],
   ['Set scale for all sheets…', () => setsSetScale(setOrder())],
   ['Stamp old revisions “SUPERSEDED”…', () => stampOldRevisions()],
+  ['As-built closeout…', () => openAsBuilt()],
   ['Re-read sheet numbers & titles', () => rereadSheets()],
   [store.get('setReuseTab', true) ? 'Open each sheet in its own tab' : 'Switch sheets in the same tab', () => {
     const on = !store.get('setReuseTab', true);
@@ -34566,8 +34575,9 @@ async function loadSetPdf(path) {
   const res = await importPdf(bytes, () => '#1c62b9');
   (res.assets || []).forEach(addAsset);
   const pdf = await pdfjsLib.getDocument({ data: res.bytes.slice(), isEvalSupported: false }).promise;
-  const signed = (await readSignatures(bytes)).some((g) => g.signed);
-  return { bytes: res.bytes, items: res.items.map(normalizeItem), pdf, crypt: res.crypt, name: baseName(path), disk: signed ? bytes : null, was: bytes, looks: res.looks, planChanges: planFrom(res), payItems: res.payItems || [] };
+  const sigs = await readSignatures(bytes);
+  const signed = sigs.some((g) => g.signed);
+  return { sigLock: sigLockOf(sigs), bytes: res.bytes, items: res.items.map(normalizeItem), pdf, crypt: res.crypt, name: baseName(path), disk: signed ? bytes : null, was: bytes, looks: res.looks, planChanges: planFrom(res), payItems: res.payItems || [] };
 }
 async function setPdfBytes(d) {
   if (d.crypt && !d.crypt.owner && !d.crypt.perms.annotate) throw new Error(`${d.name} is password-protected and its security settings don't allow markups.`);
@@ -34629,6 +34639,429 @@ async function stampOldRevisions() {
   $('#hint').textContent = n ? `Stamped ${n} old revision${n === 1 ? '' : 's'} “SUPERSEDED”.` : problems.length ? 'No old revisions were stamped.' : 'Every old revision was already stamped.';
   if (problems.length) alert(`These couldn't be stamped and weren't changed:\n\n${problems.join('\n')}`);
 }
+
+// ---------- as-built closeout (see asbuilt.js) ----------
+//
+// ⋯ › As-built closeout: the contract's details once, a stamp on the current revision of every sheet, and
+// what each sheet still needs. Each PDF is read, stamped and saved by itself, so one that can't be done,
+// or PlanMark closing halfway, leaves the others right; the list then says which are still to do.
+// What's stamped is what the list showed: a PDF or a set that changed since it was read isn't touched
+// until it's been read again.
+
+let ab = null; // while the window is open: { set, files: path → { items, foreign, pages, disk (its version on disk when it was read) } or { error }, rows, was, job: { stop } while it's at work }
+
+// (strict: a version that isn't known is never taken for the same)
+// (abOtherFile: known to be another version. One that can't be looked at just now is neither.)
+const abOtherFile = (a, b) => !!a && !!b && !abSameFile(a, b);
+const abSameFile = (a, b) => !!a && !!b && a.mtime === b.mtime && a.size === b.size;
+const abPath = (v) => resolvePath(dset.path, v.file);
+const abOn = (f, page) => (f?.items || []).filter((it) => it.page === page);
+// A field change: any markup but what PlanMark or the set puts there.
+const abMarks = (f, page) => abOn(f, page).filter((it) => !it.asBuilt && !it.superseded && !isPlainAsBuilt(it) && !it.hidden && !NO_COMMENT.has(it.type)).length + (f?.foreign?.[page]?.length || 0);
+
+// (without its version on disk, nothing could tell later that it's still the PDF someone answered for:
+// it's listed as not readable, and can't be answered, stamped or cleared until the window is opened again)
+async function abRead(path) {
+  const known = (disk) => { if (!disk) throw new Error('it can\'t be checked for changes just now. Close this window and open it again when the folder can be reached'); return disk; };
+  try {
+    const disk = await diskStamp(path); // (before reading: a change made meanwhile counts as unseen)
+    const s = findOpen(path);
+    // An open tab shows the file as it was opened: one that's behind the file on disk isn't used, unless
+    // it has changes of its own (and those stop the stamping).
+    if (s && get(s, 'pdf') && (get(s, 'dirty') || abSameFile(get(s, 'fileStamp'), disk))) return { items: get(s, 'items'), foreign: get(s, 'foreign') || [], disk: known(get(s, 'fileStamp')) };
+    known(disk);
+    const { bytes } = await readPath(path);
+    const res = await importPdf(bytes, () => '#1c62b9');
+    return { items: res.items.map(normalizeItem), foreign: res.foreignCount ? await listForeign(res.bytes) : [], pages: res.pageCount, disk };
+  } catch (err) { return { error: err.message || String(err) }; }
+}
+
+function abRows() {
+  const info = asBuiltInfo(dset);
+  return setOrder().map((sheet) => {
+    const ver = currentVersion(sheet);
+    const page = ver.page || 0;
+    const f = ab.files.get(abPath(ver));
+    const on = abOn(f, page);
+    const stamps = on.filter((it) => it.asBuilt);
+    // (a PDF that changed while the window was open is answered again: its stamp's word isn't taken)
+    const answer = answerOf(ver) || (ver.asBuilt === ASK_AGAIN ? '' : answerOnStamp(stamps[0]));
+    const old = sheet.versions.slice(0, -1).reverse().find((v) => abOn(ab.files.get(abPath(v)), v.page || 0).some((it) => it.asBuilt || isPlainAsBuilt(it)));
+    const open = on.filter((m) => isIssue(m, false) && !CLOSED_STATUSES.has(m.status || ''));
+    const marks = abMarks(f, page);
+    const error = f?.error || (f?.pages && page >= f.pages ? 'the PDF doesn\'t have this page' : '');
+    const plain = on.some(isPlainAsBuilt) || (f?.foreign?.[page] || []).some((x) => isPlainAsBuilt({ type: x.kind === 'Stamp' ? 'stamp' : '', text: `${x.contents || ''} ${x.subject || ''}` }));
+    const r = sheetNeeds({ info, answer, stamps, plain, ask: ver.asBuilt === ASK_AGAIN, before: old ? old.rev || '' : null, rev: ver.rev || '', issues: open.length, issue: open.length ? issueText(open[0]).slice(0, 60) : '', error });
+    return { sheet, ver, page, stamps, answer, ask: ver.asBuilt === ASK_AGAIN, marks, issues: open.length, error, ...r };
+  });
+}
+
+const AB_STAMP = { yes: 'Yes', missing: 'Missing', plain: 'No details', differs: 'Needs updating', unknown: '?' };
+const abTodo = (r) => !r.error && !r.ask && r.stamp !== 'yes';
+const abForget = (path) => { for (const sh of dset.sheets) { const v = currentVersion(sh); if (abPath(v) === path) v.asBuilt = ASK_AGAIN; } };
+const abSummary = (rows) => {
+  const bad = rows.filter((r) => r.needs.length).length;
+  return bad ? `${rows.length - bad} of ${rows.length} sheets are ready. ${bad} need${bad === 1 ? 's' : ''} something first.` : `All ${rows.length} sheets are ready.`;
+};
+
+function renderAsBuilt() {
+  ab.rows = abRows();
+  $('#abBody').innerHTML = ab.rows.map((r, i) => `<tr data-i="${i}" class="${r.needs.length ? 'needs' : ''}">
+    <td><button type="button" class="ablink" data-open title="Open this sheet">${esc(r.sheet.number || baseName(r.ver.file))}</button></td>
+    <td class="txt">${esc(r.sheet.title || '')}</td><td>${esc(r.ver.rev || '')}</td><td class="abst">${AB_STAMP[r.stamp]}</td>
+    <td><select data-answer aria-label="Changes on ${esc(r.sheet.number || '')}"${r.error ? ' disabled' : ''}><option value="">Choose…</option>${Object.entries(AS_BUILT_ANSWERS).map(([k, l]) => `<option value="${k}"${r.answer === k ? ' selected' : ''}>${l}</option>`).join('')}</select></td>
+    <td class="abneeds">${r.needs.map((x) => `<div>${esc(x)}</div>`).join('') || 'Ready'}</td></tr>`).join('');
+  $('#abSummary').textContent = abSummary(ab.rows);
+  const left = ab.rows.filter((r) => !r.answer && !r.error && !r.ask);
+  $('#abSuggest').hidden = !left.length;
+  const todo = ab.rows.filter(abTodo).length;
+  $('#abStamp').disabled = !todo;
+  $('#abStamp').textContent = todo ? `Stamp ${todo} sheet${todo === 1 ? '' : 's'}` : ab.rows.every((r) => r.stamp === 'yes') ? 'All stamped' : 'Stamp';
+  $('#abRemove').disabled = !ab.rows.some((r) => r.stamps.length && !r.ask);
+}
+
+// The window's details into the set (in memory; saved by abSave).
+function abTake() {
+  const info = { contract: $('#abContract').value.trim(), engineer: $('#abEngineer').value.trim(), accepted: $('#abAccepted').value, corner: $('#abCorner').value, scale: Math.min(400, Math.max(25, parseFloat($('#abScale').value) || 100)) };
+  dset.asBuilt = { ...(dset.asBuilt && typeof dset.asBuilt === 'object' ? dset.asBuilt : {}), ...info };
+  return info;
+}
+const abKept = () => JSON.stringify([dset.asBuilt, dset.sheets.map((s) => currentVersion(s).asBuilt)]);
+// Saves the set if the details or answers changed. False: a coworker's newer set was opened instead.
+async function abSave() {
+  const now = abKept();
+  if (now === ab.was) return true;
+  if (!(await saveSet())) return false;
+  if (ab) ab.was = now;
+  return true;
+}
+const abSetFresh = async () => abSameFile(dset.stamp, await diskStamp(dset.path));
+// Before any PDF is changed: the set on disk is the one the list was made from, and it holds the details
+// and answers. If not, the newer set is opened with what was typed here, to look over. → whether to go on
+async function abReady(what) {
+  if (!(await abSetFresh())) {
+    const typed = dset.asBuilt;
+    const was = JSON.parse(ab.was)[1];
+    const picked = new Set(dset.sheets.filter((sh, i) => answerOf(currentVersion(sh)) && currentVersion(sh).asBuilt !== was[i]).map((sh) => `${currentVersion(sh).id}|${currentVersion(sh).file}|${currentVersion(sh).page || 0}`)); // (chosen in this window, not saved yet)
+    const answers = new Map(dset.sheets.flatMap((sh) => sh.versions.map((v) => [`${v.id}|${v.file}|${v.page || 0}`, v.asBuilt])));
+    const path = dset.path;
+    try { await loadSet(path); } catch (err) { alert(`The set was changed or moved, and couldn't be read again. Nothing was ${what}.\n\n${err.message || err}`); return false; }
+    alert(`This set was changed somewhere else since this window read it, so nothing was ${what}.\n\nThe newer set is open now, with the details you typed. Look over the list, then try again.`);
+    ab.was = abKept(); // (what's on disk now: what's put back below still has to be saved)
+    dset.asBuilt = { ...dset.asBuilt, ...typed };
+    for (const sh of dset.sheets) for (const v of sh.versions) { const k = `${v.id}|${v.file}|${v.page || 0}`; const a = answers.get(k); if (a === ASK_AGAIN || (a && (!v.asBuilt || (v.asBuilt === ASK_AGAIN && picked.has(k))))) v.asBuilt = a; }
+    $('#abTitle').textContent = `As-built closeout: ${dset.name}`;
+    const seen = ab.files;
+    await abLoad();
+    for (const [p, f] of ab.files) { const was = seen.get(p)?.disk; if (abOtherFile(was, f.disk)) abForget(p); else f.disk ||= was; }
+    return false;
+  }
+  // (an answer only its stamp had is kept in the set too, before the stamp can go)
+  for (const r of ab.rows) if (r.answer) r.ver.asBuilt = r.answer;
+  const now = abKept();
+  if (now === ab.was) return true;
+  try {
+    if (!(await saveSet(dset, { expect: dset.stamp }))) throw new Error('It wasn\'t saved.');
+    ab.was = now;
+    return true;
+  } catch (err) { alert(`The set couldn't be saved, so nothing was ${what}.\n\n${err.message || err}`); return false; }
+}
+
+// While the window is at work its controls are off and it stays open; Stop ends it before the next PDF.
+async function abJob(run) {
+  if (!ab || ab.job) return;
+  const job = ab.job = { stop: false };
+  $('#abForm').disabled = true;
+  $('#abWork').hidden = false;
+  $('#abStop').disabled = false;
+  abSay('Getting ready…');
+  await setSaving; // (edits made before this window was opened: not a change made somewhere else)
+  try { await run(job); } catch (err) { console.error(err); alert(`As-built closeout had to stop. The list shows what was done.\n\n${err.message || err}`); } finally {
+    job.over = true;
+    if (ab?.job === job) ab.job = null;
+    $('#abForm').disabled = false;
+    $('#abWork').hidden = true;
+    busy(null);
+    if (ab && $('#asBuiltDlg').open) renderAsBuilt();
+  }
+}
+const abSay = (t) => { $('#abWorkText').textContent = t; };
+$('#abStop').onclick = () => { if (ab?.job) { ab.job.stop = true; $('#abStop').disabled = true; abSay('Stopping after this PDF…'); } };
+
+// Reads every PDF of the set for the list. stop: whether to give up.
+async function abLoad(say = abSay, stop = () => false) {
+  // (a .bex set's sheet names are written into its PDFs after it's opened: that's let finish first)
+  if (isBexPath(dset.path)) { syncBluebeamTags(); while (bsiRun) await new Promise((r) => setTimeout(r, 50)); }
+  const files = new Map();
+  // The current revisions, and the older ones (to say a stamped sheet was replaced).
+  const paths = [...new Set(dset.sheets.flatMap((s) => s.versions.map(abPath)))];
+  for (const [i, p] of paths.entries()) {
+    say(`Reading sheets… (${i + 1} of ${paths.length})`);
+    files.set(p, await abRead(p));
+    if (stop()) return false;
+  }
+  Object.assign(ab, { set: dset, files });
+  return true;
+}
+
+async function openAsBuilt() {
+  if (!dset?.sheets.length) { alert('Open a drawing set first (the Sets panel). As-built closeout works on a whole set.'); return; }
+  const dlg = $('#asBuiltDlg');
+  if (dlg.open) return;
+  const info = asBuiltInfo(dset);
+  $('#abTitle').textContent = `As-built closeout: ${dset.name}`;
+  $('#abNote').textContent = 'PlanMark checks the stamps and the issues. It can\'t tell if the field changes were drawn correctly, so look at each sheet.';
+  $('#abContract').value = info.contract;
+  $('#abEngineer').value = info.engineer;
+  $('#abAccepted').value = info.accepted;
+  $('#abCorner').innerHTML = Object.entries(AS_BUILT_CORNERS).map(([k, l]) => `<option value="${k}"${k === info.corner ? ' selected' : ''}>${l}</option>`).join('');
+  $('#abScale').value = info.scale;
+  const mine = ab = { set: dset, files: new Map(), rows: [], was: '', job: null };
+  let stop = false;
+  try {
+    busy('Saving the set…');
+    await setSaving;
+    if (ab !== mine || dset !== mine.set) return;
+    const ok = await abLoad((t) => busy(t, () => { stop = true; }), () => stop || ab !== mine || dset !== mine.set);
+    if (!ok) { if (ab === mine) ab = null; return; }
+  } finally { busy(null); }
+  ab.was = abKept();
+  renderAsBuilt();
+  dlg.showModal();
+}
+
+$('#abBody').onchange = (e) => {
+  const r = ab?.rows[+e.target.closest('tr')?.dataset.i];
+  if (!r || !e.target.matches('[data-answer]')) return;
+  r.ver.asBuilt = e.target.value || ASK_AGAIN; // (back to “Choose…”: its stamp's own answer isn't taken instead)
+  renderAsBuilt();
+};
+$('#abBody').onclick = async (e) => {
+  if (!e.target.closest('[data-open]')) return;
+  const r = ab.rows[+e.target.closest('tr').dataset.i];
+  if (!(await abClose())) return;
+  await openVersion(r.sheet, r.ver);
+};
+['#abContract', '#abEngineer', '#abAccepted', '#abCorner', '#abScale'].forEach((id) => {
+  // (the list follows while typing: redrawn as the field is left, it could take the click on Stamp that left it)
+  $(id).oninput = $(id).onchange = () => { const was = JSON.stringify(dset.asBuilt); abTake(); if (JSON.stringify(dset.asBuilt) !== was) renderAsBuilt(); };
+});
+$('#abSuggest').onclick = () => {
+  for (const r of ab.rows) if (!r.answer && !r.error && !r.ask) r.ver.asBuilt = r.marks ? 'yes' : 'no';
+  renderAsBuilt();
+};
+
+// Closes the window, keeping the details. False: it's at work, or they couldn't be saved, and it stays open.
+// (Saving counts as being at work: nothing else can start until it's done.)
+async function abClose() {
+  if (!ab || ab.job) return false;
+  const job = ab.job = { stop: false };
+  abTake();
+  $('#abForm').disabled = true;
+  try {
+    if (!(await abSave())) $('#hint').textContent = 'The newer set was opened. The as-built details typed here weren\'t kept.';
+  } catch (err) {
+    if (!confirm(`The as-built details couldn't be saved in the set.\n\n${err.message || err}\n\nClose anyway?`)) return false;
+  } finally { if (ab?.job === job) ab.job = null; $('#abForm').disabled = false; }
+  ab = null;
+  $('#asBuiltDlg').close();
+  return true;
+}
+$('#abClose').onclick = () => abClose();
+$('#asBuiltDlg').oncancel = (e) => { e.preventDefault(); abClose(); };
+// (pressing Esc twice closes a window whatever the page says: the details are kept then too)
+// (at work, it's shown again)
+$('#asBuiltDlg').onclose = () => { if (ab?.job) $('#asBuiltDlg').showModal(); else if (ab) abClose(); };
+$('#asBuiltDlg form').onsubmit = (e) => e.preventDefault();
+
+// A sheet as small grey pixels, 1 where something is drawn: the page, and PlanMark's markups on it.
+async function abInk(page, items, W, H, k) {
+  const canvas = document.createElement('canvas');
+  const [w, h] = [canvas.width, canvas.height] = [Math.max(1, Math.round(W * k)), Math.max(1, Math.round(H * k))];
+  try {
+    const vp = page.getViewport({ scale: k });
+    await page.render({ canvasContext: canvas.getContext('2d', { willReadFrequently: true }), viewport: vp, background: '#ffffff' }).promise;
+    const d = canvas.getContext('2d').getImageData(0, 0, w, h).data;
+    const ink = new Uint8Array(w * h);
+    for (let i = 0; i < ink.length; i++) if (d[i * 4] + d[i * 4 + 1] + d[i * 4 + 2] < 738) ink[i] = 1; // (thin lines are pale this small)
+    for (const it of items) {
+      if (it.type === 'viewport' || it.hidden) continue;
+      const pts = primPoints(primitives(it, { rot: page.rotate, items }));
+      if (it.rect) pts.push(it.rect.slice(0, 2), it.rect.slice(2));
+      if (!pts.length) continue;
+      const on = pts.map((p) => vp.convertToViewportPoint(p[0], p[1]));
+      const [x0, y0, x1, y1] = [Math.min(...on.map((p) => p[0])), Math.min(...on.map((p) => p[1])), Math.max(...on.map((p) => p[0])), Math.max(...on.map((p) => p[1]))];
+      for (let y = Math.max(0, Math.floor(y0)); y < Math.min(h, y1); y++) ink.fill(1, y * w + Math.max(0, Math.floor(x0)), y * w + Math.min(w, Math.ceil(x1)));
+    }
+    return { ink, w, h };
+  } finally { canvas.width = canvas.height = 0; }
+}
+
+// A new as-built stamp for a page, in the clearest spot near the corner picked. Its width is a seventh of
+// the sheet's long side, so it reads the same on a full-size sheet and a half-size one.
+async function abPlace(page, pageIndex, items, info, answer) {
+  const it = { ...asBuiltItem(info, answer), id: uid(), page: pageIndex, author: me(), created: nowIso() };
+  const { W: nw, H: nh } = formLayout(it);
+  const vp = page.getViewport({ scale: 1 });
+  const s = Math.min((Math.max(vp.width, vp.height) / 7 / nw) * (info.scale / 100), (vp.width * 0.8) / nw, (vp.height * 0.8) / nh);
+  const [bw, bh] = [nw * s, nh * s];
+  const k = 700 / Math.max(vp.width, vp.height);
+  const pic = await abInk(page, items, vp.width, vp.height, k);
+  const spot = clearSpot(pic.ink, pic.w, pic.h, bw * k, bh * k, info.corner);
+  it.rect = normRect(vp.convertToPdfPoint(spot.x / k, spot.y / k), vp.convertToPdfPoint(spot.x / k + bw, spot.y / k + bh));
+  return { it, covers: spot.covers > 0 };
+}
+// A stamp already there says the new details, at the same size, angle and middle.
+function abUpdate(it, info, answer, rot) {
+  const was = stampFrame(it, rot);
+  const before = formLayout(it);
+  const k = Math.min(was.w / before.W, was.h / before.H) || 1;
+  it.fields = asBuiltItem(info, answer).fields;
+  it.modified = nowIso();
+  const L = formLayout(it);
+  const a = ((it.angle || 0) * Math.PI) / 180;
+  const [w, h, c, s] = [L.W * k, L.H * k, Math.abs(Math.cos(a)), Math.abs(Math.sin(a))];
+  const r = frameRect([0, 0], w * c + h * s, w * s + h * c, rot);
+  const [cx, cy, hw, hh] = [(it.rect[0] + it.rect[2]) / 2, (it.rect[1] + it.rect[3]) / 2, (r[2] - r[0]) / 2, (r[3] - r[1]) / 2];
+  it.rect = [cx - hw, cy - hh, cx + hw, cy + hh];
+  if (it.angle) it.aspect = w / h;
+}
+
+// Changes each of these sheets' PDFs (edit(d, row) → whether it did), one at a time: only a PDF that's still
+// the one the list was made from, in a set that hasn't changed. → { done, problems, stopped }
+async function abEach(job, rows, what, edit) {
+  const { set, files } = ab;
+  const byPath = new Map();
+  for (const r of rows) { const p = abPath(r.ver); if (!byPath.has(p)) byPath.set(p, []); byPath.get(p).push(r); }
+  const problems = [];
+  let done = 0;
+  let n = 0;
+  let forgot = false;
+  for (const [path, list] of byPath) {
+    if (job.stop) break;
+    abSay(`${what} ${baseName(path)}… (${++n} of ${byPath.size})`);
+    let d = null;
+    let changed = false;
+    let wrote = false;
+    let moved = false;
+    let halted = false;
+    const unsaved = () => { const s = findOpen(path); if (s && get(s, 'live')) throw new Error('it\'s open in a live session. End or leave the session first'); if (s && get(s, 'dirty')) throw new Error('it\'s open with unsaved changes. Save or close it first'); };
+    try {
+      if (dset !== set || !(await abSetFresh())) { problems.push('The set was changed somewhere else, so the rest were left alone. Stamp or remove again: the newer set is opened first.'); break; }
+      const seen = files.get(path)?.disk;
+      const now = await diskStamp(path);
+      if (abOtherFile(seen, now)) { changed = true; throw new Error('it changed since this window read it. Look at it again and choose its changes'); }
+      if (!abSameFile(seen, now)) throw new Error('it can\'t be checked for changes just now. Your answers are kept: try again when the folder can be reached');
+      unsaved();
+      d = await loadSetPdf(path);
+      if (d.sigLock && d.sigLock.p < 3) throw new Error(`it's ${sigLockText(d.sigLock)}, so a stamp can't be added or removed without breaking the signature`);
+      let count = 0;
+      const pages = new Set();
+      for (const r of list) {
+        if (pages.has(r.page)) continue; // (one page two sheets use)
+        pages.add(r.page);
+        if (r.page < d.pdf.numPages && await edit(d, r)) count++;
+      }
+      if (!count) continue;
+      const out = await setPdfBytes(d);
+      await writePath(path, out, { expect: seen, before: async () => {
+        if (dset !== set || !(await abSetFresh())) { moved = true; throw new Error('the set was changed somewhere else meanwhile'); }
+        unsaved();
+        if (job.stop) { halted = true; throw new Error('stopped'); }
+      } });
+      wrote = true;
+      done += count;
+      if (!get(findOpen(path) || active, 'dirty')) await reloadOpen([path]);
+    } catch (err) {
+      if (halted) break;
+      console.warn(what, path, err);
+      problems.push(`${baseName(path)}: ${wrote ? 'saved, but the open tab couldn\'t be refreshed. ' : ''}${err.message || err}`);
+      if (!wrote && !changed) changed = abOtherFile(files.get(path)?.disk, await diskStamp(path)); // (changed while it was being stamped)
+    } finally { d?.pdf.destroy(); }
+    if (moved) { problems.push('The rest were left alone too. Stamp or remove again: the newer set is opened first.'); break; }
+    // (one that wasn't changed or written stays as it was read: the next try is checked against that)
+    if (changed || wrote) files.set(path, await abRead(path));
+    // Answers were about the PDF as it was: every sheet in it is asked about again.
+    if (changed) { abForget(path); forgot = true; }
+  }
+  // (not left in the set either, for the next time it's opened)
+  if (forgot && dset === set) try { if (await abSetFresh()) { await saveSet(dset, { expect: dset.stamp }); ab.was = abKept(); } } catch (err) { problems.push(`The set couldn't be saved: ${err.message || err}`); }
+  return { done, problems, stopped: job.stop };
+}
+
+$('#abStamp').onclick = () => abJob(async (job) => {
+  const info = abTake();
+  const blank = [['#abContract', 'contract number', info.contract], ['#abEngineer', 'resident engineer', info.engineer], ['#abAccepted', 'acceptance date', info.accepted]].filter((x) => !x[2]);
+  if (blank.length) { alert(`Fill in the ${blank.map((x) => x[1]).join(' and the ')} first. ${blank.length === 1 ? 'It goes' : 'They go'} on every stamp.`); $(blank[0][0]).focus(); return; }
+  const miss = [...formLayout(asBuiltItem(info, 'yes')).missing];
+  if (!(await formFontsIn(asBuiltItem(info, 'yes')))) return;
+  const rows = ab.rows.filter(abTodo);
+  if (openUnsaved(new Set(rows.map((r) => abPath(r.ver))), 'stamp the set again')) return;
+  const unsure = rows.filter((r) => !r.answer).length;
+  if (!confirm(`Put the as-built stamp on ${rows.length} sheet${rows.length === 1 ? '' : 's'}?\n\nThe stamps are saved in the sheets' PDFs. Stamps already there are brought up to date where they are.${unsure ? `\n\n${unsure} sheet${unsure === 1 ? ' isn\'t' : 's aren\'t'} marked as having changes or not yet. ${unsure === 1 ? 'Its stamp' : 'Their stamps'} won't say, and you can stamp again once you've chosen.` : ''}${miss.length ? `\n\nThese characters aren't in the stamp's font and show as “?”: ${miss.join(' ')}` : ''}`)) return;
+  // The set is saved before any PDF.
+  if (!(await abReady('stamped'))) return;
+  const over = [];
+  const { done, problems, stopped } = await abEach(job, rows, 'Stamping', async (d, r) => {
+    const mine = d.items.filter((it) => it.asBuilt && it.page === r.page);
+    const page = await d.pdf.getPage(r.page + 1);
+    if (!mine.length) {
+      const { it, covers } = await abPlace(page, r.page, d.items.filter((x) => x.page === r.page), info, r.answer);
+      d.items.push(it);
+      if (covers) over.push(r.sheet.number || baseName(r.ver.file));
+      return true;
+    }
+    // (more than one, from a copied sheet: the first stays)
+    for (const x of mine.slice(1)) d.items.splice(d.items.indexOf(x), 1);
+    const change = stampDiffers(mine[0], info, r.answer).length > 0;
+    if (change) abUpdate(mine[0], info, r.answer, page.rotate);
+    return change || mine.length > 1;
+  });
+  $('#abNote').textContent = `${stopped ? 'Stopped. ' : ''}Stamped ${done} sheet${done === 1 ? '' : 's'}.${over.length ? ` No clear spot was found on ${over.slice(0, 12).join(', ')}${over.length > 12 ? '…' : ''}: open ${over.length === 1 ? 'it' : 'them'} and move the stamp if it covers something.` : ''}`;
+  if (problems.length) alert(`These couldn't be stamped and weren't changed:\n\n${problems.slice(0, 12).join('\n')}`);
+});
+
+$('#abRemove').onclick = () => abJob(async (job) => {
+  const rows = ab.rows.filter((r) => r.stamps.length && !r.ask);
+  if (openUnsaved(new Set(rows.map((r) => abPath(r.ver))), 'remove the stamps again')) return;
+  if (!confirm(`Remove the as-built stamp from ${rows.length} sheet${rows.length === 1 ? '' : 's'}?\n\nThe contract details and your answers for each sheet stay in the set, so you can stamp again.`)) return;
+  if (!(await abReady('removed'))) return;
+  const { done, problems, stopped } = await abEach(job, rows, 'Removing the stamp from', (d, r) => {
+    const n = d.items.length;
+    d.items = d.items.filter((it) => !(it.asBuilt && it.page === r.page));
+    return d.items.length < n;
+  });
+  $('#abNote').textContent = `${stopped ? 'Stopped. ' : ''}Removed the stamp from ${done} sheet${done === 1 ? '' : 's'}.`;
+  if (problems.length) alert(`These couldn't be changed:\n\n${problems.slice(0, 12).join('\n')}`);
+});
+
+// The list as a PDF: what needs attention first, then every sheet.
+$('#abList').onclick = async () => {
+  const info = abTake();
+  renderAsBuilt();
+  const rows = ab.rows;
+  const cells = (r) => ({ sheet: r.sheet.number || baseName(r.ver.file), title: r.sheet.title || '', rev: r.ver.rev || '', stamp: AB_STAMP[r.stamp], changes: AS_BUILT_ANSWERS[r.answer] || 'Not chosen', issues: r.error ? '?' : String(r.issues), needs: r.needs.join('. ') || 'Ready' });
+  const bad = rows.filter((r) => r.needs.length);
+  try {
+    busy('Making the list…');
+    const bytes = await summaryPdf({
+      title: 'As-built closeout',
+      subtitle: [dset.name, `Contract number: ${info.contract || 'not filled in'}  ·  Resident engineer: ${info.engineer || 'not filled in'}  ·  Contract accepted: ${stampDate(info.accepted) || 'not filled in'}`, `${abSummary(rows)}  ·  ${new Date().toLocaleString()}`],
+      columns: [['sheet', 'Sheet'], ['title', 'Title'], ['rev', 'Rev'], ['stamp', 'Stamp'], ['changes', 'Changes'], ['issues', 'Open issues'], ['needs', 'What it needs']].map(([key, name]) => ({ key, name, align: 'left' })),
+      sections: [...(bad.length ? [{ title: 'Needs attention', rows: bad.map((r) => ({ cells: cells(r) })) }] : []), { title: 'Every sheet', rows: rows.map((r) => ({ cells: cells(r) })) }],
+      grand: null,
+    });
+    busy(null);
+    await saveExport(bytes, `${dset.name} - as-built closeout.pdf`, 'pdf', 'application/pdf', dirOf(dset.path));
+  } catch (err) { alert(`Couldn't make the list.\n\n${err.message || err}`); } finally { busy(null); }
+};
+
+// The record set: every current sheet in one PDF, through Export set as one PDF.
+$('#abExport').onclick = async () => {
+  const bad = ab.rows.filter((r) => r.needs.length).length;
+  if (bad && !confirm(`${bad} sheet${bad === 1 ? ' still needs' : 's still need'} something. Combine the set anyway?`)) return;
+  if (await abClose()) await exportSetPdf(null, { revs: 'latest' });
+};
 
 async function applyDrawings(rows, opts) {
   if (!rows.length) return;
@@ -34780,7 +35213,7 @@ async function applyDrawingsHeld(rows, opts, letGo) {
           const map = pageMapper(oldPage, newPage, T);
           const hasVp = own.some((it) => it.type === 'viewport');
           for (const it of [...old.items]) {
-            if (it.page !== at + 1 || it.superseded || it.type === 'link' || it.type === 'field' || (it.type === 'viewport' && hasVp)) continue;
+            if (it.page !== at + 1 || it.superseded || it.asBuilt || it.type === 'link' || it.type === 'field' || (it.type === 'viewport' && hasVp)) continue;
             const c = moveItem(it, map, at, it.type === 'viewport' ? {} : { carriedFrom: from });
             old.items.push(c);
             planTo.set(it.id, c.id);
@@ -34800,7 +35233,7 @@ async function applyDrawingsHeld(rows, opts, letGo) {
           const hasVp = nd.items.some((it) => it.type === 'viewport' && it.page === r.page);
           const over = [];
           for (const it of [...old.items]) {
-            if (it.page !== prev.page || it.superseded || it.type === 'link' || it.type === 'field' || (it.type === 'viewport' && hasVp)) continue;
+            if (it.page !== prev.page || it.superseded || it.asBuilt || it.type === 'link' || it.type === 'field' || (it.type === 'viewport' && hasVp)) continue;
             const c = moveItem(it, map, r.page, it.type === 'viewport' ? {} : { carriedFrom: from });
             nd.items.push(c);
             planTo.set(it.id, c.id);
@@ -41859,6 +42292,7 @@ function hostCmds() {
     estimate: () => openEstimate(),
     issues: () => openIssues(),
     exportSet: () => exportSetPdf(),
+    asBuilt: () => openAsBuilt(),
     payItems: () => openPayItems(),
     payEstimate: () => openPayEstimate(),
     planChange: () => openPlanChange(),
@@ -42236,7 +42670,7 @@ const MENU_COMMANDS = [
   ['zoomIn', 'Zoom In', '⌘='], ['zoomOut', 'Zoom Out', '⌘−'], ['fitPage', 'Fit Page', '⌘9'], ['fit', 'Fit Width', '⌘0'],
   ['rulers', 'Rulers (show / hide)', '⌘R'], ['split', 'Split View', '⌘2'], ['toggleSync', 'Sync Split View (on / off)'], ['toggleRibbon', 'Ribbon toolbar (on / off)'], ['present', 'Present (full screen)', '⌘↩'], ['fadeDrawing', 'Fade Drawing (on / off)'], ['thinLines', 'Thin Lines (on / off)'], ['countLabels', 'Count Labels (show / hide)'], ['checkTakeoff', 'Check Takeoff'], ['takeMeasurements', 'Make measurements from other apps editable'], ['presentStart', 'Present from First Page', '⇧⌘↩'], ['singlePage', 'Single Page view', '⌘4'], ['continuous', 'Continuous view', '⌘5'],
   ['nextPage', 'Next Page', '⌘→'], ['prevPage', 'Previous Page', '⌘←'], ['goBack', 'Back (previous view)', '⌥←'], ['bookmarks', 'Bookmarks', '⌥B'], ['addBookmark', 'Add Bookmark', '⌘B'],
-  ['markupsTable', 'Markups Table', '⌥L'], ['goToPage', 'Go to Page', '⌘L'], ['headerFooter', 'Headers & Footers'], ['batesNumbers', 'Bates Numbering'], ['uncrop', 'Uncrop Pages'], ['reduceSize', 'Reduce File Size'], ['security', 'Security (Passwords and Permissions)'], ['mergeMarkups', 'Merge Markups from Copies'], ['importBax', 'Import Markups (.bax or .fdf file)'], ['exportFdf', 'Export Markups (.fdf file)'], ['assemblies', 'Assemblies (takeoff recipes)'], ['assemblyTakeoff', 'Assembly Takeoff (materials and cost)'], ['estimate', 'Estimate (priced bid)'], ['issues', 'Issues'], ['exportSet', 'Export Set as One PDF'], ['payItems', 'Pay Items'], ['payEstimate', 'Pay Estimate'], ['planChange', 'Plan Change'], ['cropPreset', 'Crop with a Preset'], ['legend', 'Place a Legend'], ['batchLink', 'Batch Link'], ['shortcuts', 'Keyboard Shortcuts', '⌘/'], ['nextSheet', 'Next Sheet in Set', '⌥⌘]'], ['prevSheet', 'Previous Sheet in Set', '⌥⌘['],
+  ['markupsTable', 'Markups Table', '⌥L'], ['goToPage', 'Go to Page', '⌘L'], ['headerFooter', 'Headers & Footers'], ['batesNumbers', 'Bates Numbering'], ['uncrop', 'Uncrop Pages'], ['reduceSize', 'Reduce File Size'], ['security', 'Security (Passwords and Permissions)'], ['mergeMarkups', 'Merge Markups from Copies'], ['importBax', 'Import Markups (.bax or .fdf file)'], ['exportFdf', 'Export Markups (.fdf file)'], ['assemblies', 'Assemblies (takeoff recipes)'], ['assemblyTakeoff', 'Assembly Takeoff (materials and cost)'], ['estimate', 'Estimate (priced bid)'], ['issues', 'Issues'], ['exportSet', 'Export Set as One PDF'], ['asBuilt', 'As-built Closeout (stamp a drawing set and list what is missing)'], ['payItems', 'Pay Items'], ['payEstimate', 'Pay Estimate'], ['planChange', 'Plan Change'], ['cropPreset', 'Crop with a Preset'], ['legend', 'Place a Legend'], ['batchLink', 'Batch Link'], ['shortcuts', 'Keyboard Shortcuts', '⌘/'], ['nextSheet', 'Next Sheet in Set', '⌥⌘]'], ['prevSheet', 'Previous Sheet in Set', '⌥⌘['],
   ['setPageScale', 'Page Scale (this page, all pages or a range)'], ['actualSize', 'Actual Size (100%)', '⌘8'], ['unsplit', 'Unsplit', '⇧⌘2'], ['splitSide', 'Split View: side by side'], ['splitStack', 'Split View: one above the other'],
   ['bringFront', 'Bring to Front', '⇧⌘J'], ['bringForward', 'Bring Forward', '⌘J'], ['sendBackward', 'Send Backward', '⌘['], ['sendBack', 'Send to Back', '⇧⌘['],
   ['alignLeft', 'Align Left', '⌥⌘L'], ['alignCenter', 'Align Center', '⌥⌘E'], ['alignRight', 'Align Right', '⌥⌘R'],

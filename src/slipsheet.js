@@ -93,8 +93,8 @@ export function olderThan(rows, r) {
 }
 
 // Which markups are copied to the new sheet: not form fields (they belong to the old page's PDF),
-// not an old SUPERSEDED stamp, and not a scale (viewport) when the new sheet brings its own.
-export const carriesOver = (it, newHasScale) => it.type !== 'field' && !it.superseded && !(it.type === 'viewport' && newHasScale);
+// not an old SUPERSEDED stamp or an as-built one (the new sheet hasn't been checked), and not a scale (viewport) when the new sheet brings its own.
+export const carriesOver = (it, newHasScale) => it.type !== 'field' && !it.superseded && !it.asBuilt && !(it.type === 'viewport' && newHasScale);
 
 // The markup remap for the page edit (see runPageOp in main.js). It's also handed stand-ins for
 // bookmarks, labels and stitching (type '__…', or a '\u0000' id): those just follow their page, to

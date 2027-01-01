@@ -254,6 +254,7 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
         for (let i = 0; i < 300 && said.length === n && !/^Added/.test(await p.textContent('#hint')); i++) await p.waitForTimeout(50);
         await p.waitForTimeout(300);
       };
+      for (let i = 0; i < 100 && !onDisk().catRules; i++) await p.waitForTimeout(50); // (a set gets its category rules when it's first opened)
       const was = fs.readFileSync(file, 'utf8');
       refuse.on = true; await add(); refuse.on = false;
       check(/disk is full/.test(said.at(-1)) && fs.readFileSync(file, 'utf8') === was && (await t.look()).none, 'the set can\'t be saved: no plan change either', said.at(-1));
@@ -459,6 +460,17 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
       check(same(places().map((s) => s[1].map((v) => v[2])), [[2, 1], [3]]), 'added again, it works', [places(), said.at(-1)]);
       await t.look(true); await t.type('#pcTitle', 'After'); await p.waitForTimeout(500);
       check(onDisk().planChanges.list.some((c) => c.title === 'After') && onDisk().sheets[0].versions.length === 2, 'and edits are saved as before');
+      // As-built closeout opened while an edit is still being saved: that's not a change made somewhere else.
+      const own = await p.evaluate(async ([b, c]) => { const { exportPdf, importPdf } = await import('/src/pdfio.js'); const r = await importPdf(new Uint8Array(b), () => '#000'); return [...await exportPdf(r.bytes, r.items, { payItems: r.payItems, planChanges: { v: 1, limit: null, list: [c] } })]; }, [[...fs.readFileSync(job)], { ...change, title: 'In the PDF', sheets: [{ id: 'x', name: 'C-103', from: '', to: '', page: 3, old: null }] }]);
+      fs.writeFileSync(job, Buffer.from(own));
+      await t.close(); await p.evaluate((f) => window.planmark.loadSetForTest(f), file); await t.look(true);
+      hold.save = 2500; await t.type('#pcReason', 'Just before'); await t.close();
+      const k = said.length;
+      await t.run('asBuilt'); await p.waitForSelector('#asBuiltDlg[open]');
+      for (const [id, v] of [['#abContract', 'SAMPLE-0427'], ['#abEngineer', 'Alex Rivera, PE'], ['#abAccepted', '2026-11-20']]) { await p.fill(id, v); await p.press(id, 'Tab'); }
+      await p.click('#abStamp'); await p.waitForFunction(() => /tamped \d/.test(document.querySelector('#abNote').textContent));
+      d = await p.evaluate(async (b) => { const r = await (await import('/src/pdfio.js')).importPdf(new Uint8Array(b), () => '#000'); return [r.items.filter((i) => i.asBuilt).length, r.planChanges.list.map((c) => c.title)]; }, [...fs.readFileSync(job)]);
+      check(same(d, [2, ['In the PDF']]) && onDisk().planChanges.list.some((c) => c.reason === 'Just before') && !said.slice(k).some((m) => /somewhere else/.test(m)), 'as-built closeout waits for an edit being saved, and stamping keeps a PDF\'s own plan changes', [d, said.slice(k)]);
     },
     // A plan change kept in a PDF, and the set puts a new sheet into that PDF before its page.
     insert: async () => {

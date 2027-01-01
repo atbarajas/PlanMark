@@ -2327,6 +2327,28 @@
       <menu><span class="spacer"></span><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary" id="spGo">Export…</button></menu>
     </form>
   </dialog>
+  <dialog id="asBuiltDlg" class="wide">
+    <form method="dialog">
+      <fieldset id="abForm">
+      <h3 id="abTitle">As-built closeout</h3>
+      <div class="ab-row">
+        <label>Contract number <input id="abContract" autocomplete="off"></label>
+        <label>Resident engineer <input id="abEngineer" autocomplete="off"></label>
+        <label>Contract accepted <input id="abAccepted" type="date" required></label>
+        <label title="PlanMark looks for the nearest clear spot to this corner">Stamp near <select id="abCorner"></select></label>
+        <label>Size % <input id="abScale" type="number" min="25" max="400" step="5"></label>
+      </div>
+      <div class="ab-sum"><b id="abSummary"></b><span class="spacer"></span><button type="button" id="abSuggest" title="Sheets with markups become “Has field changes”, the others “No changes”. Look them over before you stamp.">Fill in changes from markups</button></div>
+      <div class="istable"><table>
+        <thead><tr><th>Sheet</th><th>Title</th><th>Rev</th><th>Stamp</th><th>Changes</th><th>What it needs</th></tr></thead>
+        <tbody id="abBody"></tbody>
+      </table></div>
+      <p id="abNote" class="muted small" role="status"></p>
+      <menu><button type="button" id="abList">Save list as PDF…</button><button type="button" id="abExport">Combine into one PDF…</button><button type="button" id="abRemove">Remove stamps…</button><span class="spacer"></span><button type="button" id="abClose">Close</button><button type="button" id="abStamp" class="primary">Stamp</button></menu>
+      </fieldset>
+      <div id="abWork" hidden><span id="abWorkText" role="status"></span><button type="button" id="abStop">Stop</button></div>
+    </form>
+  </dialog>
   <dialog id="issuesDlg" class="wide">
     <form method="dialog">
       <h3>Issues</h3>
