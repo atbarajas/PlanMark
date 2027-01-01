@@ -8,6 +8,8 @@
 //   excel     a log in, twice, and out
 //   closeout  open items are named, and the list goes in the combined set
 //   refused   a live session, a certified PDF, a Bluebeam set; a pin's Details; a pin from another list
+//   slow      a set that takes long to save: nothing shows before it's saved; another tab or sheet meanwhile
+//   ownlist   a PDF that came with its own list: it follows the set's; a log doesn't make its items twice
 //   redact    a redacted pin's words are gone from the file
 // Run with serve.py running: node tests/ui-pins.js [case ...]  (SHOTS=folder saves pictures)
 const { chromium } = require('playwright');
@@ -395,6 +397,88 @@ const sheet = (n, title, file, page = 0) => ({ id: n, number: n, title, versions
       await b.P(() => { window.planmark.setForTest.path = window.planmark.setForTest.path.replace('.planmarkset', '.bex'); });
       await b.cmd('tool:pin'); await b.click([300, 300]); await b.item({ '#pneTitle': 'x' }); await b.save();
       same([/Bluebeam set/.test(b.said.at(-1)), (await b.pins()).length], [true, 0], 'a Bluebeam set can\'t keep a list: nothing is pinned');
+    },
+
+    slow: async () => {
+      const t = await open('slow');
+      const gate = { on: false, fail: false, go: null, at: null };
+      await t.page.route('**/__host', async (route) => {
+        const m = JSON.parse(route.request().postData() || '{}');
+        if (gate.on && m.cmd === 'saveFile' && /planmarkset$/.test(m.path || '')) { gate.at(); if (await new Promise((r) => { gate.go = r; })) { await route.fulfill({ json: { error: 'The disk is full.' } }); return; } }
+        await route.continue();
+      });
+      const hold = () => { gate.on = true; return new Promise((r) => { gate.at = r; }); };
+      const free = async (fail) => { gate.on = false; gate.go(fail); await t.page.waitForTimeout(400); };
+      await t.openSet(); await t.sheet('C-1');
+      await t.cmd('tool:pin'); await t.click([400, 420]); await t.item({ '#pneTitle': 'One' }); await t.save(); await t.save1();
+      const all = () => t.P(() => JSON.stringify([window.planmark.state.items, window.planmark.setForTest.pinLog]));
+      const was = await all();
+      // A status, and a deletion, whose save fails after the sheets were looked at again meanwhile.
+      for (const what of ['status', 'delete']) {
+        await t.list(); await t.page.click('#pnlBody tr[data-i="0"] td:nth-child(2)'); await t.page.waitForSelector('#pinDlg[open]');
+        const at = hold();
+        if (what === 'status') { await t.page.selectOption('#pneStatus', 'Void'); await t.page.click('#pneSave'); } else await t.page.click('#pneDelete');
+        await at;
+        await t.P(() => { window.planmark.syncAllPinsForTest(); });
+        same(await all(), was, `${what}: nothing shows it before it's saved`);
+        await free(true);
+        same([await all(), /disk is full/.test(t.said.at(-1)), (await t.pins()).length], [was, true, 1], `${what}: the save failed, and the pin and its item are as they were`);
+        await t.close();
+      }
+      // Another tab comes to the front while the pin's item is being saved.
+      await t.cmd('tool:pin'); await t.click([200, 300]); await t.page.waitForSelector('#pinDlg[open]'); await t.page.fill('#pneTitle', 'Two');
+      let at = hold(); await t.page.click('#pneSave'); await at;
+      await t.load('Answer.pdf');
+      same(await t.P(() => window.planmark.state.fileName), 'Answer.pdf', 'another PDF is in front');
+      await free(false);
+      same([(await t.pins()).length, t.set().pinLog.list.length], [0, 2], 'the item is saved, and no pin on the wrong PDF');
+      await t.page.locator('.tab', { hasText: 'a.pdf' }).first().click(); await t.page.waitForTimeout(400);
+      same([(await t.pins()).map((p) => p[1]), await t.tip(1), await t.P(() => window.planmark.state.dirty)], [['1', '2'], [200, 300], true], 'the pin is on the sheet it was put on, to be saved');
+      await t.cmd('undo'); await t.page.waitForTimeout(300);
+      same((await t.pins()).length, 1, 'and Undo takes it off');
+      await t.cmd('redo'); await t.page.waitForTimeout(300); await t.save1();
+      same((await t.disk('a.pdf')).pins.length, 2, 'saved');
+      // Its PDF is closed meanwhile: it says so.
+      await t.cmd('tool:pin'); await t.click([500, 330]); await t.page.waitForSelector('#pinDlg[open]'); await t.page.fill('#pneTitle', 'Three');
+      at = hold(); await t.page.click('#pneSave'); await at;
+      await t.cmd('closeTab'); await t.page.waitForTimeout(300);
+      await free(false);
+      same([t.set().pinLog.list.length, /couldn't be put on the sheet/.test(t.said.at(-1))], [3, true], 'its PDF was closed: the item is kept, and it says the pin isn\'t on');
+    },
+
+    ownlist: async () => {
+      const t = await open('ownlist');
+      await t.load('c3.pdf');
+      await t.cmd('tool:pin'); await t.click([300, 300]); await t.item({ '#pneTitle': 'Depth?', '#pneText': 'my notes' }); await t.save(); await t.save1();
+      await t.cmd('closeTab'); await t.page.waitForTimeout(200);
+      await t.openSet(); await t.sheet('C-1');
+      await t.list();
+      same((await t.rows()).map((r) => r[0]), ['RFI 1'], 'an item that came with a PDF is in the set\'s list');
+      const book = await t.P(async () => [...(await import('/src/xlsx.js')).makeXlsx([{ name: 'Log', widths: [], rows: [['RFI No.', 'Status', 'Due', 'Notes'], ['RFI-001', 'Answered', 'soon', '']] }])]);
+      fs.writeFileSync(t.file('log.xlsx'), Buffer.from(book));
+      await t.page.evaluate((p) => { window.__devPick = () => [p]; }, t.file('log.xlsx'));
+      await t.page.click('#pnlImport'); await t.page.waitForTimeout(800);
+      same([(await t.rows()).map((r) => [r[0], r[3]]), t.set().pinLog.list.map((e) => [e.n, e.text])], [[['✓ RFI 1', 'Answered']], [['1', 'my notes\nDue: soon']]], 'a log updates it: not a second RFI 1, and its notes stay');
+      await t.page.click('#pnlUpdate');
+      await t.page.waitForFunction(() => /Updated the pins in 1/.test(document.querySelector('#pnlNote').textContent));
+      same(await t.page.isHidden('#pnlStale'), true, 'the PDF is up to date');
+      await t.close();
+      const d = await t.disk('c3.pdf');
+      same([d.log.list.map((e) => [e.st, e.text]), d.pins[0][1].split('\n')[1]], [[['Answered', 'my notes']], 'Status: Answered'], 'its own list says the same as its pin');
+      // Opened without the set.
+      const p = await (await browser.newContext({ viewport: { width: 1400, height: 900 } })).newPage();
+      await p.goto('http://127.0.0.1:8765/index.html'); await p.waitForTimeout(600);
+      if (await p.$('#recoverDlg[open]')) await p.click('#recoverDlg button[value="later"]');
+      const alone = await p.evaluate(async (b) => { await window.planmark.openBytes(new Uint8Array(b), 'c3.pdf', {}); const s = window.planmark.state; return [s.items[0].pin.st, s.pinLog.list[0].st, s.dirty]; }, [...t.bytes('c3.pdf')]);
+      same(alone, ['Answered', 'Answered', false], 'opened by itself it doesn\'t go back to the old status');
+      await p.context().close();
+      // Redacted in the set: the set's words don't come back into the PDF's own list.
+      await t.sheet('C-3');
+      await t.P(() => { const pm = window.planmark; pm.addItemForTest({ id: 'rd', type: 'redact', page: 0, quads: [[[280, 330], [320, 330], [320, 280], [280, 280]]], color: '#000000' }); });
+      await t.cmd('applyRedactions'); await t.page.waitForSelector('#redactDlg[open]'); await t.page.click('#redactDlg button[value=ok]');
+      await t.page.waitForFunction(() => window.planmark.state.pinLog?.list[0].t === '(redacted)');
+      await t.P(() => window.planmark.syncAllPinsForTest());
+      same(await t.P(() => /Depth|my notes/.test(JSON.stringify([window.planmark.state.pinLog, window.planmark.state.items]))), false, 'redacted: its words stay out');
     },
 
     redact: async () => {

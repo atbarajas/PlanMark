@@ -16810,6 +16810,62 @@ test('pins: a log brought in again updates, and empty cells change nothing', asy
   const again = P.mergePinLog(m.log, log.rows);
   eq([again.added, again.changed, again.same], [0, 0, 2]);
 });
+test('pins: words that only partly say closed count as open', async () => {
+  const P = await import('../src/pins.js');
+  const open = ['Approved pending revisions', 'Approved, resubmit', 'Approval required', 'Approved except item 3', 'Answered - follow-up required', 'Answer disputed', 'Previously closed, reopened', 'Closed?', 'Closed: No', 'Never approved', 'Partially complete', 'Void check requested', 'Make corrections noted', 'Action required', 'Approved by owner only'];
+  eq(open.filter((st) => P.pinClosed({ k: 'rfi', st })), []);
+  const shut = ['CLOSED', 'Closed 1/5/2027', 'Closed - no further action required', 'Approved as Noted', 'Approved with comments', 'No exceptions taken', 'Completed', 'Cancelled', 'Fully executed Jan 5, 2027'];
+  eq(shut.filter((st) => !P.pinClosed({ k: 'sub', st })), []);
+});
+test('pins: a log never takes away notes: a bad date is added to them, long ones come back whole', async () => {
+  const P = await import('../src/pins.js');
+  const X = await import('../src/xlsx.js');
+  const had = pinL(pinE('a', 'rfi', '1', { t: 'Curb', text: 'Called the county' }));
+  const log = P.readPinLog([['RFI No.', 'Subject', 'Due', 'Notes'], ['1', 'Curb', 'next week', '']]).rows;
+  const m = P.mergePinLog(had, log);
+  eq(m.log.list[0].text, 'Called the county\nDue: next week');
+  const again = P.mergePinLog(m.log, log);
+  eq([again.same, again.log.list[0].text], [1, m.log.list[0].text], 'once');
+  for (const n of [4113, 31990, 40000]) { // (the last is more than an Excel cell holds)
+    const own = pinL(pinE('a', 'rfi', '1', { t: 'T'.repeat(4200), text: 'x'.repeat(n - 4) + '\nend' }));
+    const cells = P.pinCells({ e: own.list[0], pins: [] }, own.list);
+    ok(cells.every((c) => String(c).length <= 32767), 'fits its cell');
+    const back = P.mergePinLog(own, P.readPinLog(await X.readXlsx(X.makeXlsx([{ name: 'Log', widths: [], rows: [P.PIN_COLUMNS, cells] }]))).rows);
+    eq([back.same, back.log.list[0].text.length, back.log.list[0].t.length], [1, n, 4200], `${n} characters, unchanged`);
+  }
+  eq(P.mergePinLog(had, P.readPinLog([['RFI No.', 'Notes'], ['1', 'Other words']]).rows).notes, ['RFI 1'], 'notes it replaces are named');
+});
+test('pins: a log\'s row for an item that\'s only on a pin, or in a PDF\'s own list, updates that one', async () => {
+  const P = await import('../src/pins.js');
+  const rows = P.readPinLog([['RFI No.', 'Status', 'CO No.'], ['RFI-001', 'Answered', '2'], ['5', 'Open', '']]).rows;
+  const m = P.mergePinLog(pinL(), rows, 'rfi', [pinE('fromPdf', 'rfi', '1', { t: 'Curb', text: 'mine' }), pinE('co', 'co', '2')]);
+  eq(m.log.list.filter((e) => e.k === 'rfi').map((e) => [e.id === 'fromPdf', e.n, e.st, e.t, e.text]), [[true, '1', 'Answered', 'Curb', 'mine'], [false, '5', 'Open', '', '']]);
+  eq([m.added, m.changed, m.log.list[0].link, m.log.list.some((e) => e.id === 'co')], [1, 1, 'co', true], 'with the change order it led to');
+  const two = P.mergePinLog(pinL(pinE('set', 'rfi', '1')), rows.slice(0, 1), 'rfi', [pinE('fromPdf', 'rfi', '1')]);
+  eq(two.log.list.map((e) => [e.id, e.st]), [['set', 'Answered'], ['fromPdf', 'Answered']], 'two of one number never say different things');
+  eq(P.mergePinLog({ ...pinL(), gone: ['x'] }, rows.slice(0, 1), 'rfi', [pinE('x', 'rfi', '1')]).log.list[0].id === 'x', false, 'a deleted one isn\'t brought back');
+});
+test('pins: a PDF\'s own list follows its set\'s, without its notes or redacted words', async () => {
+  const P = await import('../src/pins.js');
+  const own = { ...pinL(pinE('a', 'rfi', '1', { t: 'Old', text: 'mine' }), pinE('b', 'rfi', '2'), pinE('c', 'rfi', '3', { t: 'Secret', who: 'Secret' })), id: 'PDF' };
+  const set = { ...pinL(pinE('a', 'rfi', '1', { t: 'New', st: 'Answered', text: 'PRIVATE', doc: 'P.pdf' }), pinE('c', 'rfi', '3', { t: 'Secret', who: 'Secret', st: 'Void' })), id: 'SET', gone: ['b'] };
+  const now = P.followSet(P.redactPins(own, new Set(['c'])), set);
+  eq(now.list.map((e) => [e.id, e.t, e.st, e.text, e.doc, e.who, e.set]), [['a', 'New', 'Answered', 'mine', '', '', 'SET'], ['c', '(redacted)', 'Void', '', '', '', 'SET']]);
+  eq(P.followSet(now, set) === now, true, 'the same list when there\'s nothing new');
+});
+test('pins: a status typed on a pin in another app is said to be that', async () => {
+  const P = await import('../src/pins.js');
+  const e = pinE('a', 'rfi', '1', { t: 'Depth?' });
+  const it = P.newPinMarkup(e, pinL(e), [0, 0], 14, 0, () => 1);
+  it.text = 'RFI 1: Depth?\rStatus: Answered\rPer phone call';
+  ok(P.pinStale(it, pinL(e)) && P.pinTold(it), 'seen before it\'s opened');
+  P.refreshPin(it, e, pinL(e), () => 1);
+  eq([it.text, it.comment], ['RFI 1: Depth?\nStatus: Draft', `${P.TYPED}\nStatus: Answered\nPer phone call`]);
+  ok(!P.pinStale(it, pinL(e)) && P.pinTold(it));
+  it.text = 'RFI 1: Depth? Status: Draft Ask'; it.comment = '';
+  P.refreshPin(it, e, pinL(e), () => 1);
+  eq([it.comment, P.pinTold(it)], ['Ask', false], 'its lines run together by the other app');
+});
 test('pins: Slip Sheet can bring the pins alone', async () => {
   const { slipRemap } = await import('../src/slipsheet.js');
   const rows = [{ target: 0, final: 0 }];

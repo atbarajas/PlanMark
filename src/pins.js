@@ -9,7 +9,8 @@
 //   item: { id, k: 'rfi' | 'sub' | 'co', n: number, t: title, st: status, who: who has it,
 //     sent (an RFI or change order) or received (a submittal), due, back (answered or returned): 'YYYY-MM-DD' or '',
 //     text: notes, amt: a change order's amount or null, doc: its PDF (from the set's or PDF's folder),
-//     link: the change order it led to, plan: the plan change a change order is priced in }
+//     link: the change order it led to, plan: the plan change a change order is priced in,
+//     set (in a PDF's own list): the set whose list this item follows, red: its words were redacted here }
 // Anything in it this version doesn't know is kept as it is. It's never changed in place (Undo keeps it).
 import { uid, axes, frame, frameRect } from './geometry.js';
 
@@ -38,6 +39,7 @@ function cleanEntry(e) {
   c.amt = e.amt !== '' && e.amt != null && Number.isFinite(Number(e.amt)) ? Number(e.amt) : null;
   c.link = typeof e.link === 'string' && e.link ? e.link : null;
   c.plan = typeof e.plan === 'string' && e.plan ? e.plan : null;
+  if (typeof e.set !== 'string' || !e.set) delete c.set;
   return c;
 }
 export const newEntry = (k, more = {}) => cleanEntry({ id: uid(), k, st: PIN_KINDS[k].st[k === 'sub' ? 1 : 0][0], ...more });
@@ -52,15 +54,37 @@ export const withoutEntry = (log, id) => ({
   ...log, gone: [...log.gone.filter((x) => x !== id), id], list: log.list.filter((x) => x.id !== id).map((x) => (x.link === id ? { ...x, link: null } : x)),
 });
 
+// A PDF's own list, brought up to date with its set's: an item both have says what the set's does (so the PDF
+// opened without its set doesn't go back to an old status), and one deleted from the set is gone. Notes, amounts
+// and documents aren't copied into the PDF, nor words redacted from it. The same list when nothing changes.
+const FOLLOWS = ['k', 'n', 't', 'st', 'who', ...DATES];
+export function followSet(own, log) {
+  if (!own || !log) return own;
+  const by = new Map(log.list.map((e) => [e.id, e]));
+  let out = own;
+  for (const e of own.list) {
+    const to = by.get(e.id);
+    if (!to) { if (log.gone.includes(e.id)) out = withoutEntry(out, e.id); continue; }
+    const now = { ...e, ...Object.fromEntries(FOLLOWS.filter((k) => !(e.red && (k === 't' || k === 'who'))).map((k) => [k, to[k]])), set: log.id };
+    if (JSON.stringify(now) !== JSON.stringify(e)) out = withEntry(out, now);
+  }
+  return out;
+}
+
 // ---------- what an item says ----------
 
-// Open or closed: PlanMark's own statuses, and other words as they read (a log from Excel has its own).
+// Open or closed: PlanMark's own statuses, and other words as they read (a log from Excel has its own). Closed
+// only when every word says so: "Approved with comments" is, "Approved, resubmit" or "Answer disputed" isn't. An
+// open item taken for closed would be missed; the other way round it's only looked at again.
+const SHUT = /^(closed|approved|answered|completed?|void|voided|executed|withdrawn|done|signed|resolved|cancell?ed)$/;
+const PLAIN = /^(as|with|and|by|on|out|fully|final|all|noted|comments?|corrections?|exceptions?|\d+|jan\w*|feb\w*|mar\w*|apr\w*|may|june?|july?|aug\w*|sep\w*|oct\w*|nov\w*|dec\w*)$/;
 export function pinClosed(e) {
   const st = str(e.st).trim().toLowerCase();
   const own = PIN_KINDS[e.k]?.st.find(([s]) => s.toLowerCase() === st);
   if (own) return !!own[1];
-  return /\b(closed|approved|answered|complete|completed|void|voided|executed|withdrawn|done|no exceptions?( taken)?)\b/.test(st)
-    && !/\b(not|un\w+|pending|partial\w*|awaiting|waiting|to be|needs?|open|in review|under review)\b/.test(st);
+  if (/[?]/.test(st)) return false;
+  const words = st.replace(/\bno exceptions?( taken| noted)?\b/g, 'approved').replace(/\bno (further )?(action|response|comments?)( required| needed| necessary)?\b/g, ' ').match(/[\p{L}\d]+/gu) || [];
+  return words.some((w) => SHUT.test(w)) && words.every((w) => SHUT.test(w) || PLAIN.test(w));
 }
 export const pinLate = (e, today) => !!e.due && e.due < today && !pinClosed(e);
 export const pinLabel = (e) => `${PIN_KINDS[e.k].short} ${str(e.n).trim() || '?'}`;
@@ -69,7 +93,7 @@ const day = (v) => { const [y, m, d] = v.split('-').map(Number); return `${m}/${
 export const pinDay = (v) => (isDay(str(v)) ? day(v) : '');
 
 // What goes on the sheet with a pin: enough to read it, without the notes, amount or document.
-export const pinCopy = (e, log) => ({ id: e.id, set: log?.id || '', k: e.k, n: e.n, t: e.t, st: e.st, who: e.who, sent: e.sent, due: e.due });
+export const pinCopy = (e, log) => ({ id: e.id, set: e.set || log?.id || '', k: e.k, n: e.n, t: e.t, st: e.st, who: e.who, sent: e.sent, due: e.due });
 // Its words, as other apps show them in the pin's note.
 export const pinText = (p) => [`${pinName(p)}${p.t ? `: ${p.t}` : ''}`, `Status: ${p.st || 'none'}`, p.who ? `Who has it: ${p.who}` : '', p.due ? `Due: ${pinDay(p.due)}` : ''].filter(Boolean).join('\n');
 
@@ -106,15 +130,29 @@ export function movePin(it, map) {
   const a = axes(turn);
   return { rot: turn, rect: frameRect([0, 1].map((i) => to[i] - (a.U[i] * f.w * k) / 2 + a.V[i] * f.h * k), f.w * k, f.h * k, turn) };
 }
+// What someone typed in a pin's note in another app: the lines PlanMark didn't write. A changed status (or title,
+// date…) isn't taken into the list, where others rely on it: it's said to be someone's words.
+export const TYPED = 'Typed on the pin in another app (the list wasn\'t changed):';
+const flat = (s) => str(s).replace(/\s+/g, ' ').trim();
+export function typedOn(it) {
+  const mine = pinText(it.pin);
+  if (!flat(it.text) || flat(it.text) === flat(mine)) return '';
+  if (it.text.startsWith(mine)) return it.text.slice(mine.length).trim();
+  if (flat(it.text).startsWith(`${flat(mine)} `)) return flat(it.text).slice(flat(mine).length).trim();
+  const had = mine.split('\n').map(flat);
+  const lines = it.text.split(/\r\n?|\n/).filter((l) => flat(l));
+  const typed = lines.filter((l) => !had.includes(flat(l))).join('\n').trim();
+  return typed && (/^(status|who has it|due)\s*:/im.test(typed) || !lines.some((l) => flat(l) === had[0])) ? `${TYPED}\n${typed}` : typed;
+}
+// Whether its words in another app say something else than the list (for the list to point it out).
+export const pinTold = (it) => `${str(it.comment)}\n${typedOn(it)}`.includes(TYPED);
 // Gives a pin markup what its item says now (rot: its page's turn, when known). True if that changed it.
 export function refreshPin(it, e, log, width, rot = null) {
   const now = pinCopy(e, log);
   const was = JSON.stringify([it.pin, it.text, it.rect, it.rot, it.color, it.subject]);
-  const flat = (s) => str(s).replace(/\s+/g, ' ').trim();
   // (words typed in its note in another app aren't lost: they're its comment here)
-  if (it.text && flat(it.text) !== flat(pinText(it.pin)) && flat(it.text) !== flat(pinText(now))) {
-    const mine = pinText(it.pin);
-    const typed = it.text.startsWith(mine) ? it.text.slice(mine.length).trim() : it.text.trim();
+  if (flat(it.text) !== flat(pinText(now))) {
+    const typed = typedOn(it);
     if (typed && !str(it.comment).includes(typed)) it.comment = [it.comment, typed].filter(Boolean).join('\n\n');
   }
   const { tip, s, rot: r0 } = pinSpot(it);
@@ -130,11 +168,11 @@ export function refreshPin(it, e, log, width, rot = null) {
 export const newPinMarkup = (e, log, tip, s, rot, width) => ({
   type: 'flag', noLegend: true, rot, pin: pinCopy(e, log), text: pinText(e), subject: pinLabel(e), color: PIN_KINDS[e.k].color, rect: pinRect(tip, e, s, rot, width),
 });
-// Whether a pin in a PDF doesn't say what its item does (or its item was deleted).
+// Whether a pin in a PDF doesn't say what its item does (or its item was deleted, or its note was changed in another app).
 export const pinStale = (it, log) => {
   if (log?.gone.includes(it.pin?.id)) return true;
   const e = log?.list.find((x) => x.id === it.pin?.id);
-  return !!e && JSON.stringify(pinCopy(e, log)) !== JSON.stringify(it.pin);
+  return !!e && (JSON.stringify(pinCopy(e, log)) !== JSON.stringify(it.pin) || flat(it.text) !== flat(pinText(it.pin)));
 };
 // A pin whose `pin` can't be used (damaged) is an ordinary flag.
 export const isPin = (it) => it?.type === 'flag' && obj(it.pin) && typeof it.pin.id === 'string' && Object.hasOwn(PIN_KINDS, it.pin.k);
@@ -173,16 +211,21 @@ export function pinSummary(rows, today) {
   const late = rows.filter((r) => pinLate(r.e, today)).map((r) => pinLabel(r.e));
   return `${open} of ${rows.length} ${open === 1 ? 'is' : 'are'} still open.${late.length ? ` ${late.slice(0, 4).join(', ')}${late.length > 4 ? ` and ${late.length - 4} more` : ''} ${late.length === 1 ? 'is' : 'are'} overdue.` : ''}`;
 }
+// Items that are in there more than once (one came with a PDF's own list, say): their labels.
+export const pinTwice = (rows) => { const n = new Map(); for (const { e } of rows) if (str(e.n).trim()) { const k = pinKey(e.k, e.n); n.set(k, [...(n.get(k) || []), e]); } return [...n.values()].filter((l) => l.length > 1).map((l) => pinLabel(l[0])); };
 export const pinPlaces = (pins) => [...new Set(pins.map((p) => p.where))];
 
 // What a redaction leaves of the PDF's own list: an item whose pin was redacted keeps its number and
 // dates, none of its typed words.
-export const redactPins = (log, ids) => (log ? { ...log, list: log.list.map((e) => (ids.has(e.id) ? { ...e, t: '(redacted)', who: '', text: '', doc: '', amt: null } : e)) } : log);
+export const redactPins = (log, ids) => (log ? { ...log, list: log.list.map((e) => (ids.has(e.id) ? { ...e, t: '(redacted)', who: '', text: '', doc: '', amt: null, red: true } : e)) } : log);
 
 // ---------- a log in Excel ----------
 
 export const PIN_COLUMNS = ['Kind', 'No.', 'Title', 'Status', 'Who has it', 'Sent or received', 'Due', 'Answered, returned or signed', 'Amount', 'Led to', 'Sheets', 'Notes', 'Document'];
-export const pinCells = ({ e, pins }, list) => [PIN_KINDS[e.k].name, e.n, e.t, e.st, e.who, e.sent, e.due, e.back, e.amt ?? '', (() => { const c = list.find((x) => x.id === e.link); return c ? pinLabel(c) : ''; })(), pinPlaces(pins).join(', '), e.text, e.doc];
+export const pinCells = ({ e, pins }, list) => [PIN_KINDS[e.k].name, e.n, e.t, e.st, e.who, e.sent, e.due, e.back, e.amt ?? '', (() => { const c = list.find((x) => x.id === e.link); return c ? pinLabel(c) : ''; })(), pinPlaces(pins).join(', '), forCell(e.text), e.doc];
+// (an Excel cell holds 32,767 characters: notes cut to fit say so, and are never brought back over the whole ones)
+const CUT = '… (cut here: too long for an Excel cell)';
+const forCell = (s) => (s.length > 32000 ? s.slice(0, 32000) + CUT : s);
 
 const HEADS = [ // (in this order: the first that fits a heading takes it)
   ['n', /^((rfi|submittal|sub|co|cco|pco|change order|item|log|ref|reference|tracking)[\s.-]*)?(no|nos|num|number|#|id)\.?$|^(rfi|submittal|co|cco|change order)$/],
@@ -248,8 +291,10 @@ export function readPinLog(cells) {
     if (!/\d/.test(n0) || n0.length > 30) continue; // (a blank row, a heading between groups, a total)
     const n = n0.replace(/^(RFI|SUBMITTAL|SUB|CHANGE ORDER|CCO|PCO|CO)[\s#.:-]*(?=\d)/i, '').replace(/^#\s*/, '').replace(/^(\d+)\.0+$/, '$1');
     const r = { k: kindOf(get('k')) || kindOf(n0) || over, n, led: get('link') };
-    for (const f of ['t', 'st', 'who', 'text']) r[f] = get(f).slice(0, 4000);
-    for (const f of DATES) { const v = readDay(get(f)); if (v === null) { odd++; r[f] = ''; r.text = [r.text, `${PIN_KINDS[r.k || 'rfi'][f] || 'Due'}: ${get(f)}`].filter(Boolean).join('\n'); } else r[f] = v; }
+    for (const f of ['t', 'st', 'who', 'text']) r[f] = get(f);
+    if (r.text.endsWith(CUT)) r.text = '';
+    r.said = []; // (dates that can't be read: added to the notes, never in place of them)
+    for (const f of DATES) { const v = readDay(get(f)); if (v === null) { odd++; r[f] = ''; r.said.push(`${PIN_KINDS[r.k || 'rfi'][f] || 'Due'}: ${get(f)}`); } else r[f] = v; }
     const a = get('amt').replace(/[$,\s]/g, '').replace(/^\((.*)\)$/, '-$1');
     r.amt = a && Number.isFinite(Number(a)) ? Number(a) : null;
     out.push(r);
@@ -257,28 +302,41 @@ export function readPinLog(cells) {
   return { rows: out, odd };
 }
 // Puts a log's rows in the list: a number that's there already is brought up to date (an empty cell changes
-// nothing), others are added. k: the kind of rows that don't say. → { log, added, changed, same, twice: numbers the log has more than once }
-export function mergePinLog(log, rows, k = 'rfi') {
+// nothing), others are added. k: the kind of rows that don't say. known: items that are only on pins or in a
+// PDF's own list so far: a row for one updates it (and takes it into this list) rather than make it again.
+// → { log, added, changed, same, twice: numbers the log has more than once, notes: items whose notes it replaces }
+export function mergePinLog(log, rows, k = 'rfi', known = []) {
   let out = log || emptyPins();
-  const by = new Map(out.list.map((e) => [pinKey(e.k, e.n), e]));
+  const by = new Map(); // number → its items (two, when a PDF came with one of its own)
+  const have = new Set(out.list.map((e) => e.id));
+  for (const e of [...out.list, ...known.filter((e) => !have.has(e.id) && !out.gone.includes(e.id)).map((e) => newEntry(e.k, e))]) { const key = pinKey(e.k, e.n); by.set(key, [...(by.get(key) || []), e]); }
+  const notes = new Set();
   const seen = new Set(); const twice = new Set(); const fresh = new Set(); const edited = new Set(); const links = [];
   for (const r of rows) {
     const kind = r.k || k;
     const key = pinKey(kind, r.n);
     if (seen.has(key)) { twice.add(pinLabel({ k: kind, n: r.n })); continue; } // (the first one counts)
     seen.add(key);
-    const was = by.get(key);
-    const e = was ? { ...was } : newEntry(kind, { n: r.n, st: r.st || undefined });
-    for (const f of ['t', 'st', 'who', 'text', ...DATES]) if (r[f]) e[f] = r[f];
-    if (r.amt != null) e.amt = r.amt;
-    if (!was) { if (!e.st) e.st = PIN_KINDS[kind].st[0][0]; fresh.add(e.id); } else if (JSON.stringify(was) !== JSON.stringify(e)) edited.add(e.id);
-    if (r.led && kind !== 'co') links.push([e.id, pinKey('co', r.led)]);
-    by.set(key, e);
-    out = withEntry(out, e);
+    const had = by.get(key);
+    const now = (had || [newEntry(kind, { n: r.n, st: r.st || undefined })]).map((was) => {
+      const e = { ...was };
+      for (const f of ['t', 'st', 'who', 'text', ...DATES]) if (r[f]) e[f] = r[f];
+      for (const s of r.said || []) if (!e.text.split('\n').includes(s)) e.text = [e.text, s].filter(Boolean).join('\n');
+      if (r.amt != null) e.amt = r.amt;
+      if (!had) { if (!e.st) e.st = PIN_KINDS[kind].st[0][0]; } else if (JSON.stringify(was) === JSON.stringify(e)) return was;
+      else edited.add(key);
+      if (was.text && !e.text.includes(was.text)) notes.add(pinLabel(e));
+      out = withEntry(out, e);
+      return e;
+    });
+    if (!had) fresh.add(key);
+    if (r.led && kind !== 'co') links.push([key, pinKey('co', r.led)]);
+    by.set(key, now);
   }
-  for (const [id, key] of links) {
-    const to = out.list.find((x) => pinKey(x.k, x.n) === key); const e = out.list.find((x) => x.id === id);
-    if (to && e.link !== to.id) { out = withEntry(out, { ...e, link: to.id }); if (!fresh.has(id)) edited.add(id); }
+  for (const [key, led] of links) {
+    const to = by.get(led)?.[0];
+    if (!to) continue;
+    for (const e of by.get(key)) if (e.link !== to.id) { out = withEntry(withEntry(out, out.list.find((x) => x.id === to.id) || to), { ...(out.list.find((x) => x.id === e.id) || e), link: to.id }); if (!fresh.has(key)) edited.add(key); }
   }
-  return { log: out, added: fresh.size, changed: edited.size, same: seen.size - fresh.size - edited.size, twice: [...twice] };
+  return { log: out, added: fresh.size, changed: edited.size, same: seen.size - fresh.size - edited.size, twice: [...twice], notes: [...notes] };
 }
