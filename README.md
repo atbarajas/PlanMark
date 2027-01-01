@@ -423,7 +423,7 @@ Settings › **Toolbar › Mac** (the Standard and Compact layouts became this o
 - **Everything is in the menu bar**, spread out by kind (laid out like PlanDiFy's menus). **Tools**
   follows the toolbar: Select, Pan and Edit Text, then one submenu per ▾ group (your own groups too)
   with its tools and commands: **Measure** has Page Scale, Read Scales, Check Takeoff, Estimate, Excel
-  Link, Pay Items and Pay Estimate; **Content** turns, flips, copies and deletes content, plus Apply
+  Link, Pay Items, Pay Estimate and Plan Change; **Content** turns, flips, copies and deletes content, plus Apply
   Redactions and Recolor; **Forms** the form commands and Sign; **Review** the Markups List, Summary and
   Issues. Below them: OCR, Flatten / Unflatten, **Batch** (Batch Link, Batch Stamp, Batch
   Folder, Merge Markups) and Snap. **Page** has moving between pages and the page commands (Add,
@@ -772,9 +772,9 @@ Tab `180` Enter, then double-click to close. It reads 1,000 sq ft.
   if it moved on the sheet. Markups made in Bluebeam or Foxit come along too. Bookmarks, page labels
   and links that pointed at an old sheet point at its new revision. It's one undo step.
 - **Totals count the new sheet only.** An old sheet kept behind it still has its markups, but they're left
-  out of the pay estimate, the Estimate, legends that count every page, and the totals of the Markups List
-  and the summary report, which say so where some are left out. The report marks their rows **Superseded sheet**. Filter the Markups List to the old sheet to
-  see its own totals. The Excel link's Totals still add up both.
+  out of the pay estimate, the Estimate, legends that count every page, and the totals of the Markups List,
+  the summary report and the Excel link, which say so where some are left out. The report marks their rows
+  **Superseded sheet**. Filter the Markups List to the old sheet to see its own totals.
 - For a drawing set whose sheets are separate files, use the Sets panel's **Add drawings** instead.
 
 ## Search the whole set
@@ -865,6 +865,11 @@ and one of its sheets showing, the estimate is kept with the set; otherwise it's
   A **Takeoff** sheet has one row per length, polylength, area, volume and count (ID, page, type,
   subject, label, quantity, unit, perimeter, depth, layer, status, assigned to, comment, and your
   markup columns), and a **Totals** sheet adds them up by subject and unit with live formulas.
+  A markup on an old sheet that Slip Sheet kept stays in Takeoff with your notes, but its unit says
+  **(superseded)**, so Totals don't count it again. A formula of your own that adds up the whole
+  Quantity column still does.
+  Excel takes **Pipe** and **PIPE** for the same, so they're one line in Totals. A workbook that already had a
+  line for each keeps both, with the second at 0.
 - **PlanMark → Excel**: when markups change (drawn, moved, edited, undone), the workbook is written
   again a moment later. Excel can't take outside changes into a workbook it has open, so while it's
   open there PlanMark waits (the chip at the bottom says **Excel: close to update**) and writes it
@@ -905,6 +910,43 @@ and one of its sheets showing, the estimate is kept with the set; otherwise it's
 - Bluebeam's **Pay Item** column offers the same item numbers. Save a set's PDF without its set open and
   its list stays as it is, plus any item you used. Take every pay item out and the list keeps only the
   items still on markups, the next time each PDF is saved.
+
+## Plan changes, priced for a change order
+
+**Review › Plan change** compares the quantities before and after a new revision and prices the difference
+at the bid prices. It needs pay items, with takeoffs on them (see above).
+
+- **The quantities before are kept by themselves** when a new revision goes in over a sheet with takeoffs on
+  it: with **Page › Slip Sheet**, or **Add drawings** in the Sets panel. They don't move afterwards,
+  whatever you change or delete on the old sheet. Then bring the takeoffs on the new sheet up to date.
+- **New…** makes one from old sheets that are still there behind their new ones (for revisions that went in
+  before), or keeps the quantities as they are now, before you change them by hand.
+- **A. Contract items:** each item's quantity before, after, the change, and the change × the bid price.
+- **B. Work with no bid item:** takeoffs with no pay item show here by themselves. Type your estimate and
+  the agreed price for each; work with no agreed price isn't in the total. **Add work** adds a line for
+  something that isn't drawn. **Leave out** takes one out of the change.
+  It stays in the unit it was measured or priced in, also when a sheet's scale is changed to meters or feet later.
+- **C. Check against the bid quantities:** bid quantity + earlier approved changes + this one. Type your
+  contract's limit (often 25%) and items past it are pointed out. Whether the price changes is up to the
+  contract. Leave Contract quantity in Pay Items as it was bid: approved changes are added here.
+- Tick **Approved** once it is: its quantities and prices stay as they are then, and it counts in the next
+  ones' check. A change that isn't approved when a still newer revision goes in keeps what it had.
+- It also says when more was already installed than the new quantity, and which measurements it couldn't count.
+- **Measure the old sheets again…**: after you put right a takeoff or a scale on the old sheet.
+- **Export PDF** makes the change order backup: the cost, the check, each sheet before and after with the
+  changed work in color, what moved (red and green), and every measurement behind the numbers.
+  "Not counted" there means that side couldn't be measured (no scale on that sheet, say).
+- Saved in the PDF, or in the set for a set's sheets. In a PDF each edit can be undone. During a live session
+  they can be looked at, not changed. Bluebeam and Foxit don't show them. **Export set as one PDF**
+  doesn't carry them: they stay with the set.
+- Redacting also takes out the names and shapes kept of markups under the redaction, and what was typed as
+  the name of that work, also where other takeoffs of the same work are left. The quantities and prices
+  stay, and so do titles, reasons and work added by hand: check those yourself. A drawing set is a file of its own, and isn't
+  redacted: the Apply window says so when the set's plan changes keep something from those sheets.
+- If an item's unit is changed after a change was approved, that change is converted for the check (LF to M,
+  SF to SY). When it can't be (LF to EA), the check says so.
+- Plan changes that this version can't read are left in the PDF or the set as they are, and none is added. Only a
+  redaction takes them out, all of them, and it asks first.
 
 ## Issues
 
@@ -2709,6 +2751,7 @@ wording you can change).
   compressions) into PDF pages
 - `src/icons.js`: every interface icon (Tabler Icons for generic controls, PlanMark's own for markup, measuring and PDF tools)
 - `src/estimate.js`: estimates (totals, the PDF quote, the workbook); `src/xlsx.js`: a small Excel (.xlsx) writer
+- `src/planchange.js`: plan changes priced for a change order (what's kept from before, the sums, the PDF)
 - `src/mcp.js`: the AI apps' protocol (MCP) and tool list; the tools are in `main.js`. `mac/mcp.swift` and `win/Mcp.cs`: the link and the `--mcp` relay
 - `src/asbuilt.js`: as-built closeout: the stamp, what each sheet still needs, and the clearest spot for it
 - `src/letter.js`: letters from review comments (RFI, plan check comments, punch list) as a PDF.

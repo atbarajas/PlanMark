@@ -1346,6 +1346,27 @@ table.mt tr.mlgroup.d1 td.mlgtot { font-weight: 500; }
 .petable tr.over td { color: #e03131; }
 .petable td.overq { color: #e8590c; font-weight: 600; }
 .petable tr.tot td { font-weight: 600; border-top: 2px solid var(--line); }
+/* Plan change */
+#planDlg { width: min(1100px, calc(100vw - 40px)); }
+#planDlg h4 { margin: 16px 0 6px; font-size: 13px; }
+#planDlg .istable { max-height: none; }
+#planDlg .pcgrow { flex: 1; min-width: 0; } #planDlg .pcgrow select { flex: 1; min-width: 0; }
+.pcinfo { display: grid; grid-template-columns: 2fr 2fr 1fr auto; gap: 6px 14px; align-items: end; margin-bottom: 10px; }
+.pcinfo > label { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; font-size: 11px; color: var(--muted, #6b7785); }
+.pcinfo > label input { width: 100%; }
+.pcok { display: flex; align-items: center; gap: 8px; min-height: 28px; }
+.pctotal { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; }
+.pctotal b { font-size: 15px; } .pctotal span { font-size: 12px; }
+.pcwarn { white-space: pre-line; color: #e8590c; }
+.petable td.pcup { color: #2b8a3e; font-weight: 600; } .petable td.pcdown { color: #c92a2a; font-weight: 600; }
+.pcwork td { vertical-align: middle; } #pcAdd { margin-top: 6px; } #pcSame { margin-top: 6px; }
+.pcwork input { width: 100%; box-sizing: border-box; padding: 3px 5px; font-size: 12px; } .pcwork td.n input { text-align: right; }
+.petable.pcwork th:nth-child(3) { width: 90px; } .pcwork th:nth-child(1) { width: 36%; } .pcwork th:nth-child(2) { width: 60px; }
+.petable.pcwork th:nth-child(4), .petable.pcwork th:nth-child(5) { width: 120px; }
+.pcwork tr.pcskip td { opacity: 0.55; } .pcwork tr.pcskip td:last-child { opacity: 1; }
+.pnhead { display: flex; align-items: center; gap: 8px; margin: 10px 0 4px; } .pnhead span { flex: 1; }
+#pnList { max-height: 260px; overflow: auto; display: flex; flex-direction: column; gap: 3px; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+@media (max-width: 760px) { .pcinfo { grid-template-columns: 1fr 1fr; } }
 #piPaste { width: 100%; box-sizing: border-box; }
 .pay { margin-top: 12px; }
 

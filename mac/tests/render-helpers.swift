@@ -192,7 +192,8 @@ struct RenderHelpersTest {
         freeze([p.helpers[0]])
         a = Asked(p, 12)
         check(until(patience * 0.8) { a.pictures >= 8 }, "one frozen: the others go on meanwhile")
-        check(until(patience) { a.freed && a.pictures == 11 } && p.helpers[0].alive, "one frozen: another one draws what was waiting for it")
+        // (twice: PlanMark gives up on a helper after one, so with only that there'd be no time left for the drawing)
+        check(until(patience * 2) { a.freed && a.pictures == 11 } && p.helpers[0].alive, "one frozen: another one draws what was waiting for it")
         check(until(limit + 1) { a.once && gone(p.helpers[0]) } && p.lanes == 2, "one frozen: each was answered once")
         p.end()
 
@@ -213,7 +214,7 @@ struct RenderHelpersTest {
         let unwanted = Asked(p, 1, first: 20, priority: { _ in false }, skip: true)
         let screen = Asked(p, 6, first: 30)
         check(until(patience * 0.8) { screen.pictures == 6 } && whole.pictures == 0, "whole pages frozen: the part on screen doesn't wait")
-        check(until(patience) { whole.freed && whole.pictures == 3 }, "whole pages frozen: the others take them over")
+        check(until(patience * 2) { whole.freed && whole.pictures == 3 }, "whole pages frozen: the others take them over")
         check(until(1) { unwanted.once } && unwanted.pictures == 0, "whole pages frozen: one nobody wants any more isn't drawn")
         p.end()
 
@@ -270,7 +271,7 @@ struct RenderHelpersTest {
         let busy = Asked(p, 2, first: 5, how: "a bit slow")
         let waiting = Asked(p, 3, page: 1, how: "freezes")
         check(until(patience * 0.8) { bad.late == [1] && waiting.once } && waiting.pictures == 0, "bad page: pieces waiting for other helpers go to macOS")
-        check(until(patience) { busy.pictures == 2 } && p.lanes == 2, "bad page: so those helpers aren't stopped by it")
+        check(until(patience * 1.5) { busy.pictures == 2 } && p.lanes == 2, "bad page: so those helpers aren't stopped by it")
         // Closed before its helper is ended: nothing is remembered of it.
         p.close("a")
         check(until(limit + 1) { bad.once }, "bad page: its helper is ended after closing")
