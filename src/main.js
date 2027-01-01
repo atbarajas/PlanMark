@@ -28219,6 +28219,7 @@ async function openMultiply() {
 // they don't follow it afterwards.
 const REUSE_KINDS = { length: 'Length', area: 'Area', volume: 'Volume' };
 const REUSE_COLORS = ['#1c62b9', '#2f9e44', '#e8590c', '#9c36b5', '#0c8599', '#d0021b'];
+const reuseMoved = new Map(); // where a line's own words were moved to (by id): anywhere else, the user put them there
 const reuseLast = {}; // the rows used last, for a line and for a shape (until PlanMark closes)
 async function openReuse(picked) {
   endMod();
@@ -28368,8 +28369,9 @@ async function openReuse(picked) {
     }));
     // (words where they can be read: the line's own step aside for a new edge, if it can be changed)
     src.forEach((it, i) => {
-      const to = placeLabels(state.items, it, sets.map((x) => x.made[i]), state.pages[it.page].rotate, !takeEditable(it));
-      if (to) { it.lblOff = to; it.modified = nowIso(); }
+      const pg = state.pages[it.page];
+      const to = placeLabels(state.items, it, sets.map((x) => x.made[i]), pg.rotate, { still: !takeEditable(it), auto: reuseMoved.get(it.id) === JSON.stringify(it.lblOff), page: pg.pdfPage.view });
+      if (to) { it.lblOff = to; it.modified = nowIso(); reuseMoved.set(it.id, JSON.stringify(to)); }
     });
     commit();
     const made = sets.flatMap((x) => x.made);

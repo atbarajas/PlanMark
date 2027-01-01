@@ -145,9 +145,10 @@ function touch(a, b, gap) {
   return !apart(a, b) && !apart(b, a);
 }
 // Places the words of `made` (all made from `it`, and already in `items`): sets their lblOff. Returns the
-// line's own new lblOff, or null to leave its words where they are, as when the user put them somewhere or
-// it can't be changed (still).
-export function placeLabels(items, it, made, rot, still = false) {
+// line's own new lblOff, or null to leave its words where they are: when nothing better is free, it can't be
+// changed (still), or they aren't at their usual place, unless an earlier go put them there (auto).
+// page: the sheet's visible part [x0, y0, x1, y1], which words aren't moved out of.
+export function placeLabels(items, it, made, rot, { still = false, auto = false, page = null } = {}) {
   const { U, V } = axes(rot);
   const dot = (a, b) => a[0] * b[0] + a[1] * b[1];
   const GAP = 1;
@@ -165,9 +166,11 @@ export function placeLabels(items, it, made, rot, still = false) {
   const at = (x, off) => { const w = words.get(x); return { box: w.box.map((p) => plus(p, off)), lead: Math.hypot(...off) > LEAD ? [w.home, plus(w.home, off)] : null }; };
   const put = (x, off) => { if (words.get(x)) placed.push(at(x, off)); };
   const clear = (a, leads = true) => !sides.some((s) => touch(a.box, s, GAP)) && !placed.some((b) => touch(a.box, b.box, GAP) || (leads && ((b.lead && touch(a.box, b.lead, GAP)) || (a.lead && touch(a.lead, b.box, GAP)))));
-  // The nearest clear place to `base` (clear of `lines` too): so far along `x` and `y`, each with its cost.
-  const nearest = (m, base, x, y, xs, ys, lines = []) => {
-    const tries = xs.flatMap(([a, ca]) => ys.map(([b, cb]) => ({ off: [base[0] + x[0] * a + y[0] * b, base[1] + x[1] * a + y[1] * b], cost: ca + cb }))).sort((p, q) => p.cost - q.cost);
+  const onPage = (a) => !page || a.box.every(([x, y]) => x >= page[0] + GAP && x <= page[2] - GAP && y >= page[1] + GAP && y <= page[3] - GAP);
+  // The nearest clear place on the sheet to `base` (clear of `lines` too): so far along `x` and `y`, each with its cost,
+  // or from `other`, a little less liked.
+  const nearest = (m, base, x, y, xs, ys, lines = [], other = null) => {
+    const tries = [[base, 0], ...(other ? [[other, 4]] : [])].flatMap(([from, c]) => xs.flatMap(([a, ca]) => ys.map(([b, cb]) => ({ off: [from[0] + x[0] * a + y[0] * b, from[1] + x[1] * a + y[1] * b], cost: c + ca + cb })))).filter((t) => onPage(at(m, t.off))).sort((p, q) => p.cost - q.cost);
     const off = (t) => lines.some((l) => touch(at(m, t.off).box, l, GAP));
     return (tries.find((t) => clear(at(m, t.off)) && !off(t)) || tries.find((t) => clear(at(m, t.off), false) && !off(t)))?.off;
   };
@@ -211,8 +214,7 @@ export function placeLabels(items, it, made, rot, still = false) {
     if (dot(n, mine.up) < 0) n = [-n[0], -n[1]];
     const leads = shapes.map(({ m, base }) => [words.get(m).home, plus(words.get(m).home, base)]).filter(([p, q]) => dist(p, q) > LEAD);
     const edges = [...leads, ...made.filter((m) => SHAPES.has(m.type)).flatMap(sidesOf)];
-    const own = Math.abs(dot(now, d)) > 0.5; // (the user put them there)
-    if (!still && !own && edges.some((e) => touch(at(it, now).box, e, GAP))) {
+    if (!still && (!it.lblOff || auto) && edges.some((e) => touch(at(it, now).box, e, GAP))) {
       moved = nearest(it, now, d, n, along(mine.w), steps(3 * labelSizeOf(it), 0.5, 4), leads) || null;
     }
   }
@@ -220,10 +222,11 @@ export function placeLabels(items, it, made, rot, still = false) {
 
   const give = (m, off) => { if (off && Math.hypot(...off) > 0.5) m.lblOff = off; put(m, off || [0, 0]); };
   // (two in one open place: one over the other about the middle, so neither needs a dashed line)
-  if (shapes.length === 2 && shapes.every((s) => !Math.hypot(...s.base)) && !before.some((x) => SHAPES.has(x.type)) && fromLine) {
-    const up = (0.57 * (labelSizeOf(shapes[0].m) + labelSizeOf(shapes[1].m))) / 2;
-    shapes.forEach((s, i) => give(s.m, [V[0] * (i ? -up : up), V[1] * (i ? -up : up)]));
-  } else for (const { m, base } of shapes) give(m, nearest(m, base, U, [-V[0], -V[1]], along(words.get(m).w), steps(8 * labelSizeOf(m), 0.57 * labelSizeOf(m))));
+  const up = shapes.length === 2 ? (0.57 * (labelSizeOf(shapes[0].m) + labelSizeOf(shapes[1].m))) / 2 : 0;
+  const pair = [[V[0] * up, V[1] * up], [-V[0] * up, -V[1] * up]];
+  if (up && shapes.every((s, i) => !Math.hypot(...s.base) && onPage(at(s.m, pair[i]))) && !before.some((x) => SHAPES.has(x.type)) && fromLine) {
+    shapes.forEach((s, i) => give(s.m, pair[i]));
+  } else for (const { m, base } of shapes) give(m, nearest(m, base, U, [-V[0], -V[1]], along(words.get(m).w), steps(8 * labelSizeOf(m), 0.57 * labelSizeOf(m), 4), [], Math.hypot(...base) ? [-base[0], -base[1]] : null)); // (or on the line's other side)
   for (const m of made.filter((x) => isLine(x) && words.get(x))) {
     const s = sidesOf(m); const [a, b] = m.type === 'measure' ? m.pts : s[s.length - 1]; const L = dist(a, b) || 1;
     const u = [(b[0] - a[0]) / L, (b[1] - a[1]) / L];

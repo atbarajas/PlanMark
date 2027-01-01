@@ -9322,7 +9322,7 @@ test('words of markups on one trace can be read: clear of each other, the line, 
       batch.forEach((wants, k) => {
         const made = wants.map((w, i) => ({ id: `m${k}${i}`, page: 0, color: '#2f9e44', width: 1, ...traceAs(items, src, w) }));
         items.push(...made);
-        const to = placeLabels(items, src, made, rot);
+        const to = placeLabels(items, src, made, rot, { auto: true });
         if (to) { src.lblOff = to; stepped++; }
       });
       const list = items.slice(1); const got = list.map((x) => words(items, x, rot));
@@ -9349,9 +9349,31 @@ test('words of markups on one trace can be read: clear of each other, the line, 
   // Words the user put somewhere, hidden ones, and a line that can't be changed: left alone.
   const line = { color: '#1c62b9', width: 1, ...ruLine(from.across) };
   const strip = () => ({ id: 'm', page: 0, color: '#2f9e44', width: 1, ...traceAs([vp, line], line, A(36)) });
-  const own = (more, still) => { const l = { ...line, ...more }; const m = strip(); return placeLabels([vp, m, l], l, [m], 0, still); };
-  eq([own({ lblOff: [60, 5] }), own({ hideLabel: true }), own({}, true)], [null, null, null]);
+  const own = (more, still) => { const l = { ...line, ...more }; const m = strip(); return placeLabels([vp, m, l], l, [m], 0, { still }); };
+  eq([own({ lblOff: [60, 5] }), own({ lblOff: [0, -9] }), own({ lblOff: [0, 4] }), own({ hideLabel: true }), own({}, true)], [null, null, null, null, null]);
   ok(own({}));
+});
+
+test('words that step aside stay on the sheet: at every edge, turned pages and a cropped sheet too', () => {
+  const vp = { ...RU(), rect: [-2000, -2000, 4000, 4000] };
+  let stepped = 0;
+  for (const page of [[0, 0, 1000, 1000], [-300, 200, 700, 1200]]) for (const rot of [0, 90, 180, 270]) withRotations(() => rot, () => {
+    const [x0, y0, x1, y1] = page;
+    const lines = { top: [[x0 + 100, y1 - 9], [x0 + 460, y1 - 9]], bottom: [[x0 + 100, y0 + 9], [x0 + 460, y0 + 9]], left: [[x0 + 9, y0 + 100], [x0 + 9, y0 + 460]], right: [[x1 - 9, y0 + 460], [x1 - 9, y0 + 100]], corner: [[x1 - 200, y1 - 9], [x1 - 9, y1 - 9], [x1 - 9, y1 - 60]] };
+    const on = (items, x) => { const t = primitives(x, { items, rot }).find((p) => p.mlabel); const M = t.M; const { u, v } = t.lines[0]; return [[u, v], [-u, v], [-u, v + 6.5], [u, v + 6.5]].map(([a, b]) => [M[0] * a + M[2] * b + M[4], M[1] * a + M[3] * b + M[5]]).every(([x, y]) => x >= x0 && x <= x1 && y >= y0 && y <= y1); };
+    for (const [what, pts] of Object.entries(lines)) for (const wants of [[{ kind: 'area', width: 48 }], [{ kind: 'area', width: 36 }, { kind: 'volume', width: 36, depth: 54 }], [{ kind: 'length' }]]) {
+      const src = { color: '#1c62b9', width: 1, ...ruLine(pts) };
+      const made = wants.map((w, i) => ({ id: `m${i}`, page: 0, color: '#2f9e44', width: 1, ...traceAs([vp, src], src, w) }));
+      const items = [vp, ...made, src];
+      const was = on(items, src);
+      const to = placeLabels(items, src, made, rot, { page });
+      if (to) { src.lblOff = to; stepped++; }
+      const name = `${what}, turned ${rot}, ${JSON.stringify([page, wants])}`;
+      ok(!was || on(items, src), `${name}: the line's own`);
+      for (const m of made) ok(on(items, m), `${name}: the ${m.type}'s`);
+    }
+  });
+  ok(stepped > 20, `${stepped} stepped aside`);
 });
 
 test('the dashed line to a measurement\'s moved words stops at them', () => {

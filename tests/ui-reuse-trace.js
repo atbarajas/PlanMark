@@ -100,6 +100,20 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
   check(/33\.33/.test(est) && /\$2,000\.00/.test(est) && /\$9,000\.00/.test(est), 'the pay estimate: each item has its own quantity and amount', est.slice(0, 600));
   await p.evaluate(() => document.querySelector('dialog[open]').close());
 
+  // A label the user has put somewhere stays there, straight off the line too; one that stepped aside can again.
+  const label = () => p.evaluate(() => window.planmark.state.items.find((i) => i.id === 'pipe').lblOff);
+  const auto = await label();
+  await menu([320, 300]); await cell(1, 'width').fill("5'"); await p.click('#ruOk'); await p.waitForTimeout(300);
+  const further = await label();
+  check(Math.hypot(...further) > Math.hypot(...auto), 'a wider area: the label steps further', [auto, further]);
+  await p.keyboard.press('Control+z'); await p.waitForTimeout(300);
+  await p.evaluate(() => window.planmark.editItemForTest('pipe', { lblOff: [-4, 0] }));
+  await menu([320, 300]); await cell(1, 'width').fill("3'"); await p.click('#ruOk'); await p.waitForTimeout(300);
+  check(JSON.stringify(await label()) === '[-4,0]', 'the user\'s own place for it is kept', await label());
+  await p.keyboard.press('Control+z'); await p.waitForTimeout(200);
+  await p.keyboard.press('Control+z'); await p.waitForTimeout(300);
+  check((await items()).length === 3 && JSON.stringify(await label()) === JSON.stringify(auto), 'and back', [(await items()).length, await label()]);
+
   // One Undo, one Redo.
   await p.keyboard.press('Control+z'); await p.waitForTimeout(300);
   check(JSON.stringify(await items()) === before, 'one Undo takes both away');
