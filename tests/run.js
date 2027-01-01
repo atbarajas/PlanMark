@@ -8,6 +8,7 @@ import { applyOutsideEdits, collapseSymbols, backgroundFromAppearance, importPdf
 import { md5, rc4, aesCbc, decryptPdf, encryptPdf, protectPdf, checkOwnerPassword, newSecurity, permissionBits, permissionChoices } from '../src/crypt.js';
 import { calOfItems, pasteGeometry, realPasteAt, pasteMap } from '../src/pastecal.js';
 import { withRotations, paperUnit } from '../src/measure.js';
+import { stripAlong, traceAs, traceKind, clearLabel } from '../src/reuse.js';
 import { splitCounts, countTotals, measureInfo, segmentLabels, formatStation, parseStation, profileAt, stationOf, pointAtStation, formatStaOff, coordTransform, formatNE, netArea, setUnitPrefs } from '../src/measure.js';
 import { pageVectors, vectorKind, vectorInBox, vectorShows, tracePath } from '../src/vectors.js';
 import { fillAt, fillScan, inkOf, hatchAreas } from '../src/fill.js';
@@ -9227,6 +9228,95 @@ test('revision report: changed areas, markups to check, and the PDF', async () =
 });
 
 // ---------- run ----------
+
+section('Use one trace for several items');
+
+const RU = (scale = {}) => ({ id: 'vp', type: 'viewport', page: 0, rect: [0, 0, 1000, 1000], name: 'Plan', scale: { inchesPerPt: 240 / 72, display: 'ft', label: '1" = 20\'', ...scale } });
+const ruLine = (pts, more = {}) => ({ id: 'l', type: 'polylength', page: 0, pts, ...more });
+const ruInfo = (vp, it, want) => { const g = traceAs([vp, it], it, want); ok(!g.error, g.error); return { g, m: measureInfo([vp], { page: 0, ...g }) }; };
+
+test('a line with a width: its area is the length times the width, round corners, arcs, sharp turns and loops too', () => {
+  const vp = RU();
+  const lines = {
+    straight: ruLine([[100, 100], [400, 100]]),
+    corners: ruLine([[100, 100], [400, 100], [400, 300], [550, 420]]),
+    'an arc between two tangents': ruLine([[100, 100], [300, 100], [400, 200], [400, 400]], { bend: [0, -(Math.SQRT2 - 1) / 2, 0] }),
+    'an arc tighter than half the width': ruLine([[100, 100], [110, 100], [300, 300]], { bend: [0.5, 0] }),
+    'a turn nearly back on itself': ruLine([[100, 100], [400, 100], [120, 130]]),
+    'sides shorter than the width': ruLine([[100, 100], [103, 100], [103, 104], [300, 110]]),
+    'a loop back to its start': ruLine([[100, 100], [400, 100], [400, 300], [100, 300], [100, 100]]),
+    'a point clicked twice': ruLine([[100, 100], [250, 100], [250, 100], [250, 300]]),
+  };
+  for (const [what, it] of Object.entries(lines)) {
+    const len = measureInfo([vp], it).inches;
+    const { g, m } = ruInfo(vp, it, { kind: 'area', width: 144 });
+    near(m.sqIn / (len * 144), 1, 1e-5, what);
+    if (it.bend) ok(g.bend.some((b) => b), `${what}: still an arc`);
+  }
+  // Mitred: a right-angled corner stays one point on each side.
+  const { pts } = stripAlong([[0, 0], [100, 0], [100, 100]], null, 10);
+  eq(pts.map((p) => p.map(Math.round)), [[0, 10], [90, 10], [90, 100], [110, 100], [110, -10], [0, -10]]);
+  eq(stripAlong([[5, 5], [5, 5]], null, 10), null, 'no length');
+});
+
+test('a trench line as pipe, pavement and excavation; an outline as its edge and its depth', () => {
+  const vp = RU();
+  const line = ruLine([[100, 100], [460, 100]], { slope: { v: 10, as: 'pct' } }); // 100 ft in plan
+  eq(ruInfo(vp, line, { kind: 'length' }).g, { type: 'polylength', pts: line.pts, slope: line.slope });
+  const area = ruInfo(vp, { ...line, slope: undefined }, { kind: 'area', width: 36 });
+  near(area.m.value, 300, 1e-6); eq(area.m.unit, 'sq ft');
+  near(ruInfo(vp, line, { kind: 'area', width: 36 }).m.value, 300 * Math.sqrt(1.01), 1e-6, 'up the slope, as the length is');
+  const vol = ruInfo(vp, line, { kind: 'volume', width: 36, depth: 54 });
+  near(vol.m.value, 1350, 1e-6, '3 x 4.5 x 100 ft, in plan'); eq(vol.g.slope, undefined);
+  eq(ruInfo(vp, { ...line, type: 'measure' }, { kind: 'length' }).g.type, 'measure');
+
+  const shape = { id: 's', type: 'area', page: 0, pts: [[100, 100], [460, 100], [460, 280], [100, 280]], bend: [0, 0.1, 0, 0], cutouts: [[[200, 150], [236, 150], [236, 186], [200, 186]]] };
+  const was = JSON.stringify(shape); const own = measureInfo([vp], shape);
+  near(ruInfo(vp, shape, { kind: 'length' }).m.inches, own.perim.value * 12, 1e-6, 'all the way around');
+  near(ruInfo(vp, shape, { kind: 'area' }).m.sqIn, own.sqIn, 1e-6);
+  const v = ruInfo(vp, shape, { kind: 'volume', depth: 6 });
+  near(v.m.value, (own.sqIn * 6) / 1728, 1e-6); eq(v.g.cutouts, shape.cutouts);
+  v.g.pts[0][0] = 0; v.g.cutouts[0][0][0] = 0; v.g.bend[1] = 0;
+  eq(JSON.stringify(shape), was, 'the trace has nothing in common with what\'s made');
+});
+
+test('words of markups on one trace don\'t sit on each other, or on the line', () => {
+  const vp = RU();
+  const boxes = (items, rot) => items.filter((x) => x.id !== 'vp').map((x) => {
+    const t = primitives(x, { items, rot }).find((p) => p.mlabel);
+    const [u0, v0, u1, v1] = t.bg.r; const M = t.M;
+    return [[u0 + 2, v0 + 1], [u1 - 2, v0 + 1], [u1 - 2, v1 - 1], [u0 + 2, v1 - 1]].map(([u, v]) => [M[0] * u + M[2] * v + M[4], M[1] * u + M[3] * v + M[5]]);
+  });
+  // Two turned boxes meet unless some side of one has the other wholly beyond it.
+  const beyond = (a, b) => a.some((p, i) => { const q = a[(i + 1) % 4]; const n = [q[1] - p[1], p[0] - q[0]]; const on = (r) => r[0] * n[0] + r[1] * n[1]; return Math.min(...b.map(on)) >= Math.max(...a.map(on)) || Math.max(...b.map(on)) <= Math.min(...a.map(on)); });
+  const hit = (a, b) => !beyond(a, b) && !beyond(b, a);
+  const wants = [{ kind: 'area', width: 36 }, { kind: 'volume', width: 60, depth: 48 }, { kind: 'length' }, { kind: 'area', width: 36 }];
+  const from = {
+    across: ruLine([[100, 500], [400, 500]]), up: ruLine([[300, 100], [300, 400]]), slanted: ruLine([[100, 100], [300, 320]]), 'the other way': ruLine([[400, 500], [100, 500]]),
+    'with a corner': ruLine([[100, 100], [400, 100], [400, 300]]), 'an outline': { id: 'l', type: 'area', page: 0, pts: [[100, 100], [400, 100], [400, 300], [100, 300]] },
+  };
+  for (const rot of [0, 90]) {
+    for (const [what, line] of Object.entries(from)) {
+      const src = { color: '#1c62b9', width: 1, ...line };
+      const items = [vp, src];
+      wants.forEach((w, i) => { const m = { id: `m${i}`, page: 0, color: '#2f9e44', width: 1, ...traceAs(items, src, w) }; const off = clearLabel(items, src, m, rot); if (off) m.lblOff = off; items.push(m); });
+      const b = withRotations(() => rot, () => boxes(items, rot));
+      for (let i = 0; i < b.length; i++) for (let j = 0; j < i; j++) ok(!hit(b[i], b[j]), `${what}, turned ${rot}: ${i} and ${j} ${JSON.stringify([b[i], b[j]])}`);
+    }
+  }
+});
+
+test('a width across two scales, no scale, and a profile with its own vertical scale', () => {
+  const line = ruLine([[100, 100], [400, 100], [400, 300]]);
+  const prof = RU({ yInchesPerPt: 24 / 72 });
+  for (const turn of [0, 90]) withRotations(() => turn, () => { const { m } = ruInfo(prof, line, { kind: 'area', width: 60 }); near(m.sqIn / (measureInfo([prof], line).inches * 60), 1, 1e-6, `turned ${turn}`); });
+  ok(/no scale/.test(traceAs([line], line, { kind: 'length' }).error));
+  const small = { ...RU(), rect: [90, 90, 410, 110] }; const run = ruLine([[100, 100], [400, 100]]);
+  ok(!traceAs([small, run], run, { kind: 'area', width: 48 }).error);
+  ok(/another scale/.test(traceAs([small, run], run, { kind: 'area', width: 240 }).error), 'its sides are out of the viewport');
+  eq([traceAs([RU(), line], line, { kind: 'area' }).need, traceAs([RU(), line], line, { kind: 'volume', width: 12 }).need], [true, true]);
+  eq([{ ...line, alignment: {} }, { ...line, unsure: {} }, { ...line, type: 'polyline' }, null].map(traceKind), [null, null, null, null]);
+});
 
 section('Verify scale & Check takeoff');
 

@@ -1503,6 +1503,18 @@
     </form>
   </dialog>
 
+  <dialog id="reuseDlg" class="wide">
+    <form method="dialog">
+      <h3>Use for Other Items</h3>
+      <p id="ruFrom" class="ru-from"></p>
+      <p id="ruHelp" class="hint"></p>
+      <div class="tablewrap short"><table class="datable"><thead><tr><th>Measure as</th><th class="ru-w">Width</th><th>Depth</th><th>Name</th><th>Pay item</th><th>Color</th><th>Quantity</th><th></th></tr></thead><tbody id="ruRows"></tbody></table></div>
+      <div class="btns"><button type="button" id="ruAdd" class="small">+ Add another</button></div>
+      <p id="ruNote" class="hint warn" aria-live="polite"></p>
+      <menu><span class="spacer"></span><button value="cancel" formnovalidate>Cancel</button><button value="ok" id="ruOk" class="primary">Add markup</button></menu>
+    </form>
+  </dialog>
+
   <dialog id="replDlg">
     <form method="dialog">
       <h3>Replace text</h3>
