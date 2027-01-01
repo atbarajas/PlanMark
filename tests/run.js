@@ -8979,7 +8979,7 @@ async function drawingPage(ops, { patterns = {}, form = null, ca = 1 } = {}) {
 // How two one-page PDFs differ, drawn 3 dots a point: the dots that are clearly different, of those
 // more than `edge` pt inside the outline (at the very edge a cut line's end may look a little different:
 // it's cut where its middle crosses, and a picture by whole dots).
-async function differ(a, b, r, outline = null, edge = 1.5) {
+async function differ(a, b, r, outline = null, edge = 1.5, by = 110) {
   const draw = async (bytes) => {
     const doc = await pdfjsLib.getDocument({ data: bytes.slice(), isEvalSupported: false }).promise;
     const pg = await doc.getPage(1);
@@ -8999,7 +8999,7 @@ async function differ(a, b, r, outline = null, edge = 1.5) {
     const ring = outline || [[r[0], r[1]], [r[2], r[1]], [r[2], r[3]], [r[0], r[3]]];
     if (!inRing(ring, p) || toRing(ring, p) < edge) continue;
     if (A.data[i] < 128) ink++;
-    if (Math.abs(A.data[i] - B.data[i]) > 110) { bad++; at.push(p.map(Math.round).join()); }
+    if (Math.abs(A.data[i] - B.data[i]) > by) { bad++; at.push(p.map(Math.round).join()); }
   }
   return { bad, ink, at };
 }
@@ -9053,14 +9053,18 @@ test('a snapshot with a slanted outline: lines, shapes, pictures and forms are c
 
 test('a snapshot keeps what shows of a line whose middle is outside it', async () => {
   const corner = [[10, 10], [60, 10], [50, 60]];
-  const lines = [['a wide line', '12 w 57 32 m 57 44 l S'], ['a thin one', '0.9 w 60.3 10 m 50.3 60 l S'], ['a sharp corner', '6 w 0 j 12 M 150 28 m 76 35 l 150 42 l S'], ['a thin sharp corner', '1 w 0 j 40 M 150 31.5 m 55.5 35 l 150 38.5 l S'], ['a round end', '8 w 1 J 56 30 m 80 30 l S'], ['dashes', '8 w [5 3] 1 d 62 12 m 52 62 l S'], ['a wide box', '14 w 0 0.6 0 RG 62 0 40 70 re S'], ['a see-through one', '/G0 gs 12 w 57 32 m 57 44 l 70 50 l S']];
+  const lines = [['a wide line', '12 w 57 32 m 57 44 l S'], ['a thin one', '0.9 w 60.3 10 m 50.3 60 l S'], ['a sharp corner', '6 w 0 j 12 M 150 28 m 76 35 l 150 42 l S'], ['a thin sharp corner', '1 w 0 j 40 M 150 31.5 m 55.5 35 l 150 38.5 l S'], ['a round end', '8 w 1 J 56 30 m 80 30 l S'], ['dashes', '8 w [5 3] 1 d 62 12 m 52 62 l S'], ['a wide box', '14 w 0 0.6 0 RG 62 0 40 70 re S'], ['a see-through one', '/G0 gs 12 w 57 32 m 57 44 l 70 50 l S'],
+    ['see-through lines that cross', '/G0 gs 6 w 0 35 m 100 35 l 30 20 m 30 50 l S'], ['thin and thick ones', '/G0 gs 6 w 0 35 m 100 35 l 30 20 m 30 50 l 47 0 m 47 90 l S'], ['see-through dashes that cross', '/G0 gs 0.9 w [6 2] 0 d 0 35 m 100 35 l 20 0 m 40 80 l S'], ['a small square end', '0.8 w 2 J 55.2 35 m 59.5 35 l S'], ['a small round end', '1 w 1 J 54.3 38 m 70 38 l S']];
   for (const [name, ops] of lines) {
     const src = await drawingPage(`0 G ${ops}`, { ca: 0.5 });
     for (const poly of [corner, null]) {
       const r = poly ? [10, 10, 60, 60] : [10, 10, 54, 60];
       const see = async (b) => (poly ? clipPageContent(b, 0, poly, 'inside') : b);
-      const d = await differ(await see(await cropPage(src, 0, r)), await see(await snapshotContent(src, 0, r, standardWidth, null, false, poly ? { poly } : {})), r, poly, 0.6);
-      ok((d.ink > 20 || !poly || name === 'a thin one') && d.bad < 8, `${name}${poly ? ', slanted' : ''}: ${d.bad} dots differ (of ${d.ink} inked)`);
+      const see2 = await see(await snapshotContent(src, 0, r, standardWidth, null, false, poly ? { poly } : {}));
+      const small = /small/.test(name);
+      const d = await differ(await see(await cropPage(src, 0, r)), see2, r, poly, small ? 0 : 0.6, /see-through|thin and/.test(name) ? 30 : 110);
+      if (small && poly) ok(/ l /.test((await streamsOf(see2)).page), `${name}: still there`);
+      ok((d.ink > 20 || !poly || small || /thin one|see-through|thin and/.test(name)) && d.bad < 8, `${name}${poly ? ', slanted' : ''}: ${d.bad} dots differ (of ${d.ink} inked)`);
       if (poly && name === 'a thin one') ok(/ l S/.test((await streamsOf(await snapshotContent(src, 0, r, standardWidth, null, false, { poly }))).page), 'a thin line just outside, its edge inside: still there');
     }
   }

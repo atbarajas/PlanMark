@@ -876,6 +876,8 @@ async function rewriteContent(job, bytes, res, ctm0, gs0, depth = 0) {
         gs.miter = said('ML') ?? gs.miter;
         gs.seen = said('CA') ?? gs.seen;
         gs.seenFill = said('ca') ?? gs.seenFill;
+        const bm = ext?.lookup(N('BM'));
+        if (bm) gs.blend = !/^\[? ?\/(Normal|Compatible)\b/.test(String(bm));
         const dash = ext?.lookupMaybe(N('D'), PDFArray);
         if (dash?.size() === 2) gs.dash = dashOf(dash.lookupMaybe(0, PDFArray)?.asArray().map((x) => job.doc.context.lookup(x)?.asNumber?.()), dash.lookupMaybe(1, PDFNumber)?.asNumber());
         const sm = maskOf(ext);
@@ -2061,40 +2063,7 @@ function shownOfTile(bytes, tile, shapes) {
       }
       return got;
     });
-    // Corners and ends reach further than the line does: if some of one shows where the line beside it
-    // doesn't, a hair of the line stays there, to draw it.
-    const seen = (p, to) => to.some((q) => copies.some((c) => shownIn(c, P(p), P(q)).length));
-    const around = (p) => Array.from({ length: 16 }, (_, i) => [p[0] + h * Math.cos((i * Math.PI) / 8), p[1] + h * Math.sin((i * Math.PI) / 8)]);
-    const hair = (i, end) => { const d = dir[i]; const t = Math.min(0.5, Math.max(0.02 / size, 0.001) / d[2]); parts[i] = joinRanges([...parts[i], end ? [1 - t, 1] : [0, t]]); };
-    const at = (i, end) => parts[i].some((r) => (end ? r[1] === 1 : r[0] === 0));
-    const closed = isClosed(sp, op);
-    const real = dir.map((d, i) => (d ? i : -1)).filter((i) => i >= 0);
-    real.forEach((i, n) => {
-      const next = n + 1 < real.length ? real[n + 1] : closed ? real[0] : -1;
-      const [a, p] = [dir[i], u[i + 1]];
-      if (next < 0) {
-        const to = [p[0] + a[0] * h, p[1] + a[1] * h];
-        if (gs.cap && !at(i, true) && seen(p, gs.cap === 1 ? around(p) : [to, [to[0] - a[1] * h, to[1] + a[0] * h], [to[0] + a[1] * h, to[1] - a[0] * h]])) hair(i, true);
-        return;
-      }
-      if (at(i, true) && at(next, false)) return;
-      const b = dir[next];
-      const cr = a[0] * b[1] - a[1] * b[0];
-      const co = a[0] * b[0] + a[1] * b[1];
-      const side = cr > 0 ? -1 : 1;
-      const n1 = [p[0] - a[1] * side * h, p[1] + a[0] * side * h];
-      const n2 = [p[0] - b[1] * side * h, p[1] + b[0] * side * h];
-      const half = Math.sqrt(Math.max(0, (1 + co) / 2));
-      const tip = gs.join === 0 && half > 1e-6 && 1 / half <= gs.miter ? [(n1[0] + n2[0] - 2 * p[0]) / (1 + co), (n1[1] + n2[1] - 2 * p[1]) / (1 + co)] : null;
-      // (a sharp one: from its point back along both sides and its middle)
-      const far = tip && [p[0] + tip[0], p[1] + tip[1]];
-      if (far ? seen(far, [p, n1, n2]) : seen(p, gs.join === 1 ? around(p) : [n1, n2, [(n1[0] + n2[0]) / 2, (n1[1] + n2[1]) / 2]])) { hair(i, true); hair(next, false); }
-    });
-    if (real.length && !closed && gs.cap && !at(real[0], false)) {
-      const [a, p] = [dir[real[0]], u[real[0]]];
-      const to = [p[0] - a[0] * h, p[1] - a[1] * h];
-      if (seen(p, gs.cap === 1 ? around(p) : [to, [to[0] - a[1] * h, to[1] + a[0] * h], [to[0] + a[1] * h, to[1] - a[0] * h]])) hair(real[0], false);
-    }
+    keepEnds(parts, dir, u, isClosed(sp, op), gs, h, size, (p, to) => to.some((q) => copies.some((c) => shownIn(c, P(p), P(q)).length)));
     return parts;
   };
   let gs = { ctm: [1, 0, 0, 1, 0, 0], lw: 1, cap: 0, join: 0, miter: 10, dash: null };
@@ -2150,12 +2119,7 @@ function shownOfTile(bytes, tile, shapes) {
     const thin = !fills && halfWidth(gs) * scaleOf(toPage) <= 2;
     const pt = (p) => { const q = apply(inv, p); return `${fmt(q[0])} ${fmt(q[1])}`; };
     if (thin) {
-      const same = (p, q) => Math.hypot(p[0] - q[0], p[1] - q[1]) < 1e-9 * Math.max(1, Math.abs(p[0]), Math.abs(p[1]));
-      const lines = subs.map((sp) => {
-        const pts = sp.pts.filter((p, i) => !i || !same(p, sp.pts[i - 1]));
-        if (pts.length > 2 && isClosed(sp, op) && same(pts[0], pts[pts.length - 1])) pts.pop();
-        return { ...sp, pts };
-      });
+      const lines = subs.map((sp) => ({ ...sp, pts: apartPoints(sp, op) }));
       // (a line of no length: a dot as wide as the line, if its ends are round or square)
       const dot = (sp, i) => { const [x, y] = sp.pts[0]; const by = halfWidth(gs) * 1.5; return gs.cap && subs[i].pts.length > 1 && shows([x - by, y - by, x + by, y + by]); };
       const parts = lines.map((sp, i) => (sp.pts.length > 1 ? along(sp, op, gs, inv) : dot(sp, i) ? [[[0, 1]]] : []));
@@ -2374,6 +2338,13 @@ function reachOf(sp, op, gs) {
 
 // What two lists of [t0, t1] ranges have in common.
 const meetRanges = (A, B) => A.flatMap(([x, y]) => B.map(([p, q]) => [Math.max(x, p), Math.min(y, q)]).filter(([p, q]) => q > p));
+// A line's points, without those right on the one before.
+function apartPoints(sp, op) {
+  const same = (p, q) => Math.hypot(p[0] - q[0], p[1] - q[1]) < 1e-9 * Math.max(1, Math.abs(p[0]), Math.abs(p[1]));
+  const pts = sp.pts.filter((p, i) => !i || !same(p, sp.pts[i - 1]));
+  if (pts.length > 2 && isClosed(sp, op) && same(pts[0], pts[pts.length - 1])) pts.pop();
+  return pts;
+}
 // [t0, t1] ranges put in order, those that meet made one.
 function joinRanges(list) {
   const out = [];
@@ -2432,6 +2403,42 @@ function strokeParts(subs, op, gs, inv, keeps) {
   return { text: s, cutAny };
 }
 
+// Corners and ends of a line reach further than the line does: if some of one shows where the line beside
+// it doesn't, a hair of the line stays there, to draw it. parts: what stays of each piece of it; dir, u:
+// those pieces' directions and lengths, and its points (in the space its width is in); h: half its
+// width; size: how big that space is on the page; seen(p, to): whether any of the lines from p shows.
+function keepEnds(parts, dir, u, closed, gs, h, size, seen) {
+  const around = (p) => Array.from({ length: 16 }, (_, i) => [p[0] + h * Math.cos((i * Math.PI) / 8), p[1] + h * Math.sin((i * Math.PI) / 8)]);
+  const hair = (i, end) => { const t = Math.min(0.5, Math.max(0.02 / size, 0.001) / dir[i][2]); parts[i] = joinRanges([...parts[i], end ? [1 - t, 1] : [0, t]]); };
+  const at = (i, end) => parts[i].some((r) => (end ? r[1] === 1 : r[0] === 0));
+  const real = dir.map((d, i) => (d ? i : -1)).filter((i) => i >= 0);
+  if (!real.length) return;
+  const cap = (i, end) => {
+    if (!gs.cap || at(i, end)) return;
+    const [d, p] = [dir[i], u[end ? i + 1 : i]];
+    const e = end ? h : -h;
+    const to = [p[0] + d[0] * e, p[1] + d[1] * e];
+    const corners = [[to[0] - d[1] * h, to[1] + d[0] * h], [to[0] + d[1] * h, to[1] - d[0] * h]];
+    if (gs.cap === 1 ? seen(p, around(p)) : seen(p, [to, ...corners]) || seen(corners[0], [corners[1]])) hair(i, end);
+  };
+  if (!closed) cap(real[0], false);
+  real.forEach((i, n) => {
+    const next = n + 1 < real.length ? real[n + 1] : closed ? real[0] : -1;
+    if (next < 0) { cap(i, true); return; }
+    if (at(i, true) && at(next, false)) return;
+    const [a, b, p] = [dir[i], dir[next], u[i + 1]];
+    const cr = a[0] * b[1] - a[1] * b[0];
+    const co = a[0] * b[0] + a[1] * b[1];
+    const side = cr > 0 ? -1 : 1;
+    const n1 = [p[0] - a[1] * side * h, p[1] + a[0] * side * h];
+    const n2 = [p[0] - b[1] * side * h, p[1] + b[0] * side * h];
+    const half = Math.sqrt(Math.max(0, (1 + co) / 2));
+    // (a sharp one: from its point back along both sides and its middle)
+    const tip = gs.join === 0 && half > 1e-6 && 1 / half <= gs.miter ? [p[0] + (n1[0] + n2[0] - 2 * p[0]) / (1 + co), p[1] + (n1[1] + n2[1] - 2 * p[1]) / (1 + co)] : null;
+    if (tip ? seen(tip, [p, n1, n2]) : seen(p, gs.join === 1 ? around(p) : [n1, n2, [(n1[0] + n2[0]) / 2, (n1[1] + n2[1]) / 2]])) { hair(i, true); hair(next, false); }
+  });
+}
+
 // A redaction's strokes minus the boxes. Thin lines are cut where they enter a box. A thicker one that
 // any part of reaches under a box is made a filled shape, so that all of it outside stays and none of
 // it inside does. (A Snapshot's trim: the same, but a thin line stays wherever any of its width is
@@ -2440,49 +2447,68 @@ function strokesOutside(job, subs, op, inv, { gs, privateRes, here }) {
   // (an outline's cuts are made in spaces of their own, turned or slanted: widths are the page's)
   const onPage = job.space ? { ...gs, ctm: mul(invert(job.space), gs.ctm) } : gs;
   const h = halfWidth(onPage);
-  const thin = (list, boxes) => strokeParts(list, op, gs, inv, (a, b) => {
+  const toPage = job.space && invert(job.space);
+  // The parts of a line that are under no box.
+  const clear = (p, q) => {
+    let out = outsideRanges(p, q, job.boxes);
+    // (outside all of an outline's cuts, not only this one: else a line along where two of them meet,
+    // one side of it in each, would stay)
+    for (const c of job.cuts || []) {
+      if (!out.length) break;
+      const to = mul(c.m, toPage);
+      out = meetRanges(out, outsideRanges(apply(to, p), apply(to, q), [c.box]));
+    }
+    return out;
+  };
+  // A redaction's thin lines: what neither side of it, nor its middle, has under a box.
+  const thin = (list) => strokeParts(list, op, gs, inv, (a, b) => {
     const l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
-    let n = [(-(b[1] - a[1]) / l) * h, ((b[0] - a[0]) / l) * h];
-    if (job.sanitize) { // (straight across the line where its width is measured)
-      const [u, v] = [apply(inv, a), apply(inv, b)];
-      const k = Math.abs(gs.lw) / 2 / (Math.hypot(v[0] - u[0], v[1] - u[1]) || 1);
-      const [c, e] = [-(v[1] - u[1]) * k, (v[0] - u[0]) * k];
-      n = [gs.ctm[0] * c + gs.ctm[2] * e, gs.ctm[1] * c + gs.ctm[3] * e];
-    }
-    // (what neither side of it, nor its middle, has under a box)
-    const side = (k) => {
-      const [p, q] = [[a[0] + n[0] * k, a[1] + n[1] * k], [b[0] + n[0] * k, b[1] + n[1] * k]];
-      let out = outsideRanges(p, q, boxes);
-      // (outside all of an outline's cuts, not only this one: else a line along where two of them meet,
-      // one side of it in each, would stay)
-      for (const c of job.cuts || []) {
-        if (!out.length) break;
-        const to = mul(c.m, invert(job.space));
-        out = meetRanges(out, outsideRanges(apply(to, p), apply(to, q), [c.box]));
-      }
-      return out;
-    };
-    if (job.sanitize) return boxes.length ? joinRanges([0, 1, -1].flatMap(side)) : [[0, 1]];
+    const n = [(-(b[1] - a[1]) / l) * h, ((b[0] - a[0]) / l) * h];
     let keep = [[0, 1]];
-    for (const k of h > 0.5 ? [0] : [0, 1, -1]) {
-      const out = side(k);
-      keep = meetRanges(keep, out);
-    }
+    for (const k of [0, 1, -1]) keep = meetRanges(keep, clear([a[0] + n[0] * k, a[1] + n[1] * k], [b[0] + n[0] * k, b[1] + n[1] * k]));
     return keep;
   }).text;
-  // (a Snapshot's: a thin line with a long sharp corner is as a thick one)
-  const fine = h <= 0.5 ? subs.filter((sp) => !job.sanitize || reachOf({ ...sp, pts: job.space ? sp.pts.map((p) => apply(invert(job.space), p)) : sp.pts }, op, onPage) <= 1) : [];
-  if (fine.length === subs.length) return thin(subs, job.boxes);
+  // A Snapshot's: what its middle or either side of it has outside them, and its ends and corners.
+  const P = (p) => apply(gs.ctm, p);
+  const w = Math.abs(gs.lw) / 2;
+  const partsOf = (sp) => {
+    const u = lineOf(sp, op).map((p) => apply(inv, p));
+    const dir = u.slice(1).map((b, i) => { const l = Math.hypot(b[0] - u[i][0], b[1] - u[i][1]); return l > 1e-9 ? [(b[0] - u[i][0]) / l, (b[1] - u[i][1]) / l, l] : null; });
+    const parts = dir.map((d, i) => (d ? joinRanges([0, w, -w].flatMap((k) => clear(P([u[i][0] - d[1] * k, u[i][1] + d[0] * k]), P([u[i + 1][0] - d[1] * k, u[i + 1][1] + d[0] * k])))) : []));
+    keepEnds(parts, dir, u, isClosed(sp, op), gs, w, scaleOf(onPage.ctm), (p, to) => {
+      const [a, ...l] = [p, ...to].map(P);
+      const b = bboxOf([a, ...l]);
+      return !job.boxes.some((r) => boxWithin(b, r)) && l.some((q) => clear(a, q).length);
+    });
+    // (each dash has ends of its own)
+    return gs.dash && gs.cap ? parts.map((l, i) => (dir[i] ? joinRanges(l.map(([t0, t1]) => [Math.max(0, t0 - w / dir[i][2]), Math.min(1, t1 + w / dir[i][2])])) : l)) : parts;
+  };
+  const fineText = (list) => {
+    const all = [];
+    const lines = list.map((sp) => { const l = { ...sp, pts: apartPoints(sp, op) }; all.push(...partsOf(l)); return l; });
+    return strokeParts(lines, op, gs, inv, () => all.shift()).text;
+  };
+  const asDrawn = (list) => `${list.map((sp) => `${pt(sp.pts[0])} m ${sp.pts.slice(1).map((p) => `${pt(p)} l`).join(' ')}${isClosed(sp, op) ? ' h' : ''}`).join(' ')} S `;
+  const pt = (p) => { const q = apply(inv, p); return `${fmt(q[0])} ${fmt(q[1])}`; };
+  if (!job.sanitize && h <= 0.5) return thin(subs);
+  // (a Snapshot's: one whose middle is all outside the boxes loses nothing, and stays as it is)
+  const still = job.sanitize ? subs.filter((sp) => lineOf(sp, op).every((b, i, l) => { const k = outsideRanges(l[Math.max(0, i - 1)], b, job.boxes); return k.length === 1 && k[0][0] === 0 && k[0][1] === 1; })) : [];
+  if (still.length === subs.length) return asDrawn(subs);
+  // (and a thin line with a long sharp corner, or a dot, is as a thick one)
+  let fine = job.sanitize && h <= 0.5 ? subs.filter((sp) => apartPoints(sp, op).length > 1 && reachOf({ ...sp, pts: toPage ? sp.pts.map((p) => apply(toPage, p)) : sp.pts }, op, onPage) <= 1) : [];
+  // See-through (or blended) lines painted at once must stay so, or they'd be darker where they cross:
+  // all of them as lines, or all of them as one shape.
+  const once = job.sanitize && (gs.seen < 1 || gs.blend || gs.maybeHidden);
+  if (fine.length === subs.length && (!once || !gs.dash || h < 0.05)) return fineText(subs);
+  if (once) fine = [];
   const plain = [];
   let s = '';
   for (const sp of subs) {
     if (fine.includes(sp)) continue;
-    // (a Snapshot's: its middle all outside the boxes, it loses nothing and stays a line)
-    if (job.sanitize && lineOf(sp, op).every((b, i, l) => { const k = i ? outsideRanges(l[i - 1], b, job.boxes) : [[0, 1]]; return k.length === 1 && k[0][0] === 0 && k[0][1] === 1; })) { plain.push(sp); continue; }
+    if (!once && still.includes(sp)) { plain.push(sp); continue; }
     const shapes = strokeShapes([sp], op, gs, inv);
     const under = (p) => job.boxes.some((r) => polyMeetsBox(p, r));
-    if (!shapes.some(under)) { plain.push(sp); continue; }
-    const pt = (p) => { const q = apply(inv, p); return `${fmt(q[0])} ${fmt(q[1])}`; };
+    if (!once && !shapes.some(under)) { plain.push(sp); continue; }
     const put = (poly) => { if (poly.length > 2) s += `${pt(poly[0])} m ${poly.slice(1).map((p) => `${pt(p)} l`).join(' ')} h `; };
     for (const p of shapes) {
       if (!under(p)) { put(p); continue; }
@@ -2490,15 +2516,15 @@ function strokesOutside(job, subs, op, inv, { gs, privateRes, here }) {
       for (const cell of outsideCells(job.boxes, [b[0] - 1, b[1] - 1, b[2] + 1, b[3] + 1], job.tilesDone)) put(clipPolyToBox(p, cell));
     }
   }
-  let out = (plain.length ? thin(plain, []) : '') + (fine.length ? thin(fine, job.boxes) : '');
+  let out = (plain.length ? strokeParts(plain, op, gs, inv, () => [[0, 1]]).text : '') + (fine.length ? fineText(fine) : '');
   if (s) {
-    let clear = '';
-    if (gs.seen !== gs.seenFill) { const nm = job.fresh('GS'); privateRes('ExtGState').set(N(nm), job.doc.context.obj({ Type: 'ExtGState', ca: gs.seen })); clear = `/${nm} gs `; }
+    let alpha = '';
+    if (gs.seen !== gs.seenFill) { const nm = job.fresh('GS'); privateRes('ExtGState').set(N(nm), job.doc.context.obj({ Type: 'ExtGState', ca: gs.seen })); alpha = `/${nm} gs `; }
     // (a color kind named by the drawing around this one: listed here as well, under a name of its own)
     let { space } = gs.ink;
     if (gs.ink.patOf && gs.ink.patOf !== here) throw new Error('This page has a thick patterned line that PlanMark can\'t cut.');
     if (gs.ink.cs && gs.ink.csOf !== here) { const nm = job.fresh('CS'); privateRes('ColorSpace').set(N(nm), gs.ink.cs); space = `/${nm} cs `; }
-    out += `q ${clear}${space}${gs.ink.color} ${s}f Q `;
+    out += `q ${alpha}${space}${gs.ink.color} ${s}f Q `;
   }
   return out;
 }
