@@ -1199,11 +1199,18 @@ const markupsChanged = () => state.itemsAtOpen !== undefined && (planChanged() |
 const LISTS = {
   'pay items': (d) => d.payItems || [], 'pay estimate': (d) => d.estimate || null, columns: (d) => d.columns || [],
   bookmarks: (d) => (d.outlineDirty ? d.bookmarks : null), 'page labels': (d) => (d.labelsDirty ? d.pageLabels : null),
-  'stitched view': (d) => d.stitch || null, layers: (d) => [d.layersAtOpen && d.layersAtOpen !== layerFacts(d) ? layerFacts(d) : null, d.layerStatesTouched ? d.layerStates : null],
+  'stitched view': (d) => d.stitch || null, layers: (d) => [d.layersAtOpen && d.layersAtOpen !== layerFacts(d) ? layerFacts(d) : null, layersSwapped(d), d.layerStatesTouched ? d.layerStates : null],
 };
 // What a save writes of the layers, but for which ones show. Kept as it was before the first change to them
 // (layersChange): they're read only after a PDF has opened, and each markup's layer is listed by itself.
 const layerFacts = (d) => JSON.stringify(d.layers.map((l) => [l.name, !!l.locked, ...['print', 'export'].map((k) => (l.mixed?.[k] ? 'mixed' : l[k] !== false))]).sort());
+// Layers now under a name another one had: two that swapped names, or a new one with a deleted one's name. The names
+// are all as they were (layerFacts), but not on the same parts of the drawing. Renamed and back again is no change.
+const layersSwapped = (d) => {
+  const was = new Map(); // (the name now → the name it had)
+  for (const [from, to] of d.renamedLayers || []) { const first = was.get(from) ?? from; was.delete(from); was.set(to, first); }
+  return d.layers.map((l) => l.name).filter((n) => (was.has(n) && was.get(n) !== n) || d.removedLayers?.includes(n)).map((n) => [n, was.get(n) ?? n]).sort();
+};
 const layersChange = () => { state.layersAtOpen ??= layerFacts(state); };
 const listsOf = (d) => Object.fromEntries(Object.entries(LISTS).map(([k, f]) => [k, JSON.stringify(f(d) ?? null)]));
 const listsChanged = (d = state) => { const now = listsOf(d); return d.listsAtOpen ? Object.keys(LISTS).filter((k) => now[k] !== d.listsAtOpen[k]) : []; };

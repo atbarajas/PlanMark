@@ -25,7 +25,7 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
         if (['idList', 'idCreate', 'sign', 'verifySig', 'certTrust'].includes(m.cmd)) return dev(m);
         if (m.cmd === 'save') { window.__asked = { ...m, data: null }; if (window.__refuse) throw new Error(window.__refuse); window.__saves.push(m.data); return { name: m.name, path: '/tmp/certified.pdf' }; }
         if (m.cmd === 'recoverySave') window.__copy = m;
-        if (m.cmd === 'moveTab') { window.__moved = m; return 'new'; }
+        if (m.cmd === 'moveTab') { window.__moved = m; return window.__stay ? null : 'new'; }
         return undefined;
       } };
     });
@@ -45,11 +45,12 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
         d.addPage([600, 800]);
         from = await d.save();
       }
-      if (kind.includes('layers')) { // (a drawing layer, "Water")
+      if (kind.includes('layers')) { // (a drawing layer, "Water", or two)
         const L = await import('/vendor/pdf-lib.esm.min.js');
         const d = await L.PDFDocument.load(from, { updateMetadata: false });
         const ocg = d.context.register(d.context.obj({ Type: 'OCG', Name: L.PDFString.of('Water') }));
-        d.catalog.set(L.PDFName.of('OCProperties'), d.context.obj({ OCGs: [ocg], D: { Order: [ocg] } }));
+        const all = kind.includes('two') ? [ocg, d.context.register(d.context.obj({ Type: 'OCG', Name: L.PDFString.of('Sewer') }))] : [ocg];
+        d.catalog.set(L.PDFName.of('OCProperties'), d.context.obj({ OCGs: all, D: { Order: [...all] } }));
         from = await d.save();
       }
       if (kind.includes('password')) {
@@ -155,15 +156,20 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
     return { names: names(oc.lookup(N('OCGs'))).join(), locked: names(oc.lookup(N('D')).lookup(N('Locked'))).join(), off: names(oc.lookup(N('D')).lookup(N('OFF'))).join(),
       usage: String(d.context.lookup(oc.lookup(N('OCGs')).get(0)).lookup(N('Usage')) || ''), filled: d.getForm().getTextField('Inspector').getText() || '' };
   }, [...bytes]);
-  for (const [what, change, has] of [
+  const act = async (p, name, what, to) => { await p.evaluate((to) => { window.prompt = () => to; }, to); await p.hover(`#lyList li[data-layer="${name}"]`); await p.click(`#lyList li[data-layer="${name}"] [data-act=${what}]`); };
+  for (const [what, change, has, kind = 'certify2 layers'] of [
     ['hidden', (p) => p.click('#lyList li[data-layer="Water"] [data-act=eye]'), null],
     ['left out of printing', (p) => p.click('#lyList li[data-layer="Water"] [data-opt=print]'), (l) => /PrintState \/OFF/.test(l.usage)],
     ['left out of exporting', (p) => p.click('#lyList li[data-layer="Water"] [data-opt=export]'), (l) => /ExportState \/OFF/.test(l.usage)],
-    ['renamed', async (p) => { await p.evaluate(() => { window.prompt = () => 'Sewer'; }); await p.hover('#lyList li[data-layer="Water"]'); await p.click('#lyList li[data-layer="Water"] [data-act=rename]'); }, (l) => l.names === 'Sewer'],
+    ['renamed', (p) => act(p, 'Water', 'rename', 'Sewer'), (l) => l.names === 'Sewer'],
+    ['renamed and back', async (p) => { await act(p, 'Water', 'rename', 'Sewer'); await act(p, 'Sewer', 'rename', 'Water'); }, null],
+    // (the same names as before, but not on the same parts of the drawing)
+    ['and another that swapped names', async (p) => { await act(p, 'Water', 'rename', 'Old'); await act(p, 'Sewer', 'rename', 'Water'); await act(p, 'Old', 'rename', 'Sewer'); }, (l) => l.names === 'Sewer,Water', 'certify2 layers two'],
+    ['deleted, and a new one with its name', async (p) => { await act(p, 'Water', 'delete', 'Water'); await p.click('#lyNew'); }, (l) => l.names === 'Water'],
     ['locked', (p) => p.click('#lyList li[data-layer="Water"] [data-opt=locked]'), (l) => l.locked === 'Water'],
     ['a new one', (p) => p.click('#lyNew'), (l) => l.names === 'Water,Layer 2'],
   ]) {
-    const t = await start('certify2 layers');
+    const t = await start(kind);
     const was = await layers(t.p, t.file);
     await t.fill('Filled in');
     await t.p.evaluate(() => { document.activeElement?.blur(); document.querySelector('[data-ltab="layers"]').click(); });
@@ -176,6 +182,8 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
       check(now && now.filled === 'Filled in' && JSON.stringify({ ...now, filled: '' }) === JSON.stringify(was), `a layer ${what}: only the form is saved`, JSON.stringify([was, now, t.said]));
     } else {
       check(await t.saves() === 0 && /changes to its layers can't be saved/.test(t.said.at(-1)) && await t.p.evaluate(() => window.planmark.state.dirty), `a layer ${what}: not saved into it, and PlanMark says so`, t.said.at(-1));
+      await t.p.evaluate(async () => { window.__stay = true; await window.planmarkHost.moveAllTo(2); });
+      check(JSON.stringify(await t.p.evaluate(() => window.__moved.notAllowed)) === '["layers"]', `a layer ${what}: another window is told of it`, JSON.stringify(await t.p.evaluate(() => window.__moved?.notAllowed)));
       // (the original picked in the Save As window: the app refuses, and nothing is taken as saved)
       await t.p.evaluate(() => { window.planmark.state.fileHandle = { path: '/tmp/original.pdf' }; window.__refuse = 'the signed PDF itself'; });
       await t.save('Control+Shift+s');
