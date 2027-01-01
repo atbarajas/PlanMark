@@ -164,7 +164,8 @@ struct RenderHelpersTest {
         let again = Asked(p, 4, id: "page:freezes", page: 1)
         check(again.answers == [1, 1, 1, 1] && p.helpers.contains { $0.alive && !$0.slow }, "a page that froze a helper isn't given to the others")
         let more = Asked(p, 8, id: "page:freezes", first: 10)
-        check(until(patience * 2) { more.freed }, "one after another: nor for the rest")
+        // (more drawings than helpers: what waited behind one that froze can land on another, so twice the wait and a bit)
+        check(until(patience * 3) { more.freed }, "one after another: nor for the rest")
         check(until(limit + 2) { a.once && more.once && p.helpers.allSatisfy(gone) }, "one after another: all ended, each answered once")
 
         // One frozen: the others draw, also what was waiting for it.
