@@ -2009,6 +2009,9 @@ The interface follows Drawboard PDF: the drawing gets the space, and everything 
 - **Ribbon** (the toolbar, across the top of the window): tabs of captioned groups, with large
   buttons for the main tools and small ones stacked beside them, and the style options (color,
   line, fill, text) as the **Style** group at the right end.
+  - **Large or small:** every group follows one rule. Small buttons stack in full columns of three,
+    and the one or two left over are large: three buttons are one column, four are one large button
+    and a column, five are two large ones and a column.
   - **Markup** has the text tools, text markups, lines and shapes together (in the Standard and
     Compact toolbars, lines and shapes are their own **Shapes** tab).
   - **Home:** Clipboard (Paste, Cut, Copy, Copy with base point, Paste in place), History (Undo, Redo), Select (Select,

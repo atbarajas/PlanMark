@@ -5354,20 +5354,23 @@ function rbBtn(x) {
   return `<button class="rb ${sz}${x.on ? ' on' : ''}" data-rb="${esc(i)}"${x.ref ? ` data-ref="${esc(x.ref)}"` : ''}${x.mod ? ` data-mod="${esc(x.mod)}"` : ''} title="${esc(x.title)}"${x.off ? ' disabled' : ''}>${ic(x.icon)}<span>${esc(x.label)}</span></button>`;
 }
 
-// A captioned group: large buttons each take a column; small ones stack `rows` to a column.
-// A group with a full column (three small buttons) keeps all its columns at the top, row for row;
-// one whose columns are all shorter centers them beside the large buttons.
-function rbGroup(cap, items, rows = 3) {
+// A captioned group, laid out by one rule so that new buttons place themselves: small buttons stack in
+// full columns of three, and the one or two left over are large. So 3 buttons are all stacked, 4 are one
+// large and a column, 5 two large and a column. The large ones are those marked `big`, then the first
+// ones. They come first, or last where they already stand at the end. Your own stamps (html) stay in a row.
+function rbGroup(cap, items) {
   if (rbCollect) { rbCollect.push({ cap, items: items.filter((x) => x && typeof x === 'object') }); return ''; } // the Toolbars layout's catalog
+  const all = items.filter(Boolean);
   let html = '';
-  let col = [];
-  let full = false;
-  const flush = () => { if (col.length) { if (col.length >= 3) full = true; html += `<div class="rcol">${col.join('')}</div>`; } col = []; };
-  for (const x of items.filter(Boolean)) {
-    if (x.big || x.html) { flush(); html += rbBtn(x); } else { col.push(rbBtn(x)); if (col.length === rows) flush(); }
+  if (all.some((x) => x.html)) html = all.map(rbBtn).join('');
+  else {
+    const large = new Set([...all.filter((x) => x.big), ...all.filter((x) => !x.big)].slice(0, all.length % 3));
+    const small = all.filter((x) => !large.has(x));
+    const big = all.filter((x) => large.has(x)).map((x) => rbBtn({ ...x, big: true })).join('');
+    for (let i = 0; i < small.length; i += 3) html += `<div class="rcol">${small.slice(i, i + 3).map((x) => rbBtn({ ...x, big: false })).join('')}</div>`;
+    html = large.size && small.length && !large.has(all[0]) && large.has(all[all.length - 1]) ? html + big : big + html;
   }
-  flush();
-  return html ? `<div class="rgrp${full ? ' rows3' : ''}"><div class="rg-body">${html}</div><div class="rg-cap">${esc(cap)}</div></div>` : '';
+  return html ? `<div class="rgrp${html.includes('class="rcol"') ? ' rows3' : ''}"><div class="rg-body">${html}</div><div class="rg-cap">${esc(cap)}</div></div>` : '';
 }
 
 async function ribbonPaste() {
@@ -5411,7 +5414,7 @@ function ribbonTab(id) {
     rToggle('hidedwg', 'eye-off', 'Markups only', 'Hide the drawing to check your markups on their own (only on screen; the PDF isn\'t changed). Click again to bring it back.', hideDwg),
     rToggle('thin', 'thin', 'Thin lines', 'Draw every line of the drawing thin, to quiet heavy sheets (the PDF isn\'t changed)', thinOn),
     rToggle('clbl', 'countlbl', 'Count labels', 'Show the names of counts that have Details › Show the name ticked (on screen only; numbered counts show 1, 2, 3…, never a total).', countLblOn),
-  ], 2);
+  ]);
   const clipboard = (big) => [
     rA('cut', 'Cut', 'Cut the selected markups (⌘X)', () => editMarkups('cut'), { off: !any, id: 'b:cut' }),
     rA('copy', 'Copy', 'Copy the selected markups (⌘C)', () => editMarkups('copy'), { off: !any, id: 'b:copy' }),
@@ -5451,7 +5454,7 @@ function ribbonTab(id) {
     case 'measure': return [
       rbGroup('Scale', [rCat('measure', 'pagescale', { big: true }), rT('viewport', true), rT('verifyscale'), rCat('measure', 'checktakeoff'), rCat('measure', 'readscales')]),
       rbGroup('Measure', [rT('measure', true), rT('area', true), rT('count', true), rT('polylength'), rT('angle'), rT('radius'), rT('volume'), rCat('review', 'legend'), rT('symsearch'), rT('fillarea'), rT('hatcharea')]),
-      rbGroup('Civil', [rT('grade'), rT('alignment'), rT('stalabel'), rT('nelabel')], 2),
+      rbGroup('Civil', [rT('grade'), rT('alignment'), rT('stalabel'), rT('nelabel')]),
       rbGroup('Site', [rA('truescale', 'True-scale', 'Parking stalls, design vehicles, trailers, reach circles and trees, drawn at real size from the sheet\'s scale', () => trueScaleDialog(), { big: true }), rCat('measure', 'scalebar', { big: true })]),
       rbGroup('Estimate', [rCat('measure', 'estimate', { big: true })]),
       snapping(),
@@ -5519,7 +5522,7 @@ function ribbonTab(id) {
     case 'view': {
       const single = state.viewMode === 'single';
       return [
-        rbGroup('Zoom', [rT('zoombox', true), rA('zoom-in', 'Zoom in', 'Zoom in (⌘+)', () => zoomBy(1.25)), rA('zoom-out', 'Zoom out', 'Zoom out (⌘−)', () => zoomBy(1 / 1.25)), rA('resize', 'Fit width', 'Fit the page\'s width to the window', () => fitWidth()), rA('page', 'Fit page', 'Fit the whole page in the window', () => fitPage())], 2),
+        rbGroup('Zoom', [rT('zoombox', true), rA('zoom-in', 'Zoom in', 'Zoom in (⌘+)', () => zoomBy(1.25)), rA('zoom-out', 'Zoom out', 'Zoom out (⌘−)', () => zoomBy(1 / 1.25)), rA('resize', 'Fit width', 'Fit the page\'s width to the window', () => fitWidth()), rA('page', 'Fit page', 'Fit the whole page in the window', () => fitPage(), { big: true })]),
         rbGroup('Pages', [rA('page', 'Single page', 'One sheet at a time', () => setViewMode('single'), { on: single }), rA('pages', 'Continuous', 'Every page, one after another', () => setViewMode('continuous'), { on: !single })]),
         rbGroup('Window', [
           rA('split', 'Split view', 'Two documents at once, side by side or one above the other, as last used (⌘\\)', () => setSplit(!split), { on: split }),
@@ -5537,8 +5540,8 @@ function ribbonTab(id) {
       const al = (k, ic, label, need = 2) => rA(ic, label, need > 2 ? `${label} (3 or more markups)` : `${label} (2 or more markups)`, () => alignItems(sel, k, pv), { off: sel.length < need });
       return [
         rbGroup('Clipboard', clipboard(true)),
-        rbGroup('Arrange', [rA('tofront', 'Bring to front', 'On top of every other markup', () => reorder(sel, 'front')), rA('forward', 'Bring forward', 'Up one', () => reorder(sel, 'forward')), rA('backward', 'Send backward', 'Down one', () => reorder(sel, 'backward')), rA('toback', 'Send to back', 'Under every other markup', () => reorder(sel, 'back')), rA('group', 'Group', 'Group the selected markups: clicking one selects them all (⌘G)', () => groupSelected(), { off: !many }), rA('ungroup', 'Ungroup', 'Let the selected groups go (⇧⌘G)', () => ungroupSelected(), { off: !sel.some((x) => x.group) })], 2),
-        rbGroup('Align', [al('left', 'al-left', 'Left'), al('center', 'al-center', 'Center'), al('right', 'al-right', 'Right'), al('top', 'al-top', 'Top'), al('middle', 'al-middle', 'Middle'), al('bottom', 'al-bottom', 'Bottom'), al('dh', 'dist-h', 'Space across', 3), al('dv', 'dist-v', 'Space down', 3)]),
+        rbGroup('Arrange', [rA('tofront', 'Bring to front', 'On top of every other markup', () => reorder(sel, 'front')), rA('forward', 'Bring forward', 'Up one', () => reorder(sel, 'forward')), rA('backward', 'Send backward', 'Down one', () => reorder(sel, 'backward')), rA('toback', 'Send to back', 'Under every other markup', () => reorder(sel, 'back')), rA('group', 'Group', 'Group the selected markups: clicking one selects them all (⌘G)', () => groupSelected(), { off: !many }), rA('ungroup', 'Ungroup', 'Let the selected groups go (⇧⌘G)', () => ungroupSelected(), { off: !sel.some((x) => x.group) })]),
+        rbGroup('Align', [al('left', 'al-left', 'Left'), al('center', 'al-center', 'Center'), al('right', 'al-right', 'Right'), al('top', 'al-top', 'Top'), al('middle', 'al-middle', 'Middle'), al('bottom', 'al-bottom', 'Bottom'), { ...al('dh', 'dist-h', 'Space across', 3), big: true }, { ...al('dv', 'dist-v', 'Space down', 3), big: true }]),
         rbGroup('Markup', [
           rA('lock', locked ? 'Unlock' : 'Lock', 'A locked markup can\'t be moved or changed (⇧⌘L)', () => setLocked(sel, !locked), { on: locked, id: 'b:lockmk', off: !any }),
           rA('eye-off', 'Hide', 'Hide it (show it again from the Markups list)', () => setHidden(sel, true)),

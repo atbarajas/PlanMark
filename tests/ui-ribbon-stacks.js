@@ -1,7 +1,8 @@
 // Click-through check of the ribbon's stacked buttons, in a real browser: on Markup, Polygon, Cloud and Hatch
 // patterns beside the large Rectangle and Ellipse, and Flag, Note and RFI pin; on Review, Columns,
 // Issues and RFIs & submittals beside one large Markups List, and Export FDF, Merge markups and Summary.
-// Each is three small buttons in one column that still do their job.
+// Then the
+// one rule for every group on every tab: small buttons in full columns of three, what's left over large.
 // Run: python3 serve.py (port 8765), then: node tests/ui-ribbon-stacks.js
 // Needs Playwright (require('playwright')). Exits 1 if a check fails. SHOT=file.png saves a picture.
 const { chromium } = require('playwright');
@@ -75,6 +76,34 @@ const check = (cond, what) => { console.log(`${cond ? 'ok  ' : 'FAIL'} ${what}`)
   await files.getByText('Summary').click();
   await p.waitForTimeout(300);
   check(await p.locator('dialog[open]').count() === 1, 'Summary opens its window');
+
+  // Every group on every tab follows the one rule: full columns of three, the one or two left over large.
+  await p.evaluate(() => { for (const d of document.querySelectorAll('dialog[open]')) d.close(); });
+  await p.click('#cats [data-cat=markup]');
+  await p.click('#tools [data-tool=rect]');
+  const page = await p.locator('#viewer canvas').first().boundingBox();
+  await p.mouse.move(page.x + 200, page.y + 200);
+  await p.mouse.down();
+  await p.mouse.move(page.x + 300, page.y + 280, { steps: 4 });
+  await p.mouse.up();
+  await p.waitForSelector('#cats [data-cat=format]', { timeout: 5000 });
+  for (const tab of ['home', 'markup', 'measure', 'modify', 'insert', 'content', 'forms', 'review', 'view', 'format']) {
+    const c = p.locator(`#cats [data-cat=${tab}]`);
+    if (!/active/.test(await c.getAttribute('class') || '')) await c.click(); // (a click on the open tab folds the ribbon)
+    await p.waitForTimeout(150);
+    const r = await p.evaluate(() => {
+      const gs = [...document.querySelectorAll('#tools .rgrp')];
+      const bad = [];
+      for (const g of gs) {
+        const all = g.querySelectorAll('button.rb').length, big = g.querySelectorAll('button.rb.big').length;
+        const cols = [...g.querySelectorAll('.rcol')].map((x) => x.children.length);
+        const cut = [...g.querySelectorAll('button.rb')].some((x) => x.scrollWidth > x.clientWidth + 1 || x.scrollHeight > x.clientHeight + 1);
+        if (big !== all % 3 || cols.some((n) => n !== 3) || cut) bad.push(`${g.querySelector('.rg-cap').textContent} (${big} large, columns of ${cols.join(', ') || 'none'}${cut ? ', cut off' : ''})`);
+      }
+      return { n: gs.length, bad };
+    });
+    check(r.n > 2 && !r.bad.length, `${tab}: all ${r.n} groups follow the rule${r.bad.length ? `, not: ${r.bad.join('; ')}` : ''}`);
+  }
 
   // The Markups button left the ribbon (Markups List does the same), but toolbars people put it in keep it.
   const old = 'a:review:list';
