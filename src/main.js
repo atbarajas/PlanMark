@@ -1002,7 +1002,7 @@ async function openBytesNow(bytes, name, handle, opts = {}) {
       looks: res.looks || null, // (its text boxes' kept drawings, for fonts not on this computer: pdfio.js rememberLook)
       listView: res.listView || null,
       stitch: cleanStitch(res.stitch),
-      planChanges: res.planChanges === undefined ? undefined : followPages(cleanPlan(res.planChanges), res.items, res.pageCount),
+      planChanges: planFrom(res),
       viewMode: openViewMode(), // (Preferences › Page layout, as set now: the tab may have been made before)
     });
     adoptAssemblies(res.assemblies);
@@ -1033,6 +1033,7 @@ async function openBytesNow(bytes, name, handle, opts = {}) {
     state.sigs = saveDir === null ? await readSignatures(asOnDisk, cryptPw(res.crypt)) : [];
     computeSigLock();
     state.itemsAtOpen = JSON.stringify(state.items);
+    state.planAtOpen = state.planChanges;
     if (!saveDir) checkPayDataOnOpen(); // (not an image just made into a PDF)
     checkLiveOnOpen().catch(() => {});
     lap('signatures');
@@ -1132,8 +1133,9 @@ function updateSigLockBadge() {
   const b = $('#sgLockNote');
   if (b) { b.hidden = !lk; if (lk) b.textContent = `This PDF is ${sigLockText(lk)}.`; }
 }
-// Markups changed since the file was opened (signing re-opens it).
-const markupsChanged = () => state.itemsAtOpen !== undefined && JSON.stringify(state.items) !== state.itemsAtOpen;
+// Markups, or the plan changes kept with them, changed since the file was opened (signing re-opens it).
+const planChanged = () => state.planAtOpen !== state.planChanges && JSON.stringify(state.planAtOpen) !== JSON.stringify(state.planChanges);
+const markupsChanged = () => state.itemsAtOpen !== undefined && (planChanged() || JSON.stringify(state.items) !== state.itemsAtOpen);
 
 async function allowed(what) {
   const lk = state.sigLock;
@@ -10480,7 +10482,8 @@ async function payBuiltOk(bytes, d = state) {
   try {
     const r = await importPdf(bytes, () => '#ff0000', { password: cryptPw(d.crypt) || '' });
     got = payDataOf({ payItems: r.payItems || [], items: loadedItems(r.items.map(normalizeItem)) });
-    got.plan = r.planChanges ? JSON.stringify(r.planChanges) : '';
+    const p = planFrom(r);
+    got.plan = p ? JSON.stringify(p) : '';
   } catch (err) { got = null; console.error(err); }
   const row = (p) => JSON.stringify([String(p.no ?? ''), p.desc ?? '', p.unit ?? '', p.price ?? null, p.qty ?? null]);
   const wrong = [];
@@ -10698,6 +10701,8 @@ $('#pePdf').onclick = async () => {
 // was there before never moves. Review › Plan change compares them with the new sheet, item by item.
 // Kept in the PDF, or in the set for its sheets. state.planChanges is never changed in place: each edit
 // puts a new one there, so Undo can hold on to the old one.
+// Those of a PDF just read: null when it has none, undefined when they can't be read (left in it as they are).
+const planFrom = (res) => (res.planChanges === undefined ? undefined : followPages(cleanPlan(res.planChanges), res.items, res.pageCount));
 const PLAN_KEPT = 'The quantities before the change were kept (Review › Plan change). ';
 
 // The quantities on a page, a row for each markup: `items` are its file's, `sid` is its sheet in the change.
@@ -10718,7 +10723,7 @@ function planRows(items, page, sid, list) {
       if (!info?.viewport) r.x = 'noscale'; else { r.v = info.value; r.u = info.unit; if (inDoubt(items, m)) r.d = 1; }
     } else {
       const q = payQty({ ...m, payItem: list.find((p) => payKey(p.no) === payKey(no))?.no ?? no }, items, list);
-      if (q && !q.needQty && !q.mismatch) { r.v = q.qty; r.pay = 1; } else r.x = 'noqty';
+      if (q && !q.needQty && !q.mismatch) { r.v = q.qty; r.u = q.unit || ''; r.pay = 1; } else r.x = 'noqty';
     }
     // Its shape only, for the before and after pictures (no words: those may be redacted later).
     const line = m.type === 'count' ? m.pts : m.pts?.length ? (['measure', 'dim'].includes(m.type) ? m.pts.slice(0, 2) : measuredLine(m)) : m.rect ? rectCorners(m.rect) : null;
@@ -10738,7 +10743,7 @@ function pageMoves(r) {
   return (p) => to.get(p);
 }
 // The plan changes as they'll be after a page edit. A change not approved yet whose new sheet goes, or
-// gets a newer revision, keeps the quantities it has now. (Before the edit: they're measured here.)
+// gets a newer revision, or loses takeoffs to a redaction, keeps the quantities it has now. (Before the edit: they're measured here.)
 function planBeforePages(r) {
   const plan = state.planChanges;
   if (!plan?.list?.length) return plan;
@@ -10747,7 +10752,8 @@ function planBeforePages(r) {
   return {
     ...plan, list: plan.list.map((c) => {
       const mine = c.sheets.map((x) => x.page).filter(hasPage);
-      const why = mine.some((p) => over?.has(p)) ? 'rev' : mine.some((p) => at(p) === undefined) ? 'gone' : null;
+      const why = mine.some((p) => over?.has(p)) ? 'rev' : mine.some((p) => at(p) === undefined) ? 'gone'
+        : r.plan?.takes?.size && state.items.some((it) => r.plan.takes.has(it.id) && mine.includes(it.page) && canPay(it)) ? 'redact' : null;
       const after = c.after || (why && { at: nowIso(), why, rows: c.sheets.flatMap((x) => (hasPage(x.page) ? planRows(state.items, x.page, x.id, payItems()) : [])) }) || null;
       const go = (p) => (Number.isInteger(p) ? at(p) ?? null : p);
       return { ...c, after, sheets: c.sheets.map((x) => ({ ...x, page: go(x.page), old: go(x.old) })) };
@@ -10755,6 +10761,8 @@ function planBeforePages(r) {
   };
 }
 const planAfterPages = (plan, r) => {
+  // Ones that can't be read stay as they are, with none added over them. A redaction can't check what they say, so they go.
+  if (plan === undefined) return r.plan?.fix ? null : undefined;
   const c = r.plan?.add?.();
   const p = c ? withChange(plan, c) : plan;
   return r.plan?.fix && p ? r.plan.fix(p) : p;
@@ -10764,6 +10772,7 @@ const newPlanChange = (plan, how, sheets, before) => ({ id: uid(), no: nextPlanN
 // The plan change a slip sheet starts, or null (nothing was measured on the old sheets). rows: see
 // runSlipSheet, with the places the pages will have; the markups are still on the old ones.
 async function planForSlip(rows, oldAt) {
+  if (state.planChanges === undefined) return null; // (they can't be read: nothing is put over them)
   const sheets = [];
   const before = [];
   for (const r of rows) {
@@ -10803,6 +10812,7 @@ async function planForSet(plan, loadDoc) {
   // Changes not approved yet on these sheets keep the quantities they have now.
   const gone = new Set([...was.values()].map((v) => v.id));
   let kept = cleanPlan(set.planChanges);
+  if (kept === undefined) return null; // (can't be read: left as they are)
   for (const c of kept?.list || []) {
     if (c.after || !c.sheets.some((x) => gone.has(x.ver))) continue;
     const r = await planMeasured(c, 'set', read);
@@ -10822,6 +10832,24 @@ async function planForSet(plan, loadDoc) {
     },
   };
 }
+// A new page goes into a set's PDF as page `at`: the plan changes that PDF has of its own follow their sheets.
+// over: it's a new revision of the sheet that's there now, so one not approved yet keeps what it has.
+async function planForInsert(d, at, over, pageOf) {
+  if (!d.planChanges?.list.length) return;
+  const list = [];
+  for (let c of d.planChanges.list) {
+    if (over && !c.after && c.sheets.some((x) => x.page === at)) {
+      const f = { rot: {}, units: {} };
+      const mine = c.sheets.filter((x) => Number.isInteger(x.page));
+      for (const x of mine) { const pg = await pageOf(x.page); f.rot[x.page] = pg.rotate || 0; f.units[x.page] = pg.userUnit || 1; }
+      const items = dset.payItems?.length ? dset.payItems : d.payItems;
+      c = { ...c, after: { at: nowIso(), why: 'rev', rows: withRotations(rotOf(f), () => mine.flatMap((x) => planRows(d.items, x.page, x.id, items)), unitsOf(f)) } };
+    }
+    const go = (p) => (Number.isInteger(p) && p >= at ? p + 1 : p);
+    list.push({ ...c, sheets: c.sheets.map((x) => ({ ...x, page: go(x.page), old: go(x.old) })) });
+  }
+  d.planChanges = { ...d.planChanges, list };
+}
 // Reads the set's files, each once: from its tab if it's open, else as `load` does.
 function planReader(load = readSetFile) {
   const files = new Map();
@@ -10840,6 +10868,14 @@ async function planFileRows(v, sid, read) {
   return withRotations(rotOf(f), () => planRows(f.items, v.page || 0, sid, dset.payItems || []), unitsOf(f));
 }
 const setVersion = (x, id = x.ver) => dset?.sheets.find((s) => s.id === x.sheet)?.versions.find((v) => v.id === id) || null;
+// Whether the open set's plan changes keep anything from these pages of the PDF in front (the set is a file of its own).
+function planInSet(pages) {
+  const here = state.fileHandle?.path;
+  if (!here || !dset?.planChanges) return false;
+  const norm = (p) => String(p || '').replace(/\\/g, '/');
+  const on = (v) => !!v && pages.includes(v.page || 0) && norm(resolvePath(dset.path, v.file)) === norm(here);
+  return (cleanPlan(dset.planChanges)?.list || []).some((c) => c.sheets.some((x) => on(setVersion(x)) || on(setVersion(x, x.oldVer))));
+}
 // What's on a change's new sheets: { rows, bad: the sheets that can't be read }.
 async function planMeasured(c, scope, read = planReader()) {
   if (c.after) return { rows: c.after.rows, bad: [] };
@@ -10858,12 +10894,15 @@ async function planMeasured(c, scope, read = planReader()) {
 // -- the window --
 const pcLoad = scopeLoad({ scope: '#pcScope', outs: ['#pcPdf'] }, (text) => { $('#pcMain').hidden = true; $('#pcNone').hidden = false; $('#pcNone').textContent = text; });
 let pcId = null; // the change shown
-const pcPlan = (scope = $('#pcScope').value) => (scope === 'set' ? cleanPlan(dset?.planChanges) : state.planChanges) || emptyPlan();
+const pcRaw = (scope) => (scope === 'set' ? dset?.planChanges : state.planChanges);
+// What's shown is still what it was read from: the same change, of the same PDF or set. Reading files
+// takes a while, and another one can be picked meanwhile: what was read then goes nowhere.
+const pcAt = () => ({ n: pcLoad.now, id: pcId });
+const pcStill = ({ n, id }) => !!n && pcLoad.now === n && pcId === id && (n.scope === 'set' ? n.set === dset : n.pdf === state.pdf);
 const pcList = (scope) => (scope === 'set' ? dset.payItems || [] : payItems());
 const pcChange = () => pcLoad.now?.plan.list.find((c) => c.id === pcId) || null;
 async function openPlanChange() {
   if (!state.pdf && !dset) { alert('Open a PDF or a drawing set first.'); return; }
-  if (state.pdf && state.planChanges === undefined) { alert('This PDF\'s plan changes couldn\'t be read, so they\'re left as they are. A newer PlanMark may be able to read them.'); return; }
   finishEdit();
   $('#pcScope').innerHTML = `${state.pdf ? '<option value="doc">This PDF</option>' : ''}${dset ? `<option value="set">The whole set (${esc(dset.name)})</option>` : ''}`;
   // (this PDF's own, if it has some and the set has none)
@@ -10874,11 +10913,16 @@ async function openPlanChange() {
 }
 async function loadPlanChange() {
   if (await pcLoad.load(async (scope) => {
-    const plan = pcPlan(scope);
-    const c = plan.list.find((x) => x.id === pcId) || plan.list[plan.list.length - 1] || null;
-    pcId = c?.id ?? null;
-    return { plan, list: pcList(scope), ...(c ? await planMeasured(c, scope) : { rows: [], bad: [] }) };
+    const raw = pcRaw(scope);
+    const plan = scope === 'set' ? cleanPlan(raw) : raw;
+    if (plan === undefined && (scope === 'doc' || raw != null)) throw new Error('the plan changes here aren\'t as this PlanMark knows them, so they\'re left as they are. A newer PlanMark may be able to read them.');
+    return { raw, ...await loadPlanOf(plan || emptyPlan(), scope) };
   })) renderPlanChange();
+}
+async function loadPlanOf(plan, scope) {
+  const c = plan.list.find((x) => x.id === pcId) || plan.list[plan.list.length - 1] || null;
+  pcId = c?.id ?? null;
+  return { plan, list: pcList(scope), ...(c ? await planMeasured(c, scope) : { rows: [], bad: [] }) };
 }
 const pcFigures = () => { const n = pcLoad.now; const c = pcChange(); return c && planFigures(c, n.rows, n.list, n.plan); };
 function renderPlanChange() {
@@ -10920,12 +10964,13 @@ function renderPlanChange() {
   } else { $('#pcWork').innerHTML = work; $('#pcWork').dataset.keys = keys(made); }
   $('#pcAdd').disabled = !!c.ok;
   const bid = f.lines.filter((l) => l.bid);
-  $('#pcCheck').innerHTML = bid.length ? bid.map((l) => `<tr>${td(l.no, '')}${td(l.desc, 'txt')}${td(l.unit, '')}${td(fmtQty(l.bid))}${td(l.earlier ? signedQty(l.earlier) : '0')}${td(signedQty(l.change))}${td(fmtQty(l.total))}<td class="n${l.past ? ' overq' : ''}">${esc(l.pct.toFixed(1))}%</td><td class="${l.past ? 'overq' : 'muted'}">${esc(f.limit == null ? '' : l.past ? `${fmtQty(Math.abs(l.past))} ${l.unit} past the limit` : `within ${f.limit}%`)}</td></tr>`).join('')
+  $('#pcCheck').innerHTML = bid.length ? bid.map((l) => `<tr>${td(l.no, '')}${td(l.desc, 'txt')}${td(l.unit, '')}${td(fmtQty(l.bid))}${td(l.earlier ? signedQty(l.earlier) : '0')}${td(signedQty(l.change))}${td(l.total == null ? '?' : fmtQty(l.total))}<td class="n${l.past ? ' overq' : ''}">${l.pct == null ? '?' : `${esc(l.pct.toFixed(1))}%`}</td><td class="${l.past || l.mixed ? 'overq' : 'muted'}">${esc(l.mixed ? `earlier change in ${l.mixed}` : f.limit == null ? '' : l.past ? `${fmtQty(Math.abs(l.past))} ${l.unit} past the limit` : `within ${f.limit}%`)}</td></tr>`).join('')
     : '<tr><td colspan="9" class="muted">Nothing to check: no changed item has a contract quantity in Pay Items.</td></tr>';
   $('#pcPast').textContent = bid.filter((l) => l.past).map((l) => `Item ${l.no}: ${limitText(l, f.limit)}`).join('\n');
   const notes = [...f.notes, ...n.bad.map((b) => `${b}: its new sheet can't be read, so its quantities are missing here. It may have been moved or taken out.`)];
   if (f.doubt) notes.push(doubtfulText(f.doubt));
   if (c.after?.why === 'rev') notes.push(`A still newer revision went in ${fmtWhen(c.after.at)}. The quantities after this change are the ones from just before that.`);
+  if (c.after?.why === 'redact') notes.push(`A redaction took takeoffs off its sheet ${fmtWhen(c.after.at)}. The quantities after this change are the ones from just before that.`);
   if (c.after?.why === 'gone') notes.push(`Its sheet was taken out of the PDF ${fmtWhen(c.after.at)}. The quantities after this change are the ones from just before that.`);
   $('#pcNotes').textContent = notes.join('\n');
   $('#pcTotal').textContent = `${f.open.length ? 'Total so far' : 'Total'}: ${signedMoney(f.total) || fmtMoney(0)}`;
@@ -10934,36 +10979,46 @@ function renderPlanChange() {
   if (n.bad.length) { $('#pcPdf').disabled = true; $('#pcOk').disabled = !c.ok; } else $('#pcOk').disabled = false;
 }
 // Keeps the plan changes as `plan`: in the PDF (an undo step), or the set (saved at once). False: not kept.
+// at: what was shown when this was asked for (pcAt), when something was read since.
 let pcSaving = Promise.resolve();
-async function keepPlan(plan) {
-  const n = pcLoad.now;
-  if (!n) return false;
-  if (n.scope === 'set') {
-    const set = dset; const was = set.planChanges;
-    set.planChanges = plan; n.plan = plan;
-    const mine = pcSaving.then(() => saveSet());
-    pcSaving = mine.catch(() => {});
-    try {
-      if (await mine) return true;
-      if (dset === set) set.planChanges = was;
-    } catch (err) {
-      if (set.planChanges === plan) set.planChanges = was;
-      alert(`The plan change couldn't be saved in the set, so that last edit wasn't kept.\n\n${err.message || err}`);
-    }
+let pcWaiting = 0; // (edits whose save isn't done)
+const pcOnDisk = new WeakMap(); // a set -> its plan changes as last saved (an edit that fails goes back to them)
+async function keepPlan(plan, at = pcAt()) {
+  const n = at.n;
+  if (!pcStill(at) || pcRaw(n.scope) !== n.raw) {
+    alert('Another plan change, PDF or set came up meanwhile, so nothing was changed. Try again.');
     await loadPlanChange();
     return false;
   }
   if (state.live) { alert('Plan changes can be looked at, but not changed, during a live session. End or leave the session first.'); renderPlanChange(); return false; }
+  if (n.scope === 'set') {
+    const set = n.set;
+    if (!pcWaiting++) pcOnDisk.set(set, set.planChanges);
+    set.planChanges = plan; n.plan = plan; n.raw = plan;
+    let went = null; // (what's in the set when its turn comes: a later edit goes along)
+    const mine = pcSaving.then(() => saveSet(set, () => { went = set.planChanges; }));
+    pcSaving = mine.catch(() => {});
+    let why = '';
+    try {
+      if (await mine) { pcOnDisk.set(set, went); return true; }
+    } catch (err) { why = err.message || String(err); } finally { pcWaiting--; }
+    if (set.planChanges !== plan) return false; // (an edit made since has this one in it, and waits for its own turn to be saved)
+    if (pcOnDisk.get(set)) set.planChanges = pcOnDisk.get(set); else delete set.planChanges;
+    if (why) alert(`The plan change couldn't be saved in the set, so that last edit wasn't kept.\n\n${why}`);
+    if (pcLoad.now === n) await loadPlanChange();
+    return false;
+  }
   begin();
-  state.planChanges = plan; n.plan = plan;
+  state.planChanges = plan; n.plan = plan; n.raw = plan;
   commit();
   return true;
 }
-// Changes the change shown and draws it again.
-async function editPlan(fn, reload = false) {
-  const c = pcChange();
+// Changes the change shown (at: the one shown when it was asked for) and draws it again.
+async function editPlan(fn, reload = false, at = pcAt()) {
+  const c = at.n?.plan.list.find((x) => x.id === at.id);
   if (!c) return;
-  const ok = await keepPlan(withChange(pcLoad.now.plan, fn(c)));
+  const ok = await keepPlan(withChange(at.n.plan, fn(c)), at);
+  if (!pcStill(at)) return; // (another one is shown by now)
   if (ok && reload) await loadPlanChange(); else renderPlanChange();
 }
 $('#pcScope').onchange = () => { pcId = null; loadPlanChange(); };
@@ -11017,8 +11072,8 @@ $('#pcDelete').onclick = async () => {
 };
 // Measures the old sheets again, where they're still there (a takeoff or a scale on one was put right).
 $('#pcAgain').onclick = async () => {
-  const c = pcChange(); const n = pcLoad.now;
-  if (!c) return;
+  const c = pcChange(); const n = pcLoad.now; const shown = pcAt();
+  if (!c || c.ok) return;
   const read = planReader();
   const before = []; let can = 0;
   const to = new Map(c.before.map((r) => [r.id, r.to]));
@@ -11032,9 +11087,10 @@ $('#pcAgain').onclick = async () => {
     before.push(...(rows ? rows.map((r) => (to.get(r.id) ? { ...r, to: to.get(r.id) } : r)) : c.before.filter((r) => r.s === x.id)));
   }
   busy(null);
+  if (!pcStill(shown)) { $('#hint').textContent = 'Not measured again: another plan change, PDF or set came up meanwhile.'; return; }
   if (!can) { alert('The old sheets aren\'t here any more, so the quantities before the change stay as they were kept.'); return; }
   if (!confirm(`Measure the old sheet${can === 1 ? '' : 's'} again?\n\nThe quantities kept from before the change are replaced with what's on the old sheet${can === 1 ? '' : 's'} now. Do this after putting right a takeoff or a scale there.`)) return;
-  await editPlan((x) => ({ ...x, before, sheets }));
+  await editPlan((x) => ({ ...x, before, sheets }), false, shown);
 };
 $('#pcNew').onclick = () => newPlanDialog();
 
@@ -11042,7 +11098,8 @@ $('#pcNew').onclick = () => newPlanDialog();
 async function newPlanDialog() {
   const n = pcLoad.now;
   if (!n) return;
-  if (n.scope === 'doc' && state.live) { alert('Plan changes can\'t be started during a live session. End or leave the session first.'); return; }
+  const shown = pcAt();
+  if (state.live) { alert('Plan changes can\'t be started during a live session. End or leave the session first.'); return; }
   const olds = []; const nows = [];
   if (n.scope === 'set') {
     for (const sh of setOrder()) {
@@ -11089,9 +11146,10 @@ async function newPlanDialog() {
     } catch { bad.push(x.name); }
   }
   busy(null);
+  if (!pcStill(shown)) { $('#hint').textContent = 'Not started: another plan change, PDF or set came up meanwhile.'; return; }
   if (bad.length) { alert(`Not started: ${bad.join(', ')} couldn't be read.`); return; }
   const c = newPlanChange(n.plan, how, sheets, before);
-  if (await keepPlan(withChange(n.plan, c))) { pcId = c.id; await loadPlanChange(); }
+  if (await keepPlan(withChange(n.plan, c), shown)) { pcId = c.id; await loadPlanChange(); }
 }
 
 // -- the PDF --
@@ -15797,6 +15855,7 @@ async function applyRedactionMarks(only = null) {
   $('#rdTouched').textContent = n ? ` (${n})` : ' (none do)';
   const pageName = (i) => (hasLabels() ? `sheet ${pageLabel(i)}` : `page ${i + 1}`);
   sayCutWords(marks, pageName);
+  $('#rdSet').hidden = !planInSet(pages);
   if ((await showDialog($('#redactDlg'))) !== 'ok') return;
   // A signed PDF is saved by adding the changes after the signed version, which stays in the file
   // whole: what's redacted could be read back from it. Redacting for real means writing it anew.
@@ -15831,7 +15890,10 @@ async function applyRedactionMarks(only = null) {
       bytes: result.bytes,
       remap: (items) => items.filter((it) => !ids.has(it.id) && !(alsoMarkups && near.touched.has(it.id)))
         .map((it) => (alsoMarkups && near.unnamed.has(it.id) ? { ...it, showName: false } : it)),
-      plan: { fix: (p) => redactPlan(p, byPage) }, // (what plan changes kept of markups there)
+      plan: { // (what plan changes kept of markups there)
+        takes: alsoMarkups ? near.touched : null,
+        fix: (p) => redactPlan(p, byPage, new Set(state.items.filter((it) => it.type !== 'redact').map((it) => String(subjectOf(it)).slice(0, 120)))),
+      },
       // (the bookmarks PlanMark holds would be written back with the next save)
       ...(hidden ? { after: () => { state.bookmarks = []; state.outlineDirty = false; } } : {}),
     };
@@ -32618,10 +32680,11 @@ async function writePath(path, bytes, { payLoss = false, expect = null } = {}) {
 const isBexPath = (p) => !!p && p.toLowerCase().endsWith(`.${BEX_EXT}`);
 // The set file changed on disk since it was read here (another PlanMark, Bluebeam, a coworker on a
 // shared folder)? Ask before writing over it; their version is kept beside it if you go ahead.
-async function setChangedElsewhere(path) {
-  if (!path || !dset?.stamp) return 'ok';
+async function setChangedElsewhere(path, set = dset) {
+  if (!path || !set?.stamp) return 'ok';
   const now = await diskStamp(path);
-  if (!now || sameStamp(now, dset.stamp)) return 'ok';
+  if (!now || sameStamp(now, set.stamp)) return 'ok';
+  if (set !== dset) throw new Error('The set was changed somewhere else, and it isn\'t the one open here any more.');
   if (confirm(`“${baseName(path)}” was changed somewhere else (${fmtWhen(now.mtime)}) since it was opened here.\n\nOK: open that newer version (the change you just made here isn't kept).\nCancel: save yours over it (theirs is kept next to it as a copy).`)) {
     await loadSet(path);
     return 'reloaded';
@@ -32633,19 +32696,21 @@ async function setChangedElsewhere(path) {
   } catch { /* couldn't keep a copy: saving anyway, as asked */ }
   return 'ok';
 }
-async function saveSet() {
-  if ((await setChangedElsewhere(dset?.path)) === 'reloaded') return false;
-  const { path, bexRaw, stamp: _stamp, ...data } = dset;
+// set: the one to save (the open one, unless it was closed while this waited its turn). taken: told once what's going in is settled.
+async function saveSet(set = dset, taken = null) {
+  if ((await setChangedElsewhere(set?.path, set)) === 'reloaded') return false;
+  taken?.();
+  const { path, bexRaw, stamp: _stamp, ...data } = set;
   // A set kept in a Bluebeam .bex saves straight back into it (its own settings left as they were).
   if (isBexPath(path)) {
     const text = serializeBex(data, { setPath: path, bexPath: path, original: bexRaw });
     const r = await setHost({ cmd: 'saveFile', data: await toBase64(new TextEncoder().encode(text)), name: baseName(path), ext: BEX_EXT, path });
-    if (r) { dset.bexRaw = text; dset.stamp = await diskStamp(path); syncBluebeamTags(); }
+    if (r) { set.bexRaw = text; set.stamp = await diskStamp(path); if (set === dset) syncBluebeamTags(); }
     return !!r;
   }
-  const r = await setHost({ cmd: 'saveFile', data: await toBase64(new TextEncoder().encode(serializeSet(data))), name: `${dset.name}.${SET_EXT}`, ext: SET_EXT, path: path || null });
-  if (r?.path) dset.path = r.path;
-  if (r) dset.stamp = await diskStamp(dset.path);
+  const r = await setHost({ cmd: 'saveFile', data: await toBase64(new TextEncoder().encode(serializeSet(data))), name: `${set.name}.${SET_EXT}`, ext: SET_EXT, path: path || null });
+  if (r?.path) set.path = r.path;
+  if (r) set.stamp = await diskStamp(set.path);
   return !!r;
 }
 
@@ -34480,11 +34545,11 @@ async function loadSetPdf(path) {
   (res.assets || []).forEach(addAsset);
   const pdf = await pdfjsLib.getDocument({ data: res.bytes.slice(), isEvalSupported: false }).promise;
   const signed = (await readSignatures(bytes)).some((g) => g.signed);
-  return { bytes: res.bytes, items: res.items.map(normalizeItem), pdf, crypt: res.crypt, name: baseName(path), disk: signed ? bytes : null, was: bytes, looks: res.looks };
+  return { bytes: res.bytes, items: res.items.map(normalizeItem), pdf, crypt: res.crypt, name: baseName(path), disk: signed ? bytes : null, was: bytes, looks: res.looks, planChanges: planFrom(res), payItems: res.payItems || [] };
 }
 async function setPdfBytes(d) {
   if (d.crypt && !d.crypt.owner && !d.crypt.perms.annotate) throw new Error(`${d.name} is password-protected and its security settings don't allow markups.`);
-  const out = await exportPdf(d.bytes, d.items, { getAsset, looks: d.looks });
+  const out = await exportPdf(d.bytes, d.items, { getAsset, looks: d.looks, planChanges: d.planChanges });
   // A signed sheet keeps its signatures: the changes are added at the end of the file.
   return d.disk ? appendChanges(d.disk, out) : d.crypt ? encryptPdf(out, d.crypt) : out;
 }
@@ -34608,6 +34673,7 @@ async function applyDrawings(rows, opts) {
     const putPage = async (old, file, at, r, ver, plan1) => {
       const nd = await loadDoc(r.path);
       const src = pageSrc(nd)[r.page];
+      await planForInsert(old, at, !plan1.older, (i) => pageOf(old, i));
       old.bytes = (await pageOps.insertFrom(old.bytes, at, await pageOps.extractPages(nd.bytes, [r.page]))).bytes;
       pageSrc(old).splice(at, 0, src);
       for (const it of old.items) if (it.page >= at) it.page++;
@@ -36068,7 +36134,7 @@ const DOC_KEYS = [
   'currentPage', 'dirty', 'layers', 'layerKeys', 'activeLayer', 'ocConfig', 'removedLayers', 'renamedLayers', 'layerStates', 'layerStateCur', 'layerStatesTouched',
   'bookmarks', 'pageLabels', 'outlineDirty', 'labelsDirty', 'columns', 'formValues', 'foreign', 'fsel',
   'crypt', 'fileStamp', 'editSeq', 'autoSeq', 'lastEditAt', 'diskSeen', 'saveDir', 'sigs', 'diskBytes', 'viewMode', 'fit',
-  'native', 'ocDefault', 'taking', 'sigLock', 'itemsAtOpen', 'live', 'liveRemote', 'liveLeft', 'project', 'listView', 'stitch', 'takeEdits', 'looks',
+  'native', 'ocDefault', 'taking', 'sigLock', 'itemsAtOpen', 'planAtOpen', 'live', 'liveRemote', 'liveLeft', 'project', 'listView', 'stitch', 'takeEdits', 'looks',
   'planChanges', // (its plan changes: see planchange.js)
   // Each PDF's own pay items, estimate and assemblies (2026-12-14: they weren't parked, so with two PDFs
   // open, switching tabs left the other PDF's list in front: pay items seemed gone, or the wrong list
@@ -36087,7 +36153,7 @@ const blankDoc = () => ({
   layers: [], layerKeys: null, activeLayer: '', ocConfig: null, removedLayers: [], renamedLayers: [], layerStates: [], layerStateCur: '', layerStatesTouched: false,
   bookmarks: [], pageLabels: null, outlineDirty: false, labelsDirty: false, columns: [], formValues: {}, foreign: [], fsel: null,
   crypt: null, fileStamp: null, editSeq: 0, autoSeq: 0, lastEditAt: 0, diskSeen: null, saveDir: null, sigs: [], diskBytes: null,
-  viewMode: openViewMode(), fit: null, native: null, ocDefault: null, taking: [], sigLock: null, itemsAtOpen: undefined, takeEdits: null, looks: null,
+  viewMode: openViewMode(), fit: null, native: null, ocDefault: null, taking: [], sigLock: null, itemsAtOpen: undefined, planAtOpen: undefined, takeEdits: null, looks: null,
   payItems: [], payItemsDirty: false, estimate: null, estimateDirty: false, assemblies: [], planChanges: null,
   multi: null, csel: null, textSel: null, overwriteStamp: null,
   saveAsName: '', saveAsFor: null,
@@ -40371,7 +40437,7 @@ async function savedSigned(bytes, tab = active) {
     // these bytes). Written wherever it lives by then (it may have come to the front meanwhile).
     const sigs = await readSignatures(bytes, cryptPw(get(tab, 'crypt')));
     const d = tab === active ? state : tab;
-    Object.assign(d, { diskBytes: bytes, sigs, sigLock: sigLockOf(sigs), itemsAtOpen: JSON.stringify(d.items) });
+    Object.assign(d, { diskBytes: bytes, sigs, sigLock: sigLockOf(sigs), itemsAtOpen: JSON.stringify(d.items), planAtOpen: d.planChanges });
     if (tab === active) { updateSigLockBadge(); renderSigs(); checkSignatures(active); }
     return;
   }
@@ -40379,6 +40445,7 @@ async function savedSigned(bytes, tab = active) {
   state.sigs = await readSignatures(bytes, cryptPw(state.crypt));
   computeSigLock();
   state.itemsAtOpen = JSON.stringify(state.items);
+  state.planAtOpen = state.planChanges;
   renderSigs();
   checkSignatures(active);
 }
@@ -42660,7 +42727,7 @@ window.planmark = { openTimes, renderBench, get drawLog() { return drawLog.slice
   addCloudForTest: (id, pts) => { begin(); addCloudTo(find(id), pts); commit(); renderAll(); },
   deleteCloudForTest: (id, i) => { deleteLeg(find(id), { cloud: i, key: `cloud:${i}` }); },
   convertForeignForTest: (refs) => convertForeignMany(refs),
-  movePageForTest: movePage, deletePagesForTest: deletePages,
+  loadSetForTest: loadSet, movePageForTest: movePage, deletePagesForTest: deletePages,
   deleteItemForTest: (id) => { begin(); state.items = state.items.filter((x) => x.id !== id); commit(); renderAll(); },
   moveContentForTest: (page, area, dx, dy) => { state.csel = { page, area }; return contentEdit('move', { by: [dx, dy] }); },
   editItemForTest: (id, patch) => { begin(); Object.assign(find(id), patch); commit(); renderAll(); },

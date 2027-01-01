@@ -16511,14 +16511,18 @@ test('plan change: saved in the PDF and read back; damaged ones are left as they
   doc.addPage([600, 800]);
   const plan = { v: 1, limit: 25, later: 'kept', list: [pchange({ title: 'Ünïcode – ok', before: [prow('a', '12', 412)], also: { x: 1 } })] };
   const bytes = await exportPdf(await doc.save(), [], { planChanges: plan });
-  const { cleanPlan } = await import('../src/planchange.js');
-  eq((await importPdf(bytes, () => '#000')).planChanges, plan);
+  const { cleanPlan, followPages } = await import('../src/planchange.js');
+  const read = async (b) => { const r = await importPdf(b, () => '#000'); return followPages(cleanPlan(r.planChanges), r.items, r.pageCount); };
+  plan.list[0].sheets = [{ id: 's', name: 'U-3', page: 0, old: null }];
+  eq(await read(await exportPdf(await doc.save(), [], { planChanges: plan })), plan);
   eq([cleanPlan(plan).later, cleanPlan(plan).list[0].also], ['kept', { x: 1 }], 'what a later version adds is kept');
-  eq((await importPdf(await exportPdf(bytes, [], {}), () => '#000')).planChanges, plan, 'a save that knows nothing of them leaves them');
+  eq((await importPdf(await exportPdf(bytes, [], {}), () => '#000')).planChanges, (await importPdf(bytes, () => '#000')).planChanges, 'a save that knows nothing of them leaves them');
   eq((await importPdf(await exportPdf(bytes, [], { planChanges: null }), () => '#000')).planChanges, null);
   const bad = await PDFDocument.load(bytes);
   bad.catalog.set(PDFName.of('PMPlanChanges'), PDFHexString.fromText('{oops'));
   eq((await importPdf(await bad.save(), () => '#000')).planChanges, undefined);
+  for (const p of [[], 'x', { list: 1 }, { ...plan, v: 2 }, { ...plan, list: [{ id: 7 }] }, { ...plan, list: [{ ...plan.list[0], before: [3] }] }]) eq(cleanPlan(p), undefined, `not as this version knows it: ${JSON.stringify(p).slice(0, 40)}`);
+  eq(cleanPlan(null), null, 'none');
 });
 test('plan change: a redaction takes the names and shapes kept under it, not the quantities', async () => {
   const { redactPlan } = await import('../src/planchange.js');
@@ -16536,6 +16540,63 @@ test('plan change: pages moved by another app are found again by their markups',
   eq(at([{ id: 'A', page: 3 }, { id: 'a', page: 4 }], 5), [3, 4]);
   eq(at([], 1), [0, null], 'a page that isn\'t there any more');
   eq(at([], 5), [0, 1], 'nothing to go by: as it was');
+  // As saved: with the page count, and some of the markups that were on those pages.
+  const { withPages } = await import('../src/planchange.js');
+  const was = [{ id: 'n', page: 0 }, { id: 'stamp', page: 1 }, { id: 'z', page: 2 }]; // (the takeoffs themselves are all deleted)
+  const saved = withPages(plan, was, 3);
+  const then = (items, n) => followPages(saved, items, n).list[0].sheets.map((x) => [x.page, x.old])[0];
+  eq(then(was, 3), [0, 1], 'nothing moved');
+  eq(then(was.map((i) => ({ ...i, page: i.page + 1 })), 4), [1, 2], 'a page put in before them: found by what else is on them');
+  eq(then([], 4), [null, null], 'nothing left to know them by, and a page came in: not guessed');
+  eq(then([], 3), [0, 1]);
+  eq(followPages(withPages(plan, [{ id: 'A', page: 2 }, { id: 'n', page: 0 }], 3), [{ id: 'A', page: 2 }, { id: 'n', page: 0 }], 3).list[0].sheets[0].page, 0, 'a takeoff moved to another sheet doesn\'t take the change along');
+  eq(followPages(saved, was, 3), plan, 'and it comes back as it was');
+});
+test('plan change: a redaction takes the name out of what priced work goes by, and its price stays', async () => {
+  const P = await import('../src/planchange.js');
+  const g = (x) => ({ t: 'l', p: [[x, 10], [x + 20, 10]] });
+  const k = (n) => `len|LF|${n}`;
+  const rows = [prow('A', '', 10, { name: 'Secret one', g: g(0) }), prow('B', '', 5, { name: 'Secret two', g: g(5) }), prow('C', '', 2, { name: 'Open', g: g(300) })];
+  for (const day of ['2027-01-05', null]) {
+    const c = pchange({ ok: day, after: { why: day ? 'ok' : 'redact', rows }, prices: PLIST, work: { [k('Secret one')]: { desc: 'Secret one, typed', price: 100, est: 90 }, [k('Secret two')]: { price: 10 }, [k('Open')]: { desc: 'Open work', price: 1 } } });
+    const plan = { v: 1, limit: null, list: [c] };
+    const r = P.redactPlan(plan, new Map([[0, [{ rect: [0, 0, 50, 50] }]]]));
+    eq(JSON.stringify(r).includes('Secret'), false, JSON.stringify(r));
+    const f = P.planFigures(r.list[0], r.list[0].after.rows, PLIST, r);
+    eq(f.work.map((w) => [w.desc, w.qty, w.amount]), [['Redacted', 10, 1000], ['Redacted 2', 5, 50], ['Open work', 2, 2]]);
+    eq(f.total, P.planFigures(c, rows, PLIST, plan).total);
+    const doc = await PDFDocument.create(); doc.addPage([600, 800]);
+    const back = (await importPdf(await exportPdf(await doc.save(), [], { planChanges: r }), () => '#000')).planChanges;
+    eq(JSON.stringify(back).includes('Secret'), false, 'nor in the file');
+    eq(P.redactPlan(r, new Map([[0, [{ rect: [0, 0, 400, 50] }]]])).list[0].after.rows.map((x) => x.name), ['Redacted', 'Redacted 2', 'Redacted 3'], 'redacted again');
+  }
+  // The markup itself left in the PDF, or only the old sheet redacted: still the same work.
+  const c = pchange({ before: [prow('a', '', 10, { to: 'A', name: 'Main', g: g(0) })], work: { [k('Main')]: { price: 100 } } });
+  const live = [prow('A', '', 14, { name: 'Main' })];
+  const r = P.redactPlan({ v: 1, limit: null, list: [c] }, new Map([[1, [{ rect: [0, 0, 50, 50] }]]]), new Set(['Main']));
+  eq(P.planFigures(r.list[0], live, PLIST, r).work.map((w) => [w.desc, w.qty, w.amount]), [['Main', 4, 400]]);
+});
+test('plan change: a pay item\'s unit changed since: earlier changes are converted, or said', async () => {
+  const P = await import('../src/planchange.js');
+  const item = (unit, qty) => [{ no: '12', desc: 'Main', unit, price: 1, qty }];
+  const one = (unit, r) => pchange({ id: 'c1', ok: '2027-01-05', after: { why: 'ok', rows: [r] }, prices: item(unit, 100) });
+  const go = (from, to, bid, r, now) => { const a = one(from, r); const c = pchange({ id: 'c2', no: 2 }); const f = P.planFigures(c, [now], item(to, bid), { limit: 25, list: [a, c] }); return { ...f.lines[0], notes: f.notes, open: f.open }; };
+  const near = (a, b) => ok(Math.abs(a - b) < 0.006, `${a} for ${b}`);
+  let l = go('LF', 'M', 30.48, prow('x', '12', 30), prow('y', '12', 10));
+  near(l.earlier, 9.14); near(l.total, 42.67); near(l.past, 4.57);
+  l = go('SF', 'SY', 100, prow('x', '12', 90, { k: 'area', u: 'sq ft' }), prow('y', '12', 9, { k: 'area', u: 'sq ft' }));
+  eq([l.earlier, l.total], [10, 111]);
+  l = go('LF', 'EA', 100, prow('x', '12', 30), prow('y', '12', 2, { k: 'count', u: 'ea' }));
+  eq([l.total, l.past, l.pct, l.mixed], [null, 0, null, 'LF']);
+  ok(/Item 12: an earlier approved change was in LF and the item is in EA/.test(l.notes.join()) && /can't be checked/.test(l.open.join()), l.notes.join());
+  // A typed quantity: in the unit it was typed for.
+  l = go('LF', 'M', 100, prow('x', '12', 30, { pay: 1, u: 'LF', k: '' }), prow('y', '12', 10, { pay: 1, u: 'LF', k: '' }));
+  near(l.earlier, 9.14); near(l.change, 3.05);
+  const c = pchange({});
+  const f = P.planFigures(c, [prow('y', '12', 10, { pay: 1, u: 'LF', k: '' })], item('EA', 5), { limit: 25, list: [c] });
+  eq([f.lines.length, /another unit/.test(f.notes.join())], [0, true]);
+  const doc = await PDFDocument.load(await P.planChangePdf({ change: pchange({ id: 'c2', no: 2 }), fig: P.planFigures(pchange({ id: 'c2', no: 2 }), [prow('y', '12', 2, { k: 'count', u: 'ea' })], item('EA', 100), { limit: 25, list: [one('LF', prow('x', '12', 30)), pchange({ id: 'c2', no: 2 })] }), pics: [], colors: {}, meta: { job: 'J', by: '', date: '' } }));
+  ok(doc.getPageCount() > 1, 'the PDF is made with one that can\'t be checked');
 });
 test('plan change PDF: a long one runs onto more pages, with every item on it', async () => {
   const P = await import('../src/planchange.js');

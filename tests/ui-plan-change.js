@@ -10,6 +10,11 @@
 //   old      a change made afterwards from old sheets still there, or started by hand; redaction
 //   set      a set's Add drawings keeps them too; one that fails to save leaves everything as it was;
 //            an edit the set can't save isn't kept
+//   race     files that read or save slowly, another change or set picked meanwhile, saves that fail
+//   insert   a PDF's own plan changes follow their sheets when a set puts a new one in that PDF
+//   locked   certified and protected PDFs, a live session
+//   unread   plan changes this version can't read are left alone
+//   redact   priced work redacted: its name is gone from the file, its price isn't
 //   merge    a set whose new revisions go into the same PDF; two at once; a later one over them
 // Run with serve.py running: node tests/ui-plan-change.js [case ...]
 const { chromium } = require('playwright');
@@ -271,6 +276,11 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
       check(onDisk().planChanges.list[0].title === 'Kept', 'the title is saved in the set at once');
       refuse.on = true; await t.type('#pcTitle', 'Lost'); await p.waitForTimeout(500); refuse.on = false;
       check(/couldn't be saved in the set/.test(said.at(-1)) && await p.inputValue('#pcTitle') === 'Kept' && onDisk().planChanges.list[0].title === 'Kept', 'one that can\'t be saved says so, and shows what is', [said.at(-1), await p.inputValue('#pcTitle')]);
+      // A redaction of one of its sheets says that the set keeps names of its own.
+      await t.close();
+      await p.evaluate((pg) => { const s = window.planmark.state; s.items.push({ id: 'rd', type: 'redact', page: pg, quads: [[[100, 320], [500, 320], [500, 280], [100, 280]]], color: '#000000' }); }, ver.page);
+      await t.run('applyRedactions'); await p.waitForSelector('#redactDlg[open]');
+      check(await p.isVisible('#rdSet'), 'redacting its sheet: says the set isn\'t redacted'); await t.close();
     },
     // Each new revision goes into the same PDF, in front of the old sheet (the other sheets' pages move down).
     merge: async () => {
@@ -331,6 +341,155 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
       await p.click('#pcNew'); await p.waitForSelector('#pnDlg[open]');
       const offered = await p.locator('#pnList').innerText();
       check(/C-102, Rev 2 to Rev 3 \(in plan change 2\)/.test(offered) && !/C-103/.test(offered), 'New offers the sheets with an old revision', offered);
+    },
+    // Files that read and save slowly: what was read for one plan change never ends up in another.
+    race: async () => {
+      const t = await start('race'); const { p, check, said } = t;
+      const dir = path.join(root, 'r'); fs.mkdirSync(dir);
+      fs.writeFileSync(path.join(dir, 'Old.pdf'), Buffer.from(await t.make(JOB))); fs.writeFileSync(path.join(dir, 'New.pdf'), Buffer.from(await t.make(JOB)));
+      const file = path.join(dir, 'R.planmarkset'); const other = path.join(dir, 'Other.planmarkset');
+      const row = (v) => ({ id: 'pipe', s: 'x', no: '1', name: 'Pipe', k: 'len', v, u: 'ft' });
+      const change = (id, no, v) => ({ id, no, at: '2027-01-01T00:00:00Z', how: 'set', title: id, reason: '', ok: null, sheets: [{ id: 'x', name: 'C-102', from: '0', to: '1', sheet: 's1', ver: 'v2', oldVer: 'v1' }], before: [row(v)], after: null, work: {}, extra: [] });
+      const set = (name, list) => JSON.stringify({ planmarkSet: 1, name, payItems: PAY, sheets: [{ id: 's1', number: 'C-102', title: '', versions: [{ id: 'v1', file: 'Old.pdf', page: 1, rev: '0', superseded: true }, { id: 'v2', file: 'New.pdf', page: 1, rev: '1' }] }], planChanges: { v: 1, limit: null, list } });
+      fs.writeFileSync(file, set('R', [change('A', 1, 70), change('B', 2, 80)])); fs.writeFileSync(other, set('Other', [change('A', 1, 60)]));
+      const onDisk = (f = file) => JSON.parse(fs.readFileSync(f, 'utf8'));
+      const before = (f) => onDisk(f).planChanges.list.map((c) => [c.id, c.title, c.before.map((x) => x.v)]);
+      const hold = { read: 0, save: 0, fail: 0 };
+      await p.route('**/__host', async (route) => {
+        const m = JSON.parse(route.request().postData() || '{}');
+        if (m.cmd === 'fileToken' && /Old\.pdf$/.test(m.path || '') && hold.read) await new Promise((r) => setTimeout(r, hold.read));
+        if (m.cmd === 'saveFile' && /planmarkset$/.test(m.path || '')) {
+          if (hold.save) await new Promise((r) => setTimeout(r, hold.save));
+          if (hold.fail) { hold.fail--; await route.fulfill({ json: { error: 'The disk is full.' } }); return; }
+        }
+        await route.continue();
+      });
+      await p.evaluate((f) => localStorage.setItem('planmark.recentSets', JSON.stringify(f)), [file, other]);
+      await p.goto(URL); await t.later();
+      if (!await p.isVisible('#dsRecent')) await p.click('[data-ltab="sets"]');
+      await p.click('#dsRecent li[data-path]:has-text("R.planmarkset") .rcn, #dsRecent li[data-path]:nth-child(1) .rcn'); await p.waitForSelector('#dsList li.sheet');
+      await t.look(true);
+      const pick = (i) => p.evaluate((n) => { const s = document.querySelector('#pcPick'); s.selectedIndex = n; s.dispatchEvent(new Event('change')); }, i);
+      await pick(0); await p.waitForTimeout(800);
+      // A measured again while B is picked.
+      hold.read = 1800; await p.evaluate(() => document.querySelector('#pcAgain').click()); await p.waitForTimeout(100); await pick(1); await p.waitForTimeout(3500); hold.read = 0;
+      check(same(before(), [['A', 'A', [70]], ['B', 'B', [80]]]), 'B picked while A is measured again: both stay as they were', before());
+      check(await p.inputValue('#pcTitle') === 'B', 'and B is shown', await p.inputValue('#pcTitle'));
+      // Left alone, it goes into A (the old sheet has the pipe, 100 ft, and the hydrant).
+      await pick(0); await p.waitForTimeout(800); await p.evaluate(() => document.querySelector('#pcAgain').click()); await p.waitForTimeout(1500);
+      check(same(before().map((x) => x[2].map(Math.round)), [[100, 1], [80]]), 'measured again in peace: only A', before());
+      // Two edits, slow to save: the first save fails, the second has both.
+      hold.save = 400; hold.fail = 1; const n = said.length;
+      await p.evaluate(() => { for (const [id, v] of [['#pcTitle', 'First'], ['#pcReason', 'Second']]) { const e = document.querySelector(id); e.value = v; e.dispatchEvent(new Event('change')); } });
+      await p.waitForTimeout(1800);
+      let c = onDisk().planChanges.list[0];
+      check(same([c.title, c.reason, said.length], ['First', 'Second', n]), 'the first of two saves fails: the second keeps both', [c.title, c.reason, said.slice(n)]);
+      // Both fail: back to what's on the disk, said once.
+      hold.fail = 2;
+      await p.evaluate(() => { for (const [id, v] of [['#pcTitle', 'Lost'], ['#pcReason', 'Lost too']]) { const e = document.querySelector(id); e.value = v; e.dispatchEvent(new Event('change')); } });
+      await p.waitForTimeout(2200);
+      c = onDisk().planChanges.list[0];
+      check(same([c.title, await p.inputValue('#pcTitle'), await p.inputValue('#pcReason'), said.length - n], ['First', 'First', 'Second', 1]), 'both fail: what\'s on the disk is shown', [c.title, await p.inputValue('#pcTitle'), said.slice(n)]);
+      // Another set opened while an edit waits to be saved.
+      await p.evaluate(() => { const e = document.querySelector('#pcTitle'); e.value = 'For R'; e.dispatchEvent(new Event('change')); document.querySelector('#planDlg').close(); });
+      await p.evaluate((f) => window.planmark.loadSetForTest(f), other); await p.waitForTimeout(1500); hold.save = 0;
+      check(onDisk().planChanges.list[0].title === 'For R' && same(before(other), [['A', 'A', [60]]]), 'another set opened meanwhile: the edit goes into its own', [before(), before(other)]);
+    },
+    // A plan change kept in a PDF, and the set puts a new sheet into that PDF before its page.
+    insert: async () => {
+      const t = await start('insert'); const { p, check, said } = t;
+      const dir = path.join(root, 'i'); fs.mkdirSync(dir);
+      const job = path.join(dir, 'Job.pdf'); const file = path.join(dir, 'I.planmarkset');
+      // On the last sheet: 100 ft before, and nothing left there. On the one before it: another pipe.
+      const mk = await p.evaluate(async ([b, list, pay]) => {
+        const { exportPdf } = await import('/src/pdfio.js'); const { initFonts } = await import('/src/fonts.js'); await initFonts();
+        const row = (id, s, v) => ({ id, s, no: '1', name: 'Pipe', k: 'len', v, u: 'ft' });
+        const ch = (id, no, page, v) => ({ id, no, at: '2027-01-01T00:00:00Z', how: 'now', title: id, reason: '', ok: null, sheets: [{ id: 'x', name: 'sheet', from: '', to: '', page, old: null }], before: [row(`${id}-was`, 'x', v)], after: null, work: {}, extra: [] });
+        return [...await exportPdf(new Uint8Array(b), list, { payItems: pay, planChanges: { v: 1, limit: null, list: [ch('last', 1, 2, 100), ch('mid', 2, 1, 90)] } })];
+      }, [[...OLD], JOB, PAY]);
+      fs.writeFileSync(job, Buffer.from(mk));
+      fs.writeFileSync(path.join(dir, 'C-102 Rev 1.pdf'), Buffer.from(await p.evaluate(async (b) => { const { PDFDocument } = await import('/vendor/pdf-lib.esm.min.js'); const d = await PDFDocument.load(new Uint8Array(b)); const o = await PDFDocument.create(); o.addPage((await o.copyPages(d, [1]))[0]); return [...await o.save()]; }, [...OLD])));
+      fs.writeFileSync(file, JSON.stringify({ planmarkSet: 1, name: 'I', payItems: PAY, sheets: [{ id: 's1', number: 'C-102', title: '', versions: [{ id: 'v1', file: 'Job.pdf', page: 1, rev: '0' }] }] }));
+      await p.evaluate((f) => localStorage.setItem('planmark.recentSets', JSON.stringify([f])), file);
+      await p.goto(URL); await t.later(); await p.evaluate((f) => { window.__devSetPath = f; }, file);
+      if (!await p.isVisible('#dsRecent')) await p.click('[data-ltab="sets"]');
+      await p.click('#dsRecent li[data-path] .rcn'); await p.waitForSelector('#dsList li.sheet');
+      await p.evaluate((f) => { window.__devPick = () => [f]; }, path.join(dir, 'C-102 Rev 1.pdf'));
+      await p.click('#dsAdd'); await p.waitForSelector('#addDlg[open]'); await p.uncheck('#daReport', { force: true }).catch(() => {});
+      await p.check('#addDlg input[value=merge]', { force: true });
+      await p.selectOption('#daRows tr [data-f="sheetId"]', 's1').catch(() => {}); await p.fill('#daRows tr [data-f="rev"]', '1'); await p.press('#daRows tr [data-f="rev"]', 'Tab');
+      await p.click('#addDlg button[value="ok"]');
+      for (let i = 0; i < 300 && !/^Added/.test(await p.textContent('#hint')); i++) await p.waitForTimeout(50);
+      await t.open(fs.readFileSync(job));
+      const list = (await t.plan()).list;
+      check(same(list.map((c) => [c.sheets[0].page, c.after?.why || null]), [[3, null], [2, 'rev']]), 'its own plan changes follow their sheets; the one under the new revision keeps what it had', [said, list]);
+      await p.evaluate(() => { const s = document.querySelector('#pcScope'); s.value = 'doc'; });
+      await t.run('planChange'); await p.waitForSelector('#planDlg[open]'); await p.selectOption('#pcScope', 'doc'); await p.waitForTimeout(500); await p.selectOption('#pcPick', 'last'); await p.waitForTimeout(500);
+      let r = await t.look(true);
+      check(same(r.items, [['1', '100', '0', '-100', '-$1,000.00']]), 'the last sheet: still 100 before, nothing after (not the pipe on the sheet now at its old place)', r);
+      await p.selectOption('#pcPick', 'mid'); await p.waitForTimeout(500); r = await t.look(true);
+      check(same(r.items[0], ['1', '90', '100', '+10', '+$100.00']), 'the other: 90 before, 100 after', r);
+    },
+    // What a PDF allows, and plan changes that can't be read.
+    locked: async () => {
+      const t = await start('locked'); const { p, check, said } = t;
+      await t.open(await t.make(JOB)); await t.slip();
+      await t.open(await t.saved(), 'Again.pdf');
+      let saves = 0; p.on('download', () => { saves++; });
+      const lock = () => p.evaluate(() => { window.planmark.state.sigLock = { p: 2, kind: 'certify', by: 'Pat Example' }; });
+      await lock(); await t.look(true); await t.type('#pcTitle', 'Only the title'); await t.close();
+      await t.run('save'); await p.waitForTimeout(600);
+      check(/no markup changes can be saved into it/.test(said.at(-1)) && saves === 0, 'certified for form fill-in only: an edit to a plan change alone isn\'t saved into it', [said.at(-1), saves]);
+      await t.run('undo'); await p.waitForTimeout(300); const n = said.length;
+      await t.run('save'); await p.waitForTimeout(600);
+      check(said.length === n && saves === 1, 'undone: saved as always', [said.slice(n), saves]);
+      // Only filling in forms allowed.
+      await p.evaluate(() => { const s = window.planmark.state; s.sigLock = null; s.crypt = { owner: false, perms: { annotate: false, forms: true, modify: false, print: true, copy: true, assemble: false }, P: -44, stm: 'AES', str: 'AES', length: 128 }; });
+      await t.look(true); await t.type('#pcTitle', 'Only the title'); await t.close();
+      await t.run('save'); await p.waitForTimeout(600);
+      const asked = await p.evaluate(() => [...document.querySelectorAll('dialog[open]')].map((d) => d.textContent).join());
+      check(/permissions password/i.test(asked) && saves === 1, 'only form fill-in allowed: asks for the permissions password first', [asked.slice(0, 200), saves]);
+      await t.close();
+      // In a live session: looked at, not changed.
+      await p.evaluate(() => { const s = window.planmark.state; s.crypt = null; window.__plan = s.planChanges; s.live = { info: { host: 'Sam' }, people: new Map() }; }).catch(() => {});
+      await t.look(true); const m = said.length; await p.evaluate(() => { const e = document.querySelector('#pcReason'); e.value = 'x'; e.dispatchEvent(new Event('change')); }); await p.waitForTimeout(200);
+      check(/during a live session/.test(said.slice(m).join()) && await p.evaluate(() => window.planmark.state.planChanges === window.__plan), 'a live session: not changed', said.slice(m));
+      await p.evaluate(() => { window.planmark.state.live = null; });
+    },
+    unread: async () => {
+      const t = await start('unread'); const { p, check } = t;
+      const odd = JSON.stringify({ v: 9, list: { later: 'a newer PlanMark' } });
+      const bytes = await p.evaluate(async ([b, text]) => { const { PDFDocument, PDFName, PDFHexString } = await import('/vendor/pdf-lib.esm.min.js'); const d = await PDFDocument.load(new Uint8Array(b)); d.catalog.set(PDFName.of('PMPlanChanges'), PDFHexString.fromText(text)); return [...await d.save()]; }, [await t.make(JOB), odd]);
+      const inFile = (b) => p.evaluate(async (x) => { const { PDFDocument, PDFName } = await import('/vendor/pdf-lib.esm.min.js'); return (await PDFDocument.load(new Uint8Array(x))).catalog.get(PDFName.of('PMPlanChanges'))?.decodeText() ?? null; }, [...b]);
+      await t.open(bytes); await t.slip();
+      check(!/quantities before the change were kept/.test(await p.textContent('#hint')), 'plan changes it can\'t read: the slip sheet adds none');
+      check(await inFile(await t.saved()) === odd, 'and they\'re saved exactly as they were');
+      const r = await t.look(true);
+      check(r.none && /left as they are/.test(await p.textContent('#pcNone')), 'the window says so', await p.textContent('#pcNone'));
+      await t.close();
+      // A redaction can't look into them, so they go.
+      await p.evaluate(() => { const s = window.planmark.state; s.items.push({ id: 'rd', type: 'redact', page: 1, quads: [[[100, 320], [500, 320], [500, 280], [100, 280]]], color: '#000000' }); });
+      await t.run('applyRedactions'); await p.waitForSelector('#redactDlg[open]'); await p.uncheck('#rdCopy').catch(() => {}); await p.click('#redactDlg button[value=ok]');
+      await p.waitForFunction(() => /^Redacted/.test(document.querySelector('#hint').textContent), null, { timeout: 30000 });
+      check(await inFile(await t.saved()) === null, 'after a redaction they\'re gone from the file');
+    },
+    // Priced work with no bid item, redacted: no trace of its name in the file, and the same total.
+    redact: async () => {
+      const t = await start('redact'); const { p, check } = t;
+      await t.open(await t.make(JOB)); await t.slip();
+      await p.evaluate(() => { const s = window.planmark.state; const m = s.items.find((i) => i.page === 1 && i.subject === 'Pipe'); s.items.push({ ...m, id: 'sec', pts: [[144, 200], [432, 200]], subject: 'Hidden vault', payItem: undefined }); window.planmark.markDirty(); });
+      await t.look(true); await t.type('#pcWork tr:first-child td:nth-child(5) input', '100'); await t.type('#pcWork tr:first-child td:nth-child(1) input', 'Hidden vault work');
+      const was = (await t.look()).total;
+      check(was === 'Total: +$10,000.00', 'priced: 100 ft at $100', was);
+      await p.evaluate(() => { const s = window.planmark.state; s.items.push({ id: 'rd', type: 'redact', page: 1, quads: [[[100, 220], [500, 220], [500, 180], [100, 180]]], color: '#000000' }); });
+      await t.run('applyRedactions'); await p.waitForSelector('#redactDlg[open]'); await p.uncheck('#rdCopy').catch(() => {}); await p.click('#redactDlg button[value=ok]');
+      await p.waitForFunction(() => /^Redacted/.test(document.querySelector('#hint').textContent), null, { timeout: 30000 });
+      const file = await t.saved();
+      const text = await p.evaluate(async (x) => { const { PDFDocument, PDFName } = await import('/vendor/pdf-lib.esm.min.js'); return (await PDFDocument.load(new Uint8Array(x))).catalog.get(PDFName.of('PMPlanChanges')).decodeText(); }, [...file]);
+      check(!/vault/i.test(text) && /Redacted/.test(text), 'its name is nowhere in what the file keeps', text.slice(0, 900));
+      await t.open(file, 'Again.pdf');
+      const r = await t.look();
+      check(r.total === was && r.work[0][0] === 'Redacted' && /A redaction took takeoffs/.test(r.notes), 'saved and opened again: the same total', r);
     },
   };
   const want = process.argv.slice(2);

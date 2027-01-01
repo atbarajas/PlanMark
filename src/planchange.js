@@ -12,44 +12,56 @@
 //     before: [row], after: null or { at, why: 'ok' | 'rev' | 'gone', rows: [row] }, prices: the pay items when approved,
 //     work: { key: { desc, est, price, skip } } (new work measured, no bid item), extra: [{ id, desc, unit, qty, est, price }] }
 //   row (a markup): { id, s: its sheet's id, no: pay item or '', name, k: 'len' | 'area' | 'vol' | 'count' | '',
-//     v, u: measured value and unit (pay: 1: v is in the pay item's own unit), to: its copy on the new
-//     sheet, in: month installed, x: why it isn't counted, d: 1 at a doubtful scale, g: its shape }
+//     v, u: measured value and unit (pay: 1: v was typed, u is its pay item's unit then), to: its copy on the new
+//     sheet, rd: 1 when its name was redacted, in: month installed, x: why it isn't counted, d: 1 at a doubtful scale, g: its shape }
 // Anything in it this version doesn't know is kept as it is. It's never changed in place (Undo keeps it).
 import { PDFDocument, StandardFonts, rgb } from '../vendor/pdf-lib.esm.min.js';
 import { sanitizeText } from './fonts.js';
-import { toPayUnit } from './units.js';
+import { toPayUnit, betweenPayUnits } from './units.js';
 import { money, qtyText } from './estimate.js';
 import { wrap } from './summary.js';
 
 export const emptyPlan = () => ({ v: 1, limit: null, list: [] });
+// What a file holds, checked: null when there's none, undefined when it isn't as this version knows it
+// (damaged, or from a later version): then it's left in the file as it is, and nothing is added to it.
 export function cleanPlan(p) {
-  if (!p || typeof p !== 'object' || !Array.isArray(p.list)) return null;
-  const rows = (r) => (Array.isArray(r) ? r.filter((x) => x && typeof x === 'object') : []);
-  return {
-    ...p, limit: Number.isFinite(p.limit) ? p.limit : null,
-    list: p.list.filter((c) => c && typeof c.id === 'string').map((c) => ({
-      ...c, sheets: rows(c.sheets), before: rows(c.before), after: c.after && Array.isArray(c.after.rows) ? { ...c.after, rows: rows(c.after.rows) } : null,
-      work: c.work && typeof c.work === 'object' ? c.work : {}, extra: rows(c.extra),
-    })),
-  };
+  if (p == null) return null;
+  const obj = (x) => !!x && typeof x === 'object' && !Array.isArray(x);
+  const rows = (r) => Array.isArray(r) && r.every(obj);
+  const good = (c) => obj(c) && typeof c.id === 'string' && rows(c.sheets) && rows(c.before) && (c.after == null || (obj(c.after) && rows(c.after.rows)))
+    && (c.work == null || obj(c.work)) && (c.extra == null || rows(c.extra)) && (c.prices == null || rows(c.prices));
+  if (!obj(p) || (p.v ?? 1) !== 1 || !Array.isArray(p.list) || !p.list.every(good)) return undefined;
+  return { ...p, limit: Number.isFinite(p.limit) ? p.limit : null, list: p.list.map((c) => ({ ...c, after: c.after || null, work: c.work || {}, extra: c.extra || [] })) };
 }
-// Pages moved or taken out in another app, or an older PlanMark: each change's sheets are found again by
-// the markups they had (only when the page it names has none of them).
+// As it's written in a PDF: with the page count, and a few of the markups on each sheet's pages, so that
+// pages another app (or an older PlanMark) moved are found again. followPages takes them off.
+export function withPages(plan, items, pageCount) {
+  const on = (page) => (Number.isInteger(page) ? items.filter((it) => it.page === page).slice(0, 40).map((it) => it.id) : []);
+  return { ...plan, pages: pageCount, list: plan.list.map((c) => ({ ...c, sheets: c.sheets.map((x) => ({ ...x, on: on(x.page), onOld: on(x.old) })) })) };
+}
+// A page that's still where it was is left there. Else the one with the markups it had is it; when none
+// of them are left and pages came or went, nobody knows which it is now: null, never a guess.
 export function followPages(plan, items, pageCount) {
-  if (!plan?.list.length) return plan;
+  if (!plan) return plan;
   const at = new Map(items.map((it) => [it.id, it.page]));
-  const find = (page, ids) => {
+  const { pages, ...rest } = plan;
+  const find = (page, on, more) => {
     if (!Number.isInteger(page)) return page;
-    const n = new Map();
-    for (const id of ids) if (at.has(id)) n.set(at.get(id), (n.get(at.get(id)) || 0) + 1);
-    if (!n.size || n.has(page)) return page < pageCount ? page : null;
-    return [...n].sort((a, b) => b[1] - a[1])[0][0];
+    const places = (ids) => { const n = new Map(); for (const id of ids) if (at.has(id)) n.set(at.get(id), (n.get(at.get(id)) || 0) + 1); return n; };
+    const top = (n) => [...n].sort((a, b) => b[1] - a[1])[0][0];
+    const was = places(on || []);
+    if (was.has(page)) return page;
+    if (was.size) return top(was);
+    const n = places(more);
+    if (n.has(page)) return page;
+    if (n.size && pages !== pageCount) return top(n);
+    return page < pageCount && (pages === undefined || pages === pageCount) ? page : null;
   };
   return {
-    ...plan, list: plan.list.map((c) => ({
-      ...c, sheets: c.sheets.map((x) => {
+    ...rest, list: plan.list.map((c) => ({
+      ...c, sheets: c.sheets.map(({ on, onOld, ...x }) => {
         const mine = c.before.filter((r) => r.s === x.id);
-        return { ...x, page: find(x.page, mine.map((r) => r.to ?? (c.how === 'now' ? r.id : null))), old: find(x.old, mine.map((r) => r.id)) };
+        return { ...x, page: find(x.page, on, mine.map((r) => r.to ?? (c.how === 'now' ? r.id : null))), old: find(x.old, onOld, mine.map((r) => r.id)) };
       }),
     })),
   };
@@ -71,7 +83,7 @@ const workUnit = (r) => ({ len: METRIC.test(r.u) ? 'M' : 'LF', area: METRIC.test
 // Work with no bid item goes by its kind and name (on an item that isn't in the list: by that too).
 const workName = (r) => (key(r.no) ? `Item ${r.no} (not in Pay Items): ${r.name}` : r.name);
 export const workKey = (r) => `${r.k}|${workUnit(r)}|${workName(r)}`;
-const qtyIn = (r, unit) => (r.x ? null : r.pay ? r.v : toPayUnit(r.v, r.u, unit)); // null: can't be counted there
+const qtyIn = (r, unit) => (r.x ? null : r.pay ? betweenPayUnits(r.v, r.u, unit) : toPayUnit(r.v, r.u, unit)); // null: can't be counted there
 
 // Pairs the old sheets' rows with the new ones': [[before or null, after or null]]. By the copy each was
 // given, then (sheets matched later on) by the same item, name and quantity, then one left of a kind.
@@ -101,7 +113,11 @@ export function pairRows(before, after) {
 }
 // A markup put on a pay item only after the new sheet went in: its old one counts there too (it was the
 // same work, not on an item yet). One that had an item keeps it: moved to another, that's a change.
-const adopted = (pairs) => pairs.map(([b, a]) => (b && a && !key(b.no) && key(a.no) ? [{ ...b, no: a.no, ...(b.k ? {} : { v: a.v, u: a.u, pay: a.pay, x: a.x }) }, a] : [b, a]));
+const adopted = (pairs) => pairs.map(([b, a]) => {
+  if (!b || !a) return [b, a];
+  if (!b.rd !== !a.rd) { if (b.rd) b = { ...b, name: a.name }; else a = { ...a, name: b.name }; } // (redacted on one of its two sheets only: still the same work)
+  return !key(b.no) && key(a.no) ? [{ ...b, no: a.no, ...(b.k ? {} : { v: a.v, u: a.u, pay: a.pay, x: a.x }) }, a] : [b, a];
+});
 
 // What one change does to each pay item and to work with no bid item.
 function sums(change, rows, list) {
@@ -122,9 +138,11 @@ function sums(change, rows, list) {
     if (r.pay && !r.k) { skipped.noqty++; return; }
     const unit = workUnit(r);
     if (!unit) { skipped.unit++; return; }
+    const q = qtyIn(r, unit);
+    if (q == null) { skipped.unit++; return; }
     const k = workKey(r);
     if (!work.has(k)) work.set(k, { key: k, name: workName(r), unit, before: 0, after: 0 });
-    work.get(k)[side] += toPayUnit(r.v, r.u, unit) ?? 0;
+    work.get(k)[side] += q;
   };
   for (const [b, a] of pairs) { if (b) add(b, 'before'); if (a) add(a, 'after'); }
   return { pairs, items, work, skipped };
@@ -139,13 +157,15 @@ export function planFigures(change, rows, list, plan) {
   const at = plan.list.findIndex((c) => c.id === change.id);
   const first = (c, i) => !change.ok || c.ok < change.ok || (c.ok === change.ok && i < at);
   const earlier = new Map();
+  const mixed = new Map(); // item -> the unit an earlier change was in, when that can't be added up with the item's unit now
   const prior = plan.list.filter((c, i) => c.id !== change.id && c.ok && c.after && first(c, i));
   for (const c of prior) {
     for (const [k, e] of sums(c, c.after.rows, c.prices || list).items) {
       const now = S.items.get(k)?.item;
       const d = r2(e.after) - r2(e.before);
-      // (in the item's unit as it is now, if someone changed it since)
-      if (now && d) earlier.set(k, (earlier.get(k) || 0) + d);
+      if (!now || !d) continue;
+      const q = betweenPayUnits(d, e.item.unit, now.unit); // (the item's unit can have been changed since)
+      if (q == null) mixed.set(k, e.item.unit || 'no unit'); else earlier.set(k, (earlier.get(k) || 0) + q);
     }
   }
   const L = isNum(plan.limit) ? Number(plan.limit) : null;
@@ -158,11 +178,11 @@ export function planFigures(change, rows, list, plan) {
     const price = isNum(p.price) ? Number(p.price) : null;
     const bid = isNum(p.qty) ? Number(p.qty) : null;
     const prev = r2(earlier.get(k) || 0);
-    const total = bid == null ? null : r2(bid + prev + d);
+    const total = bid == null || mixed.has(k) ? null : r2(bid + prev + d);
     const hi = bid * (1 + L / 100); const lo = bid * (1 - L / 100);
-    const past = bid && L != null ? (total > hi + 1e-6 ? r2(total - hi) : total < lo - 1e-6 ? r2(total - lo) : 0) : 0;
+    const past = bid && total != null && L != null ? (total > hi + 1e-6 ? r2(total - hi) : total < lo - 1e-6 ? r2(total - lo) : 0) : 0;
     lines.push({ no: p.no, desc: p.desc || '', unit: p.unit || '', price, before, after, change: d, amount: price == null ? null : cents(d * price),
-      bid, earlier: prev, total, pct: bid ? (total / bid) * 100 : null, past, limit: past > 0 ? hi : past < 0 ? lo : null, over: after + 0.005 < r2(e.installed) ? r2(e.installed) : 0 });
+      bid, earlier: prev, total, pct: bid && total != null ? (total / bid) * 100 : null, mixed: mixed.get(k) || '', past, limit: past > 0 ? hi : past < 0 ? lo : null, over: after + 0.005 < r2(e.installed) ? r2(e.installed) : 0 });
   }
   const work = [];
   for (const w of S.work.values()) {
@@ -183,6 +203,7 @@ export function planFigures(change, rows, list, plan) {
   const open = [
     counted.some((w) => w.amount == null) && say(counted.filter((w) => w.amount == null).length, 'kind of work with no agreed price', 'kinds of work with no agreed price'),
     noPrice && say(noPrice, 'pay item with no unit price', 'pay items with no unit price'),
+    lines.some((l) => l.mixed && l.bid) && `${say(lines.filter((l) => l.mixed && l.bid).length, 'item', 'items')} that can't be checked against the bid (its unit was changed)`,
     lines.some((l) => l.past) && `${say(lines.filter((l) => l.past).length, 'item', 'items')} past the contract's ${L}% limit`,
   ].filter(Boolean);
   const s = S.skipped;
@@ -191,6 +212,7 @@ export function planFigures(change, rows, list, plan) {
     s.unit && `${say(s.unit, 'markup was', 'markups were')} measured in another unit than ${s.unit === 1 ? 'its' : 'their'} pay item and ${s.unit === 1 ? 'isn\'t' : 'aren\'t'} counted.`,
     s.noqty && `${say(s.noqty, 'markup has', 'markups have')} no quantity typed and ${s.noqty === 1 ? 'isn\'t' : 'aren\'t'} counted.`,
     s.unsure && `${say(s.unsure, 'AI markup was', 'AI markups were')} still waiting for review and ${s.unsure === 1 ? 'isn\'t' : 'aren\'t'} counted.`,
+    ...lines.filter((l) => l.mixed && l.bid).map((l) => `Item ${l.no}: an earlier approved change was in ${l.mixed} and the item is in ${l.unit || 'no unit'} now, so its new total can't be worked out here.`),
     ...lines.filter((l) => l.over).map((l) => `Item ${l.no}: ${qtyText(l.over)} ${l.unit} was already installed, more than the new quantity.`),
     ...change.sheets.filter((x) => x.bad).map((x) => `${x.name}: the quantities before the change couldn't be read.`),
   ].filter(Boolean);
@@ -212,7 +234,7 @@ function measuredOf(change, S) {
     const line = (row) => {
       const e = key(row.no) && S.items.get(key(row.no));
       const unit = e ? e.item.unit : workUnit(row);
-      return { no: row.no, unit, q: e ? qtyIn(row, unit) : toPayUnit(row.v, row.u, unit) };
+      return { no: row.no, unit, q: qtyIn(row, unit) };
     };
     // (moved to another pay item: gone from the one, new on the other)
     const parts = b && a && key(b.no) !== key(a.no) ? [[b, null], [null, a]] : [[b, a]];
@@ -237,19 +259,37 @@ function measuredOf(change, S) {
   return out;
 }
 
-// A redaction takes what's kept of the markups under it too: their names and shapes, before and after.
-// The quantities stay. byPage: page -> [{ rect }].
-export function redactPlan(plan, byPage) {
+// A redaction takes what's kept of the markups under it too: their names and shapes, before and after, and
+// the name in what their work goes by (workKey), with anything typed over it. Quantities and prices stay.
+// byPage: page -> [{ rect }]. names: the Subjects still on markups in the PDF (their work keeps its prices
+// under its own name too).
+export function redactPlan(plan, byPage, names = new Set()) {
   const hit = (r, page) => r.g && (byPage.get(page) || []).some(({ rect: q }) => {
     const xs = r.g.p.map((p) => p[0]); const ys = r.g.p.map((p) => p[1]);
     return Math.min(...xs) <= q[2] && Math.max(...xs) >= q[0] && Math.min(...ys) <= q[3] && Math.max(...ys) >= q[1];
   });
-  const clean = (rows, pages) => rows.map((r) => (pages.get(r.s)?.some((p) => hit(r, p)) ? (({ g, ...x }) => ({ ...x, name: 'Redacted' }))(r) : r));
   return {
     ...plan, list: plan.list.map((c) => {
       // (the old sheet's markups sit in the same place on the new one)
       const pages = new Map(c.sheets.map((x) => [x.id, [x.old, x.page].filter(Number.isInteger)]));
-      return { ...c, before: clean(c.before, pages), after: c.after && { ...c.after, rows: clean(c.after.rows, pages) } };
+      const all = [...c.before, ...(c.after?.rows || [])];
+      const gone = new Set(all.filter((r) => pages.get(r.s)?.some((p) => hit(r, p))));
+      if (!gone.size) return c;
+      // One new name for each name taken out, so that two kinds of work don't become one.
+      const used = new Set(all.map((r) => r.name));
+      const to = new Map();
+      for (const r of gone) if (!r.rd && !to.has(r.name)) { let n = 1; let name = 'Redacted'; while (used.has(name)) name = `Redacted ${++n}`; used.add(name); to.set(r.name, name); }
+      const clean = (r) => (gone.has(r) ? (({ g, ...x }) => ({ ...x, name: to.get(r.name) || r.name, rd: 1 }))(r) : r);
+      const work = { ...c.work };
+      const stay = new Set(all.filter((r) => !gone.has(r)).map(workKey));
+      for (const r of gone) {
+        const k = workKey(r); const k2 = workKey(clean(r));
+        if (k === k2 || !Object.hasOwn(c.work, k)) continue;
+        const { desc, ...money1 } = c.work[k];
+        work[k2] = money1;
+        if (!stay.has(k) && !names.has(r.name)) delete work[k];
+      }
+      return { ...c, work, before: c.before.map(clean), after: c.after && { ...c.after, rows: c.after.rows.map(clean) } };
     }),
   };
 }
@@ -345,8 +385,8 @@ export async function planChangePdf({ change, fig, meta, pics, colors }) {
   if (bid.length) {
     page('C. Check against the bid quantities', 'Where each item would end up if everything still on the plans is built');
     table([['Item', M + 4, 'l', 32], ['Description', 78, 'l', 158], ['Unit', 242, 'l', 30], ['Bid quantity', 335, 'r', 65], ['Earlier changes', 420, 'r', 80], ['This change', 490, 'r', 65], ['New total', 555, 'r', 60], ['% of bid', 615, 'r', 55], ['', 632, 'l', W - M - 632]],
-      bid.map((l) => [l.no, l.desc, l.unit, qtyText(l.bid), l.earlier ? signedQty(l.earlier) : '0', signedQty(l.change), qtyText(l.total), { s: `${l.pct.toFixed(1)}%`, col: l.past ? AMB : INK, b: !!l.past },
-        fig.limit == null ? '' : l.past ? { s: `${qtyText(Math.abs(l.past))} ${l.unit} past ${+(l.past > 0 ? 100 + fig.limit : 100 - fig.limit).toFixed(2)}%`, col: AMB, b: true } : { s: `within ${fig.limit}%`, col: SOFT }]), { rh: 19 });
+      bid.map((l) => [l.no, l.desc, l.unit, qtyText(l.bid), l.earlier ? signedQty(l.earlier) : '0', signedQty(l.change), l.total == null ? '?' : qtyText(l.total), { s: l.pct == null ? '?' : `${l.pct.toFixed(1)}%`, col: l.past ? AMB : INK, b: !!l.past },
+        l.mixed ? { s: `earlier change in ${l.mixed}`, col: AMB } : fig.limit == null ? '' : l.past ? { s: `${qtyText(Math.abs(l.past))} ${l.unit} past ${+(l.past > 0 ? 100 + fig.limit : 100 - fig.limit).toFixed(2)}%`, col: AMB, b: true } : { s: `within ${fig.limit}%`, col: SOFT }]), { rh: 19 });
     y -= 12;
     for (const l of bid.filter((x) => x.past)) { room(50); t(M, y, `Item ${l.no}${l.desc ? `, ${l.desc}` : ''}`, { z: 10.5, b: true, col: AMB, w: W - 2 * M }); y -= 16; para(M, limitText(l, fig.limit), W - 2 * M); y -= 8; }
     title('How this page is worked out', INK, 10.5);

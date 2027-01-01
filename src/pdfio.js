@@ -21,6 +21,7 @@ import { UNIT_IN, displayBaseUnit, AREA_UNITS, VOLUME_UNITS, areaKey, SCALE_PRES
 import { labelSizeOf, cloudSizeOf, cloudTipsAt, markerScale, cloudNames, measureEnds, setMeasureEnds, primitives, primPoints, stampFrame, borderDash, linePatternOf, patternLines, padOf, lineHeightOf, isTextBox, textFont, textRuns, setTextRuns, textBoxLeaders, textBoxLeaderLines, turnedTextBox, setKeptLookSource, setLineTypeReader, keptAssetOf, textTurns, legendRows, legendTotals, legendAllRows, linkVisible, subjectOf, dimGeom, symbolPieces, symbolFromPieces, PART_DROP, hatchId, FILL_PATTERNS, BLUEBEAM_SHAPES, LINE_FADES, ownBoxShape, boxShapePieces } from './shapes.js';
 import { BUILTIN_TILES, tilePattern, specFromTile, specId, cleanSpec, clipSpec } from './hatch.js';
 import { measureInfo, TYPE_NAMES, oldSheets, setPageCount } from './measure.js';
+import { withPages } from './planchange.js';
 import { bbox, expand, normRect, uid, frameMatrix, applyM, bentPoints, bendArc, bendThrough, hasBends, FINE_ARC } from './geometry.js';
 import { sanitizeText, textWidth, FACE_NAMES, installedFontsReady, loadFace, markUnusable, coverageRuns, fontProblem, familyOfPs, installedFamily, loadFallback } from './fonts.js';
 import '../vendor/fontkit.umd.min.js'; // (installed fonts in text boxes: embedded with just the letters used)
@@ -2783,7 +2784,7 @@ export async function exportPdf(baseBytes, items, { getAsset, layers, layerState
   // Stitching (regions and match lines on the sheets): kept while there is any.
   if (stitch?.regions?.length || stitch?.lines?.length) doc.catalog.set(PDFName.of('PMStitch'), hexText(JSON.stringify(stitch)));
   else if (stitch) doc.catalog.delete(PDFName.of('PMStitch'));
-  if (planChanges?.list?.length || planChanges?.limit != null) doc.catalog.set(PDFName.of('PMPlanChanges'), hexText(JSON.stringify(planChanges)));
+  if (planChanges?.list?.length || planChanges?.limit != null) doc.catalog.set(PDFName.of('PMPlanChanges'), hexText(JSON.stringify(withPages(planChanges, items, pages.length))));
   else if (planChanges !== undefined) doc.catalog.delete(PDFName.of('PMPlanChanges'));
   const toWrite = writeMarkupAnnots(doc, res, items, layerRefs, { bbOrder, columnData, add: (page, ref) => page.node.addAnnot(ref) });
   await applyForm(doc, items.filter((it) => it.type === 'field'), formValues, getFont);

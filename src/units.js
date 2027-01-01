@@ -241,6 +241,16 @@ export function toPayUnit(value, unit, payUnit) {
   return (value * m[1]) / p[1];
 }
 
+// A quantity in one pay unit, in another: null when they can't convert (LF and SF, or a unit not known here).
+export function betweenPayUnits(value, from, to) {
+  const key = (u) => payUnitKey(u).replace(/\s+/g, '');
+  if (!Number.isFinite(value)) return null;
+  if (key(from) === key(to)) return value;
+  const [a, b] = [from, to].map((u) => PAY_UNITS[payUnitKey(u)] || PAY_UNITS[key(u)]);
+  if (a && b) return a[0] === b[0] ? (value * a[1]) / b[1] : null;
+  return payUnitKind(from) && payUnitKind(from) === payUnitKind(to) ? value : null; // (LS and LUMP SUM)
+}
+
 // Decimals a total in this unit shows (the Markups List's totals), as its measurements do.
 export function unitDigits(u) {
   if (u === 'ea') return 0; // (a count is whole)
