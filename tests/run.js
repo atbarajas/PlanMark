@@ -4,7 +4,7 @@
 // They exercise the file code directly (no clicking): opening and saving, every markup type,
 // measurements, password-protected PDFs, redaction, headers & footers and page changes.
 import * as pdfjsLib from '../vendor/pdf.min.mjs';
-import { applyOutsideEdits, collapseSymbols, backgroundFromAppearance, importPdf, exportPdf, editForeign, listForeign, takeForeign, measureScaleOf, combinePdfs, contentLayerNames, readState, readLayerProps, withLayerStates, statusState, isoDate as pdfDateIso, upgradeItem, flattenItems, unflattenPages, countFlattened, flattenForm, printPdf, contentUses, parentTreeWork, payDataIn, matchLayers } from '../src/pdfio.js';
+import { applyOutsideEdits, collapseSymbols, ownIds, keptLookShown, backgroundFromAppearance, importPdf, exportPdf, editForeign, listForeign, takeForeign, measureScaleOf, combinePdfs, contentLayerNames, readState, readLayerProps, withLayerStates, statusState, isoDate as pdfDateIso, upgradeItem, flattenItems, unflattenPages, countFlattened, flattenForm, printPdf, contentUses, parentTreeWork, payDataIn, matchLayers } from '../src/pdfio.js';
 import { md5, rc4, aesCbc, decryptPdf, encryptPdf, protectPdf, checkOwnerPassword, newSecurity, permissionBits, permissionChoices } from '../src/crypt.js';
 import { calOfItems, pasteGeometry, realPasteAt, pasteMap } from '../src/pastecal.js';
 import { withRotations, paperUnit, realLength } from '../src/measure.js';
@@ -3663,6 +3663,120 @@ test('a file with a 24-point count reopens with the points in one markup (split 
   splitCounts(back, newId);
   eq(back.filter((i) => i.type === 'count').length, 24, 'split on opening');
   eq(JSON.stringify(countTotals(back)), JSON.stringify(before), 'total the same');
+});
+
+// A page copied in another app brings its markups' names along: the same ids twice in one PDF.
+const withPageCopied = async (bytes) => {
+  const doc = await PDFDocument.load(bytes);
+  const [pg] = await doc.copyPages(doc, [0]);
+  doc.addPage(pg);
+  return doc.save();
+};
+test('a page copied in another app: each markup gets an id of its own, the same every time, and keeps it when saved', async () => {
+  const box = (id, extra) => base('rect', { id, rect: [100, 100, 200, 160], ...extra });
+  const items = [
+    base('measure', { id: 'pipe', pts: [[100, 300], [200, 300]], subject: 'Pipe', comment: 'Mine' }), box('box'),
+    base('legend', { id: 'lg', rect: [300, 300, 400, 400], scope: 'all', only: ['pipe'], onlyOut: ['box'] }),
+  ];
+  const file = await withPageCopied(await exportPdf(await fetchBytes('../samples/form-test.pdf'), items));
+  const r = await importPdf(file, color);
+  const a = r.items;
+  const ids = a.map((i) => i.id);
+  eq(new Set(ids).size, ids.length, `all different: ${ids}`);
+  const pipes = a.filter((i) => i.subject === 'Pipe');
+  eq(pipes.map((i) => i.id), ['pipe', 'pipe~copy2'], 'the first in the file keeps it');
+  ok(pipes[0].page < pipes[1].page && pipes[1].comment === 'Mine', 'the copy is the one on the copied page, with all it had');
+  eq((await importPdf(file, color)).items.map((i) => i.id), ids, 'opened on another computer: the same ids');
+  for (const lg of a.filter((i) => i.type === 'legend')) eq([lg.only, lg.onlyOut], [['pipe', 'pipe~copy2'], ['box', 'box~copy2']], 'a legend of picked markups still has both');
+  const again = (await roundTrip(r.bytes, a)).items;
+  eq(again.map((i) => i.id).sort(), [...ids].sort(), 'saved and opened again: the same ids');
+});
+test('a page copied in another app, then certified for form fill-in only: saving its form leaves every markup as the file has it', async () => {
+  const at = { created: '2026-12-01T10:00:00Z' };
+  const part = { page: 0, color: '#000000', width: 1 };
+  const items = [
+    { ...at, id: 'v', type: 'viewport', page: 0, rect: [20, 20, 200, 90], name: 'Plan', color: '#868e96', scale: { inchesPerPt: 300 / 72, display: 'ft', label: '1" = 25\'' } },
+    base('measure', { ...at, id: 'pipe', pts: [[100, 300], [200, 300]], subject: 'Pipe', comment: 'Pay pipe~copy2, not pipe~copy2-l0', author: 'pipe~copy2' }),
+    base('callout', { ...at, id: 'note', rect: [300, 100, 400, 140], text: 'See pipe~copy2', fontSize: 10, leaders: [{ id: 'a', tip: [250, 200] }] }),
+    base('count', { ...at, id: 'hy', name: 'Hydrant', pts: [[50, 50], [80, 80]] }),
+    base('cloudplus', { ...at, id: 'cl', rect: [300, 200, 400, 240], text: 'Revised', fontSize: 10, leaders: [], pts: [[100, 200], [200, 200], [200, 260], [100, 260]] }),
+    base('rect', { ...at, id: 'asked', rect: [420, 100, 480, 160], replies: [{ id: 'pipe~copy2', author: 'Pat', date: at.created, text: 'Is this the 8 inch?' }, { id: 'pipe~copy2-l0', author: 'Sam', date: at.created, text: 'Yes' }] }), // (replies from another app, named as it likes)
+    { ...at, id: 'sy', type: 'symbol', page: 0, rect: [100, 100, 140, 120], box: [40, 20], from: [1, 0, 0, 1, 100, 120], fromRot: 0, opacity: 1, subject: 'Sign', parts: [{ ...part, type: 'rect', rect: [100, 100, 140, 120] }, { ...part, type: 'line', pts: [[100, 100], [140, 120]] }] },
+    base('legend', { ...at, id: 'lg', rect: [300, 300, 400, 400], scope: 'page', only: ['pipe'] }),
+  ];
+  const two = await PDFDocument.load(await withPageCopied(await exportPdf(await fetchBytes('../samples/form-test.pdf'), items)));
+  { const pg = two.getPages().at(-1); for (const a of pg.node.lookup(PDFName.of('Annots')).asArray()) two.context.lookup(a).set(PDFName.of('P'), pg.ref); } // (each on the page it's on, as other apps write it)
+  two.getPages()[0].node.addAnnot(two.context.register(two.context.obj({ Type: 'Annot', Subtype: 'Text', Rect: [10, 10, 30, 30], NM: PDFString.of('theirs'), T: PDFString.of('Pat'), Contents: PDFString.of('Reference pipe~copy2 for payment') }))); // (another app's note)
+  const file = await signFile(await two.save(), { lock: 'certify2' });
+  const r = await importPdf(file, color);
+  ok(r.renamed.size >= 5, `repeats: ${[...r.renamed.keys()]}`);
+  // Each page's markups: their names, groups and PlanMark's data (and, on the first page, the file's own objects).
+  const annots = async (bytes) => {
+    const d = await PDFDocument.load(bytes, { updateMetadata: false });
+    const say = (v) => v?.decodeText?.() ?? String(v);
+    return d.getPages().map((p, n) => p.node.lookup(PDFName.of('Annots')).asArray().map((r) => [n ? '' : String(r), ...['NM', 'GroupNesting', 'PMOf', 'PMData', 'PMSig', 'T', 'Contents', 'RC'].map((k) => say(d.context.lookup(r).get(PDFName.of(k))))].join(' ')).sort());
+  };
+  const scales = async (bytes) => (await PDFDocument.load(bytes, { updateMetadata: false })).getPages().map((p) => p.node.lookup(PDFName.of('VP')).asArray().map((_, n) => { const d = p.node.lookup(PDFName.of('VP')).lookup(n); return ['NM', 'PMData', 'Name'].map((k) => d.get(PDFName.of(k))?.decodeText()).join(' '); }).join());
+  const save = async (more) => appendChanges(file, await exportPdf(r.bytes, r.items, { looks: r.looks, formValues: { Inspector: 'Filled in' }, ...more }));
+  const kept = await save({ idsAsWere: r.renamed });
+  eq(await annots(kept), await annots(file), 'every markup is as the file has it, on both pages');
+  eq(await scales(kept), await scales(file), 'and so is every viewport');
+  eq((await PDFDocument.load(kept)).getForm().getTextField('Inspector').getText(), 'Filled in');
+  ok((await annots(await save({})))[1].join() !== (await annots(file))[1].join(), '(with the new ids they would be changed)');
+  eq((await checks(kept)).map((g) => g.ok), [true]);
+  const now = (await importPdf(kept, color)).items;
+  eq(now.map((i) => i.id), r.items.map((i) => i.id), 'opened again: the same ids as now');
+  const replies = (list) => list.filter((i) => i.replies).map((i) => i.replies.map((q) => [q.id, q.author, q.text].join(' ')));
+  eq(replies(now), replies(r.items), 'and every reply');
+  eq(replies(now)[0], ['pipe~copy2 Pat Is this the 8 inch?', 'pipe~copy2-l0 Sam Yes'], 'as written');
+});
+test('a PDF whose markups came with the same ids says so once it has new ones, also when the copies are gone', async () => {
+  const file = await withPageCopied(await exportPdf(await fetchBytes('../samples/form-test.pdf'), [base('rect', { id: 'box', rect: [100, 100, 200, 160] })]));
+  const r = await importPdf(file, color);
+  eq([r.renamed.size, r.idsGiven], [1, true]);
+  const saved = await importPdf(await exportPdf(r.bytes, r.items, { idsGiven: true }), color);
+  eq([saved.renamed.size, saved.idsGiven], [0, true]);
+  const less = await importPdf(await exportPdf(saved.bytes, saved.items.filter((i) => i.id === 'box')), color);
+  eq([less.items.length, less.idsGiven], [1, true]);
+  eq((await PDFDocument.load(await exportPdf(r.bytes, r.items, { idsAsWere: r.renamed, idsGiven: true }))).catalog.has(PDFName.of('PMIdsGiven')), false, 'not where the ids are left as they were');
+});
+test('a PDF certified for form fill-in only, with a name like a given one but each just once: filling its form adds nothing to the catalog', async () => {
+  const made = await PDFDocument.load(await exportPdf(await fetchBytes('../samples/form-test.pdf'), [base('rect', { id: 'box~copy2', rect: [100, 100, 200, 160] })]));
+  const file = await signFile(await made.save(), { lock: 'certify2' });
+  const r = await importPdf(file, color);
+  eq([r.renamed.size, r.idsGiven], [0, false]);
+  const keys = async (bytes) => (await PDFDocument.load(bytes, { updateMetadata: false })).catalog.keys().map(String).sort();
+  const filled = await appendChanges(file, await exportPdf(r.bytes, r.items, { looks: r.looks, idsGiven: r.idsGiven, formValues: { Inspector: 'Filled in' } }));
+  eq((await PDFDocument.load(filled)).getForm().getTextField('Inspector').getText(), 'Filled in');
+  eq(await keys(filled), await keys(file));
+});
+test('a page copied with a symbol of your own: its copy gets the same id every time, and a legend that picked it has both', async () => {
+  const sym = { id: 'sy', type: 'symbol', page: 0, rect: [100, 100, 140, 120], box: [40, 20], from: [1, 0, 0, 1, 100, 120], fromRot: 0, opacity: 1, subject: 'Sign', parts: [
+    { type: 'rect', rect: [100, 100, 140, 120], color: '#000000', width: 1 }, { type: 'line', pts: [[100, 100], [140, 120]], color: '#000000', width: 1 }] };
+  const file = await withPageCopied(await exportPdf(await fetchBytes('../samples/form-test.pdf'), [sym, base('legend', { id: 'lg', rect: [300, 300, 400, 400], scope: 'all', only: ['sy'] })]));
+  const one = (await importPdf(file, color)).items;
+  const two = (await importPdf(file, color)).items;
+  eq(one.filter((i) => i.type === 'symbol').map((i) => i.id), ['sy', 'sy~copy2']);
+  eq(two.map((i) => i.id), one.map((i) => i.id), 'the same on another computer');
+  eq(one.find((i) => i.id === 'lg').only, ['sy', 'sy~copy2']);
+});
+test('a page copied with a text box in a font that isn\'t here: each copy keeps its own drawing', async () => {
+  const { useInstalledFonts } = await import('../src/fonts.js');
+  const box = (page, text) => base('text', { id: 'tb', page, rect: [60, 220, 260, 250], text, fontSize: 10, leaders: [], fill: null, width: 0, font: 'fam:Tinos' });
+  const blank = await PDFDocument.create();
+  blank.addPage([600, 800]); blank.addPage([600, 800]);
+  await useInstalledFonts(TINOS, tinosFile);
+  let out;
+  try { out = await exportPdf(await blank.save(), [box(0, 'First words'), box(1, 'Other words')]); } finally { await useInstalledFonts([], null); }
+  const r = await importPdf(out, color);
+  const shown = r.items.map((it) => keptLookShown(r.looks, it)?.asset);
+  ok(shown.length === 2 && shown[0] && shown[1] && shown[0] !== shown[1], 'both, each its own: ' + JSON.stringify([shown, [...r.looks.byId.keys()], r.items.map((i) => i.id)]));
+});
+test('ids of their own: a name that\'s taken isn\'t given out, and a file without repeats is left as it is', () => {
+  const list = ['a', 'a~copy2', 'a', 'a', 'b'].map((id) => ({ id, type: 'rect' }));
+  eq([...ownIds(list)], [['a~copy2~', 'a'], ['a~copy3', 'a']]);
+  eq(list.map((i) => i.id), ['a', 'a~copy2', 'a~copy2~', 'a~copy3', 'b']);
+  eq(ownIds(list).size, 0, 'nothing left to name');
 });
 
 test('flattening with no layers given keeps a file\'s hidden markup layer hidden', async () => {
