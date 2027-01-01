@@ -87,6 +87,24 @@ const same = (a, b, what) => { const ok = JSON.stringify(a) === JSON.stringify(b
       await t.add(r('C-101', 0)); await t.add(r('C-101', 2, 1));
       same(await t.state(), [['C-101', '0', 0, 1], ['C-101', '1', 0, 1], ['C-101', '2', 0, 0]], 'two at once: both old ones are stamped');
     },
+    // An old sheet certified against markups: the new one is added, and the old file isn't touched.
+    certified: async () => {
+      const t = await open('certified');
+      const old = Buffer.from(await t.page.evaluate(async (text) => {
+        const S = await import('/src/sign.js');
+        const host = async (m) => (await (await fetch('/__host', { method: 'POST', body: JSON.stringify(m) })).json()).result;
+        const b64 = (u) => btoa(Array.from(u, (c) => String.fromCharCode(c)).join(''));
+        let ids = await host({ cmd: 'idList' });
+        if (!ids.length) { await host({ cmd: 'idCreate', name: 'Test Engineer' }); ids = await host({ cmd: 'idList' }); }
+        const prep = await S.prepareSignature(new TextEncoder().encode(text), { page: 0, rect: [40, 540, 200, 590], name: 'Test Engineer', look: { lines: ['Signed'] }, lock: 'certify2' });
+        const { cms } = await host({ cmd: 'sign', id: ids[0].id, data: b64(prep.toSign) });
+        return [...S.fillSignature(prep, Uint8Array.from(atob(cms), (c) => c.charCodeAt(0)))];
+      }, pdf([['C-101', 0]])));
+      await t.add({ 'C-101 Rev 0.pdf': old }); await t.add(r('C-101', 1));
+      same(await t.state(), [['C-101', '0', 0, 0], ['C-101', '1', 0, 0]], 'a certified old sheet isn\'t stamped, and the new one is added');
+      same(fs.readFileSync(path.join(t.dir, 'C-101 Rev 0.pdf')).equals(old), true, 'its file is as it was');
+      same(/not stamped, as it would break the signature: C-101 Rev 0/.test(await t.page.$eval('#hint', (h) => h.textContent)), true, 'and it says so');
+    },
     twoMerged: async () => {
       const t = await open('twoMerged');
       await t.add(r('C-101', 0)); await t.add(r('C-101', 1, 2), merge(t));

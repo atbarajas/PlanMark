@@ -97,6 +97,11 @@ function renumberNew(prevDoc, doc, from) {
   for (const [ref] of ctx.enumerateIndirectObjects()) {
     if (ref.objectNumber < from && !prevDoc.context.lookup(ref)) map.set(ref, PDFRef.of(next++, 0));
   }
+  renumber(doc, map);
+}
+// Gives objects other numbers (map: old ref -> new), everywhere they're named.
+function renumber(doc, map) {
+  const ctx = doc.context;
   if (!map.size) return;
   const fix = (o) => {
     if (o instanceof PDFRef) return map.get(o) || o;
@@ -167,6 +172,71 @@ function undoPageWraps(prevDoc, doc) {
   }
 }
 
+// Whether an object of one reading of a file (bc) is the same as one of another (pc), by what they hold,
+// following references: a save from scratch can give an old number to something new.
+// field: whether the object with this number ("12 0 R") is the same one in both whatever it holds.
+function comparer(bc, pc, field = () => false) {
+  const str = (x) => x instanceof PDFString || x instanceof PDFHexString;
+  // (a page or a layer is the same one whatever its details: those aren't written here)
+  const fixed = (ref) => {
+    const kind = (c) => { const d = c.lookup(ref); return d instanceof PDFDict ? String(d.get(N('Type'))) : ''; };
+    return ['/Page', '/Pages', '/OCG'].includes(kind(pc)) && kind(bc) === kind(pc);
+  };
+  const known = new Set(); // pairs of references found to be the same
+  const same = (a, b) => { // (references one after another, not each inside the last: a long list of bookmarks is a chain)
+    const todo = [], seen = new Set();
+    const eq = (x, y) => {
+      if (x instanceof PDFRef && y instanceof PDFRef) {
+        const k = `${x} ${y}`;
+        if (!known.has(k) && !seen.has(k) && !(String(x) === String(y) && (field(String(y)) || fixed(y)))) { seen.add(k); todo.push([x, y]); }
+        return true;
+      }
+      const [v, w] = [x instanceof PDFRef ? bc.lookup(x) : x, y instanceof PDFRef ? pc.lookup(y) : y];
+      if (str(v) && str(w)) return sameBytes(v.asBytes(), w.asBytes());
+      if (!v || !w) return !v && !w;
+      if (v instanceof PDFDict && w instanceof PDFDict) return v.keys().length === w.keys().length && v.keys().every((k) => w.has(k) && eq(v.get(k), w.get(k)));
+      if (v instanceof PDFArray && w instanceof PDFArray) return v.size() === w.size() && v.asArray().every((q, i) => eq(q, w.get(i)));
+      if (v.constructor !== w.constructor) return false;
+      if (v instanceof PDFRawStream) return sameBytes(v.contents, w.contents) && eq(v.dict, w.dict);
+      return v.dict instanceof PDFDict ? sameBytes(serialize(v), serialize(w)) : v.toString() === w.toString();
+    };
+    if (!eq(a, b)) return false;
+    while (todo.length) { const [x, y] = todo.pop(); if (!eq(bc.lookup(x), pc.lookup(y))) return false; }
+    for (const k of seen) known.add(k);
+    return true;
+  };
+  return { same, fixed };
+}
+
+// A save from scratch leaves PlanMark's markups out of the file and writes them again, so a new object can get
+// the number an old one had. Each is given a number of its own here: an old number then means what it meant.
+function freeOldNumbers(prevDoc, doc, from) {
+  const pc = prevDoc.context, dc = doc.context;
+  const { same, fixed } = comparer(dc, pc);
+  const seen = new Set(), map = new Map();
+  let next = Math.max(from, dc.largestObjectNumber + 1);
+  const isBox = (d) => d instanceof PDFDict && String(d.get(N('Subtype'))) === '/Widget';
+  let pages;
+  try { pages = doc.getPages(); } catch { return; }
+  const todo = pages.flatMap((p) => p.node.lookupMaybe(N('Annots'), PDFArray)?.asArray() || []);
+  while (todo.length) {
+    const v = todo.pop();
+    if (v instanceof PDFRef) {
+      if (seen.has(v)) continue;
+      seen.add(v);
+      const obj = dc.lookup(v);
+      if (obj === undefined || fixed(v) || isBox(obj)) continue;
+      const had = pc.lookup(v) !== undefined;
+      if (had && same(v, v)) continue;
+      if (had) map.set(v, PDFRef.of(next++, 0));
+      todo.push(obj);
+    } else if (v instanceof PDFArray) todo.push(...v.asArray());
+    else if (v instanceof PDFDict) todo.push(...v.values());
+    else if (v?.dict instanceof PDFDict) todo.push(v.dict);
+  }
+  renumber(doc, map);
+}
+
 // A save made from scratch writes every markup out again as new objects, even the ones that didn't
 // change. Saved after a signature, Bluebeam and Foxit list each of those as removed and added again.
 // So a markup that's the same as one already in the file (same /NM, same contents, same appearance)
@@ -176,16 +246,19 @@ function keepSameMarkups(prevDoc, doc) {
   const map = new Map(); // new object number → the file's own ref
   // Whether a (new) and b (the file's) are the same, following references; `pairs` collects the new
   // objects matched to the file's, and is kept only if the whole markup matches.
-  let olderMeasure = false;
+  const whole = (ref) => { const d = dc.lookup(ref); return d instanceof PDFDict && ['/Page', '/Pages', '/OCG', '/Annot'].includes(String(d.get(N('Type')))); };
+  let olderMeasure = false, tried = new Set();
   const same = (a, b, pairs, depth = 0) => {
     if (depth > 60) return false;
     if (a instanceof PDFRef || b instanceof PDFRef) {
       if (!(a instanceof PDFRef && b instanceof PDFRef)) return false;
       if (String(a) === String(b) && pc.lookup(b) !== undefined) return true; // (the same object: a page, say)
       const k = a.objectNumber;
-      if (pairs.has(k) || map.has(k)) return String(pairs.get(k) || map.get(k)) === String(b);
-      if (pc.lookup(a) !== undefined && dc.lookup(a) !== undefined && String(a) !== String(b)) return false; // an object the file has: not new
-      pairs.set(k, b);
+      if (tried.has(`${k} ${b}`)) return true; // (being compared, or the same)
+      const had = pc.lookup(a) !== undefined && dc.lookup(a) !== undefined; // an object the file has: not new
+      if (had && whole(a)) return false; // (another page, layer or markup; a font, say, can be in the file twice)
+      tried.add(`${k} ${b}`);
+      if (!had && !pairs.has(k) && !map.has(k)) pairs.set(k, b); // (one that two markups share now can be two in the file, when one was written later)
       return same(dc.lookup(a), pc.lookup(b), pairs, depth + 1);
     }
     const str = (x) => x instanceof PDFString || x instanceof PDFHexString;
@@ -210,22 +283,20 @@ function keepSameMarkups(prevDoc, doc) {
     if (!annots || !oldAnnots) return;
     const byName = new Map();
     for (const r of oldAnnots.asArray()) {
-      const d = r instanceof PDFRef ? pc.lookup(r) : null;
-      const nm = d instanceof PDFDict ? d.lookup(N('NM')) : null;
-      if (nm instanceof PDFString || nm instanceof PDFHexString) byName.set(nm.decodeText(), r);
+      const nm = r instanceof PDFRef ? nameOf(pc, r) : null;
+      if (nm !== null) byName.set(nm, r);
     }
     for (const r of annots.asArray()) {
       if (!(r instanceof PDFRef) || pc.lookup(r) !== undefined || map.has(r.objectNumber)) continue; // (not new)
       const d = dc.lookup(r);
-      const nm = d instanceof PDFDict ? d.lookup(N('NM')) : null;
-      const old = (nm instanceof PDFString || nm instanceof PDFHexString) ? byName.get(nm.decodeText()) : null;
+      const old = byName.get(nameOf(dc, r));
       if (!old) continue;
       const pairs = new Map();
+      tried = new Set();
       olderMeasure = String(d.get(N('IT'))) !== '/PolygonVolume'; // (a volume is written again: Bluebeam's legends add it up wrong without it)
       if (same(r, old, pairs)) for (const [k, v] of pairs) map.set(k, v);
     }
   });
-  if (!map.size) return;
   // Every reference to a matched new object now points at the file's own, and the copies go.
   const fix = (o, depth = 0) => {
     if (depth > 200) return o;
@@ -235,33 +306,147 @@ function keepSameMarkups(prevDoc, doc) {
     if (o?.dict instanceof PDFDict) fix(o.dict, depth + 1);
     return o;
   };
-  for (const n of map.keys()) dc.delete(PDFRef.of(n, 0));
-  for (const [, obj] of dc.enumerateIndirectObjects()) fix(obj);
+  if (map.size) {
+    for (const n of map.keys()) dc.delete(PDFRef.of(n, 0));
+    for (const [, obj] of dc.enumerateIndirectObjects()) fix(obj);
+  }
+  const here = { lookup: (x) => dc.lookup(x) ?? pc.lookup(x) }; // (a markup kept is only in the file)
   // The page's list keeps the file's order (a save from scratch puts other apps' annotations and the
-  // signature fields first): what was there stays where it was, and what's new goes at the end. Only
-  // where the markups' own order (their stacking) hasn't changed.
+  // signature fields first): what was there stays where it was, also a markup written again (the same /NM),
+  // or it would come out on top of what it was under. What's new goes where it is among PlanMark's markups,
+  // mostly at the end. Only where the markups' own order (their stacking) hasn't changed.
   pages.forEach((page, pi) => {
     const annots = page.node.lookupMaybe(N('Annots'), PDFArray);
     const oldAnnots = oldPages[pi]?.node.lookupMaybe(N('Annots'), PDFArray);
     if (!annots || !oldAnnots) return;
-    const cur = annots.asArray().map(String);
+    const cur = annots.asArray();
     const was = oldAnnots.asArray().map(String);
-    const isWidget = (r) => String(pc.lookup(oldAnnots.asArray().find((x) => String(x) === r))?.get?.(N('Subtype'))) === '/Widget';
-    const stayed = was.filter((r) => cur.includes(r));
-    const inCur = cur.filter((r) => stayed.includes(r));
-    if (stayed.filter((r) => !isWidget(r)).join() !== inCur.filter((r) => !isWidget(r)).join()) return; // (restacked)
-    const order = [...stayed, ...cur.filter((r) => !stayed.includes(r))];
-    if (order.join() === cur.join()) return;
-    const byStr = new Map(annots.asArray().map((r) => [String(r), r]));
-    order.forEach((r, i) => annots.set(i, byStr.get(r)));
+    const place = new Map(); // where each annotation now was in the file: its ref then
+    const names = (list, c) => {
+      const out = new Map();
+      for (const x of list) { const nm = nameOf(c, x); if (nm !== null) out.set(nm, out.has(nm) ? null : String(x)); } // (null: a name given twice)
+      return out;
+    };
+    const [then, now] = [names(oldAnnots.asArray(), pc), names(cur, here)];
+    for (const x of cur) {
+      const nm = nameOf(here, x);
+      const old = nm !== null && now.get(nm) ? then.get(nm) : null;
+      if (old) place.set(String(x), old);
+    }
+    const used = new Set(place.values());
+    for (const x of cur) { // (no name, or not one of its own: the same object)
+      const k = String(x);
+      if (!place.has(k) && was.includes(k) && !used.has(k) && nameOf(here, x) === nameOf(pc, x)) { place.set(k, k); used.add(k); }
+    }
+    // Another app's annotation or a form field: PlanMark left its object alone, so its place says nothing new.
+    const mine = (x) => { const d = here.lookup(x); return d instanceof PDFDict && d.has(N('PMData')) && String(d.get(N('Subtype'))) !== '/Widget'; };
+    const at = (x) => was.indexOf(place.get(String(x)));
+    const stayed = cur.filter((x) => place.has(String(x)));
+    const own = stayed.filter(mine).map(at);
+    if (own.some((n, i) => i && n < own[i - 1])) return; // (restacked)
+    const order = [...stayed].sort((x, y) => at(x) - at(y));
+    // Each new one just under the next of PlanMark's that was there already, or at the end.
+    cur.forEach((x, i) => {
+      if (place.has(String(x))) return;
+      const next = cur.slice(i + 1).find((y) => place.has(String(y)) && mine(y));
+      if (next) order.splice(order.indexOf(next), 0, x); else order.push(x);
+    });
+    if (order.map(String).join() !== cur.map(String).join()) order.forEach((x, i) => annots.set(i, x));
   });
+}
+const nameOf = (ctx, ref) => {
+  const d = ctx.lookup(ref);
+  const nm = d instanceof PDFDict ? d.lookup(N('NM')) : null;
+  return nm instanceof PDFString || nm instanceof PDFHexString ? nm.decodeText() : null;
+};
+
+// ---------- what a signature allows ----------
+
+// What the file's signatures allow after them: 1 no changes, 2 form fill-in and signing, 3 markups too,
+// or null when none says. (The strictest counts: a certification, or a signature that locks the document.)
+async function allowedAfter(bytes, password) {
+  const p = (await readSignatures(bytes, password)).filter((g) => g.signed && g.mdp).map((g) => g.mdp.p);
+  return p.length ? Math.min(...p) : null;
+}
+
+// Where markups mustn't change: `doc` (read from the file as it is now) gets only what was filled into the
+// form in `built`, and anything kept with the document itself (bookmarks, pay items). Every page, markup,
+// legend and picture stays the file's own object, in its order, also where PlanMark would write it
+// differently today (an older PDF's volumes and legends).
+// Objects are compared by what they hold: a save from scratch can give an old number to something new.
+function keepMarkups(prevDoc, doc, built) {
+  const pc = prevDoc.context, bc = built.context, ctx = doc.context;
+  const { same, fixed } = comparer(bc, pc, (k) => fields.has(k));
+  // The form's fields and their boxes in the file, by number.
+  const fields = new Set();
+  const acro = (d) => d.catalog.lookupMaybe(N('AcroForm'), PDFDict);
+  const walk = (list) => {
+    for (const r of list?.asArray() || []) {
+      if (!(r instanceof PDFRef) || fields.has(String(r))) continue;
+      const d = pc.lookup(r);
+      if (!(d instanceof PDFDict)) continue;
+      fields.add(String(r));
+      walk(d.lookupMaybe(N('Kids'), PDFArray));
+    }
+  };
+  walk(acro(prevDoc)?.lookupMaybe(N('Fields'), PDFArray));
+  // Something of `built`'s, for `doc`: what the file has already stays the file's, the rest is added.
+  const added = new Map(), waiting = [];
+  const bring = (v) => { const out = copy(v); while (waiting.length) { const [ref, obj] = waiting.pop(); ctx.assign(ref, copy(obj)); } return out; };
+  const copy = (v) => {
+    if (v instanceof PDFRef) {
+      const k = String(v);
+      if (fields.has(k) || (pc.lookup(v) !== undefined && (fixed(v) || same(v, v)))) return v;
+      if (added.has(k)) return added.get(k);
+      const obj = bc.lookup(v);
+      if (obj === undefined) return v;
+      const ref = ctx.nextRef();
+      added.set(k, ref);
+      waiting.push([ref, obj]);
+      return ref;
+    }
+    if (v instanceof PDFArray) return ctx.obj(v.asArray().map(copy));
+    if (v instanceof PDFDict) { const d = ctx.obj({}); for (const [k, x] of v.entries()) d.set(k, copy(x)); return d; }
+    if (v instanceof PDFRawStream) return PDFRawStream.of(copy(v.dict), v.contents);
+    if (v?.dict instanceof PDFDict) { const c = v.clone(ctx); for (const [k, x] of v.dict.entries()) c.dict.set(k, copy(x)); return c; }
+    return v;
+  };
+  // (an object of the same number that's no longer that field is something else)
+  const isField = (b, p) => b instanceof PDFDict && !p.has(N('PMData')) && ['T', 'Parent', 'Subtype', 'FT'].every((k) => same(b.get(N(k)), p.get(N(k))));
+  let filled = false;
+  for (const k of fields) {
+    const [n, g] = k.split(' ').map(Number);
+    const ref = PDFRef.of(n, g);
+    const [b, p] = [bc.lookup(ref), pc.lookup(ref)];
+    if (!isField(b, p)) continue;
+    const d = ctx.lookup(ref);
+    for (const key of new Set([...b.keys(), ...p.keys()])) {
+      if (['Kids', 'Parent', 'P', 'Rect'].some((x) => N(x) === key)) continue;
+      if (!b.has(key)) { d.delete(key); filled = true; } else if (!p.has(key) || !same(b.get(key), p.get(key))) { d.set(key, bring(b.get(key))); filled = true; }
+    }
+  }
+  const [form, was, now] = [acro(doc), acro(prevDoc), acro(built)];
+  if (filled && form && now) {
+    const empty = (v) => v instanceof PDFDict && v.values().every((x) => empty(x instanceof PDFRef ? bc.lookup(x) : x)); // (pdf-lib adds /DR << /Font << >> >>)
+    for (const key of now.keys()) {
+      if (key === N('Fields') || (!was.has(key) && empty(now.lookup(key)))) continue;
+      if (!was.has(key) || !same(now.get(key), was.get(key))) form.set(key, bring(now.get(key)));
+    }
+    for (const key of was.keys()) if (!now.has(key)) form.delete(key);
+  }
+  for (const key of new Set([...built.catalog.keys(), ...prevDoc.catalog.keys()])) {
+    if (['Pages', 'AcroForm', 'Perms'].some((x) => N(x) === key)) continue;
+    if (!built.catalog.has(key)) doc.catalog.delete(key);
+    else if (!prevDoc.catalog.has(key) || !same(built.catalog.get(key), prevDoc.catalog.get(key))) doc.catalog.set(key, bring(built.catalog.get(key)));
+  }
 }
 
 // Appends to `prev` (the file as it is now) every object of `doc` that's new or different from
 // `prevDoc` (prev, freshly loaded), so the result reads exactly as `doc` while prev's bytes stay intact.
-export function incrementalUpdate(prev, prevDoc, doc, crypt = null) {
+export function incrementalUpdate(prev, prevDoc, doc, crypt = null, { ifAny = false } = {}) { // (ifAny: with nothing changed, the same bytes)
   const { at: prevXref, stream, size: prevSize } = lastXref(prev);
   undoPageWraps(prevDoc, doc);
+  freeOldNumbers(prevDoc, doc, Math.max(prevSize, prevDoc.context.largestObjectNumber + 1));
   keepSameMarkups(prevDoc, doc);
   renumberNew(prevDoc, doc, Math.max(prevSize, prevDoc.context.largestObjectNumber + 1));
   const changed = [];
@@ -270,6 +455,7 @@ export function incrementalUpdate(prev, prevDoc, doc, crypt = null) {
     if (old && old.constructor === obj.constructor && sameBytes(serialize(old), serialize(obj))) continue;
     changed.push([ref, obj]);
   }
+  if (ifAny && !changed.length) return prev;
   return writeUpdate(prev, prevDoc, doc, crypt ? sealObjects(crypt, changed) : changed, prevXref, stream, prevSize, crypt);
 }
 
@@ -332,9 +518,34 @@ function writeUpdate(prev, prevDoc, doc, changed, prevXref, stream, prevSize, cr
 // Saving a signed file: `built` is the whole document as it should now read (made from scratch, as
 // for any save); only its differences are appended to `prev`.
 // A password-protected file (`password`: the one it was opened with) gets its changes encrypted.
-export async function appendChanges(prev, built, password = '') {
-  const [[prevDoc, , crypt], doc] = await Promise.all([openTwice(prev, password), load(built)]);
-  return incrementalUpdate(prev, prevDoc, doc, crypt);
+//
+// What its signatures allow is kept to here, whoever asks. Where they don't allow markups (certified for form
+// fill-in, or for no changes), only the form and the document's own lists are written: see keepMarkups.
+// `markups`: whether the person changed any. true there is refused (an error), and so are new ones when
+// it isn't said. `breaks`: write them even so (a separate copy the person agreed to, or a recovery copy).
+export async function appendChanges(prev, built, password = '', { markups, breaks = false } = {}) {
+  const [[prevDoc, again, crypt], doc, p] = await Promise.all([openTwice(prev, password), load(built), allowedAfter(prev, password)]);
+  if (!(p < 3) || p === null || (markups && breaks)) return incrementalUpdate(prev, prevDoc, doc, crypt);
+  const no = (what) => new Error(`This PDF's signature allows ${p === 1 ? 'no changes' : 'only form fill-in and signing'}, so ${what} can't be saved into it: that would break the signature.`);
+  if (markups || (markups === undefined && !breaks && newMarkups(prevDoc, doc))) throw no('markup changes');
+  keepMarkups(prevDoc, again, doc);
+  const out = incrementalUpdate(prev, prevDoc, again, crypt, { ifAny: true });
+  if (p === 1 && !breaks && out !== prev) throw no('changes');
+  return out;
+}
+// The same for a PDF whose password doesn't allow markups (not signed, so written whole): `prev` with only what
+// was filled into the form in `built`. Answers it decrypted, to be protected again.
+export async function withMarkupsKept(prev, built, password = '') {
+  const [[prevDoc, again], doc] = await Promise.all([openTwice(prev, password), load(built)]);
+  keepMarkups(prevDoc, again, doc);
+  return again.save();
+}
+// Whether `doc` has a markup of PlanMark's that the file doesn't.
+function newMarkups(prevDoc, doc) {
+  const names = (d) => new Set(d.getPages().flatMap((pg) => (pg.node.lookupMaybe(N('Annots'), PDFArray)?.asArray() || [])
+    .filter((r) => { const a = d.context.lookup(r); return a instanceof PDFDict && a.has(N('PMData')); }).map((r) => nameOf(d.context, r)).filter((n) => n !== null)));
+  const had = names(prevDoc);
+  return [...names(doc)].some((n) => !had.has(n));
 }
 
 // ---------- reading signatures ----------

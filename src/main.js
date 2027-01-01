@@ -45,7 +45,7 @@ import { gentlePace, PaceStopped } from './gentle.js';
 import { COPY, overdueAt, pickForCopy } from './recovery.js';
 import { encryptPdf, checkOwnerPassword, newSecurity, permissionBits, permissionChoices } from './crypt.js';
 import { imageToPdf, isImageFile, IMAGE_EXT } from './imagepdf.js';
-import { readSignatures, prepareSignature, prepareDocTimestamp, fillSignature, appendChanges, signedVersion, STAMPED_BYTES } from './sign.js';
+import { readSignatures, prepareSignature, prepareDocTimestamp, fillSignature, appendChanges, withMarkupsKept, signedVersion, STAMPED_BYTES } from './sign.js';
 import { padesSign } from './cms.js';
 import { TSA_SERVERS, addSignatureTimestamp, getTimestamp, signatureTimestamp, documentTimestamp } from './tsa.js';
 import { writeBsiTags, readBsiTags } from './bsitags.js';
@@ -1095,6 +1095,8 @@ async function openBytesNow(bytes, name, handle, opts = {}) {
     delete rec.t0;
     openWatch = { rec, t0: T.t0, pdf: state.pdf }; // the first sharp page, timed in renderPage
     state.diskBytes = state.sigs.some((g) => g.signed) ? asOnDisk : null;
+    // (one whose password doesn't allow markups: filling its form keeps them exactly as they came. Not once its pages change.)
+    state.asOpened = !state.diskBytes && res.crypt && !res.crypt.owner && !res.crypt.perms.annotate ? { bytes: asOnDisk, base: state.baseBytes } : null;
     if (state.sigs.length) { renderSigs(); showTab('sigs'); checkSignatures(active); }
     if (state.sigLock && state.sigLock.p < 3) alert(`“${name}” is ${sigLockText(state.sigLock)}.\n\nYou can view it${state.sigLock.p === 2 ? ', fill in its form and sign its signature fields' : ''}. ${state.sigLock.p === 2 ? 'Markups' : 'Changes'} can't be saved into it (that would break the signature); Save As makes a separate copy.`);
     if (res.readOnly) alert(`“${name}” is protected: its author doesn't allow markups to be saved.\n\nYou can view and mark it up. To save, enter the permissions password (click the padlock at the top).`);
@@ -27691,6 +27693,7 @@ function takeQueued() {
     drawings.set(r.bytes, drawingOf(base));
     if (!await loadDoc(r.bytes, true, same)) { if (active === s) takeQueued(); return; }
     state.taking = state.taking.filter((t) => !batch.includes(t));
+    if (state.asOpened?.base === base) state.asOpened = { ...state.asOpened, base: r.bytes };
     // Undo steps saved since the click (they have the new items) go back to the tidied PDF too.
     const ids = batch.flatMap((t) => t.ids);
     for (const st of [undoStack, redoStack]) for (const e of st) if (e.bytes === base && ids.some((id) => e.items.includes(id))) e.bytes = r.bytes;
@@ -35347,7 +35350,7 @@ async function setsSetScale(sheets) {
         if (!changed) continue;
         const out = await exportPdf(res.bytes, items, { getAsset, looks: res.looks, idsGiven: res.idsGiven });
         const signed = (await readSignatures(bytes)).some((g) => g.signed);
-        await writePath(path, signed ? await appendChanges(bytes, out) : res.crypt ? await encryptPdf(out, res.crypt) : out);
+        await writePath(path, signed ? await appendChanges(bytes, out, '', { markups: true }) : res.crypt ? await encryptPdf(out, res.crypt) : out);
         set += changed;
         files++;
         touched.push(path);
@@ -35739,7 +35742,8 @@ async function setPdfBytes(d) {
   if (d.crypt && !d.crypt.owner && !d.crypt.perms.annotate) throw new Error(`${d.name} is password-protected and its security settings don't allow markups.`);
   const out = await exportPdf(d.bytes, d.items, { getAsset, looks: d.looks, idsGiven: d.idsGiven, planChanges: d.planChanges, pinLog: d.ownPins }); // (ownPins: only when its own pin list changed)
   // A signed sheet keeps its signatures: the changes are added at the end of the file.
-  return d.disk ? appendChanges(d.disk, out) : d.crypt ? encryptPdf(out, d.crypt) : out;
+  if (d.sigLock?.p < 3) throw new Error(`${d.name} is ${sigLockText(d.sigLock)}, so markups can't be added or changed without breaking the signature.`);
+  return d.disk ? appendChanges(d.disk, out, '', { markups: true }) : d.crypt ? encryptPdf(out, d.crypt) : out;
 }
 // Says so (and returns true) if one of these PDFs is open with unsaved changes.
 function openUnsaved(paths, then) {
@@ -36270,6 +36274,7 @@ async function applyDrawingsHeld(rows, opts, letGo) {
   let lined = 0;
   const unsure = []; // sheets where the drawing's place on the new one couldn't be told
   const resized = new Map(); // sheet number -> its scales that changed with the drawing's size
+  const unstamped = new Set(); // old sheets' PDFs certified against markups, so not stamped
   const report = []; // what the revision report lists, one entry per page added
   const date = opts.date;
   // Where the old sheet's markups go on the new one: the same spot on the page or, when the
@@ -36419,6 +36424,7 @@ async function applyDrawingsHeld(rows, opts, letGo) {
         if (current.has(pageKey(v, pathOf))) continue;
         const d = await loadDoc(pathOf(v));
         if (d.items.some((it) => it.superseded && it.page === v.page)) continue;
+        if (d.sigLock?.p < 3) { unstamped.add(d.name); continue; } // (certified: a stamp would break its signature)
         d.items.push({ ...supersededStamp(await pageOf(d, v.page), v.page), author: me(), created: nowIso() });
         touched.add(pathOf(v));
       }
@@ -36454,6 +36460,7 @@ async function applyDrawingsHeld(rows, opts, letGo) {
     if (merged) parts.push(`${merged} put with the old sheet in its PDF`);
     if (lined) parts.push(`lined up ${lined} sheet${lined === 1 ? '' : 's'} whose drawing had moved`);
     if (unsure.length) parts.push(`check where the markups are on ${listSheets(unsure)}`);
+    if (unstamped.size) parts.push(`not stamped, as it would break the signature: ${[...unstamped].join(', ')}`);
     if (planned) parts.push('the quantities before the change were kept (Review › Plan change)');
     if (reportPath) {
       const { bytes, name } = await readPath(reportPath);
@@ -37783,7 +37790,7 @@ const DOC_KEYS = [
   'calloutFlow', 'countFlow', 'calibrating', 'cutoutFor', 'cloudFor', 'compare', 'align', 'flatCounts', 'textEdit',
   'currentPage', 'dirty', 'layers', 'layerKeys', 'activeLayer', 'ocConfig', 'removedLayers', 'renamedLayers', 'layerStates', 'layerStateCur', 'layerStatesTouched',
   'bookmarks', 'pageLabels', 'outlineDirty', 'labelsDirty', 'columns', 'formValues', 'foreign', 'fsel',
-  'crypt', 'fileStamp', 'editSeq', 'autoSeq', 'lastEditAt', 'diskSeen', 'saveDir', 'sigs', 'diskBytes', 'viewMode', 'fit',
+  'crypt', 'fileStamp', 'editSeq', 'autoSeq', 'lastEditAt', 'diskSeen', 'saveDir', 'sigs', 'diskBytes', 'asOpened', 'viewMode', 'fit',
   'native', 'ocDefault', 'taking', 'sigLock', 'itemsAtOpen', 'idsGiven', 'idsSaved', 'hadRepeats', 'planAtOpen', 'pinsAtOpen', 'live', 'liveRemote', 'liveLeft', 'project', 'listView', 'stitch', 'takeEdits', 'looks',
   'planChanges', // (its plan changes: see planchange.js)
   'pinLog', // (its RFIs, submittals and change orders, when it isn't a set's: see pins.js)
@@ -37803,7 +37810,7 @@ const blankDoc = () => ({
   align: null, flatCounts: {}, textEdit: null, currentPage: 0, dirty: false,
   layers: [], layerKeys: null, activeLayer: '', ocConfig: null, removedLayers: [], renamedLayers: [], layerStates: [], layerStateCur: '', layerStatesTouched: false,
   bookmarks: [], pageLabels: null, outlineDirty: false, labelsDirty: false, columns: [], formValues: {}, foreign: [], fsel: null,
-  crypt: null, fileStamp: null, editSeq: 0, autoSeq: 0, lastEditAt: 0, diskSeen: null, saveDir: null, sigs: [], diskBytes: null,
+  crypt: null, fileStamp: null, editSeq: 0, autoSeq: 0, lastEditAt: 0, diskSeen: null, saveDir: null, sigs: [], diskBytes: null, asOpened: null,
   viewMode: openViewMode(), fit: null, native: null, ocDefault: null, taking: [], sigLock: null, itemsAtOpen: undefined, idsGiven: null, idsSaved: false, hadRepeats: false, planAtOpen: undefined, pinsAtOpen: undefined, takeEdits: null, looks: null,
   payItems: [], payItemsDirty: false, estimate: null, estimateDirty: false, assemblies: [], planChanges: null, pinLog: null,
   multi: null, csel: null, textSel: null, overwriteStamp: null,
@@ -38316,7 +38323,7 @@ async function sendTab(s, where) {
   let r;
   try {
     // Unsaved changes travel with it, markups and all; a saved file is simply opened again.
-    if (d.dirty || !path) Object.assign(msg, { data: await toBase64(await fileBytes(d)), dirty: !!d.dirty, stamp: d.fileStamp || null });
+    if (d.dirty || !path) Object.assign(msg, { data: await toBase64(await fileBytes(d, null, undefined, { breaks: true })), dirty: !!d.dirty, stamp: d.fileStamp || null });
     r = await setHost(msg);
   } catch (err) {
     alert(`Couldn't move “${d.fileName}” to another window.\n\n${err.message || err}`);
@@ -41737,10 +41744,14 @@ async function buildPdfGently(snap, pace, set) {
 }
 // The bytes that go to disk: protected PDFs are encrypted again with their own settings.
 // (pace: made a little at a time; `d` is then a captureDoc)
-const fileBytes = async (d = state, pace = null, set = dset) => {
+const asAllowed = (d, bytes, markups) => (d.asOpened && d.asOpened.base === d.baseBytes && !d.crypt.owner && markups === false
+  ? withMarkupsKept(d.asOpened.bytes, bytes, cryptPw(d.crypt)) : bytes);
+// (breaks: also markup changes its signatures don't allow: a copy the person agreed to, or a recovery copy)
+const fileBytes = async (d = state, pace = null, set = dset, { breaks = false } = {}) => {
+  const markups = d.itemsAtOpen === undefined ? undefined : withDoc(d, markupsChanged); // (as they are now: the build takes a while)
   const bytes = await (pace ? buildPdfGently(d, pace, set) : buildPdf(d, set));
   // signed: add the changes after the signatures; (what pay data went in comes along: see payBuiltOk)
-  const out = d.diskBytes ? await appendChanges(d.diskBytes, bytes, cryptPw(d.crypt)) : d.crypt ? await encryptPdf(bytes, d.crypt, pace) : bytes;
+  const out = d.diskBytes ? await appendChanges(d.diskBytes, bytes, cryptPw(d.crypt), { markups, breaks }) : d.crypt ? await encryptPdf(await asAllowed(d, bytes, markups), d.crypt, pace) : bytes;
   if (out !== bytes && bytes.payWritten) out.payWritten = bytes.payWritten;
   out.idsAsWere = !!bytes.idsAsWere;
   return out;
@@ -41942,7 +41953,7 @@ async function makeRecoveryCopy(s, latest) {
     const seq = now.editSeq;
     const at = Date.now();
     const meta = { name: now.fileName, path: now.fileHandle?.path || null, stamp: now.fileStamp || null, savedAt: at };
-    const bytes = await fileBytes(captureDoc(now), pace);
+    const bytes = await fileBytes(captureDoc(now), pace, undefined, { breaks: true });
     while (wanted() && !autosaveMoment() && Date.now() < latest) await sleep(250);
     if (!wanted()) return;
     const data = await toBase64(bytes);
@@ -43237,7 +43248,7 @@ async function saveFront(saveAs, set) {
   busy('Saving…');
   try {
     const seq = state.editSeq;
-    let bytes = await fileBytes(state, null, set);
+    let bytes = await fileBytes(state, null, set, { breaks: !!lk && lk.p < 3 && saveAs });
     if (window.__tamperSave) bytes = await window.__tamperSave(bytes); // (tests: a fault in saving, see tests/ui-pay-safe.js)
     await checkBuilt(bytes);
     if (!(await payBuiltOk(bytes))) return false;
