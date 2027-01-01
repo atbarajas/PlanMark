@@ -4,7 +4,7 @@
 // They exercise the file code directly (no clicking): opening and saving, every markup type,
 // measurements, password-protected PDFs, redaction, headers & footers and page changes.
 import * as pdfjsLib from '../vendor/pdf.min.mjs';
-import { applyOutsideEdits, collapseSymbols, ownIds, backgroundFromAppearance, importPdf, exportPdf, editForeign, listForeign, takeForeign, measureScaleOf, combinePdfs, contentLayerNames, readState, readLayerProps, withLayerStates, statusState, isoDate as pdfDateIso, upgradeItem, flattenItems, unflattenPages, countFlattened, flattenForm, printPdf, contentUses, parentTreeWork, payDataIn, matchLayers } from '../src/pdfio.js';
+import { applyOutsideEdits, collapseSymbols, ownIds, keptLookShown, backgroundFromAppearance, importPdf, exportPdf, editForeign, listForeign, takeForeign, measureScaleOf, combinePdfs, contentLayerNames, readState, readLayerProps, withLayerStates, statusState, isoDate as pdfDateIso, upgradeItem, flattenItems, unflattenPages, countFlattened, flattenForm, printPdf, contentUses, parentTreeWork, payDataIn, matchLayers } from '../src/pdfio.js';
 import { md5, rc4, aesCbc, decryptPdf, encryptPdf, protectPdf, checkOwnerPassword, newSecurity, permissionBits, permissionChoices } from '../src/crypt.js';
 import { calOfItems, pasteGeometry, realPasteAt, pasteMap } from '../src/pastecal.js';
 import { withRotations, paperUnit } from '../src/measure.js';
@@ -3690,6 +3690,28 @@ test('a page copied in another app: each markup gets an id of its own, the same 
   for (const lg of a.filter((i) => i.type === 'legend')) eq([lg.only, lg.onlyOut], [['pipe', 'pipe~copy2'], ['box', 'box~copy2']], 'a legend of picked markups still has both');
   const again = (await roundTrip(r.bytes, a)).items;
   eq(again.map((i) => i.id).sort(), [...ids].sort(), 'saved and opened again: the same ids');
+});
+test('a page copied with a symbol of your own: its copy gets the same id every time, and a legend that picked it has both', async () => {
+  const sym = { id: 'sy', type: 'symbol', page: 0, rect: [100, 100, 140, 120], box: [40, 20], from: [1, 0, 0, 1, 100, 120], fromRot: 0, opacity: 1, subject: 'Sign', parts: [
+    { type: 'rect', rect: [100, 100, 140, 120], color: '#000000', width: 1 }, { type: 'line', pts: [[100, 100], [140, 120]], color: '#000000', width: 1 }] };
+  const file = await withPageCopied(await exportPdf(await fetchBytes('../samples/form-test.pdf'), [sym, base('legend', { id: 'lg', rect: [300, 300, 400, 400], scope: 'all', only: ['sy'] })]));
+  const one = (await importPdf(file, color)).items;
+  const two = (await importPdf(file, color)).items;
+  eq(one.filter((i) => i.type === 'symbol').map((i) => i.id), ['sy', 'sy~copy2']);
+  eq(two.map((i) => i.id), one.map((i) => i.id), 'the same on another computer');
+  eq(one.find((i) => i.id === 'lg').only, ['sy', 'sy~copy2']);
+});
+test('a page copied with a text box in a font that isn\'t here: each copy keeps its own drawing', async () => {
+  const { useInstalledFonts } = await import('../src/fonts.js');
+  const box = (page, text) => base('text', { id: 'tb', page, rect: [60, 220, 260, 250], text, fontSize: 10, leaders: [], fill: null, width: 0, font: 'fam:Tinos' });
+  const blank = await PDFDocument.create();
+  blank.addPage([600, 800]); blank.addPage([600, 800]);
+  await useInstalledFonts(TINOS, tinosFile);
+  let out;
+  try { out = await exportPdf(await blank.save(), [box(0, 'First words'), box(1, 'Other words')]); } finally { await useInstalledFonts([], null); }
+  const r = await importPdf(out, color);
+  const shown = r.items.map((it) => keptLookShown(r.looks, it)?.asset);
+  ok(shown.length === 2 && shown[0] && shown[1] && shown[0] !== shown[1], 'both, each its own: ' + JSON.stringify([shown, [...r.looks.byId.keys()], r.items.map((i) => i.id)]));
 });
 test('ids of their own: a name that\'s taken isn\'t given out, and a file without repeats is left as it is', () => {
   const list = ['a', 'a~copy2', 'a', 'a', 'b'].map((id) => ({ id, type: 'rect' }));

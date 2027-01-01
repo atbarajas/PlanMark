@@ -1,6 +1,6 @@
 import * as pdfjsLib from '../vendor/pdf.min.mjs';
 import {
-  importPdf, exportPdf, rewritePdf, flattenItems, unflattenPages, countFlattened, addOcrText, contentLayerNames, flattenForm, printPdf, combinePdfs,
+  importPdf, ownIds, exportPdf, rewritePdf, flattenItems, unflattenPages, countFlattened, addOcrText, contentLayerNames, flattenForm, printPdf, combinePdfs,
   listForeign, takeForeign, idsInUse, releaseLooks, editForeign, isoDate as pdfDateIso, readState,
   withLayerStates, readLayerProps, readLayerKeys, layerGroupShows, matchLayers, pageContentSizes, fieldsIntoPages, isPayColumn, payDataIn, pageUnit,
 } from './pdfio.js';
@@ -993,7 +993,7 @@ async function openBytesNow(bytes, name, handle, opts = {}) {
     lap('import');
     (res.assets || []).forEach(addAsset);
     Object.assign(state, {
-      readOnly: res.readOnly, crypt: res.crypt, fileName: name, fileHandle: handle, saveDir, fileStamp: null, diskSeen: null,
+      readOnly: res.readOnly, crypt: res.crypt, idsGiven: res.renamed.size > 0, fileName: name, fileHandle: handle, saveDir, fileStamp: null, diskSeen: null,
       items: loadedItems(res.items.map(normalizeItem)), sel: null, draft: null, calloutFlow: null, countFlow: null, calibrating: null,
       layers: [], layerKeys: null, activeLayer: '', ocConfig: null, removedLayers: [], renamedLayers: [], layerStates: [], layerStateCur: '', layerStatesTouched: false,
       bookmarks: [], pageLabels: null, outlineDirty: false, labelsDirty: false, columns: mergeColumns(res.columns), formValues: {}, foreign: [], fsel: null, payItems: res.payItems || [], payItemsDirty: false, estimate: res.estimate || null, estimateDirty: false,
@@ -23443,14 +23443,15 @@ async function startLive() {
     return;
   }
   if (!(await askLiveName('Start a live session', `Everyone who opens “${state.fileName}” from the shared folder will be asked to join. You're the host: you save the PDF; the others' changes reach you as they make them.`))) return;
-  if (state.dirty && !(await save())) return; // everyone starts from the same saved PDF
+  // everyone starts from the same saved PDF (also with the ids given to repeated markups: see ownIds)
+  if ((state.dirty || state.idsGiven) && !(await save())) return;
   const prints = await livePrints();
   const again = await liveInfo(root); // (someone may have started one while the name was being typed)
   if (again && !again.ended && await liveHostActive(root, again)) { alert(`${again.host} has just started a live session on this PDF. Join theirs instead (the bar at the top).`); checkLiveOnOpen(); return; }
   for (const [k, r] of Object.entries(hostingAll())) if (r?.root === root) { hostingSet(k, null); await liveFinishing.get(k); } // (an earlier one of mine, its end maybe still being written: not over this one)
   const client = newClientId();
   const id = `${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}-${client}`;
-  const info = { id, file: state.fileName, host: liveName(), hostClient: client, hostClients: [client], started: nowIso(), ended: false, pages: state.pages.length, drawing: await printOf(prints) };
+  const info = { id, file: state.fileName, host: liveName(), hostClient: client, hostClients: [client], started: nowIso(), ended: false, ids: 1, pages: state.pages.length, drawing: await printOf(prints) };
   try { await liveIO('write', `${root}/session.json`, { text: `${JSON.stringify(info, null, 2)}\n` }); } catch (err) { alert(`Couldn't start the session: ${err.message || err}`); return; }
   // (a copy in the session's own folder: its record knows its hosts after a later session replaces session.json)
   liveIO('write', `${root}/${id}/session.json`, { text: `${JSON.stringify(info, null, 2)}\n` }).catch(() => {});
@@ -23497,11 +23498,12 @@ async function startLiveRemote() {
     if (on && !on.ended && !hostingOf(on.id)?.end) { state.liveRemote = { root: was.root, link: was.link }; joinLive(on, true); return; } // carry on
   }
   if (!(await askLiveName('Start a live session', `“${state.fileName}” goes to a new folder in your OneDrive, shared with a link you send the others (Teams, email…). They join from the link; their markups reach you as they make them, and you save the PDF.`))) return;
-  if (state.dirty && !(await save())) return; // everyone starts from the same saved PDF
+  // everyone starts from the same saved PDF (also with the ids given to repeated markups: see ownIds)
+  if ((state.dirty || state.idsGiven) && !(await save())) return;
   const prints = await livePrints();
   const client = newClientId();
   const id = `${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}-${client}`;
-  const info = { id, file: state.fileName, pdf: LIVE_PDF, host: liveName(), hostClient: client, hostClients: [client], started: nowIso(), ended: false, remote: true, pages: state.pages.length, drawing: await printOf(prints) };
+  const info = { id, file: state.fileName, pdf: LIVE_PDF, host: liveName(), hostClient: client, hostClients: [client], started: nowIso(), ended: false, ids: 1, remote: true, pages: state.pages.length, drawing: await printOf(prints) };
   docJobStart('Starting the live session…');
   let root;
   let link = '';
@@ -23670,6 +23672,14 @@ async function joinLive(info, host = false, client = newClientId()) {
   } else if (!host && !info.project) info = (await liveInfo(root)) || info; // (its host now, or the session that replaced it)
   if (active !== tab || state.live) return;
   if (!host && !info.project && info.ended) { alert(`${info.host}'s live session on this PDF has ended. Reload the PDF to see everyone's changes.`); return; }
+  // A PDF that came with the same markup id twice, in a session an older PlanMark started: there a change to
+  // one of them lands on the other, or comes in as one more. (ids: this version saved the PDF with an id for
+  // each before it started.)
+  if (state.idsGiven && !info.ids && !info.project) {
+    const why = 'Some pages of this PDF were copied in another app, so some markups on them came with the same name. This live session was started by an older PlanMark, which mixes those up';
+    if (!host) { alert(`${why}: quantities could go wrong for everyone.\n\nAsk ${info.host} to end the session, update PlanMark and start it again. Then reload this PDF and join.`); return; }
+    if (!confirm(`${why}.\n\nOK: carry on hosting to get everyone's changes. Check the markups on the copied pages afterwards.\nCancel: don't carry on now.`)) return;
+  }
   // (my changes from outside the session. A project's drawing has none: its markups always go as they're made)
   let T = null;
   let leaveOut = new Set();
@@ -35811,9 +35821,19 @@ async function openUnflatten() {
       (im.assets || []).forEach(addAsset);
       out = im.bytes;
       const putBack = new Set(r.ids);
-      back.push(...im.items.filter((it) => it.type !== 'field' && putBack.has(String(it.id))));
+      back.push(...im.items.filter((it) => it.type !== 'field' && putBack.has(String(im.renamed.get(it.id) ?? it.id))));
     }
-    return { bytes: out, remap: (items) => { const have = new Set(items.map((it) => it.id)); return [...items, ...back.filter((it) => !have.has(it.id)).map(normalizeItem)]; } };
+    return {
+      bytes: out,
+      // (one with the id of a markup that's here is a copy, its page copied in another app: an id of its own,
+      // not left out, or it would be gone for good)
+      remap: (items) => {
+        const here = new Map(items.map((it) => [it.id, it]));
+        const all = [...items.map(clone), ...back.map((it) => normalizeItem(clone(it))).filter((it) => !here.has(it.id) || here.get(it.id).page !== it.page || !sameMarkup(here.get(it.id), it))];
+        ownIds(all);
+        return all;
+      },
+    };
   });
 }
 
@@ -36163,7 +36183,7 @@ const DOC_KEYS = [
   'currentPage', 'dirty', 'layers', 'layerKeys', 'activeLayer', 'ocConfig', 'removedLayers', 'renamedLayers', 'layerStates', 'layerStateCur', 'layerStatesTouched',
   'bookmarks', 'pageLabels', 'outlineDirty', 'labelsDirty', 'columns', 'formValues', 'foreign', 'fsel',
   'crypt', 'fileStamp', 'editSeq', 'autoSeq', 'lastEditAt', 'diskSeen', 'saveDir', 'sigs', 'diskBytes', 'viewMode', 'fit',
-  'native', 'ocDefault', 'taking', 'sigLock', 'itemsAtOpen', 'live', 'liveRemote', 'liveLeft', 'project', 'listView', 'stitch', 'takeEdits', 'looks',
+  'native', 'ocDefault', 'taking', 'sigLock', 'itemsAtOpen', 'idsGiven', 'live', 'liveRemote', 'liveLeft', 'project', 'listView', 'stitch', 'takeEdits', 'looks',
   // Each PDF's own pay items, estimate and assemblies (2026-12-14: they weren't parked, so with two PDFs
   // open, switching tabs left the other PDF's list in front: pay items seemed gone, or the wrong list
   // was saved into a file. That was how the owner's pay data went missing.)
@@ -36181,7 +36201,7 @@ const blankDoc = () => ({
   layers: [], layerKeys: null, activeLayer: '', ocConfig: null, removedLayers: [], renamedLayers: [], layerStates: [], layerStateCur: '', layerStatesTouched: false,
   bookmarks: [], pageLabels: null, outlineDirty: false, labelsDirty: false, columns: [], formValues: {}, foreign: [], fsel: null,
   crypt: null, fileStamp: null, editSeq: 0, autoSeq: 0, lastEditAt: 0, diskSeen: null, saveDir: null, sigs: [], diskBytes: null,
-  viewMode: openViewMode(), fit: null, native: null, ocDefault: null, taking: [], sigLock: null, itemsAtOpen: undefined, takeEdits: null, looks: null,
+  viewMode: openViewMode(), fit: null, native: null, ocDefault: null, taking: [], sigLock: null, itemsAtOpen: undefined, idsGiven: false, takeEdits: null, looks: null,
   payItems: [], payItemsDirty: false, estimate: null, estimateDirty: false, assemblies: [],
   multi: null, csel: null, textSel: null, overwriteStamp: null,
   saveAsName: '', saveAsFor: null,

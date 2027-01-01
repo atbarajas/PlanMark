@@ -3,7 +3,7 @@
 // told it isn't in the saved PDF. Two browsers stand in for two computers, each with its own copy of
 // the shared folder; a small copier stands in for OneDrive, and can be held one way (slow syncing).
 // Run with `python3 serve.py` going, then: node tests/ui-live-pictures.js. Exits 1 on a failure.
-// (one part alone, so parts can run side by side: node tests/ui-live-pictures.js keys | pictures | waits | ended | older | slow | stuck | pause | dropout | stays | elsewhere | behind | names | left1 | left2 | reopened | returned1 | returned2 | stale | remembered | twohosts | lateend | resentlate | editedagain | movedfirst | reopenedtwice | sametime1 | sametime2 | undo | flattened | slipped | undotheirs | undobetween | undorestored | redrawn | reordered | latedrawing | olddrawing1 | olddrawing2 | olddrawing3 | excludedundo | nextsession | slowlook | sheetsback | project | projectundo)
+// (one part alone, so parts can run side by side: node tests/ui-live-pictures.js keys | pictures | waits | ended | older | repeats | slow | stuck | pause | dropout | stays | elsewhere | behind | names | left1 | left2 | reopened | returned1 | returned2 | stale | remembered | twohosts | lateend | resentlate | editedagain | movedfirst | reopenedtwice | sametime1 | sametime2 | undo | flattened | slipped | undotheirs | undobetween | undorestored | redrawn | reordered | latedrawing | olddrawing1 | olddrawing2 | olddrawing3 | excludedundo | nextsession | slowlook | sheetsback | project | projectundo)
 const { chromium } = require('playwright');
 const fs = require('fs');
 const path = require('path');
@@ -240,6 +240,46 @@ function sync() {
     }
     on.A = true;
     check(await until(() => said.B.length > 0, 20000) && /saved PDF doesn't have it/.test(said.B[0]), 'the guest is told their picture isn\'t in it', said.B[0]);
+    }
+
+    // ---- a page copied in another app: two markups came with one id (ownIds in pdfio.js) ----
+    if (!PART || PART === 'repeats') {
+      const plan = fs.readFileSync(path.join(DIR.A, 'Plan.pdf'));
+      const spare = await (await b.newContext()).newPage();
+      await spare.goto(URL);
+      const twice = Buffer.from(await spare.evaluate(async () => {
+        const { exportPdf } = await import('/src/pdfio.js');
+        const { PDFDocument } = await import('/vendor/pdf-lib.esm.min.js');
+        const d = await PDFDocument.create(); d.addPage([612, 792]);
+        const doc = await PDFDocument.load(await exportPdf(await d.save(), [{ id: 'pipe', type: 'measure', page: 0, pts: [[100, 300], [300, 300]], color: '#1c62b9', width: 1, opacity: 1, subject: 'Pipe' }]));
+        const [pg] = await doc.copyPages(doc, [0]); doc.addPage(pg);
+        return [...await doc.save()];
+      }));
+      await spare.context().close();
+      for (const d of Object.values(DIR)) fs.writeFileSync(path.join(d, 'Plan.pdf'), twice);
+      const pipes = (k) => page[k].evaluate(() => window.planmark.state.items.filter((i) => i.subject === 'Pipe').map((i) => `${i.page}:${i.id}:${i.pts[1][0] - i.pts[0][0]}`).sort().join());
+      const cut = (k, id, len) => page[k].evaluate(([i, n]) => { const m = window.planmark.state.items.find((x) => x.id === i); window.planmark.editItemForTest(i, { pts: [m.pts[0], [m.pts[0][0] + n, m.pts[0][1]]] }); }, [id, len]);
+      await both();
+      const raw = fs.readFileSync(path.join(DIR.B, 'Plan.pdf'));
+      check(!raw.equals(twice), 'the host\'s PDF is saved with an id for each before the session starts');
+      await cut('B', 'pipe~copy2', 50);
+      check(await until(async () => (await pipes('A')) === '0:pipe:200,1:pipe~copy2:50'), 'the guest shortens the copy: the host has just that one shorter', await pipes('A'));
+      await cut('A', 'pipe', 120);
+      check(await until(async () => (await pipes('B')) === '0:pipe:120,1:pipe~copy2:50'), 'the host shortens the first one: the guest too', await pipes('B'));
+      // The session started by an older PlanMark, on the PDF as it was: not joined.
+      await page.B.context().close(); page.B = null;
+      on.A = on.B = false;
+      const f = path.join(DIR.B, 'Plan.pdf.planmark-session/session.json');
+      const info = JSON.parse(fs.readFileSync(f, 'utf8')); delete info.ids; fs.writeFileSync(f, JSON.stringify(info));
+      fs.writeFileSync(path.join(DIR.B, 'Plan.pdf'), twice);
+      await start('B'); await open('B');
+      await until(() => page.B.locator('#liveBar').isVisible());
+      await page.B.click('#lvBarJoin');
+      if (await page.B.locator('#liveStartDlg').isVisible()) await name('B', 'Riley');
+      check(await until(() => said.B.some((t) => /older PlanMark/.test(t) && /Ask Alex/.test(t))) && !(await inSession('B')), 'an older PlanMark\'s session on such a PDF isn\'t joined, and it says why', said.B.join(' | '));
+      check((await pipes('B')) === '0:pipe:200,1:pipe~copy2:200', 'its markups are as they were');
+      on.A = on.B = true;
+      for (const d of Object.values(DIR)) fs.writeFileSync(path.join(d, 'Plan.pdf'), plan);
     }
 
     // ---- a save while an earlier picture is still being read ----

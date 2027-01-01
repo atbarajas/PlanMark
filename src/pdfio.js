@@ -377,6 +377,7 @@ export async function importPdf(bytes, colorFor, { password = '' } = {}) {
           if (moved) it.pts = pts;
         }
         if (it) found.push({ ...it, page: pi });
+        if (looks.of.has(it)) looks.of.set(found[found.length - 1], looks.of.get(it));
         if (it?.type === 'field') pmFieldRefs.add(String(d.get(N('Parent')) || annots.get(i)));
         if (it) pmAt.set(String(annots.get(i)), found[found.length - 1]);
         const ref = annots.get(i);
@@ -511,10 +512,11 @@ export async function importPdf(bytes, colorFor, { password = '' } = {}) {
   try { const c = doc.catalog.get(PDFName.of('PMStitch')); if (c) stitch = JSON.parse(decode(c)); } catch { /* damaged */ }
   { // symbols of your own, saved as their parts, back as one each
     const pageList = doc.getPages();
-    const one = collapseSymbols(items, (pi) => pageList[pi]?.getRotation().angle || 0);
+    const one = collapseSymbols(items, (pi) => pageList[pi]?.getRotation().angle || 0, true);
     if (one !== items) items.splice(0, items.length, ...one);
   }
-  for (const [id, was] of ownIds(items)) if (looks.byId.has(was)) looks.byId.set(id, looks.byId.get(was)); // (its kept drawing: used only while it's the same)
+  const renamed = ownIds(items); // new id → the id it has in the file
+  if (renamed.size) rekeyLooks(looks, items, renamed);
   if (stripped) sweepUnused(doc); // the looks, pop-ups and replies of the markups taken out
   const out = stripped ? await doc.save({ objectsPerTick: 2000 }) : bytes;
   rememberDoc(out, doc); // the readers that run next (layers, other apps' markups…) reuse it
@@ -528,7 +530,7 @@ export async function importPdf(bytes, colorFor, { password = '' } = {}) {
     }
   }
   assets.push(...await keptAssets(looks));
-  return { bytes: out, items, readOnly, crypt, assets, columns, listView, payItems, estimate, assemblies, stitch, pageCount: doc.getPageCount(), foreignCount, looks };
+  return { bytes: out, items, readOnly, crypt, assets, columns, listView, payItems, estimate, assemblies, stitch, pageCount: doc.getPageCount(), foreignCount, looks, renamed };
 }
 
 // Pages copied or combined in another app bring the markups' names along, so one PDF can have two markups
@@ -1908,9 +1910,9 @@ const LOOK_KEYS = ['type', 'text', 'rich', 'rect', 'angle', 'font', 'fontSize', 
   'textAlign', 'vAlign', 'pad', 'lh', 'boxShape', 'noBox', 'leaders', 'leaderEnd', 'endSize', 'endFill', 'lineStyle', 'linePattern', 'lineDash', 'lineOpacity', 'blend', 'opacity', 'layer', 'boxH', 'typewriter', 'clouds', 'cloudFill', 'cloudSize', 'cloudTips'];
 const lookPrint = (it) => JSON.stringify(LOOK_KEYS.map((k) => it[k] ?? null));
 let looksMade = 0;
-export const newLooks = () => ({ id: `k${++looksMade}`, byId: new Map(), ctx: null, copiers: new WeakMap() });
+export const newLooks = () => ({ id: `k${++looksMade}`, byId: new Map(), of: new WeakMap(), ctx: null, copiers: new WeakMap() });
 export function releaseLooks(looks) { if (looks) { looks.byId.clear(); looks.ctx = null; looks.copiers = new WeakMap(); } }
-function rememberLook(it, d, looks) {
+function rememberLook(it, d, looks, owner = it) {
   if (!looks || !String(it?.font || '').startsWith('fam:') || !isTextBox(it)) return;
   const ap = d.lookupMaybe(N('AP'), PDFDict)?.lookupMaybe(N('N'), PDFStream);
   if (!ap) return;
@@ -1922,9 +1924,21 @@ function rememberLook(it, d, looks) {
     if (!copier) { copier = PDFObjectCopier.for(d.context, looks.ctx); looks.copiers.set(d.context, copier); }
     const cp = (v) => (v === undefined ? undefined : copier.copy(v));
     const daFont = daFontDict(d);
-    looks.byId.set(it.id, { ap: cp(ap), da: cp(d.get(N('DA'))), ds: cp(d.get(N('DS'))), rc: cp(d.get(N('RC'))), rect: cp(d.get(N('Rect'))), rd: cp(d.get(N('RD'))),
-      daFont: daFont ? cp(daFont) : null, print: lookPrint(it), asset: null });
+    const look = { ap: cp(ap), da: cp(d.get(N('DA'))), ds: cp(d.get(N('DS'))), rc: cp(d.get(N('RC'))), rect: cp(d.get(N('Rect'))), rd: cp(d.get(N('RD'))),
+      daFont: daFont ? cp(daFont) : null, print: lookPrint(it), asset: null };
+    looks.byId.set(it.id, look);
+    looks.of.set(owner, [...(looks.of.get(owner) || []), [it.id, look]]); // (whose: two markups can have one id, see rekeyLooks)
   } catch (err) { console.warn('Drawing not kept', it.id, err); }
+}
+// Markups that came with one id (see ownIds): each gets its own kept drawing, under the id it has now.
+function rekeyLooks(looks, items, renamed) {
+  const twice = new Set(renamed.values());
+  const mine = items.filter((it) => twice.has(renamed.get(it.id) ?? it.id)).flatMap((it) => {
+    const was = renamed.get(it.id) ?? it.id;
+    return (looks.of.get(it) || []).map(([key, look]) => [key, it.id + String(key).slice(String(was).length), look]); // (a part's id starts with its text box's)
+  });
+  for (const [key] of mine) looks.byId.delete(key);
+  for (const [, key, look] of mine) looks.byId.set(key, look);
 }
 // The pictures the screen shows of the kept drawings (a one-page PDF each, as stamp artwork is), made
 // once the file is read. The app takes them in with the document's other pictures.
@@ -2536,7 +2550,7 @@ function readShapes(pmAt, owners, bits, { arrows, arrowOwners, found, looks }, r
       replace(next);
       if (it.subject === was.words[0].subject && name === undefined) delete it.subject;
       // (each from its own annotation: a detail bubble's bottom line is the only one once its top is cleared)
-      for (const w of boxShapePieces(it, rot).words) { const at = was.words[1] && w.part === was.words[1].part ? bit('words2') : d; if (at) rememberLook(w, at, looks); }
+      for (const w of boxShapePieces(it, rot).words) { const at = was.words[1] && w.part === was.words[1].part ? bit('words2') : d; if (at) rememberLook(w, at, looks, it); }
     } else {
       const lines = textBoxLeaderLines(it, rot);
       const own = arrows.filter((a) => a.irt === ref && (lines[a.k] || nums(a.d, 'Vertices')?.length >= 4)).map((a) => asNow(arrowItem(it, lines[a.k] || lines[0]), a.d));
@@ -2938,7 +2952,8 @@ function symbolAnnotItems(it, rot) {
 const roundDeep = (v) => (typeof v === 'number' ? Math.round(v * 100) / 100 : Array.isArray(v) ? v.map(roundDeep)
   : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, roundDeep(v[k])])) : v);
 const partSig = (p) => { const o = { ...p }; for (const k of [...PART_DROP, 'symPart', 'symbol']) delete o[k]; return JSON.stringify(roundDeep(o)); };
-export function collapseSymbols(items, rotOf) {
+// idsLater: a copy keeps the id it came with, for ownIds to name (the same on every computer).
+export function collapseSymbols(items, rotOf, idsLater = false) {
   // (by copy: a symbol copied in Bluebeam keeps its parts' data, but the copy is a group of its own)
   const sets = new Map();
   items.forEach((it, n) => {
@@ -2965,7 +2980,7 @@ export function collapseSymbols(items, rotOf) {
     } catch { /* made again from the parts below */ }
     if (!made) made = symbolFromPieces(parts, rot, { ...base }) || { ...base };
     made.id = base.id || one.symPart.of;
-    if (ids.has(made.id)) made.id = uid(); // (a copy: an id of its own)
+    if (!idsLater && ids.has(made.id)) made.id = uid(); // (a copy: an id of its own)
     ids.add(made.id);
     made.page = lead.page;
     made.subject = lead.subject || base.subject;
