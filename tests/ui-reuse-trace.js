@@ -87,7 +87,9 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
   const want = [['area', 'Trench paving', '20', '2026-11'], ['volume', 'Trench excavation', '30', '2026-11'], ['polylength', '8" PVC pipe', '10', '2026-11']];
   check(JSON.stringify(sum(got)) === JSON.stringify(want), 'an area and a volume, on their items and the line\'s month, under the line', sum(got));
   check(got[0].color !== got[1].color && got.every((i) => i.author && i.created), 'in two colors, with an author and a date', got.map((i) => i.color));
-  check(JSON.stringify(got[2]) === JSON.stringify(JSON.parse(before)[0]), 'the line is as it was');
+  const { lblOff, modified, ...rest } = got[2]; const { lblOff: o0, modified: m0, ...was } = JSON.parse(before)[0];
+  check(JSON.stringify(rest) === JSON.stringify(was), 'the line is as it was', rest);
+  check(!o0 && lblOff && Math.hypot(...lblOff) < 12, 'but its words step aside for the area\'s edge', lblOff);
   if (process.env.SHOT) { await p.keyboard.press('Escape'); await p.waitForTimeout(300); const [x, y] = await at([320, 360]); await p.screenshot({ path: `${process.env.SHOT}-sheet.png`, clip: { x: x - 200, y: y - 130, width: 420, height: 260 } }); }
 
   // The pay estimate counts each one.
@@ -119,7 +121,18 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
   const swatch = (row) => p.$eval(`#ruRows tr:nth-child(${row}) .pcolor`, (x) => x.dataset.c);
   await p.evaluate(() => window.planmark.editItemForTest('pad', { color: '#9c36b5', fill: '#9c36b5' }));
   await menu([320, 300]);
-  await cell(1, 'pay').selectOption(''); await cell(1, 'name').fill('Pad');
+  const hint = (row) => cell(row, 'name').getAttribute('placeholder');
+  check(await hint(1) === 'Trench paving', 'no name typed: it suggests the pay item\'s', await hint(1));
+  await cell(1, 'pay').selectOption(''); await cell(1, 'kind').selectOption('length');
+  check(await hint(1) === 'Polylength', 'or without one, the name it gets', await hint(1));
+  await p.click('#ruRows tr:nth-child(2) .ru-x'); await p.click('#ruOk'); await p.waitForTimeout(300);
+  const made = (await items()).filter((i) => i.type === 'polylength' && i.id !== 'pipe' && i.subject !== 'Curb');
+  check(made.length === 1 && !made[0].subject, 'added under that name', made.map((i) => i.subject));
+  await p.keyboard.press('Control+z'); await p.waitForTimeout(300);
+  await menu([320, 300]);
+  await cell(1, 'kind').selectOption('area'); await cell(1, 'width').fill("3'");
+  await p.click('#ruAdd'); await cell(2, 'depth').fill("4'-6\""); await cell(2, 'pay').selectOption('30');
+  await cell(1, 'name').fill('Pad');
   check(await swatch(1) === '#9c36b5', 'a name already used: the swatch turns to its color', await swatch(1));
 
   // Changed by someone else while the window is open: Add shows the new quantities first.

@@ -34,7 +34,7 @@ import { primsToSvg, pushSharpView, popSharpView } from './render-svg.js';
 import { formLayout, formStampPrims, formNaturalRect, reviewStampItem, STAMP_STYLES, lineDefaults, REVIEW_ACTIONS, formAsks, formFaces } from './formstamp.js';
 import { setStampFontListener, loadStampFonts } from './stampfonts.js';
 import { layoutSheets, imposePdf, PAPERS } from './printlayout.js';
-import { traceKind, traceAs, clearLabel } from './reuse.js';
+import { traceKind, traceAs, clearLabel, stepAside } from './reuse.js';
 import { pageDimensions, dimensionsNear, verifyResult, checkTakeoff, nearestStandard, scaleNotes, sheetScaleGuess, scaleBars, vectorSegments, dimensionReadings, dimensionScale, checkScale } from './scalecheck.js';
 import { proposeViews } from './viewscales.js';
 import { redactChecked, cutWords } from './textcheck.js';
@@ -28288,6 +28288,8 @@ async function openReuse(picked) {
     rows.forEach((r, i) => {
       const x = res[i];
       const td = body.children[i].querySelector('.ru-q');
+      // (with no name typed: the name it gets)
+      if (!r.name.trim()) body.children[i].querySelector('[data-k="name"]').placeholder = nameOf(r) || [...new Set(x.made ? x.made.map(subjectOf) : src.map((it) => TYPE_NAMES[typeOf(r, it)]))].join(' / ');
       // (the color it gets: with a name already used, that one's)
       r.shown = x.made?.[0].color || r.color;
       const sw = body.children[i].querySelector('.pcolor');
@@ -28309,7 +28311,7 @@ async function openReuse(picked) {
       <td><select data-k="kind" aria-label="Measure as">${Object.entries(REUSE_KINDS).map(([k, l]) => `<option value="${k}" ${k === r.kind ? 'selected' : ''}>${l}</option>`).join('')}</select></td>
       ${from === 'line' ? `<td>${r.kind === 'length' ? '' : `<input data-k="width" aria-label="Width" value="${r.width > 0 ? esc(formatLength(r.width, disp, true)) : ''}">`}</td>` : ''}
       <td>${r.kind === 'volume' ? `<input data-k="depth" aria-label="Depth" value="${r.depth > 0 ? esc(formatLength(r.depth, disp, true)) : ''}">` : ''}</td>
-      <td><input data-k="name" aria-label="Name" value="${esc(r.name)}" placeholder="${esc(list.find((p) => String(p.no) === r.pay)?.desc || REUSE_KINDS[r.kind])}"></td>
+      <td><input data-k="name" aria-label="Name" value="${esc(r.name)}"></td>
       <td><select data-k="pay" aria-label="Pay item"><option value="">None</option>${list.map((p) => `<option value="${esc(p.no)}" ${String(p.no) === r.pay ? 'selected' : ''}>${esc(`${p.no} ${p.desc || ''} (${p.unit || '?'})`)}</option>`).join('')}</select></td>
       <td>${colorBtn(`ruColor${i}`, r.color)}</td>
       <td class="ru-q"></td>
@@ -28352,6 +28354,14 @@ async function openReuse(picked) {
       if (off) m.lblOff = off;
       state.items.splice(state.items.findIndex((o) => o.id === it.id), 0, m);
     }));
+    // (the line's own words, clear of a new edge that would run through them)
+    src.forEach((it, i) => {
+      const mine = sets.map((x) => x.made[i]);
+      const by = takeEditable(it) && stepAside(state.items, it, mine, state.pages[it.page].rotate);
+      if (!by) return;
+      for (const m of [it, ...mine.filter((x) => traceKind(x) === 'line')]) m.lblOff = [(m.lblOff?.[0] || 0) + by[0], (m.lblOff?.[1] || 0) + by[1]];
+      it.modified = nowIso();
+    });
     commit();
     const made = sets.flatMap((x) => x.made);
     setSelection(made.map((m) => m.id));

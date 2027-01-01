@@ -8,7 +8,7 @@ import { applyOutsideEdits, collapseSymbols, backgroundFromAppearance, importPdf
 import { md5, rc4, aesCbc, decryptPdf, encryptPdf, protectPdf, checkOwnerPassword, newSecurity, permissionBits, permissionChoices } from '../src/crypt.js';
 import { calOfItems, pasteGeometry, realPasteAt, pasteMap } from '../src/pastecal.js';
 import { withRotations, paperUnit } from '../src/measure.js';
-import { stripAlong, traceAs, traceKind, clearLabel } from '../src/reuse.js';
+import { stripAlong, traceAs, traceKind, clearLabel, stepAside } from '../src/reuse.js';
 import { splitCounts, countTotals, measureInfo, segmentLabels, formatStation, parseStation, profileAt, stationOf, pointAtStation, formatStaOff, coordTransform, formatNE, netArea, setUnitPrefs } from '../src/measure.js';
 import { pageVectors, vectorKind, vectorInBox, vectorShows, tracePath } from '../src/vectors.js';
 import { fillAt, fillScan, inkOf, hatchAreas } from '../src/fill.js';
@@ -9320,6 +9320,43 @@ test('words of markups on one trace don\'t sit on each other, or on the line', (
       for (let i = 0; i < b.length; i++) for (let j = 0; j < i; j++) ok(!hit(b[i], b[j]), `${what}, turned ${rot}: ${i} and ${j} ${JSON.stringify([b[i], b[j]])}`);
     }
   }
+});
+
+test('a narrow area\'s edge doesn\'t run through the line\'s own words: they step aside, unless the user put them somewhere', () => {
+  const vp = RU();
+  // Corners of the words' box, and whether any side of `shape` passes through it.
+  const box = (items, x, rot) => { const t = primitives(x, { items, rot }).find((p) => p.mlabel); const M = t.M; const { u, v } = t.lines[0]; return [[u, v], [-u, v], [-u, v + 6.75], [u, v + 6.75]].map(([a, b]) => [M[0] * a + M[2] * b + M[4], M[1] * a + M[3] * b + M[5]]); };
+  const inside = (b, p) => { const s = b.map((c, i) => { const d = b[(i + 1) % 4]; return Math.sign((d[0] - c[0]) * (p[1] - c[1]) - (d[1] - c[1]) * (p[0] - c[0])); }); return s.every((x) => x > 0) || s.every((x) => x < 0); };
+  const crossed = (b, pts) => pts.some((p, i) => { const q = pts[(i + 1) % pts.length]; for (let t = 0; t <= 1; t += 0.001) if (inside(b, [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t])) return true; return false; });
+  const from = { across: [[100, 500], [400, 500]], up: [[300, 100], [300, 400]], down: [[300, 400], [300, 100]], slanted: [[100, 100], [300, 320]], 'with a corner': [[100, 100], [400, 100], [400, 300]] };
+  let moved = 0;
+  for (const rot of [0, 90]) for (const type of ['polylength', 'measure']) for (const [what, pts] of Object.entries(from)) for (const width of [12, 24, 36, 48, 120]) {
+    if (type === 'measure' && pts.length > 2) continue;
+    withRotations(() => rot, () => {
+      const src = { color: '#1c62b9', width: 1, ...ruLine(pts), type };
+      const strip = { id: 'm', page: 0, color: '#2f9e44', width: 1, ...traceAs([vp, src], src, { kind: 'area', width }) };
+      const copy = { id: 'c', page: 0, color: '#2f9e44', width: 1, ...traceAs([vp, src], src, { kind: 'length' }) };
+      const items = [vp, strip, src];
+      copy.lblOff = clearLabel(items, src, copy, rot); items.push(copy);
+      const was = crossed(box(items, src, rot), strip.pts) || crossed(box(items, copy, rot), strip.pts);
+      const by = stepAside(items, src, [strip, copy], rot);
+      const name = `${type} ${what}, turned ${rot}, ${width} in wide`;
+      if (!by) { ok(!was, name); return; }
+      ok(was, name); moved++;
+      const add = (x) => ({ ...x, lblOff: [(x.lblOff?.[0] || 0) + by[0], (x.lblOff?.[1] || 0) + by[1]] });
+      const now = [vp, strip, add(src), add(copy)];
+      for (const x of now.slice(2)) ok(!crossed(box(now, x, rot), strip.pts) && !crossed(box(now, x, rot), [...pts, ...pts.slice().reverse()]), `${name}: clear of the edge and the line`);
+      eq(stepAside(now, now[2], [strip], rot), null, `${name}: once`);
+      // (another length on the line later doesn't land on the ones that stepped aside)
+      const third = { ...copy, id: 'd' }; delete third.lblOff;
+      const off = clearLabel(now, src, third, rot) || [0, 0];
+      for (const x of now.slice(2)) ok(Math.hypot(off[0] - x.lblOff[0], off[1] - x.lblOff[1]) >= 9, `${name}: the next one has its own place`);
+    });
+  }
+  ok(moved > 10, `${moved} moved`);
+  const src = { color: '#1c62b9', width: 1, ...ruLine(from.across) };
+  const strip = { id: 'm', page: 0, ...traceAs([vp, src], src, { kind: 'area', width: 36 }) };
+  eq([{ lblOff: [60, 5] }, { hideLabel: true }].map((x) => stepAside([vp, strip, { ...src, ...x }], { ...src, ...x }, [strip], 0)), [null, null]);
 });
 
 test('a width across two scales, no scale, and a profile with its own vertical scale', () => {

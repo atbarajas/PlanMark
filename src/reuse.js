@@ -3,7 +3,7 @@
 // width) and its excavation's volume (with a width and a depth). See README, "Use one trace for several items".
 import { axes, bendArc, bentPoints, dist } from './geometry.js';
 import { textWidth } from './fonts.js';
-import { labelSizeOf } from './shapes.js';
+import { labelSizeOf, primitives } from './shapes.js';
 import { viewportAt, viewportFor, measureInfo, ground } from './measure.js';
 
 const LINES = new Set(['measure', 'polylength']);
@@ -132,7 +132,11 @@ export function clearLabel(items, it, m, rot) {
     const [a, b] = m.pts.slice(-2); const L = dist(a, b) || 1;
     let n = [-(b[1] - a[1]) / L, (b[0] - a[0]) / L];
     if (dot(n, V) < -1e-6 || (Math.abs(dot(n, V)) <= 1e-6 && dot(n, U) > 0)) n = [-n[0], -n[1]];
-    return [n[0] * step, n[1] * step];
+    // (the first free place: theirs may have stepped aside for an area's edge, see stepAside)
+    const taken = here.map((x) => dot(x.lblOff || [0, 0], n));
+    let k = 0;
+    for (let t; (t = taken.find((v) => Math.abs(v - k) < 1.13 * fs)) !== undefined;) k = t + 1.14 * fs;
+    return k ? [n[0] * k, n[1] * k] : null;
   }
   const off = [-V[0] * step, -V[1] * step];
   if (traceKind(it) === 'line') {
@@ -155,4 +159,54 @@ export function clearLabel(items, it, m, rot) {
     }
   }
   return Math.hypot(...off) > 0.5 ? off : null;
+}
+
+// The words' own box (no margins) of a markup as it's drawn: its corners, in order, or null without words.
+function wordsBox(items, it, rot) {
+  const t = primitives(it, { items, rot }).find((p) => p.mlabel);
+  if (!t) return null;
+  const [u0, u1] = [Math.min(...t.lines.map((l) => l.u)), Math.max(...t.lines.map((l) => l.u + textWidth(l.s, t.fs)))];
+  const [v0, v1] = [Math.min(...t.lines.map((l) => l.v)), Math.max(...t.lines.map((l) => l.v)) + 0.75 * t.fs];
+  const M = t.M;
+  return { up: [M[2], M[3]], box: [[u0, v0], [u1, v0], [u1, v1], [u0, v1]].map(([u, v]) => [M[0] * u + M[2] * v + M[4], M[1] * u + M[3] * v + M[5]]) };
+}
+// Do two convex shapes (boxes, or a line's two ends) come closer than `gap`?
+function touch(a, b, gap) {
+  const apart = (p, q) => p.some((c, i) => {
+    const d = p[(i + 1) % p.length]; const L = dist(c, d);
+    if (!(L > SAME)) return false;
+    const n = [(d[1] - c[1]) / L, (c[0] - d[0]) / L];
+    const on = (list) => list.map((r) => r[0] * n[0] + r[1] * n[1]);
+    const [x, y] = [on(p), on(q)];
+    return Math.min(...y) >= Math.max(...x) + gap || Math.max(...y) <= Math.min(...x) - gap;
+  });
+  return !apart(a, b) && !apart(b, a);
+}
+// A narrow area made from a line can have its edge through the line's own words. How far those (and the
+// words of any lengths made with it, `made` being all that was made from `it`) go further off the line to be
+// read: [x, y] to add to their lblOff, or null to leave them, as when the user has put them somewhere.
+export function stepAside(items, it, made, rot) {
+  if (traceKind(it) !== 'line' || it.hideLabel) return null;
+  const pathOf = (m) => bentPoints(m.pts, m.type === 'measure' ? null : m.bend, SHAPES.has(m.type));
+  const sides = (pts, closed) => pts.slice(closed ? 0 : 1).map((p, i) => [closed ? pts[(i + pts.length - 1) % pts.length] : pts[i], p]);
+  const edges = made.filter((m) => SHAPES.has(m.type)).flatMap((m) => sides(pathOf(m), true));
+  const moving = [it, ...made.filter((m) => LINES.has(m.type))];
+  const words = moving.map((m) => wordsBox(items, m, rot)).filter(Boolean);
+  const gap = 1; // (pt, between words and an edge)
+  if (!words.length || !words.some((w) => edges.some((e) => touch(w.box, e, 0)))) return null;
+  const line = pathOf(it);
+  const [a, b] = it.type === 'measure' ? it.pts : line.slice(-2); const L = dist(a, b);
+  if (!(L > SAME)) return null;
+  const d = [(b[0] - a[0]) / L, (b[1] - a[1]) / L];
+  if (it.lblOff && Math.abs(it.lblOff[0] * d[0] + it.lblOff[1] * d[1]) > 0.5) return null; // (put there by the user)
+  let n = [-d[1], d[0]];
+  if (n[0] * words[0].up[0] + n[1] * words[0].up[1] < 0) n = [-n[0], -n[1]];
+  const others = items.filter((x) => x.page === it.page && !moving.includes(x) && (LINES.has(x.type) || made.includes(x)) && !x.hideLabel && x.pts?.length > 1 && dist(x.pts[x.pts.length - 1], it.pts[it.pts.length - 1]) < 1).map((x) => wordsBox(items, x, rot)?.box).filter(Boolean);
+  const inWay = [...edges, ...sides(line), ...others];
+  const most = 3 * labelSizeOf(it);
+  for (let k = 0.5; k <= most; k += 0.5) {
+    const at = words.map((w) => w.box.map((p) => [p[0] + n[0] * k, p[1] + n[1] * k]));
+    if (!at.some((w) => inWay.some((e) => touch(w, e, gap)))) return [n[0] * k, n[1] * k];
+  }
+  return null;
 }
