@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json.Nodes;
 
@@ -23,6 +24,21 @@ namespace PlanMark
     sealed class HostError : Exception { public HostError(string m) : base(m) { } }
     static class AppHost { public static readonly string[] OpenTypes = { "pdf" }; }
     static class Log { public static void Write(string what) { } }
+
+    // A drive letter for a network folder, for this run only (net.exe's own way changes a setting of Windows).
+    static class DriveLetter
+    {
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        struct Resource { public int Scope, Type, DisplayType, Usage; public string LocalName, RemoteName, Comment, Provider; }
+        [DllImport("mpr.dll", CharSet = CharSet.Unicode)] static extern int WNetAddConnection2W(ref Resource what, string password, string user, int flags);
+        [DllImport("mpr.dll", CharSet = CharSet.Unicode)] static extern int WNetCancelConnection2W(string name, int flags, bool force);
+        public static bool Make(string letter, string folder)
+        {
+            var what = new Resource { Type = 1, LocalName = letter, RemoteName = folder }; // (1: a disk)
+            return WNetAddConnection2W(ref what, null, null, 4) == 0; // (4: not remembered)
+        }
+        public static void Remove(string letter) => WNetCancelConnection2W(letter, 0, true);
+    }
 
     static class Test
     {
@@ -99,6 +115,8 @@ namespace PlanMark
                 Run(h8, "edit", pdf, "pick");
                 Check("the copy is read, and nobody was asked: still closed", Run(h8, "read", pdf) == "no, 1 offered");
                 Check("the question is up: still closed, and it names the file and the share", Run(h8, "waiting", pdf) == $"no, asked about {pdf} on {PathRules.ShareOf(pdf)}");
+                h8 = Home("answered"); // (a copy of its own: the answer just given stays with that one)
+                Run(h8, "edit", pdf, "pick");
                 Check("the answer is no: still closed, and it isn't asked again", Run(h8, "no", pdf) == "no, asked 1, not one");
                 Check("...the next start knows the answer: it isn't asked, and the copy mustn't replace its file", Run(h8, "answered", pdf) == "no, asked 0, 1 offered: a PDF of its own");
                 var h13 = Home("stopped");
@@ -144,8 +162,7 @@ namespace PlanMark
                 Directory.CreateDirectory(away);
                 File.WriteAllText(Path.Combine(away, "plan.pdf"), "made up");
                 var letter = Enumerable.Range('G', 20).Select(c => $"{(char)c}:").FirstOrDefault(d => !Directory.GetLogicalDrives().Contains(d + "\\", StringComparer.OrdinalIgnoreCase));
-                bool Net(params string[] args) { using var p = Process.Start(new ProcessStartInfo("net.exe", args) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true }); p.WaitForExit(); return p.ExitCode == 0; }
-                if (letter == null || !Net("use", letter, away, "/persistent:no")) Console.WriteLine("       (skipped: a drive letter for the share, Windows wouldn't make one)");
+                if (letter == null || !DriveLetter.Make(letter, away)) Console.WriteLine("       (skipped: a drive letter for the share, Windows wouldn't make one)");
                 else
                     try
                     {
@@ -157,7 +174,7 @@ namespace PlanMark
                         Run(h20, "edit", there, "pick");
                         Check("...and can be saved after a yes", Run(h20, "recover", there) == "yes, 1 offered");
                     }
-                    finally { Net("use", letter, "/delete", "/y"); }
+                    finally { DriveLetter.Remove(letter); }
 
                 // A server that's gone (192.0.2.1 is kept free for examples), on a share picked on since the start, doesn't hold up the copies.
                 var h12 = Home("gone");
