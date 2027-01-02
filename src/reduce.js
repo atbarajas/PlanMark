@@ -455,10 +455,23 @@ export function isSigned(doc) {
 }
 // The same for a file that can't be read here (it has a password, or is damaged): a signature says which
 // bytes it covers, and that's written in the file as it is, never encrypted or packed away.
-export function mentionsSignature(bytes) {
-  const word = [...'/ByteRange'].map((c) => c.charCodeAt(0));
-  for (let i = bytes.indexOf(word[1]); i >= 0; i = bytes.indexOf(word[1], i + 1)) if (word.every((c, k) => bytes[i - 1 + k] === c)) return true;
-  return false;
+export const mentionsSignature = (bytes) => byteRanges(bytes) > 0;
+// How many there are. (A name can be written with codes for its letters: /Byte#52ange is the same one.)
+export function byteRanges(bytes) {
+  const word = [...'ByteRange'].map((c) => c.charCodeAt(0));
+  const hex = (c) => (c >= 48 && c <= 57 ? c - 48 : (c | 32) >= 97 && (c | 32) <= 102 ? (c | 32) - 87 : -1);
+  const ends = (c) => c === undefined || c <= 32 || '()<>[]{}/%'.includes(String.fromCharCode(c));
+  let n = 0;
+  for (let i = bytes.indexOf(0x2f); i >= 0; i = bytes.indexOf(0x2f, i + 1)) {
+    let [at, k] = [i + 1, 0];
+    for (; k < word.length; k++) {
+      let c = bytes[at++];
+      if (c === 0x23) { c = hex(bytes[at]) * 16 + hex(bytes[at + 1]); at += 2; }
+      if (c !== word[k]) break;
+    }
+    if (k === word.length && ends(bytes[at])) n++;
+  }
+  return n;
 }
 export async function hasSignature(bytes) {
   try { return isSigned(await PDFDocument.load(bytes, { updateMetadata: false })); } catch { return mentionsSignature(bytes); }

@@ -1751,6 +1751,9 @@ apps. They're standard PDF signatures (the kind Acrobat, Bluebeam and Foxit make
     password-protected without allowing markups, are skipped, and the summary lists them.
 - **Signing saves the file.** PlanMark checks the new signature before writing anything.
   The PDF you started on is the one that's signed or time stamped: the tabs stay put until it's saved.
+  Editing waits too. If a change still comes in from a live session or an AI app, nothing is signed, and
+  PlanMark says so. Changes that aren't in the signed PDF, also ones recovered after a crash, are saved
+  as another file, never over it.
   If a coworker saved the file while you were signing, PlanMark asks before replacing their version.
 - **Time stamp** (in the Sign window): a time stamp server (DigiCert to begin with; GlobalSign,
   Sectigo, SSL.com, or **Other server…** for your company's or certificate authority's address)
@@ -1781,6 +1784,7 @@ apps. They're standard PDF signatures (the kind Acrobat, Bluebeam and Foxit make
   saved into the file either: PlanMark says so, and Save As makes a copy (never over the signed PDF itself). How the Markups List is sorted and
   which layers show just isn't kept in it. Changes recovered after a crash, or moved to another window with their
   tab, are treated the same way. The Signatures panel shows what each signature allows.
+  A PDF with a signature PlanMark can't read is never saved over either.
 - **Digital IDs** live in your Mac's Keychain or the Windows certificate store (Personal), so an
   ID you already use in Acrobat or Bluebeam on that computer shows up too.
   **New digital ID…** makes a self-signed one (name, email, company). **Add an ID file…** imports a

@@ -9,11 +9,12 @@
 // appearance, and reading signatures back. The cryptography (CMS signing with a digital ID, and
 // checking a signature and its certificate) is done by the host: the Mac app uses the Keychain.
 import {
-  PDFDocument, PDFName, PDFDict, PDFArray, PDFRef, PDFNumber, PDFHexString, PDFString, StandardFonts, PDFRawStream, decodePDFRawStream,
+  PDFDocument, PDFName, PDFDict, PDFArray, PDFRef, PDFNumber, PDFHexString, PDFString, StandardFonts, PDFRawStream, decodePDFRawStream, PDFStream, PDFInvalidObject, PDFNull,
 } from '../vendor/pdf-lib.esm.min.js';
 import { readDoc } from './pdfcache.js';
 import { sameViewports } from './pdfio.js';
 import { decryptPdf, sealObjects } from './crypt.js';
+import { byteRanges } from './reduce.js';
 
 const N = PDFName.of;
 const enc = new TextEncoder();
@@ -408,7 +409,9 @@ const nameOf = (ctx, ref) => {
 // or null when none says. (The strictest counts: a certification, or a signature that locks the document.)
 // `doc`: those bytes as already read (a big PDF read again all at once would stop the screen for a second).
 async function allowedAfter(bytes, password, doc) {
-  const p = (await readSignatures(bytes, password, doc)).filter((g) => g.signed && g.mdp).map((g) => g.mdp.p);
+  const sigs = await readSignatures(bytes, password, doc);
+  if (sigs.unread) return 1; // (what one of them allows isn't known: nothing is changed)
+  const p = sigs.filter((g) => g.signed && g.mdp).map((g) => g.mdp.p);
   return p.length ? Math.min(...p) : null;
 }
 
@@ -769,13 +772,23 @@ function derLength(b) {
 // coversWhole, wellFormed, reason, location, signer, time, certify }].
 // `password`: a password-protected file's (its signatures' names, reasons and dates are encrypted).
 // `read`: the file as already read, and decrypted (only looked at here).
+// Its `unread` is true when the file has a signature that isn't among them: one that can't be shown or
+// checked, and that saving over the file would break.
 export async function readSignatures(bytes, password = '', read = null) {
-  // Looking for signatures must never stop a file opening: anything it can't read means none found.
-  try { return await readSignaturesIn(bytes, password, read); } catch { return []; }
+  // Looking for signatures must never stop a file opening: what it can't read is left out.
+  const out = [];
+  let odd = false;
+  const known = new Set(); // the signatures in `out`, as they are in the document
+  let hidden = null; // (finds one the document uses that isn't among them)
+  let rights = 0; // (usage rights, from Adobe Reader's forms, are signed too, but sign nothing anyone made)
+  try { ({ hidden, rights } = await readSignaturesIn(bytes, password, read, out, known, () => { odd = true; })); } catch { odd = true; }
+  // Every signature says which bytes it covers. More of those than were found: one that was cleared, which can
+  // stay in the file unused, or one that's still in use, or something that couldn't be read to tell.
+  if (byteRanges(bytes) - rights > [...known].filter((v) => v.has(N('ByteRange'))).length && (odd || hidden())) out.unread = true;
+  return out;
 }
-async function readSignaturesIn(bytes, password, read) {
-  let doc = read;
-  if (!doc) try { doc = await readDoc(bytes); } catch { return []; }
+async function readSignaturesIn(bytes, password, read, out, known, odd) {
+  let doc = read || await readDoc(bytes);
   let encrypted = !read && isEncrypted(doc);
   // An encrypted file is read from a decrypted copy: its catalog and pages may sit in encrypted
   // object streams (as in Caltrans' Standard Specifications), and its signatures' names, reasons
@@ -789,83 +802,122 @@ async function readSignaturesIn(bytes, password, read) {
       encrypted = false;
     } else doc.getPages(); // (throws, so none found, if its structure is encrypted too)
   }
-  const out = [];
   const seen = new Set();
   const perms = doc.catalog.lookupMaybe(N('Perms'), PDFDict);
   const docMdp = perms?.get(N('DocMDP'));
+  const add = (w, pi) => {
+    const num = (x, d) => doc.context.lookup(x)?.asNumber?.() ?? d; // numbers can be indirect
+    const rect = w.lookupMaybe(N('Rect'), PDFArray)?.asArray().map((n) => num(n, 0)) || [0, 0, 0, 0];
+    const vRef = (() => { for (let n = w, k = 0; n && k < 20; n = n.lookupMaybe(N('Parent'), PDFDict), k++) if (n.has(N('V'))) return n.get(N('V')); return null; })();
+    const v = vRef ? doc.context.lookup(vRef) : null;
+    // Locked: the field is read-only (Ff bit 1) or its box is marked ReadOnly/Locked (as Acrobat's
+    // Fill & Sign leaves a form after it writes a signature into the page).
+    const ff = inherited(w, 'Ff')?.asNumber?.() ?? 0;
+    const f = w.lookup(N('F'))?.asNumber?.() ?? 0;
+    const base = { name: fieldName(w) || `Signature ${out.length + 1}`, page: pi, rect, signed: false, locked: !!(ff & 1) || !!(f & 192) };
+    if (!(v instanceof PDFDict)) { if (v && v !== PDFNull) odd(); out.push(base); return; }
+    const br = v.lookupMaybe(N('ByteRange'), PDFArray)?.asArray().map((n) => num(n, -1)) || [];
+    const cv = v.lookup(N('Contents'));
+    const cvBytes = cv instanceof PDFHexString ? cv.asBytes() : cv instanceof PDFString ? cv.asBytes() : new Uint8Array(0);
+    // The gap the signature leaves out must be its /Contents and nothing else: one hex string,
+    // only hex digits and spaces inside, the same bytes as /Contents. (A gap stretched over other
+    // objects would leave them unsigned.) The signature checked is the one in the gap.
+    const shape = br.length === 4 && br.every(Number.isInteger) && br[0] === 0 && br[1] > 0 && br[2] > br[1] && br[3] >= 0 && br[2] + br[3] <= bytes.length
+      && bytes[br[1]] === 0x3c && bytes[br[2] - 1] === 0x3e;
+    let raw = new Uint8Array(0);
+    let gapOk = false;
+    if (shape) {
+      const inner = latin1(bytes.subarray(br[1] + 1, br[2] - 1));
+      if (/^[0-9a-fA-F\s]*$/.test(inner)) {
+        const h = inner.replace(/\s+/g, '');
+        const hx = h.length % 2 ? `${h}0` : h;
+        const gap = new Uint8Array(hx.length / 2);
+        for (let k = 0; k < gap.length; k++) gap[k] = parseInt(hx.substr(k * 2, 2), 16);
+        gapOk = sameBytes(gap, cvBytes);
+        raw = gap;
+      }
+    }
+    if (!gapOk) raw = cvBytes;
+    raw = raw.subarray(0, derLength(raw));
+    const wellFormed = shape && gapOk;
+    const revisionEnd = wellFormed ? br[2] + br[3] : 0;
+    let rest = bytes.length;
+    while (rest > revisionEnd && [0x0a, 0x0d, 0x20, 0x00].includes(bytes[rest - 1])) rest--;
+    const certify = !!docMdp && String(docMdp) === String(vRef);
+    // What the signature allows afterwards (its /Reference transforms, or the field's /Lock):
+    // P 1 = no changes, 2 = form fill-in and signing, 3 = those and markups.
+    let mdp = null;
+    const refs = v.lookupMaybe(N('Reference'), PDFArray);
+    for (let k = 0; k < (refs?.size() || 0); k++) {
+      const r = refs.lookupMaybe(k, PDFDict);
+      const how = String(r?.get(N('TransformMethod')) || '').slice(1);
+      const tp = r?.lookupMaybe(N('TransformParams'), PDFDict);
+      const pv = tp?.lookup(N('P'))?.asNumber?.();
+      if (how === 'DocMDP' && certify) mdp = { kind: 'certify', p: [1, 2, 3].includes(pv) ? pv : 2 };
+      else if (how === 'FieldMDP' && [1, 2, 3].includes(pv) && !mdp) mdp = { kind: 'lock', p: pv };
+    }
+    if (certify && !mdp) mdp = { kind: 'certify', p: 2 };
+    const lockDict = (() => { for (let n = w, k = 0; n && k < 20; n = n.lookupMaybe(N('Parent'), PDFDict), k++) { const l = n.lookupMaybe(N('Lock'), PDFDict); if (l) return l; } return null; })();
+    const lp = lockDict?.lookup(N('P'))?.asNumber?.();
+    if (!mdp && [1, 2, 3].includes(lp)) mdp = { kind: 'lock', p: lp };
+    known.add(v);
+    out.push({
+      ...base, signed: true, byteRange: br, cms: raw, wellFormed, revisionEnd, coversWhole: wellFormed && rest <= revisionEnd,
+      signedBytes: wellFormed ? concat([bytes.subarray(0, br[1]), bytes.subarray(br[2], br[2] + br[3])]) : null,
+      reason: encrypted ? '' : text(v.lookup(N('Reason'))), location: encrypted ? '' : text(v.lookup(N('Location'))),
+      signer: encrypted ? '' : text(v.lookup(N('Name'))), contact: encrypted ? '' : text(v.lookup(N('ContactInfo'))), time: encrypted ? null : isoDate(text(v.lookup(N('M')))),
+      subFilter: String(v.get(N('SubFilter')) || '').slice(1), certify, mdp,
+      docTimestamp: String(v.get(N('SubFilter')) || '') === '/ETSI.RFC3161',
+    });
+  };
   doc.getPages().forEach((page, pi) => {
-    const annots = page.node.lookupMaybe(N('Annots'), PDFArray);
-    for (let i = 0; i < (annots?.size() || 0); i++) {
+    let annots;
+    try { annots = page.node.lookupMaybe(N('Annots'), PDFArray); } catch { odd(); }
+    for (let i = 0; i < (annots?.size() || 0); i++) try { // (one thing that can't be read doesn't hide the signatures beside it)
       const w = annots.lookupMaybe(i, PDFDict);
       if (!w || String(w.get(N('Subtype'))) !== '/Widget' || String(inherited(w, 'FT')) !== '/Sig') continue;
       const key = String(annots.get(i));
       if (seen.has(key)) continue;
       seen.add(key);
-      const num = (x, d) => doc.context.lookup(x)?.asNumber?.() ?? d; // numbers can be indirect
-      const rect = w.lookupMaybe(N('Rect'), PDFArray)?.asArray().map((n) => num(n, 0)) || [0, 0, 0, 0];
-      const vRef = (() => { for (let n = w, k = 0; n && k < 20; n = n.lookupMaybe(N('Parent'), PDFDict), k++) if (n.has(N('V'))) return n.get(N('V')); return null; })();
-      const v = vRef ? doc.context.lookup(vRef) : null;
-      // Locked: the field is read-only (Ff bit 1) or its box is marked ReadOnly/Locked (as Acrobat's
-      // Fill & Sign leaves a form after it writes a signature into the page).
-      const ff = inherited(w, 'Ff')?.asNumber?.() ?? 0;
-      const f = w.lookup(N('F'))?.asNumber?.() ?? 0;
-      const base = { name: fieldName(w) || `Signature ${out.length + 1}`, page: pi, rect, signed: false, locked: !!(ff & 1) || !!(f & 192) };
-      if (!(v instanceof PDFDict)) { out.push(base); continue; }
-      const br = v.lookupMaybe(N('ByteRange'), PDFArray)?.asArray().map((n) => num(n, -1)) || [];
-      const cv = v.lookup(N('Contents'));
-      const cvBytes = cv instanceof PDFHexString ? cv.asBytes() : cv instanceof PDFString ? cv.asBytes() : new Uint8Array(0);
-      // The gap the signature leaves out must be its /Contents and nothing else: one hex string,
-      // only hex digits and spaces inside, the same bytes as /Contents. (A gap stretched over other
-      // objects would leave them unsigned.) The signature checked is the one in the gap.
-      const shape = br.length === 4 && br.every(Number.isInteger) && br[0] === 0 && br[1] > 0 && br[2] > br[1] && br[3] >= 0 && br[2] + br[3] <= bytes.length
-        && bytes[br[1]] === 0x3c && bytes[br[2] - 1] === 0x3e;
-      let raw = new Uint8Array(0);
-      let gapOk = false;
-      if (shape) {
-        const inner = latin1(bytes.subarray(br[1] + 1, br[2] - 1));
-        if (/^[0-9a-fA-F\s]*$/.test(inner)) {
-          const h = inner.replace(/\s+/g, '');
-          const hx = h.length % 2 ? `${h}0` : h;
-          const gap = new Uint8Array(hx.length / 2);
-          for (let k = 0; k < gap.length; k++) gap[k] = parseInt(hx.substr(k * 2, 2), 16);
-          gapOk = sameBytes(gap, cvBytes);
-          raw = gap;
-        }
-      }
-      if (!gapOk) raw = cvBytes;
-      raw = raw.subarray(0, derLength(raw));
-      const wellFormed = shape && gapOk;
-      const revisionEnd = wellFormed ? br[2] + br[3] : 0;
-      let rest = bytes.length;
-      while (rest > revisionEnd && [0x0a, 0x0d, 0x20, 0x00].includes(bytes[rest - 1])) rest--;
-      const certify = !!docMdp && String(docMdp) === String(vRef);
-      // What the signature allows afterwards (its /Reference transforms, or the field's /Lock):
-      // P 1 = no changes, 2 = form fill-in and signing, 3 = those and markups.
-      let mdp = null;
-      const refs = v.lookupMaybe(N('Reference'), PDFArray);
-      for (let k = 0; k < (refs?.size() || 0); k++) {
-        const r = refs.lookupMaybe(k, PDFDict);
-        const how = String(r?.get(N('TransformMethod')) || '').slice(1);
-        const tp = r?.lookupMaybe(N('TransformParams'), PDFDict);
-        const pv = tp?.lookup(N('P'))?.asNumber?.();
-        if (how === 'DocMDP' && certify) mdp = { kind: 'certify', p: [1, 2, 3].includes(pv) ? pv : 2 };
-        else if (how === 'FieldMDP' && [1, 2, 3].includes(pv) && !mdp) mdp = { kind: 'lock', p: pv };
-      }
-      if (certify && !mdp) mdp = { kind: 'certify', p: 2 };
-      const lockDict = (() => { for (let n = w, k = 0; n && k < 20; n = n.lookupMaybe(N('Parent'), PDFDict), k++) { const l = n.lookupMaybe(N('Lock'), PDFDict); if (l) return l; } return null; })();
-      const lp = lockDict?.lookup(N('P'))?.asNumber?.();
-      if (!mdp && [1, 2, 3].includes(lp)) mdp = { kind: 'lock', p: lp };
-      out.push({
-        ...base, signed: true, byteRange: br, cms: raw, wellFormed, revisionEnd, coversWhole: wellFormed && rest <= revisionEnd,
-        signedBytes: wellFormed ? concat([bytes.subarray(0, br[1]), bytes.subarray(br[2], br[2] + br[3])]) : null,
-        reason: encrypted ? '' : text(v.lookup(N('Reason'))), location: encrypted ? '' : text(v.lookup(N('Location'))),
-        signer: encrypted ? '' : text(v.lookup(N('Name'))), contact: encrypted ? '' : text(v.lookup(N('ContactInfo'))), time: encrypted ? null : isoDate(text(v.lookup(N('M')))),
-        subFilter: String(v.get(N('SubFilter')) || '').slice(1), certify, mdp,
-        docTimestamp: String(v.get(N('SubFilter')) || '') === '/ETSI.RFC3161',
-      });
-    }
+      add(w, pi);
+    } catch { odd(); }
   });
-  return out;
+  // Signatures on no page: a field in the form's list with no box anywhere (shown as an invisible one is).
+  const fields = (list, type, deep) => {
+    for (let i = 0; i < (list?.size() || 0); i++) try {
+      const f = list.lookupMaybe(i, PDFDict);
+      if (!f || seen.has(f)) continue;
+      seen.add(f);
+      const ft = f.has(N('FT')) ? String(f.lookup(N('FT'))) : type;
+      if (deep < 50) fields(f.lookupMaybe(N('Kids'), PDFArray), ft, deep + 1);
+      const v = ft === '/Sig' && f.lookup(N('V'));
+      if (v && !(v instanceof PDFDict)) { if (v !== PDFNull) odd(); } else if (v && !known.has(v)) add(f, 0);
+    } catch { odd(); }
+  };
+  try { fields(doc.catalog.lookupMaybe(N('AcroForm'), PDFDict)?.lookupMaybe(N('Fields'), PDFArray), '', 0); } catch { odd(); }
+  const usage = ['UR', 'UR3'].map((k) => perms?.lookup(N(k))).filter((d) => d instanceof PDFDict && !known.has(d));
+  return { rights: new Set(usage).size, hidden: () => usesSignature(doc, new Set([...known, ...usage])) };
+}
+// Whether the document uses a signature that isn't one of these (or something that can't be read, which could be one).
+function usesSignature(doc, known) {
+  const seen = new Set(known);
+  const todo = [doc.catalog];
+  while (todo.length) {
+    let o = todo.pop();
+    if (o instanceof PDFRef) o = doc.context.lookup(o);
+    if (!o || seen.has(o)) continue;
+    if (o instanceof PDFInvalidObject) return true;
+    const d = o instanceof PDFStream ? o.dict : o;
+    if (d instanceof PDFDict) {
+      if (d.has(N('ByteRange')) && d.has(N('Contents'))) return true;
+      seen.add(o);
+      for (const [, v] of d.entries()) if (v instanceof PDFRef || v instanceof PDFDict || v instanceof PDFArray) todo.push(v);
+    } else if (d instanceof PDFArray) {
+      seen.add(o);
+      for (const v of d.asArray()) if (v instanceof PDFRef || v instanceof PDFDict || v instanceof PDFArray) todo.push(v);
+    }
+  }
+  return false;
 }
 
 // ---------- signing ----------
