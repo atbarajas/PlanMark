@@ -132,7 +132,10 @@ namespace PlanMark
                         var at = DateTime.UtcNow.AddSeconds(2.5).Ticks.ToString();
                         var many = Enumerable.Range(1, 8).Select(n => Task.Run(() => Run(race, "edit-at", pdf, $"c{n}", at))).ToArray();
                         Task.WaitAll(many);
-                        if (many.Any(x => x.Result != "yes") || Run(race, "recover-each", pdf) != "8 of 8") return false;
+                        var each = Run(race, "recover-each", pdf);
+                        if (many.All(x => x.Result == "yes") && each == "8 of 8") continue;
+                        Console.WriteLine($"       (round {round + 1}: {string.Join(", ", many.Select(x => x.Result))}; {each})");
+                        return false;
                     }
                     return true;
                 }

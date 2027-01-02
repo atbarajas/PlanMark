@@ -191,25 +191,42 @@ sealed class FileSafety
     // sealed a copy with it already. Only one at a time looks, so a broken key is put right only once too.
     static byte[] SealKey()
     {
-        var file = Path.Combine(Paths.Local, "recovery-key");
-        byte[] Read() { try { return File.ReadAllBytes(file); } catch (FileNotFoundException) { return null; } catch (DirectoryNotFoundException) { return null; } }
-        try
+        // (Windows can refuse a file for a moment while another PlanMark, or a virus scanner, has it: tried again)
+        for (var i = 0; ; i++)
         {
-            if (Read() is { Length: 32 } key) return key;
-            using var one = new Mutex(false, @"Local\PlanMark recovery key");
-            try { if (!one.WaitOne(10000)) return null; } catch (AbandonedMutexException) { } // (that one stopped: it's ours now)
+            try { return ReadOrMakeKey(Path.Combine(Paths.Local, "recovery-key")); }
+            catch (Exception e) when (i < 8 && (e is IOException or UnauthorizedAccessException)) { Thread.Sleep(25 << Math.Min(i, 4)); }
+            catch { return null; }
+        }
+    }
+
+    static byte[] ReadOrMakeKey(string file)
+    {
+        byte[] Read()
+        {
             try
             {
-                var there = Read();
-                if (there is { Length: 32 }) return there;
-                Directory.CreateDirectory(Paths.Local);
-                if (there != null) File.Delete(file);
-                try { AtomicWrite(file, RandomNumberGenerator.GetBytes(32), over: false); } catch (IOException) { } // (made meanwhile, under another sign-in to Windows)
-                return Read() is { Length: 32 } made ? made : null;
+                using var f = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                using var m = new MemoryStream();
+                f.CopyTo(m);
+                return m.ToArray();
             }
-            finally { one.ReleaseMutex(); }
+            catch (FileNotFoundException) { return null; }
+            catch (DirectoryNotFoundException) { return null; }
         }
-        catch { return null; }
+        if (Read() is { Length: 32 } key) return key;
+        using var one = new Mutex(false, @"Local\PlanMark recovery key");
+        try { if (!one.WaitOne(10000)) return null; } catch (AbandonedMutexException) { } // (that one stopped: it's ours now)
+        try
+        {
+            var there = Read();
+            if (there is { Length: 32 }) return there;
+            Directory.CreateDirectory(Paths.Local);
+            if (there != null) File.Delete(file);
+            AtomicWrite(file, RandomNumberGenerator.GetBytes(32), over: false); // (refused if it was made meanwhile, under another sign-in to Windows: read the next time round)
+            return Read() is { Length: 32 } made ? made : null;
+        }
+        finally { one.ReleaseMutex(); }
     }
 
     // What's noted beside a copy, and the app's own note of what was picked. A name that's in it twice doesn't hide
