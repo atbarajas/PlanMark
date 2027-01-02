@@ -11,24 +11,24 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
 
 (async () => {
   const b = await chromium.launch();
-  async function start({ win = true, fails = false, no = [], disk = null, before = false } = {}) {
+  async function start({ win = true, fails = false, no = [], disk = null, before = false, first = '' } = {}) {
     const p = await (await b.newContext({ viewport: { width: 1400, height: 900 } })).newPage();
     p.setDefaultTimeout(20000);
     p.on('pageerror', (e) => { console.log('page error:', e.message); failed++; });
     const read = [];
     const said = [];
     p.on('dialog', (d) => { said.push(d.message()); return d.accept(); });
-    await p.addInitScript(([win, fails, no, disk, before]) => {
+    await p.addInitScript(([win, fails, no, disk, before, first]) => {
       if (win) window.PLANMARK_WIN = true;
       window.__asked = [];
       window.__saves = [];
       window.__disk = disk;
       window.planmarkWinHost = {
         postMessage: async (m) => {
-          if (m.cmd === 'recoveryList') return ['one', 'two'].map((id) => ({ id, token: id, name: `${id}.pdf`, path: `\\\\server\\jobs\\${id}.pdf`, savedAt: Date.now(), stamp: { mtime: 1, size: 1 }, ...(before && id === 'two' ? { path: null, stamp: null, notOver: '\\\\server\\jobs\\two.pdf' } : {}) }));
+          if (m.cmd === 'recoveryList') return ['one', 'two'].map((id) => ({ id, token: id, name: `${id}.pdf`, path: `\\\\server\\jobs\\${id}.pdf`, savedAt: Date.now(), stamp: { mtime: 1, size: 1 }, ...(before && id === 'two' ? { path: null, stamp: null, notOver: '\\\\server\\jobs\\two.pdf' } : {}), ...(first && id === 'two' ? { notOver: first } : {}) }));
           if (m.cmd === 'fileInfo') return window.__disk === 'unknown' ? undefined : window.__disk; // (null: as Windows answers for a place that isn't allowed, or a file that's gone)
           if (m.cmd === 'recoverySave') { (window.__copies ||= []).push(m.meta); return true; }
-          if (m.cmd === 'save') { window.__saves.push(m.path ? 'there' : 'picked'); window.__keep = m.keep; if (window.__same) throw new Error('“two.pdf” is the signed PDF itself, so the copy wasn\'t saved over it. Give the copy another name.'); return { name: 'copy.pdf', path: 'C:\\jobs\\copy.pdf' }; }
+          if (m.cmd === 'save') { window.__saves.push(m.path ? 'there' : 'picked'); window.__keep = m.keep; window.__keepToo = m.keepToo; if (window.__same) throw new Error('“two.pdf” is the signed PDF itself, so the copy wasn\'t saved over it. Give the copy another name.'); return { name: 'copy.pdf', path: 'C:\\jobs\\copy.pdf' }; }
           if (m.cmd !== 'recoveryReopen') return undefined;
           window.__asked.push(m.ids.join());
           await new Promise((go) => { window.__answer = go; });
@@ -36,7 +36,7 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
           return no;
         },
       };
-    }, [win, fails, no, disk, before]);
+    }, [win, fails, no, disk, before, first]);
     await p.route('**/__file/*', (route) => { read.push(route.request().url().split('/').pop()); return route.fulfill({ body: PDF }); });
     await p.goto('http://127.0.0.1:8765/index.html');
     await p.waitForSelector('#recoverDlg[open]');
@@ -91,6 +91,36 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
   await opened(kept);
   check(await save(kept, 0) === 'picked' && await kept.p.evaluate(() => window.__keep) === '\\\\server\\jobs\\two.pdf', 'answered no before the page stopped: Save opens Save As', kept.said.join(' | '));
   await kept.p.context().close();
+  // Not there, saved as another PDF, changed, PlanMark stops: the copy says it's that PDF's, and still not the first one's.
+  const rect = (t) => t.p.evaluate(async () => JSON.parse(await window.planmarkMCP.handle(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'create_markups', arguments: { markups: [{ type: 'rect', page: 1, rect: [100, 100, 140, 140] }] } } }), '1')));
+  const copyOf = async (t, n) => { await t.p.evaluate(() => { window.__copies = []; }); await rect(t); await t.p.waitForFunction((k) => window.__copies?.some((m) => m.name === k), n, { timeout: 60000 }); return t.p.evaluate((k) => window.__copies.find((m) => m.name === k), n); };
+  const A = '\\\\server\\jobs\\first.pdf', B = '\\\\server\\jobs\\two.pdf';
+  const reopen = async (o) => { const t = await start({ disk: { mtime: 1, size: 1 }, ...o }); await t.p.click('#recoverDlg button[value=ok]'); await t.p.waitForFunction(() => window.__answer); await t.p.evaluate(() => window.__answer()); await opened(t); return t; };
+  const kept2 = (t) => t.p.evaluate(() => [window.__keep, ...(window.__keepToo || [])].join(' + '));
+  let t2 = await reopen({ no: ['two'] });
+  await save(t2, 0);
+  let m2 = await copyOf(t2, 'copy.pdf');
+  check(m2.path === 'C:\\jobs\\copy.pdf' && m2.notOver === B && !m2.notOverToo, 'saved as another PDF and changed: the copy is that one\'s, and not for the first', JSON.stringify(m2));
+  await t2.p.context().close();
+  // ...and a no for that one as well: neither is replaced, now and after another stop.
+  t2 = await reopen({ no: ['two'], first: A });
+  check(await save(t2, 0) === 'picked' && await kept2(t2) === `${B} + ${A}`, 'a second no: Save opens Save As, and neither PDF may be replaced', await kept2(t2));
+  await t2.p.context().close();
+  t2 = await reopen({ no: ['two'], first: A });
+  m2 = await copyOf(t2, 'two.pdf');
+  check(m2.path === null && m2.notOver === B && m2.notOverToo?.join() === A, '...its next recovery copy keeps both', JSON.stringify(m2));
+  await t2.p.context().close();
+  // ...or a yes: Save goes there, and Save As replaces neither.
+  t2 = await reopen({ first: A });
+  check(await save(t2, 0) === 'there', 'a yes after an earlier no: Save goes there');
+  await t2.p.context().close();
+  t2 = await reopen({ first: A });
+  await t2.p.keyboard.press('Control+Shift+s');
+  await t2.p.waitForTimeout(400);
+  await t2.p.evaluate(() => [...document.querySelectorAll('dialog[open] button')].find((x) => /^Save/.test(x.textContent))?.click());
+  await t2.p.waitForFunction(() => window.__saves.length);
+  check(await kept2(t2) === `${A} + ${B}`, '...and Save As replaces neither', await kept2(t2));
+  await t2.p.context().close();
   // PlanMark stops again before it's saved: the next copy says so too.
   const again = await start({ no: ['two'] });
   await again.p.click('#recoverDlg button[value=ok]');

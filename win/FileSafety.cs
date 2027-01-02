@@ -300,7 +300,12 @@ sealed class FileSafety
         lock (refused) foreach (var x in those) refused.Add(x.Id);
         await Rewrite(those, (meta, path) =>
         {
-            if (meta["notOver"] == null) meta["notOver"] = path;
+            // (and not the ones it already mustn't replace, as in src/main.js: notOverAlso)
+            var before = new[] { meta["notOver"] }.Concat(meta["notOverToo"] as JsonArray ?? new JsonArray()).Select(x => x is JsonValue v && v.TryGetValue<string>(out var s) ? s : null)
+                .Where(x => !string.IsNullOrEmpty(x) && !string.Equals(x, path, StringComparison.OrdinalIgnoreCase)).ToList();
+            meta["notOver"] = path;
+            meta.Remove("notOverToo");
+            if (before.Count > 0) meta["notOverToo"] = new JsonArray(before.Select(x => (JsonNode)x).ToArray());
             meta["path"] = null;
             meta["stamp"] = null;
             meta.Remove("asking");

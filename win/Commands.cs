@@ -111,6 +111,7 @@ static class Commands
                 if (b["dirty"] != null) f["dirty"] = B(b, "dirty");
                 if (b["stamp"] is JsonObject st) f["stamp"] = st.DeepClone();
                 if (b["notAllowed"] is JsonArray no) f["notAllowed"] = no.DeepClone(); // (what its signature doesn't allow)
+                if (b["notOver"] is JsonArray off) f["notOver"] = off.DeepClone(); // (the files it mustn't be saved over)
                 if (target != null)
                 {
                     // Answered once it's open there, or couldn't be: until then the page keeps it.
@@ -158,11 +159,12 @@ static class Commands
                 if (to == null) return null;
                 // keep: the signed PDF this is a copy of, which mustn't be replaced by it (also picked by another
                 // way to the same file: a short name, a link, a mapped drive).
-                var same = PathRules.SameFile(to, S(b, "keep"));
-                if (same == PathRules.Same.Unsure)
-                    throw new HostError($"PlanMark can't tell if “{Path.GetFileName(to)}” is the PDF this copy was made from, so it wasn't replaced. Give the copy another name.");
-                if (same == PathRules.Same.Yes)
+                // keepToo: others it came from before that one.
+                var same = new[] { S(b, "keep") }.Concat((b["keepToo"] as JsonArray ?? new JsonArray()).Select(x => (string)x)).Select(x => PathRules.SameFile(to, x)).ToList();
+                if (same.Contains(PathRules.Same.Yes))
                     throw new HostError($"“{Path.GetFileName(to)}” is the signed PDF itself, so the copy wasn't saved over it. Give the copy another name.");
+                if (same.Contains(PathRules.Same.Unsure))
+                    throw new HostError($"PlanMark can't tell if “{Path.GetFileName(to)}” is the PDF this copy was made from, so it wasn't replaced. Give the copy another name.");
                 app.Recents.Add(to);
                 return Write(app, data, to);
             }

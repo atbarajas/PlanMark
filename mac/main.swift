@@ -740,6 +740,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
             if let d = body["dirty"] as? Bool { f["dirty"] = d }
             if let st = body["stamp"] as? [String: Any] { f["stamp"] = st }
             if let no = body["notAllowed"] as? [String] { f["notAllowed"] = no } // (what its signature doesn't allow)
+            if let no = body["notOver"] as? [String] { f["notOver"] = no } // (the files it mustn't be saved over)
             // Answered once it's open there, or couldn't be: until then the page keeps it.
             let move = UUID().uuidString
             f["move"] = move
@@ -802,7 +803,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
                     guard let url else { return replyHandler(nil, nil) }
                     // keep: the signed PDF this is a copy of, which mustn't be replaced by it (also picked by
                     // another way to the same file: a link, or other capitals).
-                    if let keep = body["keep"] as? String, !keep.isEmpty, FileSafety.sameFile(url, URL(fileURLWithPath: keep)) {
+                    // keepToo: others it came from before that one.
+                    let keep = [body["keep"] as? String].compactMap { $0 } + (body["keepToo"] as? [String] ?? [])
+                    if keep.contains(where: { !$0.isEmpty && FileSafety.sameFile(url, URL(fileURLWithPath: $0)) }) {
                         return replyHandler(nil, "“\(url.lastPathComponent)” is the signed PDF itself, so the copy wasn't saved over it. Give the copy another name.")
                     }
                     noteRecent(url)

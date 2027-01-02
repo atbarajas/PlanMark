@@ -119,6 +119,13 @@ namespace PlanMark
                 Run(h8, "edit", pdf, "pick");
                 Check("the answer is no: still closed, and it isn't asked again", Run(h8, "no", pdf) == "no, asked 1, not one");
                 Check("...the next start knows the answer: it isn't asked, and the copy mustn't replace its file", Run(h8, "answered", pdf) == "no, asked 0, 1 offered: a PDF of its own");
+                // Saved as another PDF after a no, changed, stopped, and a no again: neither may be replaced.
+                var h25 = Home("second-no");
+                Run(h25, "edit", pdf, "pick", "over", @"C:\first.pdf", @"C:\older.pdf");
+                Check("a second no, for the PDF it was saved as: that one mustn't be replaced, nor those before it", Run(h25, "both", pdf) == pdf + @" | C:\first.pdf C:\older.pdf");
+                var h26 = Home("same-no");
+                Run(h26, "edit", pdf, "pick", "over", pdf.ToUpperInvariant());
+                Check("...the same one twice is noted once", Run(h26, "both", pdf) == pdf + " | ");
                 var h13 = Home("stopped");
                 Run(h13, "edit", pdf, "pick");
                 Check("the page stops right after a no, and starts again: the answer is still no", Run(h13, "page-stops", pdf) == "asked 1, not one, and in the copy");
@@ -333,6 +340,7 @@ namespace PlanMark
                 if (a[1] == "pick-other") PathRules.Pick(a[2]);
                 var meta = Meta();
                 if (a[1] == "claimed") meta["picked"] = new JsonObject { ["files"] = new JsonArray(pdf), ["shares"] = new JsonArray(PathRules.ShareOf(pdf)) };
+                if (a.Length > 3 && a[2] == "over") { meta["notOver"] = a[3]; if (a.Length > 4) meta["notOverToo"] = new JsonArray(a.Skip(4).Select(x => (JsonNode)x).ToArray()); }
                 Copy(meta);
                 Console.WriteLine(MaySave());
             }
@@ -370,6 +378,13 @@ namespace PlanMark
                     var n = 0;
                     files.Reopen(all, _ => { n++; return true; }).Wait();
                     Console.WriteLine($"{MaySave()}, asked {n}, {list.Count} offered: {(list.All(r => OfItsOwn(r.Meta, pdf)) ? "a PDF of its own" : "still that file's")}");
+                    return 0;
+                }
+                if (what == "both")
+                {
+                    files.Reopen(all, _ => false).Wait();
+                    var m = files.RecoveryList()[0].Meta;
+                    Console.WriteLine($"{m["notOver"]} | {string.Join(" ", m["notOverToo"] as JsonArray ?? new JsonArray())}");
                     return 0;
                 }
                 if (what == "stops-asking") files.Reopen(all, _ => { Environment.Exit(0); return true; }).Wait();
