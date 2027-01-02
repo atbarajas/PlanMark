@@ -921,6 +921,26 @@ const until = async (fn, ms = 15000) => { for (const t = Date.now(); Date.now() 
       await open('B', PDF);
       await sessionsPanel('B');
       await wait(2000);
+      // A copy of my own, saved with the picture before: having it there doesn't count as the host's PDF having it.
+      const mine = path.join(WORK, 'My copy.pdf');
+      await picture('B', 'gp2'); await page.B.evaluate(async () => {
+        const S = await import('/src/stamps.js'); const pdf = window.planmark.state;
+        S.addAsset({ ...S.getAsset('picgp2'), id: 'picgp' });
+        pdf.items = pdf.items.filter((x) => x.id !== 'gp2'); window.planmark.addItemForTest({ ...pdf.items.find((x) => x.id === 'gp'), id: 'spare' }); window.planmark.deleteItemForTest('spare');
+      });
+      fs.copyFileSync(PDF, mine);
+      await page.B.evaluate((p) => { window.planmark.state.fileHandle = { path: p }; window.planmark.state.fileStamp = null; }, mine);
+      await cmd('B', 'save'); await until(() => page.B.evaluate(() => !window.planmark.state.dirty));
+      await start('B', { fresh: false });
+      await open('B', mine); await sessionsPanel('B');
+      await until(async () => /didn't get there/.test(await text('B', '#ssHome')));
+      decline = /has those changes already/;
+      await page.B.click('#ssHome [data-s="left"]');
+      check(await until(() => said.B.some((t) => decline.test(t))), 'my own copy has the picture: asked whether to stop keeping it', said.B.join(' | '));
+      decline = null;
+      await start('B', { fresh: false });
+      await open('B', PDF); await sessionsPanel('B');
+      await wait(2000);
       check(/A picture of yours didn't get there in time\./.test(await text('B', '#ssHome')), 'the guest\'s panel says a picture is missing', await text('B', '#ssHome'));
       await page.B.click('#ssHome [data-s="left"]');
       check(await until(() => page.B.locator('#liveLeft').isVisible()) && /before a picture of yours got there/.test(await text('B', '#lvLeftText')) && /put it in again/.test(await text('B', '#lvLeftText')) && !(await page.B.locator('#lvLeftAdd').isVisible()), 'and that it has to be put in again', await text('B', '#lvLeftText'));

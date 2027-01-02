@@ -26529,8 +26529,8 @@ async function liveLeftLook(tab, ids, info = null, asked = false) {
       const need = new Set([...F.ops.filter((o) => o.k === 'put').flatMap((o) => picturesOf(o.item)), ...F.pics]);
       const back = arrived ? await fetchPictures(F.dir, F.files, [...need], new Map()) : [];
       if (!here()) return;
-      // (ones that are in this file by now)
-      if (file && !get(tab, 'dirty')) {
+      // (ones that are in this file by now: only if it's the one they were put in, as any other can be a copy of my own)
+      if (path && liveOverOf(id)?.savedTo === path && !get(tab, 'dirty')) {
         const used = new Set(state.items.flatMap(picturesOf));
         const inIt = F.pics.filter((p) => used.has(p) && filePictures.get(tab)?.has(p));
         if (inIt.length) {
@@ -26634,7 +26634,7 @@ function liveLeftSaved(tab, pictures) {
   const seen = [...new Set([...(was?.seen || []), ...[...mine].filter((p) => used.has(p) && pictures.has(p))])];
   const left = F.ops.filter((o) => taken[opId(o)] !== revOf(o).join('|')).length;
   const pics = [...mine].filter((p) => !seen.includes(p)).length;
-  liveOverSet(F.id, { taken, seen, ...(F.info?.got ? { n: left, pics } : {}) });
+  liveOverSet(F.id, { taken, seen, ...(Object.keys(taken).length ? { savedTo: F.path } : {}), ...(F.info?.got ? { n: left, pics } : {}) });
   // (settled only if that's everything, looked at afresh: more of mine can have turned up since it was offered)
   if (!left && !pics) liveLeftNote(F.root, F.id, F.info);
   renderLive();
