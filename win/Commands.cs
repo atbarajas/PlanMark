@@ -373,9 +373,8 @@ static class Commands
                 {
                     var arr = new JsonArray();
                     if (!Directory.Exists(root)) return (JsonNode)arr;
-                    var opts = new EnumerationOptions { RecurseSubdirectories = deep, IgnoreInaccessible = true, MatchCasing = MatchCasing.CaseInsensitive, AttributesToSkip = FileAttributes.Hidden | FileAttributes.System };
-                    foreach (var f in Directory.EnumerateFiles(root, "*.pdf", opts).Take(20_000)) // a sane limit for one batch
-                        arr.Add(new JsonObject { ["path"] = f, ["name"] = Path.GetFileName(f), ["size"] = new FileInfo(f).Length });
+                    foreach (var (f, size) in PathRules.Pdfs(root, deep).Take(20_000)) // a sane limit for one batch
+                        arr.Add(new JsonObject { ["path"] = f, ["name"] = Path.GetFileName(f), ["size"] = size });
                     return arr;
                 });
             }

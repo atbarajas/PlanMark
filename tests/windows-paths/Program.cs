@@ -26,6 +26,18 @@ namespace PlanMark
             var share = Path.Combine(a[0], "PlanMark windows-paths " + Guid.NewGuid().ToString("N"));
             var local = Path.Combine(Paths.Roaming, "jobs");
             string drive = null;
+            // (every address this PC tried while the test ran, as Windows lists them: the ones nobody has mustn't be there)
+            var tried = new HashSet<string>();
+            using var stop = new CancellationTokenSource();
+            var watch = Task.Run(() =>
+            {
+                while (!stop.IsCancellationRequested)
+                {
+                    foreach (var c in System.Net.NetworkInformation.IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpConnections())
+                        if (c.RemoteEndPoint.ToString() is var to && new[] { "192.0.2.", "198.51.100.", "203.0.113." }.Any(to.StartsWith)) tried.Add(to);
+                    Thread.Sleep(5);
+                }
+            });
             try
             {
                 Directory.CreateDirectory(share);
@@ -57,16 +69,38 @@ namespace PlanMark
                 Check("...nor the top of its share", AtOnce(() => PathRules.StartFolder(@"\\198.51.100.1\tops") == null));
                 Check("...nor to compare a file", AtOnce(() => !PathRules.SameFile(here, @"\\203.0.113.1\files\plan.pdf")));
 
+                // Folders in a folder, and links to others. (Making a link needs Windows' developer mode or an administrator.)
+                string set = Path.Combine(local, "set"), far = Path.Combine(Paths.Roaming, "far");
+                Directory.CreateDirectory(Path.Combine(set, "sub", "deeper"));
+                Directory.CreateDirectory(Path.Combine(far, "in"));
+                foreach (var f in new[] { Path.Combine(set, "a.pdf"), Path.Combine(set, "sub", "b.PDF"), Path.Combine(set, "sub", "deeper", "c.pdf"), Path.Combine(set, "sub", "notes.txt"), Path.Combine(far, "in", "d.pdf") }) File.WriteAllText(f, "made up");
+                string Found(bool deep) => string.Join(" ", PathRules.Pdfs(set, deep).Select(x => Path.GetRelativePath(set, x.Path) + (x.Size == 7 ? "" : "?")).Order(StringComparer.Ordinal));
+                Check("a folder's PDFs, with and without the folders in it", Found(false) == "a.pdf" && Found(true) == @"a.pdf sub\b.PDF sub\deeper\c.pdf");
+                var links = true;
+                try { Directory.CreateSymbolicLink(Path.Combine(set, "link"), far); Directory.CreateSymbolicLink(Path.Combine(set, "sub", "away"), @"\\198.51.100.2\jobs"); Directory.CreateSymbolicLink(Path.Combine(far, "on"), @"\\203.0.113.2\jobs"); }
+                catch (Exception e) { links = false; Console.WriteLine($"NOT TRIED: links ({e.Message})"); }
+                if (links)
+                {
+                    Check("a link to a folder on this PC is gone into, one to a server nothing was picked on isn't", AtOnce(() => Found(true) == @"a.pdf link\in\d.pdf sub\b.PDF sub\deeper\c.pdf"));
+                    Check("...nor is such a folder one a window starts in", AtOnce(() => PathRules.StartFolder(Path.Combine(set, "sub", "away")) == null));
+                    Directory.CreateSymbolicLink(Path.Combine(set, "shared"), share);
+                    Check("a link to a share nothing was picked on: not gone into", !Found(true).Contains("shared"));
+                }
+
                 drive = "ZYXWVUTSRQPONM".Select(c => c + ":").First(d => !Directory.Exists(d + @"\") && !DriveInfo.GetDrives().Any(x => x.Name.StartsWith(d)));
                 Subst(drive, local);
                 Check("the same file by another drive letter, both ways", PathRules.SameFile(drive + @"\plan.pdf", here) && PathRules.SameFile(here, drive + @"\plan.pdf"));
 
                 PathRules.Pick(there);
                 Check("once a file on the share was picked: the window starts there", PathRules.StartFolder(share) == share);
+                if (links) Check("...and a link to it is gone into", Found(true).Contains(@"shared\plan.pdf"));
                 Check("...and its files are compared", PathRules.SameFile(there, there) && !PathRules.SameFile(there, here));
             }
             finally
             {
+                stop.Cancel();
+                watch.Wait();
+                Check($"no server nothing was picked on was tried{(tried.Count > 0 ? ": " + string.Join(", ", tried) : "")}", tried.Count == 0);
                 if (drive != null) Subst(drive, "/d");
                 foreach (var d in new[] { share, Paths.Roaming }) try { Directory.Delete(d, true); } catch { }
             }

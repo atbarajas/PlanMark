@@ -1,3 +1,4 @@
+using System.IO.Enumeration;
 using System.Text.Json;
 
 namespace PlanMark;
@@ -106,6 +107,20 @@ static class PathRules
         var f = Form(dir);
         try { return f != null && ShareOk(f) && Real(f) != null && Directory.Exists(f) ? f : null; } catch { return null; }
     }
+
+    // The PDFs in a folder (from Allowed), and in the folders in it if asked. A folder in it that's a link is gone into
+    // only if everything on its way may be looked at: the same rule for network paths as everywhere.
+    public static IEnumerable<(string Path, long Size)> Pdfs(string root, bool deep)
+    {
+        var opts = new EnumerationOptions { RecurseSubdirectories = deep, IgnoreInaccessible = true, AttributesToSkip = FileAttributes.Hidden | FileAttributes.System };
+        return new FileSystemEnumerable<(string, long)>(root, (ref FileSystemEntry f) => (f.ToSpecifiedFullPath(), f.Length), opts)
+        {
+            ShouldIncludePredicate = (ref FileSystemEntry f) => !f.IsDirectory && FileSystemName.MatchesSimpleExpression("*.pdf", f.FileName),
+            ShouldRecursePredicate = (ref FileSystemEntry f) => (f.Attributes & FileAttributes.ReparsePoint) == 0 || MayEnter(f.ToFullPath()),
+        };
+    }
+
+    static bool MayEnter(string dir) { try { return Real(dir) != null; } catch { return false; } } // (OneDrive's folders aren't links: see Real)
 
     // Whether a file the user picked is the one named, which mustn't be replaced: also by another way to it (a short
     // name, a link, a mapped drive) or written another way. Not a question of what may be opened: a name the other
