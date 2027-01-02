@@ -174,6 +174,7 @@ sealed class FileSafety
             if (!File.Exists(info)) AtomicWrite(info, json);
             AtomicWrite(pdf, data);
             AtomicWrite(info, json);
+            lock (refused) refused.Remove(id); // (the copy says itself by now where it belongs)
         });
     }
 
@@ -246,27 +247,58 @@ sealed class FileSafety
     }
 
     readonly HashSet<string> asked = new(); // (each copy is asked about once)
+    readonly HashSet<string> refused = new(); // those the answer was no for, until a newer copy is written
+    Task<List<string>> reopening = Task.FromResult(new List<string>());
 
     // Recovery copies are about to be opened again. Where a file couldn't be saved back to its place by itself (on a
     // network share, until something is picked there), the user is asked, and their yes counts as picking it again.
     // ask: puts the question itself, in a window of the app: that the page says so isn't enough. It gets the files'
     // paths and the network shares a yes opens, all of them, so a long list is asked about in parts: a yes counts
     // only for what was shown. Anything wrong with a copy's note and it isn't asked about; it opens all the same.
-    // Gives back the ids of those the answer was no for.
-    public async Task<List<string>> Reopen(IEnumerable<string> ids, Func<Ask, bool> ask)
+    // Gives back the ids of those the answer was no for, also when it was given before: the page can have stopped
+    // and started again since, or while the question was up (then this waits for the answer).
+    public Task<List<string>> Reopen(IEnumerable<string> ids, Func<Ask, bool> ask) => reopening = ReopenAfter(reopening, ids.ToList(), ask);
+
+    async Task<List<string>> ReopenAfter(Task before, List<string> ids, Func<Ask, bool> ask)
     {
-        var mine = ids.Select(SafeId).Where(x => x.Length > 0).Distinct().Where(asked.Add).ToList();
+        await Task.Yield(); // (so one that comes while this one asks does wait for it)
+        try { await before; } catch { }
+        var all = ids.Select(SafeId).Where(x => x.Length > 0).Distinct().ToList();
+        var mine = all.Where(asked.Add).ToList();
         var found = await Task.Run(() => mine.Select(id => (Id: id, Note: Noted(id))).Where(x => x.Note.Path != null).ToList());
-        var no = new List<string>();
         var parts = found.Chunk(AskAtOnce).ToList();
         for (var i = 0; i < parts.Count; i++)
         {
             static List<string> Each(IEnumerable<string> x) => x.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             var q = new Ask(Each(parts[i].Select(x => x.Note.Path)), Each(parts[i].SelectMany(x => PathRules.SharesIn(x.Note.Note))), i + 1, parts.Count);
-            if (ask(q)) foreach (var x in parts[i]) PathRules.AllowAgain(x.Note.Path, x.Note.Note);
-            else no.AddRange(parts[i].Select(x => x.Id));
+            var yes = false;
+            try { yes = ask(q); } catch (Exception e) { Log.Write($"Recovery question: {e.GetType().Name}"); } // (not answered: no)
+            if (yes) foreach (var x in parts[i]) PathRules.AllowAgain(x.Note.Path, x.Note.Note);
+            else await Refuse(parts[i].Select(x => (x.Id, x.Note.Path)).ToList());
         }
-        return no;
+        lock (refused) return all.Where(refused.Contains).ToList();
+    }
+
+    // No: from now on the copy is a PDF of its own, which mustn't replace the file it came from. Written with the
+    // copy before anything else happens, so the answer stays, whatever stops next. If it can't be written, it's
+    // kept in mind for this run, and the next start asks again (the note of what was picked is still there then).
+    async Task Refuse(List<(string Id, string Path)> those)
+    {
+        lock (refused) foreach (var x in those) refused.Add(x.Id);
+        await Queue(() =>
+        {
+            foreach (var (id, path) in those)
+                try
+                {
+                    var meta = Sidecar(id, out _); // (without the note of what was picked)
+                    if (meta == null || (string)meta["path"] != path) continue;
+                    if (meta["notOver"] == null) meta["notOver"] = path;
+                    meta["path"] = null;
+                    meta["stamp"] = null;
+                    AtomicWrite(Path.Combine(Recovery, id + ".json"), Encoding.UTF8.GetBytes(meta.ToJsonString()));
+                }
+                catch (Exception e) { Log.Write($"Recovery answer: {e.GetType().Name}"); }
+        });
     }
 
     public const int AskAtOnce = 6; // (as many as fit on a small screen, also with long paths)
@@ -311,6 +343,7 @@ sealed class FileSafety
         recoveryIds.Remove(id);
         Queue(() =>
         {
+            lock (refused) refused.Remove(id);
             try { File.Delete(Path.Combine(Recovery, id + ".pdf")); } catch { }
             try { File.Delete(Path.Combine(Recovery, id + ".json")); } catch { }
         });

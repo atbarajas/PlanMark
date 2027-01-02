@@ -11,21 +11,21 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
 
 (async () => {
   const b = await chromium.launch();
-  async function start({ win = true, fails = false, no = [], disk = null } = {}) {
+  async function start({ win = true, fails = false, no = [], disk = null, before = false } = {}) {
     const p = await (await b.newContext({ viewport: { width: 1400, height: 900 } })).newPage();
     p.setDefaultTimeout(20000);
     p.on('pageerror', (e) => { console.log('page error:', e.message); failed++; });
     const read = [];
     const said = [];
     p.on('dialog', (d) => { said.push(d.message()); return d.accept(); });
-    await p.addInitScript(([win, fails, no, disk]) => {
+    await p.addInitScript(([win, fails, no, disk, before]) => {
       if (win) window.PLANMARK_WIN = true;
       window.__asked = [];
       window.__saves = [];
       window.__disk = disk;
       window.planmarkWinHost = {
         postMessage: async (m) => {
-          if (m.cmd === 'recoveryList') return ['one', 'two'].map((id) => ({ id, token: id, name: `${id}.pdf`, path: `\\\\server\\jobs\\${id}.pdf`, savedAt: Date.now(), stamp: { mtime: 1, size: 1 } }));
+          if (m.cmd === 'recoveryList') return ['one', 'two'].map((id) => ({ id, token: id, name: `${id}.pdf`, path: `\\\\server\\jobs\\${id}.pdf`, savedAt: Date.now(), stamp: { mtime: 1, size: 1 }, ...(before && id === 'two' ? { path: null, stamp: null, notOver: '\\\\server\\jobs\\two.pdf' } : {}) }));
           if (m.cmd === 'fileInfo') return window.__disk === 'unknown' ? undefined : window.__disk; // (null: as Windows answers for a place that isn't allowed, or a file that's gone)
           if (m.cmd === 'recoverySave') { (window.__copies ||= []).push(m.meta); return true; }
           if (m.cmd === 'save') { window.__saves.push(m.path ? 'there' : 'picked'); window.__keep = m.keep; if (window.__same) throw new Error('“two.pdf” is the signed PDF itself, so the copy wasn\'t saved over it. Give the copy another name.'); return { name: 'copy.pdf', path: 'C:\\jobs\\copy.pdf' }; }
@@ -36,7 +36,7 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
           return no;
         },
       };
-    }, [win, fails, no, disk]);
+    }, [win, fails, no, disk, before]);
     await p.route('**/__file/*', (route) => { read.push(route.request().url().split('/').pop()); return route.fulfill({ body: PDF }); });
     await p.goto('http://127.0.0.1:8765/index.html');
     await p.waitForSelector('#recoverDlg[open]');
@@ -83,6 +83,14 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
     }
     await t.p.context().close();
   }
+  // The app kept the answer with the copy, and the page stopped before it opened anything.
+  const kept = await start({ before: true, disk: { mtime: 1, size: 1 } });
+  await kept.p.click('#recoverDlg button[value=ok]');
+  await kept.p.waitForFunction(() => window.__answer);
+  await kept.p.evaluate(() => window.__answer());
+  await opened(kept);
+  check(await save(kept, 0) === 'picked' && await kept.p.evaluate(() => window.__keep) === '\\\\server\\jobs\\two.pdf', 'answered no before the page stopped: Save opens Save As', kept.said.join(' | '));
+  await kept.p.context().close();
   // PlanMark stops again before it's saved: the next copy says so too.
   const again = await start({ no: ['two'] });
   await again.p.click('#recoverDlg button[value=ok]');

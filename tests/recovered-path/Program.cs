@@ -100,7 +100,23 @@ namespace PlanMark
                 Check("the copy is read, and nobody was asked: still closed", Run(h8, "read", pdf) == "no, 1 offered");
                 Check("the question is up: still closed, and it names the file and the share", Run(h8, "waiting", pdf) == $"no, asked about {pdf} on {PathRules.ShareOf(pdf)}");
                 Check("the answer is no: still closed, and it isn't asked again", Run(h8, "no", pdf) == "no, asked 1, not one");
-                Check("...the next start asks again, and yes opens it", Run(h8, "recover", pdf) == "yes, 1 offered");
+                Check("...the next start knows the answer: it isn't asked, and the copy mustn't replace its file", Run(h8, "answered", pdf) == "no, asked 0, 1 offered: a PDF of its own");
+                var h13 = Home("stopped");
+                Run(h13, "edit", pdf, "pick");
+                Check("the page stops right after a no, and starts again: the answer is still no", Run(h13, "page-stops", pdf) == "asked 1, not one, and in the copy");
+                var h14 = Home("stopped-asking");
+                Run(h14, "edit", pdf, "pick");
+                Check("the page stops while the question is up: it's told the answer once there is one", Run(h14, "page-stops-asking", pdf) == "asked 1, not one");
+                var h15 = Home("not-written");
+                Run(h15, "edit", pdf, "pick");
+                Check("the answer can't be written: it counts until PlanMark is closed", Run(h15, "not-written", pdf) == "asked 1, not one");
+                Check("...and the next start asks again", Run(h15, "recover", pdf) == "yes, 1 offered");
+                var h16 = Home("saved-elsewhere");
+                Run(h16, "edit", pdf, "pick");
+                Check("saved somewhere else after a no: its next copy is that file's", Run(h16, "elsewhere", pdf, other) == "told no, then yes");
+                var h17 = Home("no-question");
+                Run(h17, "edit", pdf, "pick");
+                Check("the question can't be shown: that's a no", Run(h17, "no-question", pdf) == "no, not one");
                 Check("a copy that isn't there isn't asked about", Run(h8, "wrong-ids", pdf) == "no, asked 0");
                 var h9 = Home("local");
                 Directory.CreateDirectory(ordinary);
@@ -116,6 +132,32 @@ namespace PlanMark
                 Run(h11, new[] { "edit-lots" }.Concat(lots).ToArray());
                 Check("fifteen copies: asked about in three parts, all named, and a yes only counts for its own part",
                     Run(h11, new[] { "recover-lots" }.Concat(lots).ToArray()) == "6 6 3, 15 named, saved back 9: only those said yes to");
+
+                // PlanMark stops in the middle of the questions: the noes given so far stay.
+                var h18 = Home("between");
+                Run(h18, new[] { "edit-lots" }.Concat(lots).ToArray());
+                Run(h18, new[] { "stop-at-second" }.Concat(lots).ToArray());
+                Check("fifteen copies, PlanMark stops at the second question: the first six are still a no", Run(h18, new[] { "asked-now" }.Concat(lots).ToArray()) == "6 of their own, asked about 9");
+
+                // A drive letter for a folder on the share that PlanMark stays out of: the file itself is picked.
+                var away = Path.Combine(share, ".away");
+                Directory.CreateDirectory(away);
+                File.WriteAllText(Path.Combine(away, "plan.pdf"), "made up");
+                var letter = Enumerable.Range('G', 20).Select(c => $"{(char)c}:").FirstOrDefault(d => !Directory.GetLogicalDrives().Contains(d + "\\", StringComparer.OrdinalIgnoreCase));
+                bool Net(params string[] args) { using var p = Process.Start(new ProcessStartInfo("net.exe", args) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true }); p.WaitForExit(); return p.ExitCode == 0; }
+                if (letter == null || !Net("use", letter, away, "/persistent:no")) Console.WriteLine("       (skipped: a drive letter for the share, Windows wouldn't make one)");
+                else
+                    try
+                    {
+                        var h19 = Home("letter");
+                        var there = letter + @"\plan.pdf";
+                        Check("a picked PDF on a drive letter for such a folder", Run(h19, "edit", there, "pick") == "yes");
+                        Check("...needs asking about after a restart", Run(h19, "look", there) == "no" && Run(h19, "waiting", there) == $"no, asked about {there} on {PathRules.ShareOf(away)}");
+                        var h20 = Home("letter-yes");
+                        Run(h20, "edit", there, "pick");
+                        Check("...and can be saved after a yes", Run(h20, "recover", there) == "yes, 1 offered");
+                    }
+                    finally { Net("use", letter, "/delete", "/y"); }
 
                 // A server that's gone (192.0.2.1 is kept free for examples), on a share picked on since the start, doesn't hold up the copies.
                 var h12 = Home("gone");
@@ -228,6 +270,19 @@ namespace PlanMark
                 Console.WriteLine($"{string.Join(" ", parts.Select(x => x.Count))}, {parts.SelectMany(x => x).Intersect(a).Count()} named, saved back {back.Count}: {(right ? "only those said yes to" : "others")}");
                 return 0;
             }
+            if (what == "stop-at-second")
+            {
+                files.Reopen(files.RecoveryList().Select(r => r.Id), q => { if (q.Part == 2) Environment.Exit(0); return false; }).Wait();
+                return 0;
+            }
+            if (what == "asked-now")
+            {
+                var l = files.RecoveryList();
+                var n = 0;
+                files.Reopen(l.Select(r => r.Id), q => { n += q.Files.Count; return false; }).Wait();
+                Console.WriteLine($"{l.Count(r => OfItsOwn(r.Meta, a.First(f => Path.GetFileNameWithoutExtension(f) == r.Id)))} of their own, asked about {n}");
+                return 0;
+            }
             if (what == "gone")
             {
                 PathRules.AllowAgain(pdf, (JsonObject)JsonNode.Parse(new JsonObject { ["files"] = new JsonArray(pdf), ["shares"] = new JsonArray(PathRules.ShareOf(pdf)) }.ToJsonString()));
@@ -237,6 +292,7 @@ namespace PlanMark
                 Console.WriteLine(t.ElapsedMilliseconds < 1000 ? "at once" : $"{t.ElapsedMilliseconds} ms");
                 return 0;
             }
+            static bool OfItsOwn(JsonObject m, string file) => m["path"] == null && m["stamp"] == null && (string)m["notOver"] == file;
             JsonObject Meta() => new() { ["name"] = "plan.pdf", ["path"] = pdf };
             if (what == "edit")
             {
@@ -274,6 +330,44 @@ namespace PlanMark
                 if (what == "waiting")
                 {
                     files.Reopen(all, q => { Console.WriteLine($"{MaySave()}, asked about {string.Join(" and ", q.Files)} on {string.Join(" and ", q.Shares)}"); return false; }).Wait();
+                    return 0;
+                }
+                if (what == "answered")
+                {
+                    var n = 0;
+                    files.Reopen(all, _ => { n++; return true; }).Wait();
+                    Console.WriteLine($"{MaySave()}, asked {n}, {list.Count} offered: {(list.All(r => OfItsOwn(r.Meta, pdf)) ? "a PDF of its own" : "still that file's")}");
+                    return 0;
+                }
+                if (what is "page-stops" or "page-stops-asking" or "not-written")
+                {
+                    var n = 0;
+                    Task<List<string>> second = null;
+                    FileStream held = null;
+                    files.Reopen(all, _ =>
+                    {
+                        n++;
+                        if (what == "page-stops-asking") second = files.Reopen(all, _ => { n++; return true; }); // (the new page asks before this one is answered)
+                        if (what == "not-written") held = new FileStream(Path.Combine(Path.GetDirectoryName(list[0].Path), "one.json"), FileMode.Open, FileAccess.Read, FileShare.Read);
+                        return false;
+                    }).Wait();
+                    held?.Dispose();
+                    second ??= files.Reopen(all, _ => { n++; return true; });
+                    Console.WriteLine($"asked {n}, not {string.Join(" ", second.Result)}{(what == "page-stops" && OfItsOwn(files.RecoveryList()[0].Meta, pdf) ? ", and in the copy" : "")}");
+                    return 0;
+                }
+                if (what == "elsewhere")
+                {
+                    var first = files.Reopen(all, _ => false).Result;
+                    PathRules.Pick(a[1]);
+                    Copy(new() { ["name"] = "other.pdf", ["path"] = a[1] });
+                    Console.WriteLine($"told {(first.Count == 1 ? "no" : "nothing")}, then {(files.Reopen(all, _ => false).Result.Count == 0 && (string)files.RecoveryList()[0].Meta["path"] == a[1] ? "yes" : "no")}");
+                    return 0;
+                }
+                if (what == "no-question")
+                {
+                    var none = files.Reopen(all, _ => throw new InvalidOperationException()).Result;
+                    Console.WriteLine($"{MaySave()}, not {string.Join(" ", none)}");
                     return 0;
                 }
                 if (what is "no" or "wrong-ids")

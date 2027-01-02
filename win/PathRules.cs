@@ -262,7 +262,8 @@ static class PathRules
         if (f == null || !Fits(f, note, out var files, out var on)) return false;
         // (a drive letter Windows has for a share, the user's own: Real allows that share by itself)
         var mapped = f[1] == ':' && new DriveInfo(f[..2]).DriveType == DriveType.Network;
-        return mapped ? !Judge(f, true, false) : files.Append(f).Any(x => !ShareOk(x) || !Judge(x, true, false)) || on.Any(x => !ShareOk(x));
+        // (...but not the folder there, if it's one PlanMark stays out of: its real place is judged too, as Allowed does)
+        return files.Append(f).Any(x => !Judge(x, true, false)) || (!mapped && files.Append(f).Concat(on).Any(x => !ShareOk(x)));
     }
 
     // The network shares a note names (see PickedNote).
