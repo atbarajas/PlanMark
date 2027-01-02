@@ -1885,8 +1885,9 @@ body.maclayout:not(.maclabels) .rail > #tools.vertical .tl { display: none; }
 #slipDlg .tablewrap { min-height: 60px; }
 
 /* Live sessions */
-#liveBar, #liveSaid { top: 58px; bottom: auto; left: 50%; transform: translateX(-50%); padding: 4px 6px 4px 12px; gap: 6px; font-size: 12px; width: max-content; max-width: min(620px, calc(100% - 32px)); }
-#liveSaid button { flex: none; }
+#liveBar, #liveLeft, #liveSaid { top: 58px; bottom: auto; left: 50%; transform: translateX(-50%); padding: 4px 6px 4px 12px; gap: 6px; font-size: 12px; width: max-content; max-width: min(620px, calc(100% - 32px)); }
+#liveSaid button, #liveLeft button { flex: none; }
+#liveBar:not([hidden]) ~ #liveLeft { top: 112px; }
 .sstabs { display: flex; flex: none; border-bottom: 1px solid var(--line); padding: 0 8px; }
 .sstabs button { flex: 1; margin: 0 0 -1px; padding: 9px 4px 8px; border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none; color: var(--muted); justify-content: center; }
 .sstabs button:hover { color: var(--ink); background: none; }

@@ -3,7 +3,7 @@
 // request without an answer, refuse it, or do it and lose the answer. Two browsers stand in for two
 // computers. Real computers, sign-ins and networks are tried by hand.
 // Run with `python3 serve.py` going, then: node tests/ui-live-onedrive.js. Exits 1 on a failure.
-// (one part alone, so parts can run side by side: node tests/ui-live-onedrive.js changes | hosthung | guesthung | offline | lost | force | vanish | carryon | switch | outage | endlater | former | newhost | unsentpic | unsentline | displaced | displacedback | invited | sheets | slowdown | slowend | cancelend | slowfinish1 | slowfinish2 | leftlong | gaveup | gaveupslow | lateend1 | lateend2 | savedcopy | editend | editleave | editlost | edittwice | editafter | nofolder)
+// (one part alone, so parts can run side by side: node tests/ui-live-onedrive.js changes | hosthung | guesthung | offline | lost | force | vanish | carryon | switch | outage | endlater | former | newhost | unsentpic | unsentline | displaced | displacedback | invited | sheets | slowdown | slowend | cancelend | slowfinish1 | slowfinish2 | leftlong | gaveup | gaveupslow | lateend1 | lateend2 | savedcopy | editend | editleave | editlost | edittwice | editafter | nofolder | leftcloud | leftpic | lefttry)
 const { chromium } = require('playwright');
 const fs = require('fs');
 const path = require('path');
@@ -751,7 +751,7 @@ const until = async (fn, ms = 15000) => { for (const t = Date.now(); Date.now() 
     }
 
     // ---- the session's name or end date changed, and OneDrive slow with that write ----
-    const rename = async (to) => { await page.A.click('#ssEndsPill'); await page.A.fill('#ssName', to); await page.A.click('#ssFormOk'); };
+    const rename = async (to) => { await page.A.click('#ssEndsPill'); await page.A.fill('#ssCalled', to); await page.A.click('#ssFormOk'); };
     // (the one everyone reads, not its copy in the session's own folder)
     const main = () => drive.evaluate(() => { const all = [...window.fg.items.values()]; return JSON.parse(new TextDecoder().decode(all.find((x) => x.name === 'session.json' && all.some((y) => y.parent === x.parent && y.name === 'drawing.pdf')).bytes)); });
     const slowEdit = (to) => ({ who: 'A', method: 'PUT', path: ROOTINFO, body: new RegExp(`"name": "${to}"`), how: 'hang' });
@@ -821,7 +821,7 @@ const until = async (fn, ms = 15000) => { for (const t = Date.now(); Date.now() 
       faults = [{ ...slowEdit('Renamed'), how: 'lost', then: [look] }];
       await rename('Renamed');
       check(await until(() => look.hit > 0), 'the answer is lost, and looking whether it got there is slow');
-      await page.A.click('#ssEndsPill'); await page.A.fill('#ssName', 'Second'); await page.A.click('#ssEndChips [data-days=""]'); await page.A.click('#ssFormOk');
+      await page.A.click('#ssEndsPill'); await page.A.fill('#ssCalled', 'Second'); await page.A.click('#ssEndChips [data-days=""]'); await page.A.click('#ssFormOk');
       await wait(3000); // (time for the second to be written, were it not to wait)
       faults = [];
       check(await until(async () => (await infos()).every((x) => x.name === 'Second' && !x.ends)), 'a second change goes in after it');
@@ -867,6 +867,86 @@ const until = async (fn, ms = 15000) => { for (const t = Date.now(); Date.now() 
     });
 
     // ---- the session's folder can't be found, though session.json says it's on ----
+    // ---- a guest's changes that never got there, found out after the host finished ----
+    const sessionsPanel = async (k) => { await cmd(k, 'panel:projects'); if (!(await page[k].locator('#ssHome').isVisible())) await cmd(k, 'panel:projects'); };
+    await part('leftcloud', async () => {
+      faults = [{ who: 'B', method: 'PUT', path: JOURNAL, how: 'offline' }];
+      await add('B', 'g1'); await add('B', 'g2');
+      await wait(1000);
+      await page.B.goto('about:blank'); // (PlanMark closed)
+      await endNow();
+      check(await until(async () => !(await live('A')) && await ended(), 60000), 'the host finishes it without them');
+      faults = [];
+      await start('B', { fresh: false });
+      await sessionsPanel('B');
+      check(await until(async () => /2 of your changes didn't get there in time/.test(await text('B', '#ssHome'))), 'the guest\'s Sessions panel says what\'s missing', await text('B', '#ssHome'));
+      await open('B', PDF);
+      await page.B.click('#ssHome [data-s="left"]');
+      check(await until(() => page.B.locator('#liveLeft').isVisible()) && /finished .* before 2 of your changes got there/.test(await text('B', '#lvLeftText')), 'asked for, they\'re offered in the PDF that\'s open', await text('B', '#lvLeftText'));
+      await page.B.click('#lvLeftAdd');
+      check(await has('B', 'g1') === 1 && await has('B', 'g2') === 1, 'and put in');
+      await cmd('B', 'save');
+      await until(() => page.B.evaluate(() => !window.planmark.state.dirty));
+      check(same(await saved(), ['g1', 'g2']) && !/didn't get there/.test(await text('B', '#ssHome')), 'saved, and no longer kept', await text('B', '#ssHome'));
+    });
+    await part('lefttry', async () => {
+      faults = [{ who: 'B', method: 'PUT', path: JOURNAL, how: 'offline' }];
+      await add('B', 'g1');
+      await wait(1000);
+      await page.B.goto('about:blank');
+      await endNow();
+      check(await until(async () => !(await live('A')) && await ended(), 60000), 'the host finishes it without them');
+      faults = [{ who: 'B', method: 'GET', path: JOURNAL, how: 503 }];
+      await start('B', { fresh: false });
+      await sessionsPanel('B');
+      check(await until(async () => /Can't tell yet whether everything of yours got there/.test(await text('B', '#ssHome')), 60000), 'the record can\'t be read: said', await text('B', '#ssHome'));
+      faults = [];
+      await page.B.click('#ssHome [data-s="again"]');
+      check(await until(async () => /One of your changes didn't get there in time/.test(await text('B', '#ssHome'))), 'looked at again: it\'s found', await text('B', '#ssHome'));
+      await open('B', PDF);
+      await page.B.click('#ssHome [data-s="left"]');
+      await until(() => page.B.locator('#liveLeft').isVisible());
+      await page.B.click('#lvLeftAdd');
+      check(await has('B', 'g1') === 1, 'and can be put in');
+    });
+    await part('leftpic', async () => { // (the change got there, its picture never did)
+      faults = [{ who: 'B', method: 'PUT', path: /\/pic-/, how: 'offline' }];
+      await picture('B', 'gp');
+      check(await until(() => has('A', 'gp')), 'the host has the markup, not its picture');
+      await page.B.goto('about:blank');
+      await endNow();
+      check(await until(async () => !(await live('A')) && await ended(), 60000), 'the host finishes it');
+      faults = [];
+      await start('B', { fresh: false });
+      await open('B', PDF);
+      await sessionsPanel('B');
+      await wait(2000);
+      // A copy of my own, saved with the picture before: having it there doesn't count as the host's PDF having it.
+      const mine = path.join(WORK, 'My copy.pdf');
+      await picture('B', 'gp2'); await page.B.evaluate(async () => {
+        const S = await import('/src/stamps.js'); const pdf = window.planmark.state;
+        S.addAsset({ ...S.getAsset('picgp2'), id: 'picgp' });
+        pdf.items = pdf.items.filter((x) => x.id !== 'gp2'); window.planmark.addItemForTest({ ...pdf.items.find((x) => x.id === 'gp'), id: 'spare' }); window.planmark.deleteItemForTest('spare');
+      });
+      fs.copyFileSync(PDF, mine);
+      await page.B.evaluate((p) => { window.planmark.state.fileHandle = { path: p }; window.planmark.state.fileStamp = null; }, mine);
+      await cmd('B', 'save'); await until(() => page.B.evaluate(() => !window.planmark.state.dirty));
+      await start('B', { fresh: false });
+      await open('B', mine); await sessionsPanel('B');
+      await until(async () => /didn't get there/.test(await text('B', '#ssHome')));
+      decline = /has those changes already/;
+      await page.B.click('#ssHome [data-s="left"]');
+      check(await until(() => said.B.some((t) => decline.test(t))), 'my own copy has the picture: asked whether to stop keeping it', said.B.join(' | '));
+      decline = null;
+      await start('B', { fresh: false });
+      await open('B', PDF); await sessionsPanel('B');
+      await wait(2000);
+      check(/A picture of yours didn't get there in time\./.test(await text('B', '#ssHome')), 'the guest\'s panel says a picture is missing', await text('B', '#ssHome'));
+      await page.B.click('#ssHome [data-s="left"]');
+      check(await until(() => page.B.locator('#liveLeft').isVisible()) && /before a picture of yours got there/.test(await text('B', '#lvLeftText')) && /put it in again/.test(await text('B', '#lvLeftText')) && !(await page.B.locator('#lvLeftAdd').isVisible()), 'and that it has to be put in again', await text('B', '#lvLeftText'));
+      await page.B.click('#lvLeftOut');
+      check(!/didn't get there/.test(await text('B', '#ssHome')), 'until it\'s left out');
+    });
     await part('nofolder', async () => {
       const { id } = await main();
       await page.B.click('#lvLeave'); await until(async () => !(await live('B')));

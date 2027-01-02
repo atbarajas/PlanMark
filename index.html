@@ -114,7 +114,7 @@
           <form id="ssForm" hidden>
             <h3 id="ssFormTitle"></h3>
             <p id="ssFormText" class="muted small"></p>
-            <label>Session name <input id="ssName" maxlength="120" autocomplete="off"></label>
+            <label>Session name <input id="ssCalled" maxlength="120" autocomplete="off"></label>
             <label id="ssYouRow">Your name <input id="ssYou" placeholder="e.g. Riley" autocomplete="off"></label>
             <label>Ends <input id="ssEnds" type="datetime-local"></label>
             <div class="sschips" id="ssEndChips"><button type="button" data-days="0">Today</button><button type="button" data-days="7">1 week</button><button type="button" data-days="14">2 weeks</button><button type="button" data-days="">No end date</button></div>
@@ -349,6 +349,12 @@
         <span id="lvBarText"></span>
         <button id="lvBarJoin" class="primary">Join</button>
         <button id="lvBarNo">Not now</button>
+      </div>
+      <div class="fpill" id="liveLeft" role="status" hidden>
+        <span id="lvLeftText"></span>
+        <button id="lvLeftAdd" class="primary">Add it</button>
+        <button id="lvLeftNo">Not now</button>
+        <button id="lvLeftOut" title="Stop keeping them: PlanMark won't offer them again">Leave out…</button>
       </div>
       <div class="fpill" id="liveSaid" role="status" hidden>
         <span id="liveSaidText"></span>

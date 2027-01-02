@@ -2570,13 +2570,20 @@ through a folder you already share (a OneDrive or SharePoint folder synced to ea
 - **Finish:** the host's **Finish session…** saves the PDF with everyone's changes and closes the session for
   all; the others are told, and their copy of the PDF updates as OneDrive syncs it. Before saving, it
   waits up to a minute for everyone's last changes to come in, and if someone's can't be confirmed it
-  names them and asks. If a change still misses the saved PDF, the person who made it is told: it's
-  still in their copy, to save (Save As) and bring in with **Merge markups**. While the host is ending
+  names them and asks. If a change still misses the saved PDF, the person who made it is told, and
+  PlanMark keeps it for them (see below). While the host is ending
   it, the others' markups wait a moment (**Keep working** carries on anyway). A guest can
   **Leave for now** at any time. If the host closes PlanMark mid-session, opening the PDF again offers
   *Carry on hosting* (unless it has ended, or someone else hosts it by then). Only on that computer: if
   it can't be used any more, join from another one to get everyone's changes, then save the PDF and
   start a new session.
+- **Changes that didn't get there in time** (you were offline, or had PlanMark closed, when the host
+  finished): PlanMark keeps them on your computer for two months. Open the saved PDF and a bar at the top says
+  how many are missing: **Add** puts them in as one step of Undo, and Save keeps them; **Not now** asks again
+  the next time; **Leave out…** drops them. If someone changed the same markup later in the
+  session, theirs stays. If a markup may have been moved, changed or deleted in the PDF since, PlanMark asks
+  before it puts yours in its place. For a session in OneDrive, get the saved PDF from the host, open it, and choose **Add to this PDF** on the session
+  in the Sessions panel.
 - **If the end can't be written** (the host is offline), the host is asked: stay in the session, and
   nobody has been told it ended; or end it anyway, and PlanMark keeps trying to tell the others, the next
   time it's opened too. The host is also told if any of their own changes haven't been sent, and a guest
