@@ -41719,6 +41719,10 @@ async function openFromHostNow(f) {
   const twice = f.dirty && f.path && findOpen(f.path);
   const bytes = await fetchHostFile(f);
   const copy = f.dirty ? await copyOfMoved(f, bytes) : null;
+  if (f.dirty && !copy) { // (without one here, the one where it came from must stay, and so must the tab)
+    setTimeout(() => alert(`“${f.name}” wasn't moved here: a recovery copy of it couldn't be written. Check that there's room on this disk.\n\nIt's still open in the window it came from.`));
+    return false;
+  }
   let session = null;
   try {
     ({ session } = await openBytes(bytes, f.name, f.path ? { path: f.path } : null, { keepBoth: !!f.dirty, edited: !!f.dirty, notAllowed: f.notAllowed }));
@@ -41740,7 +41744,10 @@ async function copyOfMoved(f, bytes) {
   const id = `moved-${crypto.randomUUID()}`;
   const meta = { name: f.name, path: f.path || null, stamp: f.stamp || null, savedAt: Date.now() };
   if (f.notAllowed) Object.assign(meta, { notAllowed: f.notAllowed, notAllowedIn: await sha256Hex(bytes) });
-  try { await setHost({ cmd: 'recoverySave', id, data: await toBase64(bytes), meta }); return id; } catch { return null; }
+  try { await setHost({ cmd: 'recoverySave', id, data: await toBase64(bytes), meta }); return id; } catch {
+    setHost({ cmd: 'recoveryDelete', id }).catch(() => {}); // (what there is of it)
+    return null;
+  }
 }
 
 const PDF_TYPES = [{ description: 'PDF document', accept: { 'application/pdf': ['.pdf'] } }];

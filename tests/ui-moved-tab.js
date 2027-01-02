@@ -19,7 +19,7 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
     p.on('dialog', async (d) => { p.said.push(d.message()); await d.accept(); });
     await p.exposeFunction('__app', (m) => p.app(m));
     p.app = async (m) => {
-      if (m.cmd === 'recoverySave') { p.copies.set(m.id, m); p.log.push('copy'); return true; }
+      if (m.cmd === 'recoverySave') { if (p.full) throw new Error('No room on the disk'); p.copies.set(m.id, m); p.log.push('copy'); return true; }
       if (m.cmd === 'recoveryDelete') { if (p.copies.delete(m.id)) p.log.push('deleted'); return true; }
       if (m.cmd === 'save') { p.saved = m; return { name: m.name, path: m.path || '/tmp/x.pdf' }; }
       if (m.cmd === 'moveTab') return p.moved(m);
@@ -111,6 +111,21 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
       await moving;
       const a = await A.tabs();
       check(a.open && a.dirty && a.items === 'mine' && await A.locator('#busy').isHidden(), '“Keep it here” while the other window waits: it stays, and can be used', JSON.stringify(a));
+      await done(A, B);
+    })(),
+    (async () => {
+      const [A, B] = await two('');
+      await A.waitForFunction(() => window.planmark.state.hasCopy, null, { timeout: 60000 }).catch(() => {});
+      check(A.copies.size === 1, 'a recovery copy of it is in the first window\'s keeping', A.log.join());
+      B.full = true;
+      await move(A);
+      await B.waitForTimeout(300);
+      const a = await A.tabs();
+      check(a.open && a.dirty && a.items === 'mine' && A.copies.size === 1, 'the other window can\'t write its recovery copy: still in the first, and so is that copy', JSON.stringify([a, A.log]));
+      check(!(await B.tabs()).open && /wasn't moved here.*recovery copy/.test(B.said.join()), 'it isn\'t open in the other, which says why', B.said.join());
+      B.full = false;
+      await move(A);
+      check(!(await A.tabs()).open && A.copies.size === 0 && (await B.tabs()).items === 'mine' && B.copies.size === 1, 'once there\'s room: it goes, with its copy', JSON.stringify([A.log, B.log]));
       await done(A, B);
     })(),
   ]);
