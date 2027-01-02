@@ -1072,7 +1072,7 @@ async function openBytesNow(bytes, name, handle, opts = {}) {
     renderTabs();
     lap('shown');
     busy(null); // the drawing is up: what's left (checking for signatures) needn't hold it
-    if (handle?.path && !handle.createWritable) state.fileStamp = stamp || await diskStamp(handle.path);
+    if (handle?.path && !handle.createWritable) state.fileStamp = stamp || null; // (not looked at again now: it could be a newer one than what's shown. Not known: a save asks first)
     session.fromRecovery = !!opts.recovered;
     session.brought = !!(opts.recovered || opts.edited); // (its changes are from before: see signedSince)
     if (opts.edited) state.fileStamp = opts.stamp || null;
@@ -42736,7 +42736,6 @@ async function checkDiskBeforeSave(path) {
     alert(`${since === 'signed' ? `“${baseName(path)}” was signed after these changes were made, so they can't be saved over it: that would take the signature out.` : `PlanMark can't check whether “${baseName(path)}” was signed after these changes were made, so they aren't saved over it.`}\n\nSave them as another file.`);
     return 'copy';
   }
-  if (active.brought && now && !state.fileStamp) state.overwriteStamp = now; // (looked at just now, and not signed: only that version is replaced)
   if (!now) {
     if (why !== 'missing') {
       return confirm(`${why === 'refused' ? `PlanMark can't save “${baseName(path)}” back where it was: after a restart, its folder has to be chosen again first.`
@@ -44322,7 +44321,7 @@ async function saveFront(saveAs, set, asked = saveAs) {
         alert(`Your changes are in the copy “${r.name}”, but “${baseName(hosted)}”, the live session's PDF, isn't saved.\n\nThe others get their changes from that one, so the session can't be finished until it is: choose Save again, and save over it. If it can't be saved over (it was signed, say), leave the session for now and start a new one on the copy.`);
         return false;
       }
-      const stamp = r.mtime ? { mtime: r.mtime, size: r.size } : await diskStamp(r.path);
+      const stamp = isStamp(r) ? { mtime: r.mtime, size: r.size } : null; // (not looked at later: someone else can have saved it by then)
       if (active !== tab) {
         // Saved, but another document is in front now: the saved document's own record is brought up to
         // date (so its next save doesn't mistake this one for someone else's change).

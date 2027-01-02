@@ -47,6 +47,11 @@ sealed class FileSafety
         throw Changed(path);
     }
 
+    // What a copy may replace, looked at before its place is compared with the PDF it must leave alone: the file that's
+    // there now, or nothing. One that turns up after that (the PDF itself, back on its server) stays as it is.
+    public static JsonNode AsNow(string path) => Stamp(path) is Dictionary<string, object> s
+        ? new JsonObject { ["mtime"] = Convert.ToDouble(s["mtime"]), ["size"] = Convert.ToDouble(s["size"]) } : new JsonObject { ["gone"] = true };
+
     static HostError Changed(string path)
     {
         var what = $"\"{Path.GetFileName(path)}\" was changed on disk just now";

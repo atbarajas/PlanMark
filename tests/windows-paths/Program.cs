@@ -65,7 +65,7 @@ namespace PlanMark
                 foreach (var odd in new[] { "plan.pdf", @"C:plan.pdf", @"\\.\C:\plan.pdf", @"\\?\GLOBALROOT\x", here + "::$DATA" })
                     Check($"a name that isn't a whole plain path ({odd.Replace(local, "…")}): no file that's there is replaced", Unsure(here, odd) && PathRules.SameFile(Path.Combine(local, "new.pdf"), odd) == PathRules.Same.No);
                 Check("another file, or none", !Same(here, other) && !Same(here, null) && !Same(here, ""));
-                Check("a new file isn't one that's there", !Same(Path.Combine(local, "new.pdf"), Path.Combine(local, "new.pdf")));
+                Check("a file that isn't there just now is still the one by that name, also written another way", Same(Path.Combine(local, "new.pdf"), Path.Combine(local, "new.pdf")) && Same(Path.Combine(local, "new.pdf"), local + @"\gone\..\NEW.pdf") && !Same(Path.Combine(local, "new.pdf"), Path.Combine(local, "newer.pdf")));
                 Check("a file on a share nothing was picked on isn't looked at: another could be it, so it isn't replaced, a new one is fine", Unsure(here, there) && PathRules.SameFile(Path.Combine(local, "new.pdf"), there) == PathRules.Same.No);
                 Check("...but by its own name it's still known", Same(there, there));
 
@@ -120,12 +120,21 @@ namespace PlanMark
                     File.Delete(late);
                     Check("...not over one that comes back at the last moment", !Swapped(expect, () => File.WriteAllText(late, "theirs")) && File.ReadAllText(late) == "theirs" && !File.Exists(tmp));
                 }
+                // A copy, where a Save window picked: only over what was there then.
+                File.Delete(late);
+                var none = FileSafety.AsNow(late);
+                Check("a copy to a new name is made, not over a file that turns up there", Swapped(none, null) && !Swapped(none, null) && File.ReadAllText(late) == "mine" && !File.Exists(tmp));
+                Check("a copy over a file that was there", Swapped(FileSafety.AsNow(late), null));
+                var then = FileSafety.AsNow(late);
+                File.WriteAllText(late, "theirs");
+                Check("...not once that changed", !Swapped(then, null) && File.ReadAllText(late) == "theirs");
                 Check("...nor over one that's back before that", !Swapped(nothing, null) && File.ReadAllText(late) == "theirs" && !File.Exists(tmp));
                 Check("the version it's from is replaced", Swapped(Version(new DateTimeOffset(File.GetLastWriteTimeUtc(late)).ToUnixTimeMilliseconds(), 6), null) && File.ReadAllText(late) == "mine" && !File.Exists(tmp));
 
                 drive = "ZYXWVUTSRQPONM".Select(c => c + ":").First(d => !Directory.Exists(d + @"\") && !DriveInfo.GetDrives().Any(x => x.Name.StartsWith(d)));
                 Subst(drive, local);
                 Check("the same file by another drive letter, both ways", Same(drive + @"\plan.pdf", here) && Same(here, drive + @"\plan.pdf"));
+                Check("...also while it isn't there", Same(drive + @"\new.pdf", Path.Combine(local, "new.pdf")) && Same(Path.Combine(local, "new.pdf"), drive + @"\new.pdf") && PathRules.SameFile(drive + @"\newer.pdf", Path.Combine(local, "new.pdf")) == PathRules.Same.No);
 
                 var twin = Path.Combine(local, "twin.pdf");
                 if (CreateHardLinkW(twin, here, IntPtr.Zero)) Check("the same file under two names", Same(twin, here) && !Same(twin, other));

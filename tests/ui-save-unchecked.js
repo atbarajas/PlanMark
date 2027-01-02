@@ -29,6 +29,7 @@ const theirs = Buffer.concat([sample, Buffer.from('\n% a coworker\'s newer versi
         if (!b.path && [b.keep, ...(b.keepToo || [])].includes(to)) return route.fulfill({ json: { error: `“${path.basename(to)}” is the signed PDF itself, so the copy wasn't saved over it. Give the copy another name.` } });
         const res = await route.fetch({ postData: JSON.stringify({ ...b, path: to }) });
         const r = await res.json();
+        s.after?.();
         if (s.noStamp && r.result) { delete r.result.mtime; delete r.result.size; }
         return route.fulfill({ json: r });
       }
@@ -78,13 +79,19 @@ const theirs = Buffer.concat([sample, Buffer.from('\n% a coworker\'s newer versi
         check(!s.is(theirs) && !await s.dirty() && s.saves[0].expect?.size === theirs.length, '...and Replace replaces only the version that was asked about');
       }
     },
+    // Not known when the PDF was read, but a moment later, when a coworker had saved theirs: not taken for the one that's shown.
+    late: async () => {
+      const s = await start('late', { info: (n) => { if (n > 1) return undefined; fs.writeFileSync(path.join(dir, 'late.pdf'), theirs); return 'fail'; } });
+      const asked = await s.save('cancel');
+      check(/couldn't check/.test(asked) && s.is(theirs) && await s.dirty() && !s.saves.length, 'changed while it was being opened, its version only known after that: asked, and Cancel leaves both as they are', `${asked} ${s.said}`);
+    },
     saved: async () => {
       const s = await start('saved');
       s.noStamp = true;
-      s.before = () => { s.info = 'fail'; };
+      s.after = () => s.theirs(); // (a coworker's, right after it)
       await s.save();
-      check(!s.is(sample) && !await s.dirty(), 'saved, and what was written can\'t be looked at');
-      s.before = null; s.info = undefined; s.theirs(); await s.mark('two');
+      check(!await s.dirty(), 'saved, and the app can\'t say which version that made');
+      s.after = null; await s.mark('two');
       check(/couldn't check/.test(await s.save('cancel')) && s.is(theirs) && await s.dirty(), '...the next Save asks before it replaces the file');
     },
     now: async () => {

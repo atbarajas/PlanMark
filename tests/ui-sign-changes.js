@@ -256,14 +256,29 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
       check(await again.p.evaluate(() => window.__refused === 1 && !window.__saves.length) && await again.marks() === 2 && await again.edited() && again.said.some((x) => /was signed after/.test(x)), `${what}, ${moved ? 'moved here' : 'recovered'}, signed while it's being saved: not replaced, and the changes are there`, again.said.at(-1));
       await again.p.context().close();
     }
-    // One that isn't signed is saved over as usual, also when the copy doesn't say which version it's from.
-    const plain = await start({ copy: unknown, disk: fs.readFileSync(PDF).toString('base64'), stamp: there });
-    await plain.p.click('#recoverDlg button[value="ok"]');
+    // One that isn't signed, and the copy doesn't say which version it's from: a coworker can have saved it since, so it's asked.
+    for (const moved of [false, true]) {
+    const plain = await start({ copy: { ...unknown, moved }, disk: fs.readFileSync(PDF).toString('base64'), stamp: there });
+    if (moved) await plain.p.evaluate(() => window.planmarkHost.open({ name: 'sample-plan.pdf', path: '/tmp/signed.pdf', token: 'copy', dirty: true }));
+    else await plain.p.click('#recoverDlg button[value="ok"]');
     await plain.p.waitForFunction(() => window.planmark.state.dirty);
     await plain.p.waitForTimeout(1500);
-    await plain.p.evaluate(() => window.planmarkHost.command('save'));
-    await plain.p.waitForFunction(() => window.__saves.length);
-    check(await plain.p.evaluate(() => window.__asked[0] === '/tmp/signed.pdf' && window.__expect.mtime === 9000), `${what}: recovered over a file that isn't signed, it's saved there, only over the version looked at`);
+    const answer = async (v) => {
+      await plain.p.evaluate(() => window.planmarkHost.command('save'));
+      await plain.p.waitForSelector('#conflictDlg[open]');
+      const said = await plain.p.textContent('#cfText');
+      await plain.p.click(`#conflictDlg button[value="${v}"]`);
+      await plain.idle(); await plain.p.waitForTimeout(500);
+      return said;
+    };
+    const how = `${what}, ${moved ? 'moved here' : 'recovered'} over a file that isn't signed, its version not known`;
+    check(/couldn't check/.test(await answer('cancel')) && await plain.p.evaluate(() => !window.__saves.length && !window.__refused) && await plain.edited(), `${how}: asked, and Cancel leaves both as they are`);
+    await answer('copy');
+    check(await plain.p.evaluate(() => !window.__saves.length && window.__refused === 1) && await plain.edited(), `${how}: a copy doesn't replace it`);
+    await answer('overwrite');
+    check(await plain.p.evaluate(() => window.__asked[0] === '/tmp/signed.pdf' && window.__expect.mtime === 9000), `${how}: Replace saves it there, only over the version looked at`);
+    await plain.p.context().close();
+    }
   };
   // Another PDF open beside it is none of its business: nothing about that one changes, and nothing's said.
   const other = async (how, every = false) => {

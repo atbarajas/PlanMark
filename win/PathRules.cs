@@ -135,16 +135,19 @@ static class PathRules
 
     public static Same SameFile(string pick, string named)
     {
-        if (string.IsNullOrEmpty(named) || !File.Exists(pick)) return Same.No;
+        if (string.IsNullOrEmpty(named)) return Same.No;
+        // (not there just now: still the one named if the names say so. A new file by another name is fine.)
+        var there = File.Exists(pick);
         try
         {
             string a = Plain(pick), b = Plain(named);
-            if (a == null || b == null) return Same.Unsure;
+            if (a == null || b == null) return there ? Same.Unsure : Same.No;
             if (string.Equals(a, b, StringComparison.OrdinalIgnoreCase)) return Same.Yes;
-            if (!ShareOk(b)) return Same.Unsure;
+            if (!ShareOk(b)) return there ? Same.Unsure : Same.No;
             string ra = Real(a), rb = Real(b);
-            if (ra == null || rb == null) return Same.Unsure; // (a link to somewhere that isn't looked at)
+            if (ra == null || rb == null) return there ? Same.Unsure : Same.No; // (a link to somewhere that isn't looked at)
             if (string.Equals(ra, rb, StringComparison.OrdinalIgnoreCase)) return Same.Yes;
+            if (!there) return Same.No;
             var far = ra.StartsWith(@"\\") || rb.StartsWith(@"\\");
             if (!File.Exists(rb)) return far && !Directory.Exists(Path.GetDirectoryName(rb)) ? Same.Unsure : Same.No; // (moved or deleted, or a server that's gone)
             // By the number the disk gave the file. (The disk's own number can differ for a folder shared twice.)
@@ -152,7 +155,7 @@ static class PathRules
                 return string.Equals(Path.GetFileName(ra), Path.GetFileName(rb), StringComparison.OrdinalIgnoreCase) ? Same.Unsure : Same.No;
             return na != nb ? Same.No : da == db ? Same.Yes : far ? Same.Unsure : Same.No;
         }
-        catch { return Same.Unsure; }
+        catch { return there ? Same.Unsure : Same.No; }
     }
 
     // A path written the plain way, to compare with another (nothing on disk is touched): "." and ".." worked out,

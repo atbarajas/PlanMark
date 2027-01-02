@@ -804,12 +804,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
                     // keep: the signed PDF this is a copy of, which mustn't be replaced by it (also picked by
                     // another way to the same file: a link, or other capitals).
                     // keepToo: others it came from before that one.
-                    let keep = [body["keep"] as? String].compactMap { $0 } + (body["keepToo"] as? [String] ?? [])
-                    if keep.contains(where: { !$0.isEmpty && FileSafety.sameFile(url, URL(fileURLWithPath: $0)) }) {
+                    let keep = ([body["keep"] as? String].compactMap { $0 } + (body["keepToo"] as? [String] ?? [])).filter { !$0.isEmpty }
+                    // What it may replace, looked at before the names are compared: the file there now, or nothing. One that
+                    // turns up after that (the PDF itself, back on its server) stays as it is.
+                    let may: Any? = keep.isEmpty ? nil : FileSafety.stamp(url) ?? ["gone": true]
+                    let same = keep.map { FileSafety.sameFile(url, URL(fileURLWithPath: $0)) }
+                    if same.contains(.yes) {
                         return replyHandler(nil, "“\(url.lastPathComponent)” is the signed PDF itself, so the copy wasn't saved over it. Give the copy another name.")
                     }
+                    if same.contains(.unsure) {
+                        return replyHandler(nil, "PlanMark can't tell if “\(url.lastPathComponent)” is the PDF this copy was made from, so it wasn't replaced. Give the copy another name.")
+                    }
                     noteRecent(url)
-                    self.write(data, to: url, replyHandler)
+                    self.write(data, to: url, expect: may, replyHandler)
                 }
             }
 
@@ -2373,13 +2380,17 @@ final class FileSafety {
         root = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("PlanMark", isDirectory: true)
     }
 
-    /// Whether two paths are one file on the disk, also through a link or in other capitals.
-    static func sameFile(_ a: URL, _ b: URL) -> Bool {
+    enum Same { case no, yes, unsure }
+    /// Whether a file that was picked is the one named, also through a link or in other capitals. Unsure: there's a file
+    /// where it was picked, and the one named can't be looked at just now.
+    static func sameFile(_ a: URL, _ b: URL) -> Same {
         let (x, y) = (FileAccess.canon(a), FileAccess.canon(b))
-        if x.path == y.path { return true }
+        if x.path == y.path { return .yes }
+        let (here, there) = (look(x), look(y))
+        if here == "missing" || (here == "there" && there == "missing") { return .no }
         guard let i = try? x.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier,
-              let j = try? y.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier else { return false }
-        return i.isEqual(j)
+              let j = try? y.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier else { return .unsure }
+        return i.isEqual(j) ? .yes : .no
     }
 
     static func stamp(_ url: URL) -> [String: Any]? {

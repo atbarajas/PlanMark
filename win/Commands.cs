@@ -160,13 +160,15 @@ static class Commands
                 // keep: the signed PDF this is a copy of, which mustn't be replaced by it (also picked by another
                 // way to the same file: a short name, a link, a mapped drive).
                 // keepToo: others it came from before that one.
-                var same = new[] { S(b, "keep") }.Concat((b["keepToo"] as JsonArray ?? new JsonArray()).Select(x => (string)x)).Select(x => PathRules.SameFile(to, x)).ToList();
+                var keep = new[] { S(b, "keep") }.Concat((b["keepToo"] as JsonArray ?? new JsonArray()).Select(x => (string)x)).Where(x => !string.IsNullOrEmpty(x)).ToList();
+                var may = keep.Count > 0 ? FileSafety.AsNow(to) : null;
+                var same = keep.Select(x => PathRules.SameFile(to, x)).ToList();
                 if (same.Contains(PathRules.Same.Yes))
                     throw new HostError($"“{Path.GetFileName(to)}” is the signed PDF itself, so the copy wasn't saved over it. Give the copy another name.");
                 if (same.Contains(PathRules.Same.Unsure))
                     throw new HostError($"PlanMark can't tell if “{Path.GetFileName(to)}” is the PDF this copy was made from, so it wasn't replaced. Give the copy another name.");
                 app.Recents.Add(to);
-                return Write(app, data, to);
+                return Write(app, data, to, may);
             }
 
             case "recents":
