@@ -3,7 +3,7 @@
 // request without an answer, refuse it, or do it and lose the answer. Two browsers stand in for two
 // computers. Real computers, sign-ins and networks are tried by hand.
 // Run with `python3 serve.py` going, then: node tests/ui-live-onedrive.js. Exits 1 on a failure.
-// (one part alone, so parts can run side by side: node tests/ui-live-onedrive.js changes | hosthung | guesthung | offline | lost | force | vanish | carryon | switch | outage | endlater | former | newhost | unsentpic | unsentline | displaced | displacedback | invited | sheets | slowdown | slowend | cancelend | slowfinish1 | slowfinish2 | leftlong | gaveup | gaveupslow | lateend1 | lateend2 | savedcopy | editend | editleave | editlost | edittwice | editafter | nofolder)
+// (one part alone, so parts can run side by side: node tests/ui-live-onedrive.js changes | hosthung | guesthung | offline | lost | force | vanish | carryon | switch | outage | endlater | former | newhost | unsentpic | unsentline | displaced | displacedback | invited | sheets | slowdown | slowend | cancelend | slowfinish1 | slowfinish2 | leftlong | gaveup | gaveupslow | lateend1 | lateend2 | savedcopy | editend | editleave | editlost | edittwice | editafter | nofolder | leftcloud | leftpic)
 const { chromium } = require('playwright');
 const fs = require('fs');
 const path = require('path');
@@ -867,6 +867,46 @@ const until = async (fn, ms = 15000) => { for (const t = Date.now(); Date.now() 
     });
 
     // ---- the session's folder can't be found, though session.json says it's on ----
+    // ---- a guest's changes that never got there, found out after the host finished ----
+    const sessionsPanel = async (k) => { await cmd(k, 'panel:projects'); if (!(await page[k].locator('#ssHome').isVisible())) await cmd(k, 'panel:projects'); };
+    await part('leftcloud', async () => {
+      faults = [{ who: 'B', method: 'PUT', path: JOURNAL, how: 'offline' }];
+      await add('B', 'g1'); await add('B', 'g2');
+      await wait(1000);
+      await page.B.goto('about:blank'); // (PlanMark closed)
+      await endNow();
+      check(await until(async () => !(await live('A')) && await ended(), 60000), 'the host finishes it without them');
+      faults = [];
+      await start('B', { fresh: false });
+      await sessionsPanel('B');
+      check(await until(async () => /2 of your changes didn't get there in time/.test(await text('B', '#ssHome'))), 'the guest\'s Sessions panel says what\'s missing', await text('B', '#ssHome'));
+      await open('B', PDF);
+      await page.B.click('#ssHome [data-s="left"]');
+      check(await until(() => page.B.locator('#liveLeft').isVisible()) && /finished .* before 2 of your changes got there/.test(await text('B', '#lvLeftText')), 'asked for, they\'re offered in the PDF that\'s open', await text('B', '#lvLeftText'));
+      await page.B.click('#lvLeftAdd');
+      check(await has('B', 'g1') === 1 && await has('B', 'g2') === 1, 'and put in');
+      await cmd('B', 'save');
+      await until(() => page.B.evaluate(() => !window.planmark.state.dirty));
+      check(same(await saved(), ['g1', 'g2']) && !/didn't get there/.test(await text('B', '#ssHome')), 'saved, and no longer kept', await text('B', '#ssHome'));
+    });
+    await part('leftpic', async () => { // (the change got there, its picture never did)
+      faults = [{ who: 'B', method: 'PUT', path: /\/pic-/, how: 'offline' }];
+      await picture('B', 'gp');
+      check(await until(() => has('A', 'gp')), 'the host has the markup, not its picture');
+      await page.B.goto('about:blank');
+      await endNow();
+      check(await until(async () => !(await live('A')) && await ended(), 60000), 'the host finishes it');
+      faults = [];
+      await start('B', { fresh: false });
+      await open('B', PDF);
+      await sessionsPanel('B');
+      await wait(2000);
+      check(/A picture of yours didn't get there in time\./.test(await text('B', '#ssHome')), 'the guest\'s panel says a picture is missing', await text('B', '#ssHome'));
+      await page.B.click('#ssHome [data-s="left"]');
+      check(await until(() => page.B.locator('#liveLeft').isVisible()) && /before a picture of yours got there/.test(await text('B', '#lvLeftText')) && /put it in again/.test(await text('B', '#lvLeftText')) && !(await page.B.locator('#lvLeftAdd').isVisible()), 'and that it has to be put in again', await text('B', '#lvLeftText'));
+      await page.B.click('#lvLeftOut');
+      check(!/didn't get there/.test(await text('B', '#ssHome')), 'until it\'s left out');
+    });
     await part('nofolder', async () => {
       const { id } = await main();
       await page.B.click('#lvLeave'); await until(async () => !(await live('B')));

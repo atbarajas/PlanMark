@@ -1,7 +1,7 @@
 // The Sessions panel (owner, 2027-01-01): a session people come and go in until a date, with a record of what
 // everyone did, in a side panel that's easy to get back. Three browsers stand in for three people, two folders
 // for two computers' copies of the shared one, and a small copier for OneDrive.
-// Run with `python3 serve.py` going, then: node tests/ui-sessions-panel.js [panel | away | replace | past | saveas | hostcopy | been]
+// Run with `python3 serve.py` going, then: node tests/ui-sessions-panel.js [panel | away | replace | past | saveas | hostcopy | been | late | unsent | lateask | replaced]
 // (one part alone, so they can run side by side). SHOT=<folder> also keeps pictures. Exits 1 on a failure.
 const { chromium } = require('playwright');
 const fs = require('fs');
@@ -103,7 +103,17 @@ function sync() { // the newer file wins, both ways
     for (const d of Object.values(DIR)) { fs.mkdirSync(d, { recursive: true }); fs.copyFileSync(path.join(ROOT, 'samples/sample-plan.pdf'), path.join(d, 'Plan.pdf')); }
     await Promise.all(who.map((k) => start(k)));
   };
-  const syncing = setInterval(sync, 250);
+  let held = false; // (OneDrive isn't syncing)
+  const syncing = setInterval(() => { if (!held) sync(); }, 250);
+  const bar = (k) => page[k].locator('#liveLeft');
+  const barSays = (k, re, ms) => until(async () => (await bar(k).isVisible()) && re.test(await text(k, '#lvLeftText')), ms);
+  const change = (k, id, more) => page[k].evaluate(([id, more]) => { const S = window.planmark.state; const it = S.items.find((x) => x.id === id); S.items.splice(S.items.indexOf(it), 1); window.planmark.addItemForTest({ ...it, modified: new Date().toISOString(), ...more }); }, [id, more]);
+  const remove = (k, id) => page[k].evaluate((id) => window.planmark.deleteItemForTest(id), id);
+  const color = (k, id) => page[k].evaluate((id) => window.planmark.state.items.find((x) => x.id === id)?.color, id);
+  const savePdf = async (k) => { await cmd(k, 'save'); return until(() => page[k].evaluate(() => !window.planmark.state.dirty)); };
+  const again = async (k) => start(k, await page[k].context().storageState()); // (PlanMark closed, and opened again)
+  const closed = async (k) => { await page[k].goto('about:blank').catch(() => {}); const s = await page[k].context().storageState(); return s; };
+  const finish = async () => { await page.A.click('#lvFinish'); check(await until(async () => !(await live('A')) && info().ended, 90000), 'the host finishes it', said.A.join(' | ')); };
 
   try {
     if (!PART || PART === 'panel') {
@@ -307,6 +317,142 @@ function sync() { // the newer file wins, both ways
 
     copyTo.on = false;
     // Who has been in it can come back after the date, whatever their list shows.
+    // Changes that hadn't got to the host when it finished: offered once the saved PDF is open here.
+    if (!PART || PART === 'late') { // (written here, but OneDrive was behind)
+      await fresh('A', 'B');
+      await begin();
+      await join('B', 'Riley');
+      await add('B', 'b0'); await add('B', 'bdel'); await add('B', 'both');
+      await until(async () => await has('A', 'b0') && await has('A', 'bdel') && await has('A', 'both'));
+      held = true;
+      await wait(400);
+      await add('B', 'b1', { comment: 'Late' }); await add('B', 'b2');
+      await page.B.evaluate(async () => { // (one with a picture)
+        const c = document.createElement('canvas'); c.width = c.height = 40; c.getContext('2d').fillRect(0, 0, 20, 20);
+        const bytes = new Uint8Array(await (await new Promise((done) => c.toBlob(done))).arrayBuffer());
+        (await import('/src/stamps.js')).addAsset({ id: 'picbp', kind: 'png', name: 'bp', bytes });
+        window.planmark.addItemForTest({ id: 'bp', type: 'stamp', kind: 'png', asset: 'picbp', name: 'bp', page: 0, rect: [300, 300, 400, 400], opacity: 1, color: '#000000' });
+      });
+      await remove('B', 'bdel');
+      await change('B', 'both', { color: '#00aa00' });
+      await wait(1200);
+      await page.B.click('#lvLeave');
+      await until(async () => !(await live('B')));
+      await change('A', 'both', { color: '#0000ff' }); // (and someone changed the same one later)
+      await wait(1200);
+      await finish();
+      // Opened before the saved PDF is here: only its session has synced.
+      const inA = path.join(DIR.A, 'Plan.pdf');
+      const pdf = fs.readFileSync(path.join(DIR.B, 'Plan.pdf'));
+      const then = fs.statSync(path.join(DIR.B, 'Plan.pdf'));
+      for (let k = 0; k < 4; k++) sync();
+      check(fs.readFileSync(path.join(DIR.B, 'Plan.pdf')).equals(fs.readFileSync(inA)), 'OneDrive catches up');
+      fs.writeFileSync(path.join(DIR.B, 'Plan.pdf'), pdf); fs.utimesSync(path.join(DIR.B, 'Plan.pdf'), then.atime, then.mtime);
+      await again('B');
+      check(await barSays('B', /Alex finished “60% review” before 4 of your changes got there.*hasn't finished syncing/) && !(await page.B.locator('#lvLeftAdd').isVisible()), 'the saved PDF isn\'t here yet: said, and nothing to add them to', await text('B', '#lvLeftText'));
+      held = false;
+      await until(() => fs.readFileSync(path.join(DIR.B, 'Plan.pdf')).equals(fs.readFileSync(inA)));
+      await again('B');
+      check(await barSays('B', /Alex finished “60% review” before 4 of your changes got there, so the saved PDF doesn't have them\.$/), 'with the saved PDF, they\'re offered', await text('B', '#lvLeftText'));
+      check(!(await has('B', 'b1')) && await has('B', 'bdel'), 'and nothing is put in before that\'s chosen');
+      await shot('B', 'late');
+      await page.B.click('#lvLeftNo');
+      await again('B');
+      check(await barSays('B', /4 of your changes/), 'after Not now, they\'re offered the next time');
+      await page.B.click('#lvLeftAdd');
+      check(await has('B', 'b1') && await has('B', 'b2') && !(await has('B', 'bdel')) && !(await bar('B').isVisible()), 'Add puts them in');
+      check(await color('B', 'both') === '#0000ff', 'someone\'s later change to the same markup stays', await color('B', 'both'));
+      await cmd('B', 'undo');
+      check(await until(async () => !(await has('B', 'b1')) && await has('B', 'bdel')), 'one Undo takes them out');
+      await again('B');
+      check(await barSays('B', /4 of your changes/), 'closed without saving: still kept');
+      await page.B.click('#lvLeftAdd');
+      check(await savePdf('B'), 'saved');
+      await again('B');
+      await wait(2000);
+      check(await has('B', 'b1') && !(await has('B', 'bdel')) && !(await bar('B').isVisible()), 'they\'re in the PDF, and not offered again');
+      await until(() => fs.readFileSync(path.join(DIR.B, 'Plan.pdf')).equals(fs.readFileSync(inA)));
+      await again('A');
+      check(await page.A.evaluate(async () => !!(await import('/src/stamps.js')).getAsset('picbp')?.bytes?.length), 'the picture too');
+      check(await has('A', 'b1') && await has('A', 'b2') && await has('A', 'bp') && !(await has('A', 'bdel')), 'the host has them too, once it has synced');
+    }
+
+    if (!PART || PART === 'unsent') { // (never written: the folder couldn't be reached)
+      await fresh('A', 'B');
+      await begin();
+      await join('B', 'Riley');
+      await add('B', 'b0');
+      await until(() => has('A', 'b0'));
+      await page.B.route('**/__host', (r) => { const m = JSON.parse(r.request().postData() || '{}'); return m.cmd === 'sessionIO' && m.op !== 'read' && m.op !== 'list' ? r.fulfill({ status: 200, contentType: 'application/json', body: '{"error":"The folder can\'t be written."}' }) : r.continue(); });
+      await add('B', 'b1');
+      await wait(1500);
+      const kept = await closed('B');
+      await finish();
+      await until(() => fs.readFileSync(path.join(DIR.B, 'Plan.pdf')).equals(fs.readFileSync(path.join(DIR.A, 'Plan.pdf'))));
+      await start('B', kept);
+      check(await barSays('B', /before one of your changes got there/), 'a change never written to the folder is offered', await text('B', '#lvLeftText'));
+      await page.B.click('#lvLeftOut');
+      check(/won't offer them again/.test(said.B.join()) && !(await bar('B').isVisible()), 'Leave out asks first');
+      await again('B');
+      await wait(2000);
+      check(!(await bar('B').isVisible()) && !(await has('B', 'b1')), 'and it isn\'t offered again');
+    }
+
+    if (!PART || PART === 'lateask') { // (still in it when it's finished)
+      await fresh('A', 'B');
+      await begin();
+      await join('B', 'Riley');
+      held = true;
+      await wait(400);
+      await add('B', 'b1');
+      await wait(1200);
+      await finish();
+      // (the end gets here)
+      held = false;
+      check(await until(() => /before one of your changes got there/.test(said.B.join()), 30000) && /offers to add it/.test(said.B.join()), 'someone in it is told it\'s kept', said.B.join(' | '));
+      await until(() => fs.readFileSync(path.join(DIR.B, 'Plan.pdf')).equals(fs.readFileSync(path.join(DIR.A, 'Plan.pdf'))));
+      await again('B');
+      check(await barSays('B', /before one of your changes got there/), 'and it\'s offered in the saved PDF', await text('B', '#lvLeftText'));
+      await cmd('B', 'panel:projects');
+      if (!(await page.B.locator('#ssHome').isVisible())) await cmd('B', 'panel:projects');
+      check(/One of your changes didn't get there in time/.test(await text('B', '#ssHome')), 'the Sessions panel says so too', await text('B', '#ssHome'));
+      await page.B.click('#lvLeftNo');
+      await page.B.click('#ssHome [data-s="left"]');
+      check(await barSays('B', /one of your changes/), 'and offers it from there');
+      await shot('B', 'late-panel');
+      await page.B.click('#lvLeftAdd');
+      check(await has('B', 'b1') && await savePdf('B') && !/didn't get there/.test(await text('B', '#ssHome')), 'added and saved: it\'s gone from the panel');
+    }
+
+    if (!PART || PART === 'replaced') { // (finished, and a new session started, before I was back)
+      await fresh('A', 'B');
+      await begin();
+      await join('B', 'Riley');
+      await add('B', 'both'); await until(() => has('A', 'both'));
+      held = true;
+      await wait(400);
+      await add('B', 'b1');
+      await change('B', 'both', { color: '#00aa00' });
+      await wait(1200);
+      await page.B.click('#lvLeave');
+      await until(async () => !(await live('B')));
+      await finish();
+      await page.A.evaluate(() => document.activeElement?.blur());
+      await begin('Second');
+      await change('A', 'both', { color: '#0000ff' });
+      await wait(1200);
+      held = false;
+      await until(() => fs.existsSync(path.join(DIR.B, INFO)) && info('B').name === 'Second');
+      await wait(1000);
+      await again('B');
+      check(await barSays('B', /finished “60% review” before 2 of your changes/) && await page.B.locator('#liveBar').isVisible(), 'the earlier session\'s are offered next to the new one\'s Join', await text('B', '#lvLeftText'));
+      await shot('B', 'replaced');
+      await page.B.click('#lvLeftAdd');
+      check(await has('B', 'b1'), 'added');
+      check(await join('B', 'Riley') && await until(() => has('A', 'b1')), 'and they go to the new session on joining', said.B.join(' | '));
+      check(await until(async () => await color('B', 'both') === '#0000ff') && await color('A', 'both') === '#0000ff', 'where a later change to the same markup stays', `${await color('A', 'both')} ${await color('B', 'both')}`);
+    }
+
     if (!PART || PART === 'been') {
       await fresh('A', 'B', 'C');
       await begin();
