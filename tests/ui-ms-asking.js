@@ -59,7 +59,7 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
     await openPdf(`${c}.pdf`);
     await p.evaluate(() => window.__answer({ signedIn: true, name: 'Riley', email: 'riley@example.com', level: 0 }));
     await p.waitForTimeout(500);
-    check(!said.length && !(await p.locator('dialog[open]').count()), `${c}, then another PDF: nothing starts on it`, said.join(' | '));
+    check(!said.length && !(await p.locator('dialog[open], #ssForm:visible').count()), `${c}, then another PDF: nothing starts on it`, said.join(' | '));
     check(!/password box/.test(await hint()), 'and no hint is left');
   }
 

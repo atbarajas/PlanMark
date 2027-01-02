@@ -30,6 +30,8 @@
 // in two steps: "ending" (about to; the host may still stay, so nobody leaves for it), then ended: true
 // with committed: true (over for good) and what the end line says. ended without committed is from an
 // older PlanMark, whose end line has the last word.
+// It can also have a name ("60% plan review") and ends, the date people can come and go until: after it
+// nobody new comes in, but it's still the host who ends it, so a change that syncs late is never dropped.
 // A markup's pictures aren't in the journals: they're in files of their own (livepics.js).
 // put and del can carry r: [t, c, s], the change's first place in the order, when it's sent again.
 // Two changes to one markup: the later (t, then c, then s) wins, whichever arrives first.
@@ -53,6 +55,14 @@ export function journalClient(fileName) {
 }
 // A session's id (it names a folder): letters, digits, - and _ only.
 export const validSessionId = (id) => typeof id === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(id);
+
+// What a session is called, and until when it's open (ms; null: no end date).
+export const sessionTitle = (info) => (typeof info?.name === 'string' && info.name.trim().slice(0, 120)) || String(info?.file || 'Live session');
+export function sessionEnds(info) {
+  const t = typeof info?.ends === 'string' ? Date.parse(info.ends) : NaN;
+  return t >= 1577836800000 && t <= 4102444800000 ? t : null;
+}
+export const sessionPast = (info, now = Date.now()) => { const t = sessionEnds(info); return t != null && t <= now; };
 
 // Markups that go to the session: everything but drafts and PlanMark's own temporary items.
 const shared = (it) => it && it.id && it.id !== 'draft' && !String(it.type || '').startsWith('__');
@@ -191,15 +201,22 @@ export function rebaseSnapshot(json, taken) {
 // `added` says a put brought in a new markup (not one that was on the PDF before the session).
 // Also who took part: [{ name, c, host, adds, changes, deletes, messages, first, last }].
 // hostClient: the session's host (only its lines can say host, saved or end). Lines are counted once
-// (a sync service's conflict copy of a journal repeats them).
-export function sessionRecord(ops, hostClient = null) {
+// (a sync service's conflict copy of a journal repeats them), and so is a change sent again on a later visit.
+// A "leave" has stay: how long that visit was (ms). quietBefore: a visit with no "leave" whose last line is
+// from before then (PlanMark was closed, or the computer went to sleep) gets a "quiet" event at that line.
+export function sessionRecord(ops, hostClient = null, { quietBefore = 0 } = {}) {
   const once = new Map();
   for (const o of ops) if (validLine(o)) once.set(`${o.c}:${o.s}`, o);
+  for (const [key, o] of once) {
+    const first = o.r && once.get(`${o.r[1]}:${o.r[2]}`);
+    if (first && first !== o && first.t === o.t && first.k === o.k && (first.id || first.item?.id) === (o.id || o.item?.id)) once.delete(key);
+  }
   const sorted = [...once.values()].sort(compareOps);
   const start = sorted.length ? sorted[0].t : 0;
   const seen = new Map();
   const events = [];
   const people = new Map();
+  const inSince = new Map(); // client id → when that visit started (until it's left)
   // (hostClient: one id, or a Set of them: a host that carried on wrote under a new id)
   const isHost = (o) => !hostClient || (hostClient instanceof Set ? hostClient.has(o.c) : o.c === hostClient);
   const person = (o) => {
@@ -215,6 +232,8 @@ export function sessionRecord(ops, hostClient = null) {
     if (o.k === 'join' && o.host && isHost(o)) p.host = true;
     if ((o.k === 'saved' || o.k === 'end') && !isHost(o)) continue;
     const e = { t: o.t, who: o.u, c: o.c, k: o.k };
+    if (o.k === 'join') inSince.set(o.c, o.t);
+    if (o.k === 'leave' && inSince.has(o.c)) { e.stay = o.t - inSince.get(o.c); inSince.delete(o.c); }
     if (o.k === 'put' && o.item?.id) {
       const before = seen.get(o.item.id) || null;
       // A markup from before the session (made earlier) counts as changed, not added.
@@ -229,5 +248,44 @@ export function sessionRecord(ops, hostClient = null) {
     } else if (o.k === 'chat') { e.text = o.text; p.messages++; } else if (!['join', 'leave', 'saved', 'end'].includes(o.k)) continue;
     events.push(e);
   }
+  let quiet = false;
+  for (const [c, since] of inSince) {
+    const p = people.get(c);
+    if (p.last < quietBefore) { events.push({ t: p.last, who: p.name, c, k: 'quiet', stay: p.last - since }); quiet = true; }
+  }
+  if (quiet) events.sort((a, b) => a.t - b.t);
   return { events, people: [...people.values()], start, end: sorted.length ? sorted[sorted.length - 1].t : 0 };
+}
+
+// A line as the record needs it (the whole markup isn't kept a second time).
+export function recordLine(o) {
+  const { item, got, noPictures, ...rest } = o;
+  if (!item) return rest;
+  const { id, type, page, subject, created } = item;
+  const words = String(item.comment || item.text || '').trim().slice(0, 200);
+  return { ...rest, item: { id, type, ...(page === undefined ? {} : { page }), ...(subject ? { subject } : {}), ...(created ? { created } : {}), ...(words ? { comment: words } : {}) } };
+}
+
+// The record's events (oldest first) as rows to read: one person's run of the same thing is one row
+// ("added 6 counts"), and so are a markup's further changes right after it was added or changed. Each row is
+// its last event, with ids: the markups it's about.
+export const RECORD_RUN = 10 * 60000;
+export function recordRows(events) {
+  const rows = [];
+  for (const e of events) {
+    const id = e.item?.id || e.id;
+    const last = rows[rows.length - 1];
+    const it = e.item || e.before;
+    if (id && last?.ids && last.c === e.c && e.t - last.t < RECORD_RUN) {
+      const was = last.item || last.before;
+      if (e.k === 'put' && last.k === 'put' && !e.added && last.ids.size === 1 && last.ids.has(id)) { last.t = e.t; last.item = e.item; continue; }
+      if (e.k === last.k && !!e.added === !!last.added && was?.type === it?.type && was?.page === it?.page) {
+        last.ids.add(id);
+        Object.assign(last, { t: e.t, item: e.item, before: e.before });
+        continue;
+      }
+    }
+    rows.push(id ? { ...e, ids: new Set([id]) } : { ...e });
+  }
+  return rows;
 }
