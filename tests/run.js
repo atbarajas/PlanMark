@@ -11619,6 +11619,35 @@ test('session record: a timeline of who did what, added vs changed, chat', () =>
   eq([r.start, r.end], [T, T + 5000]);
 });
 
+test('the record of a session over days: how long each visit was, runs as one row, a change sent again once', () => {
+  const T = Date.UTC(2026, 10, 2, 15, 0, 0);
+  const min = 60000;
+  const line = (m, c, s, o) => ({ t: T + m * min, c, s, u: { a: 'Alex', b: 'Riley' }[c[0]], ...o });
+  const count = (id, more = {}) => ({ id, type: 'count', page: 1, created: new Date(T + min).toISOString(), ...more });
+  const late = { k: 'put', item: count('n9', { text: 'Late' }) };
+  const ops = [
+    line(0, 'a1', 1, { k: 'join', host: true }), line(1, 'b1', 1, { k: 'join' }),
+    line(2, 'b1', 2, { k: 'put', item: count('n1') }), line(3, 'b1', 3, { k: 'put', item: count('n2') }), line(4, 'b1', 4, { k: 'put', item: count('n3', { page: 2 }) }),
+    line(5, 'b1', 5, { k: 'put', item: count('n3', { page: 2, comment: 'Check this' }) }),
+    line(6, 'b1', 6, late), line(36, 'b1', 7, { k: 'leave' }),
+    line(60, 'b2', 1, { k: 'join' }), { ...line(6, 'b2', 2, late), r: [T + 6 * min, 'b1', 6] }, line(75, 'b2', 3, { k: 'here', page: 0 }),
+    line(90, 'a1', 2, { k: 'here', page: 0 }),
+  ].map(sess.recordLine);
+  const r = sess.sessionRecord(ops, 'a1', { quietBefore: T + 80 * min });
+  const rows = sess.recordRows(r.events);
+  eq(rows.map((e) => `${e.who} ${e.k}${e.ids ? ` ${[...e.ids].join('+')}` : ''}${e.stay ? ` ${e.stay / min}` : ''}`),
+    ['Alex join', 'Riley join', 'Riley put n1+n2', 'Riley put n3', 'Riley put n9', 'Riley leave 35', 'Riley join', 'Riley quiet 15'], 'sent again: once. Gone without leaving: when last heard from');
+  eq([rows[3].added, rows[3].item.comment], [true, 'Check this'], 'its words put in right after: still the one that was added');
+  ok(!sess.sessionRecord(ops, 'a1').events.some((e) => e.k === 'quiet'), 'only when asked');
+});
+
+test('a session\'s name and end date, as session.json has them (or an older PlanMark\'s, without)', () => {
+  const now = Date.UTC(2026, 10, 2);
+  eq([sess.sessionTitle({ name: ' 60% review ', file: 'Plan.pdf' }), sess.sessionTitle({ file: 'Plan.pdf' }), sess.sessionTitle({ name: { a: 1 }, file: 'Plan.pdf' })], ['60% review', 'Plan.pdf', 'Plan.pdf']);
+  eq(['2026-11-01T00:00:00Z', '2026-11-03T00:00:00Z', undefined, 'soon', 5].map((ends) => sess.sessionPast({ ends }, now)), [true, false, false, false, false]);
+  eq(sess.sessionEnds({ ends: 'soon' }), null);
+});
+
 section('Excel files');
 
 test('reads back an .xlsx: our own, and one compressed as Excel saves them', async () => {

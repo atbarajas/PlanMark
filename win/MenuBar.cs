@@ -264,7 +264,7 @@ sealed class MenuBar
                 Cmd("Stitch", "panel:stitch"),
                 Sep(),
                 Cmd("Recent Files", "panel:recent", "Alt+A"),
-                Cmd("Projects", "panel:projects")),
+                Cmd("Sessions and Projects", "panel:projects")),
             Sep(),
             Act("&Full Screen", () => doc.ToggleFullScreen(), "F11")));
         // Everything about pages in one place (PlanDiFy's Page menu): moving between them, then adding,

@@ -93,7 +93,12 @@ const until = async (fn, ms = 15000) => { for (const t = Date.now(); Date.now() 
   const PDF = path.join(WORK, 'Plan.pdf');
   const cmd = (k, c) => page[k].evaluate((c) => { window.planmarkHost.command(c); }, c);
   const open = async (k, file, name) => { await page[k].evaluate(async ([url, full, name]) => { await window.planmark.openBytes(new Uint8Array(await (await fetch(url, { cache: 'no-store' })).arrayBuffer()), name, { path: full }); }, [`/${path.relative(ROOT, file)}`, file, name || path.basename(file)]); await wait(300); };
-  const name = async (k, v) => { await page[k].fill('#lvName', v); await page[k].click('#liveStartDlg button[value=ok]'); };
+  const name = async (k, v) => { // (starting one: the form in the Sessions panel; joining: a dialog)
+    const form = page[k].locator('#ssForm');
+    await page[k].locator('#ssForm:visible, #liveStartDlg[open]').first().waitFor();
+    if (await form.isVisible()) { await page[k].fill('#ssYou', v); await page[k].click('#ssFormOk'); return; }
+    await page[k].fill('#lvName', v); await page[k].click('#liveStartDlg button[value=ok]');
+  };
   const live = (k) => page[k].evaluate(() => !!window.planmark.state.live);
   const has = (k, id) => page[k].evaluate((id) => window.planmark.state.items.filter((x) => x.id === id).length, id);
   const both = async (id) => (await has('A', id)) === 1 && (await has('B', id)) === 1;
@@ -111,7 +116,7 @@ const until = async (fn, ms = 15000) => { for (const t = Date.now(); Date.now() 
     window.planmark.addItemForTest({ id, type: 'stamp', kind: 'png', asset: `pic${id}`, name: id, page: 0, rect: [300, 300, 400, 400], opacity: 1, color: '#000000' });
     return bytes.length;
   }, id);
-  const end = async () => { if (!(await page.A.locator('#liveDlg').isVisible())) await cmd('A', 'liveSession'); await page.A.click('#lvLeave'); };
+  const end = async () => { if (!(await page.A.locator('#ssLive').isVisible())) await cmd('A', 'liveSession'); await page.A.click('#lvFinish'); };
   // (the guest can't hear that it's ending: not waited for)
   const endNow = async () => { await end(); await until(() => page.A.locator('#busyCancel').isVisible()); await page.A.click('#busyCancel'); };
   const join = async () => {
@@ -335,7 +340,7 @@ const until = async (fn, ms = 15000) => { for (const t = Date.now(); Date.now() 
       await page.A.click('#lvBarJoin');
       check(await until(() => live('A')) && await until(() => both('during')), 'the guest\'s change meanwhile is there, once');
       check(!/Alex/.test(await text('A', '#lvWho')), 'the host\'s own earlier visit isn\'t listed', await text('A', '#lvWho'));
-      if (!(await page.B.locator('#liveDlg').isVisible())) await cmd('B', 'liveSession');
+      if (!(await page.B.locator('#ssLive').isVisible())) await cmd('B', 'liveSession');
       await until(() => page.B.evaluate(() => window.planmark.state.live.people.size > 1)); await wait(300);
       check(((await text('B', '#lvWho')).match(/Alex/g) || []).length === 1, 'the guest sees the host once, not as two people', await text('B', '#lvWho'));
       await add('A', 'h2'); await add('B', 'g2');

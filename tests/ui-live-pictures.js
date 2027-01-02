@@ -70,7 +70,12 @@ function sync() {
     await wait(800);
   };
   const until = async (fn, ms = 15000) => { for (const t = Date.now(); Date.now() - t < ms; await wait(250)) if (await fn()) return true; return false; };
-  const name = async (k, v) => { await page[k].fill('#lvName', v); await page[k].click('#liveStartDlg button[value=ok]'); };
+  const name = async (k, v) => { // (starting one: the form in the Sessions panel; joining: a dialog)
+    const form = page[k].locator('#ssForm');
+    await page[k].locator('#ssForm:visible, #liveStartDlg[open]').first().waitFor();
+    if (await form.isVisible()) { await page[k].fill('#ssYou', v); await page[k].click('#ssFormOk'); return; }
+    await page[k].fill('#lvName', v); await page[k].click('#liveStartDlg button[value=ok]');
+  };
   // A picture of random dots (so it doesn't squash small), as a stamp or as a photo on a rectangle.
   const place = (k, id, { side = 60, photo = false, pendingMs = 0 } = {}) => page[k].evaluate(async ([id, side, photo, pendingMs]) => {
     const S = await import('/src/stamps.js');
@@ -91,7 +96,7 @@ function sync() {
   const bytesOf = (k, id) => page[k].evaluate(async (id) => (await import('/src/stamps.js')).getAsset(`pic${id}`)?.bytes?.length || 0, id);
   const has = (k, id) => page[k].evaluate((id) => window.planmark.state.items.some((x) => x.id === id), id);
   const inSession = (k) => page[k].evaluate(() => !!window.planmark.state.live);
-  const end = async () => { if (!(await page.A.locator('#liveDlg').isVisible())) await page.A.evaluate(() => { window.planmarkHost.command('liveSession'); }); await page.A.click('#lvLeave'); };
+  const end = async () => { if (!(await page.A.locator('#ssLive').isVisible())) await page.A.evaluate(() => { window.planmarkHost.command('liveSession'); }); await page.A.click('#lvFinish'); };
   const begin = async () => {
     await page.A.evaluate(() => { window.planmarkHost.command('liveSession'); });
     await name('A', 'Alex');
@@ -1389,7 +1394,8 @@ function sync() {
         
       }, items);
       const openDrawing = async (k) => {
-        if (!(await page[k].locator('#pjPanel').isVisible())) await page[k].evaluate(() => document.querySelector('[data-ltab="projects"]').click());
+        if (!(await page[k].locator('.sstabs').isVisible())) await page[k].evaluate(() => document.querySelector('[data-ltab="projects"]').click());
+        await page[k].click('[data-shared="projects"]');
         await page[k].click('#pjPanel [data-pi="0"]', { timeout: 8000 });
         await page[k].click('#pjPanel li[data-fid]', { timeout: 8000 });
         await page[k].click('#pjPanel [data-a="open"]', { timeout: 8000 });

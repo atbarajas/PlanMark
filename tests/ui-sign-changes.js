@@ -291,10 +291,9 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
       await t.p.evaluate(async ([url, full]) => { await window.planmark.openBytes(new Uint8Array(await (await fetch(url)).arrayBuffer()), 'Plan.pdf', { path: full }); }, [`/tests/${path.basename(dir)}/Plan.pdf`, file]);
       await t.p.waitForTimeout(800);
       await t.p.evaluate(() => { window.planmarkHost.command('liveSession'); });
-      await t.p.fill('#lvName', 'Alex'); await t.p.click('#liveStartDlg button[value=ok]');
+      await t.p.fill('#ssYou', 'Alex'); await t.p.click('#ssFormOk');
       await t.p.waitForFunction(() => window.planmark.state.live?.host);
       await t.p.waitForTimeout(500);
-      await t.p.evaluate(() => document.querySelector('#liveDlg')?.close?.());
       let go = null;
       await t.p.route('**/__host', async (route) => {
         const m = route.request().postDataJSON();
