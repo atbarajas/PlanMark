@@ -8,7 +8,8 @@ using System.Text.Json.Nodes;
 //   dotnet publish tests/recovered-path/recovered-path.csproj -c Release -r win-x64 --self-contained -o <folder>
 //   <folder>\recovered-path.exe \\server\share\some-folder      (in Windows: a folder on a network share it may write in)
 //
-// Everything it makes is in new folders of its own, in that folder and in the temporary one, and goes afterwards.
+// Everything it makes is in new folders of its own, in that folder, in the temporary one and at the top of its drive,
+// and goes afterwards.
 
 namespace PlanMark
 {
@@ -34,6 +35,7 @@ namespace PlanMark
             if (a.Length != 1 || !a[0].StartsWith(@"\\")) { Console.WriteLine(@"Name a folder on a network share: \\server\share\folder"); return 2; }
 
             var temp = Path.Combine(Path.GetTempPath(), "PlanMark recovered-path " + Guid.NewGuid().ToString("N"));
+            var ordinary = Path.Combine(Path.GetPathRoot(temp), Path.GetFileName(temp)); // (the temporary folder is one PlanMark stays out of)
             var share = Path.Combine(a[0], "PlanMark recovered-path " + Guid.NewGuid().ToString("N"));
             try
             {
@@ -101,26 +103,29 @@ namespace PlanMark
                 Check("...the next start asks again, and yes opens it", Run(h8, "recover", pdf) == "yes, 1 offered");
                 Check("a copy that isn't there isn't asked about", Run(h8, "wrong-ids", pdf) == "no, asked 0");
                 var h9 = Home("local");
-                var plain = Path.Combine(h9, "plan.pdf");
+                Directory.CreateDirectory(ordinary);
+                var plain = Path.Combine(ordinary, "plan.pdf");
                 File.WriteAllText(plain, "made up");
                 Run(h9, "edit", plain, "pick");
                 Check("a PDF in an ordinary folder isn't asked about", Run(h9, "no", plain) == "yes, asked 0");
 
                 // Several start at once, the first time: each one's copy counts after the restart.
-                var race = Home("at-once");
                 ThreadPool.SetMinThreads(16, 16);
-                Task<string>[] AtOnce()
+                bool AtOnce(bool brokenKey)
                 {
-                    var at = DateTime.UtcNow.AddSeconds(4).Ticks.ToString();
-                    var all = Enumerable.Range(1, 8).Select(n => Task.Run(() => Run(race, "edit-at", pdf, $"c{n}", at))).ToArray();
-                    Task.WaitAll(all);
-                    return all;
+                    for (var round = 0; round < 8; round++)
+                    {
+                        var race = Home($"at-once-{brokenKey}-{round}");
+                        if (brokenKey) { Directory.CreateDirectory(Path.Combine(race, "local")); File.WriteAllBytes(Path.Combine(race, "local", "recovery-key"), new byte[5]); }
+                        var at = DateTime.UtcNow.AddSeconds(2.5).Ticks.ToString();
+                        var many = Enumerable.Range(1, 8).Select(n => Task.Run(() => Run(race, "edit-at", pdf, $"c{n}", at))).ToArray();
+                        Task.WaitAll(many);
+                        if (many.Any(x => x.Result != "yes") || Run(race, "recover-each", pdf) != "8 of 8") return false;
+                    }
+                    return true;
                 }
-                var many = AtOnce();
-                Check("eight PlanMarks start at once without a key: each one's copy counts", many.All(x => x.Result == "yes") && Run(race, "recover-each", pdf) == "8 of 8");
-                File.WriteAllBytes(Path.Combine(race, "local", "recovery-key"), new byte[5]);
-                many = AtOnce();
-                Check("...also with a broken key", many.All(x => x.Result == "yes") && Run(race, "recover-each", pdf) == "8 of 8");
+                Check("eight PlanMarks start at once without a key, eight times: each one's copy counts", AtOnce(false));
+                Check("...also with a broken key", AtOnce(true));
 
                 // A note that isn't whole, or isn't this copy's: the copy is offered and opens, and nothing is allowed.
                 void Bad(string what, Action<string> spoil)
@@ -181,7 +186,7 @@ namespace PlanMark
             }
             finally
             {
-                foreach (var d in new[] { temp, share }) try { Directory.Delete(d, true); } catch { }
+                foreach (var d in new[] { temp, share, ordinary }) try { Directory.Delete(d, true); } catch { }
             }
             Console.WriteLine(failed == 0 ? "All passed" : $"{failed} FAILED");
             return failed == 0 ? 0 : 1;
@@ -236,7 +241,7 @@ namespace PlanMark
                 if (what is "no" or "wrong-ids")
                 {
                     var n = 0;
-                    if (what == "wrong-ids") all = new() { "two", "..\\one", "", "one.json" };
+                    if (what == "wrong-ids") all = new() { "two", "", "..", "one.json" };
                     for (var i = 0; i < 2; i++) files.Reopen(all, _ => { n++; return what != "no"; }).Wait();
                     Console.WriteLine($"{MaySave()}, asked {n}");
                     return 0;
