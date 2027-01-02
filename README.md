@@ -607,6 +607,8 @@ Settings › **Toolbar › Mac** (the Standard and Compact layouts became this o
   Angle, Grade) can have its text in a different color from its lines: Details › Appearance › Text
   color (Same = the line color), or the Format tab's text color.
 
+- **Questions that can lose something** (closing without saving, deleting for good, ending signatures) aren't
+  answered OK by Return or Enter: click OK. In Windows Enter is Cancel there. (In a browser, Enter is still OK.)
 - **Windows title bar**: PlanMark's top bar is the window's title bar, as in Bluebeam: PlanMark,
   then File, Edit, View, Document, Batch, Tools, Window, Help, with command search and Minimize /
   Maximize / Close at its right (page navigation is under View › Navigation). The document tabs sit in

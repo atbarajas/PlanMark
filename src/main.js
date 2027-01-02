@@ -5184,7 +5184,7 @@ $('#custDlg').addEventListener('click', (e) => {
   else if (b.dataset.gpick) custTarget = custTarget === b.dataset.gpick ? 'bar' : b.dataset.gpick;
   else if (b.dataset.gdel) {
     const g = custGroups.find((x) => x.id === b.dataset.gdel);
-    if (g && g.items.length && !confirm(`Delete the group “${g.name || 'My tools'}”? Its tools stay everywhere else.`)) return;
+    if (g && g.items.length && !confirmLoss(`Delete the group “${g.name || 'My tools'}”? Its tools stay everywhere else.`)) return;
     custGroups = custGroups.filter((x) => x.id !== b.dataset.gdel);
     custDraft = custDraft.filter((x) => x !== `f:${b.dataset.gdel}`);
     if (custTarget === b.dataset.gdel) custTarget = 'bar';
@@ -6204,7 +6204,7 @@ $('#barsDlg').addEventListener('click', async (e) => {
     }
     case 'bcDel': {
       const c = bcDraft.custom.find((x) => x.id === bcDraft.pick);
-      if (!c || (c.items.length && !confirm(`Delete the toolbar “${c.name}”? Its buttons stay on the other toolbars and in the menus.`))) return;
+      if (!c || (c.items.length && !confirmLoss(`Delete the toolbar “${c.name}”? Its buttons stay on the other toolbars and in the menus.`))) return;
       bcDraft.custom = bcDraft.custom.filter((x) => x.id !== c.id);
       bcDraft.shown.delete(c.id);
       bcDraft.pick = null;
@@ -6507,7 +6507,7 @@ async function lineTypesDialog() {
   };
   $('#ltCopy').onclick = () => { const t = clone(typeOf(cur)); add({ ...t, id: uid(), group: undefined, name: `${t.name} (copy)` }); };
   $('#ltDelete').onclick = () => {
-    if (!mine(cur) || !confirm(`Delete the line type "${typeOf(cur).name}"? Markups that use it keep it.`)) return;
+    if (!mine(cur) || !confirmLoss(`Delete the line type "${typeOf(cur).name}"? Markups that use it keep it.`)) return;
     myLineTypes = myLineTypes.filter((t) => t.id !== cur);
     cur = LINE_TYPES[0].id;
     changed();
@@ -6710,7 +6710,7 @@ async function hatchesDialog(cloud = false) {
   $('#htNew').onclick = () => add({ id: uid(), name: 'New hatch', size: 18, scaleX: 1, scaleY: 1, lineWidth: 0.75, elements: [{ type: 'line', x1: 0, y1: 0.5, x2: 1, y2: 0.5 }] });
   $('#htCopy').onclick = () => { const t = clone(typeOf(cur)); add({ ...t, id: uid(), name: `${t.name} (copy)` }); };
   $('#htDelete').onclick = () => {
-    if (!mine(cur) || !confirm(`Delete the hatch "${typeOf(cur).name}"? Markups that use it keep it.`)) return;
+    if (!mine(cur) || !confirmLoss(`Delete the hatch "${typeOf(cur).name}"? Markups that use it keep it.`)) return;
     myHatches = myHatches.filter((h) => h.id !== cur);
     cur = myHatches[0]?.id || built[0].id;
     changed();
@@ -10151,7 +10151,7 @@ $('#asmDel').onclick = () => {
   const a = asmDraft[asmCur];
   if (!a) return;
   const n = state.items.filter((m) => m.assembly === a.id).length;
-  if (!confirm(`Delete “${a.name}”?${n ? `\n\n${n} markup${n === 1 ? ' in this PDF uses' : 's in this PDF use'} it; ${n === 1 ? 'it keeps' : 'they keep'} a copy saved in this PDF.` : ''}`)) return;
+  if (!confirmLoss(`Delete “${a.name}”?${n ? `\n\n${n} markup${n === 1 ? ' in this PDF uses' : 's in this PDF use'} it; ${n === 1 ? 'it keeps' : 'they keep'} a copy saved in this PDF.` : ''}`)) return;
   asmDraft.splice(asmCur, 1);
   asmShow(Math.max(0, asmCur - 1));
 };
@@ -10462,7 +10462,7 @@ async function openPayItems() {
   const dup = list.find((p, i) => list.findIndex((x) => x.no === p.no) !== i);
   if (dup) { alert(`Item ${dup.no} is listed twice. Give each pay item its own number.`); return; }
   const had = payItems().length;
-  if (had && !list.length && !confirm(`This removes all ${had} pay item${had === 1 ? '' : 's'} (the whole bid schedule${payOnSet() ? ' of the set' : ''}).\n\nOK: remove them. Cancel: keep them.`)) return;
+  if (had && !list.length && !confirmLoss(`This removes all ${had} pay item${had === 1 ? '' : 's'} (the whole bid schedule${payOnSet() ? ' of the set' : ''}).\n\nOK: remove them. Cancel: keep them.`)) return;
   savePayItems(list);
   renderAll();
 }
@@ -10593,7 +10593,7 @@ function checkPayDataOnOpen() {
   if (m) {
     const ok = confirm(`Pay data is missing from “${state.fileName}”.\n\nWhen it was last saved or opened on this computer (${fmtWhen(m.at)}) it had ${payMissingText(m)} that ${m.items.length + m.tags.length === 1 ? 'isn\'t' : 'aren\'t'} in the file now. Another app or an older PlanMark may have saved over it.\n\nOK: put them back (then Save). Cancel: leave the file as it is.`);
     if (ok) { putPayDataBack(m); $('#hint').textContent = 'Pay data put back. Save to keep it in the file.'; return; }
-    if (!confirm('Forget the kept copy of this PDF\'s pay data? (Cancel keeps it, and asks again next time it opens.)')) return;
+    if (!confirmLoss('Forget the kept copy of this PDF\'s pay data? (Cancel keeps it, and asks again next time it opens.)')) return;
   }
   rememberPayData();
 }
@@ -10603,7 +10603,7 @@ function payDataSaveOk(saveAs = false) {
   const m = payDataMissing(payBackupOf());
   if (!m) return true;
   const one = m.items.length + m.tags.length === 1;
-  return confirm(`${saveAs ? 'The copy you\'re saving leaves out' : `This save takes pay data out of “${state.fileName}”:`} ${payMissingText(m)}, which ${one ? 'was' : 'were'} there when “${state.fileName}” was last saved or opened (${fmtWhen(m.at)}).${saveAs ? ' (If you save the copy over the same file, it loses them too.)' : ''}\n\nIf you removed ${one ? 'it' : 'them'} yourself, choose OK to save. Cancel: don't save (Edit › Undo, or reopen the file, to get ${one ? 'it' : 'them'} back).`);
+  return confirmLoss(`${saveAs ? 'The copy you\'re saving leaves out' : `This save takes pay data out of “${state.fileName}”:`} ${payMissingText(m)}, which ${one ? 'was' : 'were'} there when “${state.fileName}” was last saved or opened (${fmtWhen(m.at)}).${saveAs ? ' (If you save the copy over the same file, it loses them too.)' : ''}\n\nIf you removed ${one ? 'it' : 'them'} yourself, choose OK to save. Cancel: don't save (Edit › Undo, or reopen the file, to get ${one ? 'it' : 'them'} back).`);
 }
 // After a PDF is made and before it's written: its pay data read back from the new file and compared
 // with what's open (pay items, and each markup's item, month and typed quantity), so a fault in saving
@@ -11215,7 +11215,7 @@ $('#pcOk').onchange = async () => {
 $('#pcOkDate').onchange = () => { const v = $('#pcOkDate').value; if (/^\d{4}-\d\d-\d\d$/.test(v)) editPlan((c) => ({ ...c, ok: v })); else renderPlanChange(); };
 $('#pcDelete').onclick = async () => {
   const c = pcChange();
-  if (!c || !confirm(`Delete plan change ${planName(c)}?\n\nThe quantities kept from before the change go with it. The drawings and takeoffs stay as they are.${pcLoad.now.scope === 'set' ? ' This can\'t be undone.' : ''}`)) return;
+  if (!c || !confirmLoss(`Delete plan change ${planName(c)}?\n\nThe quantities kept from before the change go with it. The drawings and takeoffs stay as they are.${pcLoad.now.scope === 'set' ? ' This can\'t be undone.' : ''}`)) return;
   if (await keepPlan(withoutChange(pcLoad.now.plan, c.id))) { pcId = null; await loadPlanChange(); }
 };
 // Measures the old sheets again, where they're still there (a takeoff or a scale on one was put right).
@@ -11237,7 +11237,7 @@ $('#pcAgain').onclick = async () => {
   busy(null);
   if (!pcStill(shown) || n.raw !== shown.raw) { $('#hint').textContent = 'Not measured again: the plan changes were edited, or another PDF or set came up, meanwhile.'; return; }
   if (!can) { alert('The old sheets aren\'t here any more, so the quantities before the change stay as they were kept.'); return; }
-  if (!confirm(`Measure the old sheet${can === 1 ? '' : 's'} again?\n\nThe quantities kept from before the change are replaced with what's on the old sheet${can === 1 ? '' : 's'} now. Do this after putting right a takeoff or a scale there.`)) return;
+  if (!confirmLoss(`Measure the old sheet${can === 1 ? '' : 's'} again?\n\nThe quantities kept from before the change are replaced with what's on the old sheet${can === 1 ? '' : 's'} now. Do this after putting right a takeoff or a scale there.`)) return;
   await editPlan((x) => ({ ...x, before, sheets }), false, shown);
 };
 $('#pcNew').onclick = () => newPlanDialog();
@@ -11815,7 +11815,7 @@ async function editPin(id, again = null) { // (again: { base, patch, say }: what
 async function deletePin(e, pins) {
   const set = pinsOnSet();
   const where = pinPlaces(pins);
-  if (!confirm(`Delete ${pinName(e)} from the list?\n\n${where.length ? `Its pins come off ${where.length > 6 ? `${where.length} sheets` : where.join(', ')}. ` : ''}${set ? 'This can\'t be undone. To keep a record of it, set its status to Void instead.' : 'You can undo this.'}`)) return;
+  if (!confirmLoss(`Delete ${pinName(e)} from the list?\n\n${where.length ? `Its pins come off ${where.length > 6 ? `${where.length} sheets` : where.join(', ')}. ` : ''}${set ? 'This can\'t be undone. To keep a record of it, set its status to Void instead.' : 'You can undo this.'}`)) return;
   if (await keepPins((log) => withoutEntry(log, e.id))) { renderAll(); if ($('#pinsDlg').open) await loadPins(); }
 }
 async function goToPin(p) {
@@ -12412,7 +12412,7 @@ $('#esPay').onclick = async () => {
   const k = T.subtotal ? T.total / T.subtotal : 1;
   const spread = Math.abs(k - 1) > 1e-9 && confirm(`Put the overhead and profit lines into the unit prices (each price × ${k.toFixed(4)}), so the pay items add up to the bid total of ${money(T.total)}?\n\nOK: yes. Cancel: use the rates as they are.`);
   const have = payItems();
-  if (have.length && !confirm(`Replace the ${plural(have.length, 'pay item')} already ${payOnSet() ? `in the set “${dset.name}”` : 'in this PDF'} with the ${plural(rows.length, 'row')} of this estimate?`)) return;
+  if (have.length && !confirmLoss(`Replace the ${plural(have.length, 'pay item')} already ${payOnSet() ? `in the set “${dset.name}”` : 'in this PDF'} with the ${plural(rows.length, 'row')} of this estimate?`)) return;
   const list = rows.map((r, i) => ({ no: String(i + 1), desc: r.row.section ? `${r.row.section}: ${r.row.name || ''}` : r.row.name || '', unit: r.row.unit || 'LS', price: Number.isFinite(r.rate) ? Math.round(r.rate * (spread ? k : 1) * 100) / 100 : null, qty: Number.isFinite(r.qty) ? Math.round(r.qty * 100) / 100 : null }));
   savePayItems(list);
   renderAll();
@@ -13025,7 +13025,7 @@ function aiMayRemove(gone, verb = 'delete', extra = '') {
   const theirs = gone.filter((i) => !mine(i));
   if (!theirs.length) return;
   const n = gone.length;
-  if (!confirm(`${aiName() === 'AI app' ? 'An AI app' : aiName()} wants to ${verb} ${theirs.length === 1 ? 'a markup' : `${theirs.length} markups`} you made, approved, or that it didn't just add (${[...new Set(theirs.map((i) => subjectOf(i)))].slice(0, 6).join(', ')})${n > theirs.length ? `, and ${n - theirs.length} of its own still waiting for review` : ''}${extra}.\n\n${verb[0].toUpperCase()}${verb.slice(1)} ${n === 1 ? 'it' : 'them'}? (⌘Z brings ${n === 1 ? 'it' : 'them'} back.)`)) throw new Error(`The user didn't allow that (it would ${verb} markups that are theirs or approved). Nothing was changed. Ask them first, or leave those markups.`);
+  if (!confirmLoss(`${aiName() === 'AI app' ? 'An AI app' : aiName()} wants to ${verb} ${theirs.length === 1 ? 'a markup' : `${theirs.length} markups`} you made, approved, or that it didn't just add (${[...new Set(theirs.map((i) => subjectOf(i)))].slice(0, 6).join(', ')})${n > theirs.length ? `, and ${n - theirs.length} of its own still waiting for review` : ''}${extra}.\n\n${verb[0].toUpperCase()}${verb.slice(1)} ${n === 1 ? 'it' : 'them'}? (⌘Z brings ${n === 1 ? 'it' : 'them'} back.)`)) throw new Error(`The user didn't allow that (it would ${verb} markups that are theirs or approved). Nothing was changed. Ask them first, or leave those markups.`);
 }
 const mcpFolders = new Set(); // folders the user let the AI app open files from (this session)
 const mcpSaveOk = new WeakSet(); // documents the user let the AI app save
@@ -13059,7 +13059,7 @@ const mcpTools = {
     const inside = (d) => exact.has(d) || (tree != null && (d === tree || (/[^/:]/.test(tree.replace(/^[a-z]:/, '')) && d.startsWith(`${tree}/`))));
     if (!inside(dir)) {
       const shown = path.replace(/[\\/][^\\/]*$/, '');
-      if (!confirm(`Your AI app wants to open “${path.replace(/^.*[\\/]/, '')}” from:\n${shown || path}\n\nAllow it to open files from this folder (not its subfolders) for the rest of this session?`)) throw new Error('The user didn\'t allow opening files from that folder.');
+      if (!confirmLoss(`Your AI app wants to open “${path.replace(/^.*[\\/]/, '')}” from:\n${shown || path}\n\nAllow it to open files from this folder (not its subfolders) for the rest of this session?`)) throw new Error('The user didn\'t allow opening files from that folder.');
       mcpFolders.add(dir);
     }
     if (!HOST) throw new Error('Opening files by path needs the PlanMark app.');
@@ -13627,7 +13627,7 @@ const mcpTools = {
       if ((o.desc || '') !== (n.desc || '')) ch.push(`description “${(o.desc || '').slice(0, 40)}” → “${(n.desc || '').slice(0, 40)}”`);
       if (ch.length) diffs.push(`Item ${o.no}: ${ch.join(', ')}${tail}`);
     }
-    if (diffs.length && !confirm(`${aiName() === 'AI app' ? 'An AI app' : aiName()} wants to change the bid schedule:\n\n${diffs.slice(0, 12).join('\n')}${diffs.length > 12 ? `\n…and ${diffs.length - 12} more` : ''}\n\nThis changes what the pay estimate shows. Allow it?`)) throw new Error('The user didn\'t allow changing those pay items (they\'re already in the bid schedule). Nothing was changed. New items can be added without asking.');
+    if (diffs.length && !confirmLoss(`${aiName() === 'AI app' ? 'An AI app' : aiName()} wants to change the bid schedule:\n\n${diffs.slice(0, 12).join('\n')}${diffs.length > 12 ? `\n…and ${diffs.length - 12} more` : ''}\n\nThis changes what the pay estimate shows. Allow it?`)) throw new Error('The user didn\'t allow changing those pay items (they\'re already in the bid schedule). Nothing was changed. New items can be added without asking.');
     const onSet = payOnSet();
     savePayItems(list);
     renderAll();
@@ -13990,7 +13990,7 @@ const mcpTools = {
     // The user says yes once per document (the AI app can't click it): a drawing's text can't
     // steer it into overwriting files unseen.
     if (!mcpSaveOk.has(active)) {
-      if (!confirm(`Your AI app wants to save “${state.fileName}”, replacing the file on disk.\n\nAllow it to save this document?`)) throw new Error('The user didn\'t allow saving.');
+      if (!confirmLoss(`Your AI app wants to save “${state.fileName}”, replacing the file on disk.\n\nAllow it to save this document?`)) throw new Error('The user didn\'t allow saving.');
       mcpSaveOk.add(active);
     }
     await save(false);
@@ -16788,12 +16788,12 @@ async function applyRedactionMarks(only = null) {
   $('#rdPins').hidden = !state.pinLog?.list.length;
   $('#rdPinSet').hidden = !(pinsOnSet() && state.items.some((it) => isPin(it) && pages.includes(it.page)));
   if ((await showDialog($('#redactDlg'))) !== 'ok') return;
-  if (state.planChanges === undefined && !confirm('This PDF has plan changes (the quantities from before a revision, for change orders) that this PlanMark can\'t read. A newer PlanMark may be able to.\n\nThey can\'t be checked for what you\'re redacting, so ALL of them are taken out of the redacted PDF. Keep a copy of the original: those quantities may not be anywhere else.\n\nOK: redact and take them out. Cancel: leave the PDF as it is.')) return;
-  if (state.pinLog === undefined && !confirm('This PDF has a list of RFIs, submittals and change orders that this PlanMark can\'t read. A newer PlanMark may be able to.\n\nIt can\'t be checked for what you\'re redacting, so the whole list is taken out of the redacted PDF. Keep a copy of the original.\n\nOK: redact and take it out. Cancel: leave the PDF as it is.')) return;
+  if (state.planChanges === undefined && !confirmLoss('This PDF has plan changes (the quantities from before a revision, for change orders) that this PlanMark can\'t read. A newer PlanMark may be able to.\n\nThey can\'t be checked for what you\'re redacting, so ALL of them are taken out of the redacted PDF. Keep a copy of the original: those quantities may not be anywhere else.\n\nOK: redact and take them out. Cancel: leave the PDF as it is.')) return;
+  if (state.pinLog === undefined && !confirmLoss('This PDF has a list of RFIs, submittals and change orders that this PlanMark can\'t read. A newer PlanMark may be able to.\n\nIt can\'t be checked for what you\'re redacting, so the whole list is taken out of the redacted PDF. Keep a copy of the original.\n\nOK: redact and take it out. Cancel: leave the PDF as it is.')) return;
   // A signed PDF is saved by adding the changes after the signed version, which stays in the file
   // whole: what's redacted could be read back from it. Redacting for real means writing it anew.
   if (state.diskBytes) {
-    if (!confirm('This PDF is digitally signed. Signed PDFs keep the signed version inside the file, so what you redact could still be read from it.\n\nTo remove it for good, PlanMark saves the PDF anew, which ends the signatures (they will show as no longer valid).\n\nOK: redact and save it anew. Cancel: leave it as it is.')) return;
+    if (!confirmLoss('This PDF is digitally signed. Signed PDFs keep the signed version inside the file, so what you redact could still be read from it.\n\nTo remove it for good, PlanMark saves the PDF anew, which ends the signatures (they will show as no longer valid).\n\nOK: redact and save it anew. Cancel: leave it as it is.')) return;
   }
   const overlayText = $('#rdText').value.trim();
   store.set('redactText', overlayText);
@@ -22296,7 +22296,7 @@ async function cropPresetDialog() {
   };
   sel.onchange = () => fill(sel.value);
   $('#cpDelete').onclick = () => {
-    if (!sel.value || !confirm(`Delete the crop preset “${sel.value}”?`)) return;
+    if (!sel.value || !confirmLoss(`Delete the crop preset “${sel.value}”?`)) return;
     store.set('cropPresets', cropPresets().filter((p) => p.name !== sel.value));
     fill();
   };
@@ -25046,7 +25046,7 @@ async function startLive() {
       checkLiveOnOpen();
       return;
     }
-    if (!confirm(`${mine ? 'Your' : `${on.host}'s`} session “${sessionTitle(on)}” on this PDF is still open${mine ? ', but this copy\'s drawing has changed since, so you can\'t go back into it from here' : ', though they aren\'t in it now. You can enter it from the bar at the top'}.\n\nStart a new session instead? The open one stops for everyone, and changes that aren't in this PDF yet stay only in its record.`)) { checkLiveOnOpen(); return; }
+    if (!confirmLoss(`${mine ? 'Your' : `${on.host}'s`} session “${sessionTitle(on)}” on this PDF is still open${mine ? ', but this copy\'s drawing has changed since, so you can\'t go back into it from here' : ', though they aren\'t in it now. You can enter it from the bar at the top'}.\n\nStart a new session instead? The open one stops for everyone, and changes that aren't in this PDF yet stay only in its record.`)) { checkLiveOnOpen(); return; }
   }
   const ask = await askSession(`Everyone who opens “${state.fileName}” from the shared folder is asked to join.`);
   if (!ask) return;
@@ -25326,7 +25326,7 @@ async function joinLive(info, host = false, client = newClientId()) {
       busy('Checking the drawing…');
       try { what = await liveDrawingDiffers(root, info, T.opened); } finally { busy(null); }
       if (active !== tab || state.live) return;
-      if (what && !confirm(`This PDF isn't quite the one the live session started from: ${what}. The right one may not have finished syncing to this computer yet, or it was changed in another program.\n\nMarkups can land on the wrong sheet or in the wrong place, for everyone. To be safe, choose Cancel, wait for OneDrive and open the PDF again (or get it as it was: Previous versions in the File menu, or ask the host).\n\nOK: ${carryOn ? 'carry on hosting' : 'join'} anyway, if you know the drawing is the same.`)) return;
+      if (what && !confirmLoss(`This PDF isn't quite the one the live session started from: ${what}. The right one may not have finished syncing to this computer yet, or it was changed in another program.\n\nMarkups can land on the wrong sheet or in the wrong place, for everyone. To be safe, choose Cancel, wait for OneDrive and open the PDF again (or get it as it was: Previous versions in the File menu, or ask the host).\n\nOK: ${carryOn ? 'carry on hosting' : 'join'} anyway, if you know the drawing is the same.`)) return;
     }
     leaveOut = await liveLeaveOut(tab, T, info, !!what);
     if (!leaveOut) return;
@@ -26182,7 +26182,7 @@ async function liveEndHosted(tab, L, stopIt) {
       last.silent.length && `${last.silent.join(', ')} ${last.silent.length === 1 ? 'hasn\'t' : 'haven\'t'} confirmed that all their changes are in (still syncing, not at the computer, or on an older PlanMark).`,
       last.pictures && `${manyPictures(last.pictures).replace(/^a/, 'A')} from the others ${last.pictures === 1 ? 'hasn\'t' : 'haven\'t'} come in yet: the saved PDF would have an empty frame there.`,
     ].filter(Boolean).join('\n\n');
-    if (!confirm(`${what}\n\nOK: end the session anyway (anyone whose changes are missing from the saved PDF is told, and still has them). Cancel: stay in the session and try again in a moment.`)) { $('#hint').textContent = 'The live session is still on.'; return; }
+    if (!confirmLoss(`${what}\n\nOK: end the session anyway (anyone whose changes are missing from the saved PDF is told, and still has them). Cancel: stay in the session and try again in a moment.`)) { $('#hint').textContent = 'The live session is still on.'; return; }
     if (moved()) { stopped(); return; }
   }
   const ask = {};
@@ -26233,7 +26233,7 @@ async function liveEndHosted(tab, L, stopIt) {
       !wrote && 'PlanMark couldn\'t tell the others the session is ending (the shared folder can\'t be written just now).',
       left && `The others don't have everything of yours: ${left} couldn't be sent to the session yet.`,
     ].filter(Boolean).join(' ');
-    if (!confirm(`Your PDF is saved, with your own changes and everyone's that came in. ${why}\n\nOK: end it here anyway (the others see it ended once OneDrive catches up${left ? ', and are told if their own copy is missing something' : ''}). Cancel: stay in the session and try again. Nobody has been told it ended.`)) return; // (session.json is put right on the next read)
+    if (!confirmLoss(`Your PDF is saved, with your own changes and everyone's that came in. ${why}\n\nOK: end it here anyway (the others see it ended once OneDrive catches up${left ? ', and are told if their own copy is missing something' : ''}). Cancel: stay in the session and try again. Nobody has been told it ended.`)) return; // (session.json is put right on the next read)
     if (moved()) { stopped(); return; }
     L.ending = true;
   }
@@ -26330,7 +26330,7 @@ async function leaveLive() {
   const tab = active; // (the session's own tab: another may be in front by the time this is done)
   if (L.host) {
     // (the PDF as it is so far: the others' changes that came in are in it too)
-    if (state.dirty && !(await save()) && !confirm('Your PDF isn\'t saved.\n\nLeave the session for now anyway? It stays on, and everything sent to it is kept there.')) return;
+    if (state.dirty && !(await save()) && !confirmLoss('Your PDF isn\'t saved.\n\nLeave the session for now anyway? It stays on, and everything sent to it is kept there.')) return;
     if (get(tab, 'live') !== L) return;
   }
   await liveSend(L, [{ k: 'leave' }]);
@@ -26345,7 +26345,7 @@ async function finishLive() {
   const L = state.live;
   if (!L?.host) return;
   const tab = active;
-  if (!confirm('Finish the session for everyone? Your PDF is saved first, with everyone\'s changes.')) return;
+  if (!confirmLoss('Finish the session for everyone? Your PDF is saved first, with everyone\'s changes.')) return;
   try { await liveEndHosted(tab, L, () => { if (get(tab, 'live') === L) liveStopTab(tab); }); } finally {
     // (still in it after all: everyone asked for their last changes carries on)
     if (get(tab, 'live') === L && L.askedToken) liveSend(L, [{ k: 'here', page: get(tab, 'currentPage'), open: L.askedToken, gen: hostGen(L.info) }]);
@@ -26542,7 +26542,7 @@ async function liveLeftLook(tab, ids, info = null, asked = false) {
       const { put, ask, unfit, pics } = liveLeftNow(F);
       const n = put.length + ask.length;
       if (arrived && !n && !unfit && !pics.length) {
-        if (asked && confirm('This PDF has those changes already.\n\nOK: PlanMark stops keeping them. Cancel: keep them (if this is a copy of your own, and the PDF everyone uses doesn\'t have them yet, say).')) { liveSettle(id); renderLive(); }
+        if (asked && confirmLoss('This PDF has those changes already.\n\nOK: PlanMark stops keeping them. Cancel: keep them (if this is a copy of your own, and the PDF everyone uses doesn\'t have them yet, say).')) { liveSettle(id); renderLive(); }
         continue; // (not settled here: this file may be my own copy, with the host's still to come)
       }
       const other = n && F.drawn.length && await (async () => { const p = await printOf(await printsOf(get(tab, 'baseBytes'))); return p && F.drawn.some((d) => d !== p); })();
@@ -27673,7 +27673,7 @@ async function projCheckIn(fid, fromDisk = false) {
   // A revised PDF: the markups on the drawing now can come onto it (as your copy, to check where they
   // landed before checking in), or stay with the version they were made on.
   if (fromDisk && confirm(`Bring the markups on ${d.name} onto the new PDF?\n\nOK: it opens as your checked-out copy with them on it (by page number): check where they landed, then Check in.\nCancel: check the new PDF in as it is (the markups stay with version ${d.latest.n}).`)) {
-    if (work && !confirm('Your checked-out copy that\'s open now closes, and its changes are lost. Carry on?')) return;
+    if (work && !confirmLoss('Your checked-out copy that\'s open now closes, and its changes are lost. Carry on?')) return;
     await projDo('Couldn\'t open the new PDF.', async () => {
       busy('Reading the new PDF…');
       const fresh = (await readPath(path)).bytes;
@@ -27788,8 +27788,8 @@ async function projRelease(fid) {
   if (!d?.lock) return;
   if (d.lock.mine) {
     const work = projWorkTab(P.root, fid);
-    if (!confirm(`Undo your check-out of ${d.name}?${work ? ' Your checked-out copy closes, and its changes are lost.' : ''}`)) return;
-  } else if (!confirm(`Release ${d.lock.by}'s check-out of ${d.name} (${projAgo(d.lock.at)})? Changes they haven't checked in won't get into the project.`)) return;
+    if (!confirmLoss(`Undo your check-out of ${d.name}?${work ? ' Your checked-out copy closes, and its changes are lost.' : ''}`)) return;
+  } else if (!confirmLoss(`Release ${d.lock.by}'s check-out of ${d.name} (${projAgo(d.lock.at)})? Changes they haven't checked in won't get into the project.`)) return;
   const done = await projDo('Couldn\'t release the check-out.', async () => { busy('Releasing…'); await P.release(fid, { force: !d.lock.mine, lockId: d.lock.id }); return true; });
   // (your copy closes only once the check-out is really given back)
   const work = d.lock.mine && done && !P.drawing(fid)?.lock && projWorkTab(P.root, fid);
@@ -27938,7 +27938,7 @@ $('#pjPanel').addEventListener('click', (e) => {
     checkin: () => projCheckIn(fid), replace: () => projCheckIn(fid, true), release: () => projRelease(fid), finish: () => projFinish(fid),
     versions: () => { projVersions = projVersions === fid ? '' : fid; renderProjects(); }, openv: () => projOpenDrawing(fid, n), restore: () => projRestore(fid, n),
     rename: () => projRename(fid), remove: () => projRemove(fid), putback: () => projRemove(fid, true),
-    heldplace: () => projSortHeld(fid, true), helddrop: () => { if (confirm('Discard the markup changes that couldn\'t be placed? They go for everyone.')) projSortHeld(fid, false); },
+    heldplace: () => projSortHeld(fid, true), helddrop: () => { if (confirmLoss('Discard the markup changes that couldn\'t be placed? They go for everyone.')) projSortHeld(fid, false); },
   };
   return acts[a]?.();
 });
@@ -28338,7 +28338,7 @@ async function printIntoPdf(bytes, how, added) {
     if (how === 'replace') {
       const signed = await hasSignature(target);
       busy(null);
-      if (!confirm(`${signed ? `“${name}” is digitally signed. Replacing its pages removes the signature: the file won't be signed any more. To keep the signed file, press Cancel and print to a new PDF file.\n\n` : ''}Replace everything in “${name}” with the ${pg(added)} being printed?\n\nIts current pages, markups and bookmarks are replaced. A backup copy is kept (File › Previous Versions).`)) return;
+      if (!confirmLoss(`${signed ? `“${name}” is digitally signed. Replacing its pages removes the signature: the file won't be signed any more. To keep the signed file, press Cancel and print to a new PDF file.\n\n` : ''}Replace everything in “${name}” with the ${pg(added)} being printed?\n\nIts current pages, markups and bookmarks are replaced. A backup copy is kept (File › Previous Versions).`)) return;
       msg = `“${name}” now holds the ${pg(added)} printed.`;
     } else {
       const r = await pageOps.addPagesTo(target, bytes, how);
@@ -29805,7 +29805,7 @@ $('#srPrev').onclick = () => ssRevGo(state.ssRev.i - 1);
 $('#srNext').onclick = () => ssRevGo(state.ssRev.i + 1);
 $('#srRest').onclick = ssRevKeepRest;
 $('#srDone').onclick = () => ssRevDone();
-$('#srCancel').onclick = () => { if (confirm('Stop reviewing and count nothing?')) ssRevDone(true); };
+$('#srCancel').onclick = () => { if (confirmLoss('Stop reviewing and count nothing?')) ssRevDone(true); };
 
 // ---- placing a snapshot ----
 // After Snapshot, Snapshot Content or Cut Content, a see-through copy follows the pointer: click to
@@ -36014,7 +36014,7 @@ async function setOptionsDialog(tab = 'sort') {
     if (!k.startsWith('m')) return;
     const mine = myCatTemplates();
     const t = mine[+k.slice(1)];
-    if (!t || !confirm(`Delete the template “${t.name}”? (Sets already using its categories keep them.)`)) return;
+    if (!t || !confirmLoss(`Delete the template “${t.name}”? (Sets already using its categories keep them.)`)) return;
     store.set('setCatTemplates', mine.filter((x) => x !== t));
     fillTpl();
   };
@@ -36876,7 +36876,7 @@ async function abClose() {
   try {
     if (!(await abSave())) $('#hint').textContent = 'The newer set was opened. The as-built details typed here weren\'t kept.';
   } catch (err) {
-    if (!confirm(`The as-built details couldn't be saved in the set.\n\n${err.message || err}\n\nClose anyway?`)) return false;
+    if (!confirmLoss(`The as-built details couldn't be saved in the set.\n\n${err.message || err}\n\nClose anyway?`)) return false;
   } finally { if (ab?.job === job) ab.job = null; $('#abForm').disabled = false; }
   ab = null;
   $('#asBuiltDlg').close();
@@ -38829,7 +38829,7 @@ function afterSwitch() {
 function switchTo(s) {
   if (!s || s === active) return;
   if (docLocked()) return;
-  if (state.ssRev && !confirm('Leave the symbol search review? Nothing from it will be counted.')) return;
+  if (state.ssRev && !confirmLoss('Leave the symbol search review? Nothing from it will be counted.')) return;
   if (state.ssRev) { state.ssRev = null; updateSsRevBar(); }
   closeFilterPick(); // (Choose several… holds the choices of the document being left)
   quiesce();
@@ -38920,7 +38920,7 @@ function closeTab(s = active, { remember = false } = {}) {
   // under way is ended: if the close is cancelled, it carries on.)
   if (s === active) finishEdit(); // (a typing box left behind too)
   const strayThere = hasStrayEditor(s); // (words not in yet, there or here: so ask)
-  if ((get(s, 'dirty') || strayThere) && !confirm(`“${get(s, 'fileName')}” has unsaved changes.\n\nClose it anyway? Your changes will be lost.`)) return;
+  if ((get(s, 'dirty') || strayThere) && !confirmLoss(`“${get(s, 'fileName')}” has unsaved changes.\n\nClose it anyway? Your changes will be lost.`)) return;
   if (get(s, 'dirty') || s.hasCopy) discardRecovery(s);
   strayWords = strayWords.filter((w) => w.session !== s.id); // (closed without them, as asked)
   if (remember) rememberClosed(s); // (File › Reopen Closed Tab)
@@ -40487,7 +40487,7 @@ $('#chest').addEventListener('click', (e) => {
     const name = prompt('Tool set name:', set.name);
     if (name?.trim()) { set.name = name.trim(); saveChest(); renderChest(); }
   } else if (act === 'delset') {
-    if (confirm(`Delete the tool set “${set.name}” and its ${set.tools.length} tool${set.tools.length === 1 ? '' : 's'}?`)) {
+    if (confirmLoss(`Delete the tool set “${set.name}” and its ${set.tools.length} tool${set.tools.length === 1 ? '' : 's'}?`)) {
       chest.sets = chest.sets.filter((s) => s !== set);
       saveChest();
       renderChest();
@@ -40947,7 +40947,7 @@ $('#symList').addEventListener('contextmenu', (e) => {
       renderChest();
       $('#hint').textContent = `Copied “${tool.name}” to “${mine.name}” in the Library.`;
     } else if (cmd === 'remove') {
-      if (!confirm(`Remove “${tool.name}” from Symbols? (Ones already placed stay on the drawing.)`)) return;
+      if (!confirmLoss(`Remove “${tool.name}” from Symbols? (Ones already placed stay on the drawing.)`)) return;
       set.tools = set.tools.filter((t) => t !== tool);
       if (state.activeTool?.toolId === tool.id) setTool('select');
     }
@@ -41323,7 +41323,7 @@ async function openDesigner(tool = null, setId = null) {
   };
   $('#sdStyleDel').onclick = () => {
     const o = styles()[+$('#sdStyle').value];
-    if (!o?.own || !confirm(`Delete the saved style “${o.name}”? Stamps made from it stay as they are.`)) return;
+    if (!o?.own || !confirmLoss(`Delete the saved style “${o.name}”? Stamps made from it stay as they are.`)) return;
     store.set(SD_STYLES, store.get(SD_STYLES, []).filter((s) => s.name !== o.name));
     fillStyles();
   };
@@ -41934,7 +41934,7 @@ async function importSetupFile(text, fname) {
     const data = JSON.parse(text);
     if (!data?.planmarkSetup) throw new Error('Not a PlanMark setup file.');
     if (data.kind === 'toolbars') {
-      if (!confirm(`Use the toolbars in "${f.name}"${data.on ? ` (made on ${data.on})` : ''}?\n\nThey replace your toolbar layout: which toolbars show, where they sit, their buttons and your own toolbars. Nothing else changes.`)) return;
+      if (!confirmLoss(`Use the toolbars in "${f.name}"${data.on ? ` (made on ${data.on})` : ''}?\n\nThey replace your toolbar layout: which toolbars show, where they sit, their buttons and your own toolbars. Nothing else changes.`)) return;
       mergeSetup(data);
       loadMyGroups(); // the groups as imported, before anything draws or edits them
       loadFamEdits();
@@ -41943,7 +41943,7 @@ async function importSetupFile(text, fname) {
       $('#hint').textContent = 'Toolbars brought in.';
       return;
     }
-    if (!confirm(`Bring in the setup "${f.name}"${data.on ? ` (made on ${data.on})` : ''}?\n\nIts tool sets, line types, assemblies, saved scales and crop presets are added to yours (one with the same name is replaced). Its default styles, snapping, header & footer and look replace yours. Your name and signatures stay as they are.`)) return;
+    if (!confirmLoss(`Bring in the setup "${f.name}"${data.on ? ` (made on ${data.on})` : ''}?\n\nIts tool sets, line types, assemblies, saved scales and crop presets are added to yours (one with the same name is replaced). Its default styles, snapping, header & footer and look replace yours. Your name and signatures stay as they are.`)) return;
     const { added } = mergeSetup(data);
     loadMyGroups(); // the toolbar groups as imported
     loadFamEdits();
@@ -42121,11 +42121,16 @@ $('#btnBatchStamp').onclick = openBatchStamp;
 
 // When running inside the PlanMark Mac (or Windows) app, file dialogs and disk access go through the native host.
 const HOST = window.webkit?.messageHandlers?.host || window.planmarkWinHost || null;
+// confirm() for a question whose OK throws away, replaces or gives up something Undo can't bring back, or that an AI
+// app asks: Enter doesn't say OK there. The apps know it by its first character, which doesn't show, and leave that
+// out (LossMark in win/UI.cs, lossMark in mac/main.swift). Only for questions where Cancel leaves everything as it is.
+const LOSS_MARK = '\u2063';
+const confirmLoss = (message) => confirm(HOST ? LOSS_MARK + message : message);
 $('#lvLeftAdd').onclick = () => liveLeftAdd(active);
 $('#lvLeftNo').onclick = () => { const F = liveLeft.get(active); if (F) F.hidden = true; liveLeftBar(); };
 $('#lvLeftOut').onclick = () => {
   const F = liveLeft.get(active);
-  if (F && confirm('Leave these changes out for good? PlanMark stops keeping them, and won\'t offer them again.')) { liveSettle(F.id); renderLive(); }
+  if (F && confirmLoss('Leave these changes out for good? PlanMark stops keeping them, and won\'t offer them again.')) { liveSettle(F.id); renderLive(); }
 };
 $('#lvBarNo').addEventListener('click', (e) => { e.currentTarget.parentElement.hidden = true; }); // (no inline handlers: see the page's Content-Security-Policy)
 listViewReady = true; // documents opened from here on get their own Markups List order back
@@ -42780,7 +42785,7 @@ $('#dkReload').onclick = async () => {
   finishEdit(); // (words being typed count as a change)
   const [seq, begun] = [state.editSeq, underWay()];
   const keep = () => `To keep them, choose Cancel${underWay() ? ', finish what you’ve begun' : ''}, then use Save As to save a copy first.`;
-  if ((state.dirty || begun) && !confirm(`Reload “${state.fileName}” from disk? Your unsaved changes will be lost.\n\n${keep()}`)) return;
+  if ((state.dirty || begun) && !confirmLoss(`Reload “${state.fileName}” from disk? Your unsaved changes will be lost.\n\n${keep()}`)) return;
   hideDiskBar();
   let file;
   try { file = await readPath(path); } catch (err) {
@@ -42803,7 +42808,7 @@ $('#dkReload').onclick = async () => {
   finishEdit();
   const typed = at?.matches('#props :is(input, textarea)') && at.value !== at.defaultValue;
   const edited = (state.dirty && state.editSeq !== seq) || (underWay() && underWay() !== begun) || typed || hasStrayEditor(tab);
-  if (edited && !confirm(`You changed “${state.fileName}” while it was being read from disk. Reload it anyway? Those changes will be lost.\n\n${keep()}`)) { checkDiskNow(); return; }
+  if (edited && !confirmLoss(`You changed “${state.fileName}” while it was being read from disk. Reload it anyway? Those changes will be lost.\n\n${keep()}`)) { checkDiskNow(); return; }
   if (typed) at.value = at.defaultValue; // (dropped, as said: nothing starts from it while closing)
   const page = state.currentPage;
   discardRecovery(active);
@@ -42935,7 +42940,7 @@ async function offerRecovery() {
   $('#recoverList').innerHTML = list.map((r) => `<li><b>${esc(r.name || 'Untitled.pdf')}</b>, last changed ${esc(fmtWhen(r.savedAt))}${r.path ? `<br><span class="muted small">${esc(r.path)}</span>` : ''}</li>`).join('');
   const v = await showDialog($('#recoverDlg'));
   if (v === 'delete') {
-    if (!confirm(`Delete ${list.length === 1 ? 'this copy' : `these ${list.length} copies`}? The unsaved changes in ${list.length === 1 ? 'it' : 'them'} will be lost.`)) return offerRecovery();
+    if (!confirmLoss(`Delete ${list.length === 1 ? 'this copy' : `these ${list.length} copies`}? The unsaved changes in ${list.length === 1 ? 'it' : 'them'} will be lost.`)) return offerRecovery();
     for (const r of list) await setHost({ cmd: 'recoveryDelete', id: r.id });
     return;
   }
@@ -42995,7 +43000,7 @@ async function openVersions() {
     }
     if (active !== tab) return; // another document came to the front meanwhile
     if (!confirm(`Restore the version from ${fmtWhen(b.date)}?\n\nIt replaces “${state.fileName}” on disk. The current file is kept as a previous version, so this can be undone the same way.`)) return;
-    if (state.dirty && !confirm('You have unsaved changes in this document. Restoring loses them. Continue?')) return;
+    if (state.dirty && !confirmLoss('You have unsaved changes in this document. Restoring loses them. Continue?')) return;
     if (docLocked()) return;
     // Held as a document job, so no other document comes to the front while the disk is checked and
     // the version written.
@@ -43295,7 +43300,7 @@ $('#msCards').addEventListener('click', async (e) => {
     const name = (prompt('Name for this signature:', g.name) || '').trim();
     if (name) { store.set('mySigs', mySigs().map((x) => (x.id === g.id ? { ...x, name } : x))); renderMySigs(); }
   } else if (act === 'delete') {
-    if (!confirm(`Delete “${g.name}” from this computer?\n\nSignatures already placed stay on their drawings.`)) return;
+    if (!confirmLoss(`Delete “${g.name}” from this computer?\n\nSignatures already placed stay on their drawings.`)) return;
     if (state.activeSig?.id === g.id) setTool('select');
     store.set('mySigs', mySigs().filter((x) => x.id !== g.id));
     renderMySigs();
@@ -43650,7 +43655,7 @@ async function signDialog(page, rect, field = null) {
   if ($('#sgTsa').value === 'custom' && !tsa) { alert('Type the time stamp server\'s address, or pick another server.'); return; }
   if (!checkTsaUrl(tsa)) return;
   rememberTsa($('#sgTsa'), $('#sgTsaUrl'));
-  if (lock !== 'none' && !confirm(lock === 'lock' || lock === 'certify1'
+  if (lock !== 'none' && !confirmLoss(lock === 'lock' || lock === 'certify1'
     ? 'After this signature, no one can change the PDF (or add markups or signatures) without the signature showing as broken. PlanMark won\'t save changes into it.\n\nSign and lock it?'
     : `Certify it, allowing ${LOCK_TEXT[+lock.slice(-1)]}? Anything else changed later will show the certification as broken.`)) return;
   const scope = $('#sgScope').value || 'one';

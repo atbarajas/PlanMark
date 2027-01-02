@@ -100,18 +100,24 @@ static class Ask
 
     public static bool Confirm(IWin32Window owner, string message) => Show(owner, message, TaskDialogButton.OK, TaskDialogButton.Cancel);
 
+    // How the page marks a question whose OK loses something for good (confirmLoss in src/main.js): Enter is Cancel there.
+    const char LossMark = '\u2063';
+
     // Whether OK was clicked.
     static bool Show(IWin32Window owner, string message, params TaskDialogButton[] buttons)
     {
-        if (message.Length > 2500 || message.Count(c => c == '\n') > 24) return Scrolling(owner, message, buttons.Length > 1);
+        var loss = message.StartsWith(LossMark);
+        if (loss) message = message[1..];
+        if (message.Length > 2500 || message.Count(c => c == '\n') > 24) return Scrolling(owner, message, buttons.Length > 1, loss);
         var (h, r) = Split(message);
         var page = new TaskDialogPage { Caption = "PlanMark", Heading = h, Text = r, AllowCancel = true }; // (Esc and the X close it, also with only an OK)
         foreach (var b in buttons) page.Buttons.Add(b);
+        if (loss && buttons.Length > 1) page.DefaultButton = page.Buttons[^1]; // (Cancel)
         return TaskDialog.ShowDialog(owner, page) == TaskDialogButton.OK;
     }
 
     // A long message (a list of many files): Windows' own message box would grow past the screen, its buttons too.
-    static bool Scrolling(IWin32Window owner, string message, bool cancel)
+    static bool Scrolling(IWin32Window owner, string message, bool cancel, bool loss)
     {
         using var f = new Form
         {
@@ -133,9 +139,10 @@ static class Ask
         f.Controls.Add(text);
         f.Controls.Add(buttons);
         f.ResumeLayout(true);
-        f.AcceptButton = ok;
+        var enter = cancel && loss ? no : ok;
+        f.AcceptButton = enter;
         f.CancelButton = cancel ? no : ok;
-        f.Shown += (_, _) => { text.Select(0, 0); ok.Focus(); };
+        f.Shown += (_, _) => { text.Select(0, 0); enter.Focus(); };
         return f.ShowDialog(owner) == DialogResult.OK;
     }
 

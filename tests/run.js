@@ -16079,6 +16079,21 @@ test('messages in Windows are PlanMark\'s own windows, not headed with the page\
   ok(!/Caption = (?!"PlanMark")/.test(ask) && /Caption = "PlanMark"/.test(ask), 'each headed PlanMark');
 });
 
+// Questions whose OK loses something for good: Enter, pressed without reading, mustn't say yes (owner, 2027-01-02).
+test('Enter doesn\'t say OK to a question that loses something, in Windows and on the Mac', async () => {
+  const get = async (f) => (await fetch(`../${f}`)).text();
+  const main = await get('src/main.js'), ui = await get('win/UI.cs'), mac = await get('mac/main.swift');
+  const asks = main.split('\n').filter((l) => /(^|[^\w.])confirm\(/.test(l) && !/const confirmLoss =/.test(l));
+  ok(asks.length > 50, 'the questions are found');
+  const LOSES = /will be lost|(are|is) lost\b|loses them|lose[sd]? (it|your)\b|wants to (save|open|change|\$\{verb\})|ends the signatures|[Dd]iscard the/;
+  eq(asks.filter((l) => LOSES.test(l)).map((l) => l.trim().slice(0, 120)), [], 'each is asked with confirmLoss');
+  // Cancel replaces the newer file there, so Enter must not become Cancel.
+  ok(asks.some((l) => l.includes('was changed somewhere else')), 'the set\'s conflict question keeps its OK');
+  ok(/LOSS_MARK = '\\u2063'/.test(main) && /LossMark = '\\u2063'/.test(ui) && /lossMark = "\\u\{2063\}"/.test(mac), 'the same mark in all three');
+  ok(/if \(loss && buttons\.Length > 1\) page\.DefaultButton = page\.Buttons\[\^1\];/.test(ui) && /enter = cancel && loss \? no : ok;/.test(ui), 'Windows: Enter is Cancel');
+  ok(/if loss \{\s*ok\.keyEquivalent = ""/.test(mac), 'Mac: Return isn\'t OK');
+});
+
 section('Updates');
 
 // The apps look for a new version only when they open (owner, 2026-12-08: not hourly): after a few

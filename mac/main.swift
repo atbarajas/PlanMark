@@ -1514,9 +1514,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
 
     func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String,
                  initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) {
-        let alert = makeAlert(message)
-        alert.addButton(withTitle: "OK")
-        alert.addButton(withTitle: "Cancel")
+        // A question whose OK loses something for good (the page marks it: confirmLoss in src/main.js): Return doesn't
+        // say OK, only a click does. Esc is Cancel, as always.
+        let lossMark = "\u{2063}"
+        let loss = message.hasPrefix(lossMark)
+        let alert = makeAlert(loss ? String(message.dropFirst(lossMark.count)) : message)
+        let ok = alert.addButton(withTitle: "OK")
+        let cancel = alert.addButton(withTitle: "Cancel")
+        if loss {
+            ok.keyEquivalent = ""
+            alert.window.initialFirstResponder = cancel
+        }
         alert.beginSheetModal(for: webView.window ?? window) { completionHandler($0 == .alertFirstButtonReturn) }
     }
 
