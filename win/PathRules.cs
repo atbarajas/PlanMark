@@ -107,15 +107,32 @@ static class PathRules
         try { return f != null && ShareOk(f) && Real(f) != null && Directory.Exists(f) ? f : null; } catch { return null; }
     }
 
-    // Whether a file the user picked is the one the page names, also by another way to it (a short name, a link, a
-    // mapped drive). One the page may not name is compared by its name only.
+    // Whether a file the user picked is the one named, which mustn't be replaced: also by another way to it (a short
+    // name, a link, a mapped drive) or written another way. Not a question of what may be opened: a name the other
+    // rules refuse can still be that file. On a share nothing was picked on only the names are compared. A name
+    // that can't be understood could be any file, so then it's yes for every file that's there.
     public static bool SameFile(string pick, string named)
     {
-        var f = Form(named);
-        if (f == null) return false;
-        if (string.Equals(Form(pick), f, StringComparison.OrdinalIgnoreCase)) return File.Exists(pick);
-        try { return ShareOk(f) && string.Equals(Real(pick) ?? Form(pick), Real(f) ?? f, StringComparison.OrdinalIgnoreCase) && File.Exists(pick); }
-        catch { return false; }
+        if (string.IsNullOrEmpty(named) || !File.Exists(pick)) return false;
+        try
+        {
+            string a = Plain(pick), b = Plain(named);
+            if (a == null || b == null) return true;
+            if (string.Equals(a, b, StringComparison.OrdinalIgnoreCase)) return true;
+            return ShareOk(b) && string.Equals(Real(a) ?? a, Real(b) ?? b, StringComparison.OrdinalIgnoreCase);
+        }
+        catch { return true; }
+    }
+
+    // A path written the plain way, to compare with another (nothing on disk is touched): "." and ".." worked out,
+    // and \\?\ and \\?\UNC\ taken off. Null if it isn't a whole path to a file.
+    static string Plain(string path)
+    {
+        var p = path.Replace('/', '\\');
+        if (p.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase)) p = @"\\" + p[8..];
+        else if (p.StartsWith(@"\\?\")) p = p[4..];
+        if (!Path.IsPathFullyQualified(p) || p.StartsWith(@"\\.\") || p.StartsWith(@"\\?\") || p[2..].Contains(':')) return null;
+        return Path.GetFullPath(p);
     }
 
     // The real place of a full path: each folder on the way that is a link (symbolic link or junction) is

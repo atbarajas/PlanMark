@@ -39,6 +39,12 @@ namespace PlanMark
                 Check("a share nothing was picked on: it doesn't", PathRules.StartFolder(share) == null);
 
                 Check("the same local file", PathRules.SameFile(here, here) && PathRules.SameFile(here, here.ToUpperInvariant()) && PathRules.SameFile(here, here.Replace('\\', '/')));
+                // (the same file, written in ways the other rules refuse)
+                foreach (var way in new[] { local + @"\.\plan.pdf", local + @"\gone\..\plan.pdf", @"\\?\" + here, (local + @"\.\plan.pdf").Replace('\\', '/'), here + ".", here + " " })
+                    Check($"the same file as {way.Replace(local, "…").Replace(local.Replace('\\', '/'), "…")}", PathRules.SameFile(here, way) && !PathRules.SameFile(other, way));
+                Check("the same file on a share nothing was picked on, written another way", PathRules.SameFile(there, share + @"\.\plan.pdf") && PathRules.SameFile(there, @"\\?\UNC\" + there[2..]));
+                foreach (var odd in new[] { "plan.pdf", @"C:plan.pdf", @"\\.\C:\plan.pdf", @"\\?\GLOBALROOT\x", here + "::$DATA" })
+                    Check($"a name that isn't a whole plain path ({odd.Replace(local, "…")}): no file that's there is replaced", PathRules.SameFile(here, odd) && !PathRules.SameFile(Path.Combine(local, "new.pdf"), odd));
                 Check("another file, or none", !PathRules.SameFile(here, other) && !PathRules.SameFile(here, null) && !PathRules.SameFile(here, ""));
                 Check("a new file isn't one that's there", !PathRules.SameFile(Path.Combine(local, "new.pdf"), Path.Combine(local, "new.pdf")));
                 Check("a file on a share nothing was picked on isn't looked at", !PathRules.SameFile(here, there));
