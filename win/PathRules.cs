@@ -1,3 +1,4 @@
+using System.IO.Enumeration;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
@@ -101,6 +102,68 @@ static class PathRules
     {
         if (!p.StartsWith(@"\\")) return true;
         lock (gate) { Load(); return ShareOf(p) is string sh && shares.Contains(sh); }
+    }
+
+    // The folder a Save or folder window starts in, as the page asks; null if it isn't there, or isn't one to
+    // look in (the same rule for network paths as everywhere).
+    public static string StartFolder(string dir)
+    {
+        var f = Form(dir);
+        try { return f != null && ShareOk(f) && Real(f) != null && Directory.Exists(f) ? f : null; } catch { return null; }
+    }
+
+    // The PDFs in a folder (from Allowed), and in the folders in it if asked. A folder in it that's a link is gone into
+    // only if everything on its way may be looked at: the same rule for network paths as everywhere.
+    public static IEnumerable<(string Path, long Size)> Pdfs(string root, bool deep)
+    {
+        var opts = new EnumerationOptions { RecurseSubdirectories = deep, IgnoreInaccessible = true, AttributesToSkip = FileAttributes.Hidden | FileAttributes.System };
+        return new FileSystemEnumerable<(string, long)>(root, (ref FileSystemEntry f) => (f.ToSpecifiedFullPath(), f.Length), opts)
+        {
+            ShouldIncludePredicate = (ref FileSystemEntry f) => !f.IsDirectory && FileSystemName.MatchesSimpleExpression("*.pdf", f.FileName),
+            ShouldRecursePredicate = (ref FileSystemEntry f) => (f.Attributes & FileAttributes.ReparsePoint) == 0 || MayEnter(f.ToFullPath()),
+        };
+    }
+
+    static bool MayEnter(string dir) { try { return Real(dir) != null; } catch { return false; } } // (OneDrive's folders aren't links: see Real)
+
+    // Whether a file the user picked is the one named, which mustn't be replaced: also by another way to it (a short
+    // name, a link, a mapped drive, the same folder shared under two names) or written another way. Not a question of
+    // what may be opened: a name the other rules refuse can still be that file. On a share nothing was picked on only
+    // the names are compared, so another name there can't be told from it: then no file that's there is replaced. Nor
+    // is it for a name that can't be understood, or a place that can't be looked at.
+    public enum Same { No, Yes, Unsure }
+
+    public static Same SameFile(string pick, string named)
+    {
+        if (string.IsNullOrEmpty(named) || !File.Exists(pick)) return Same.No;
+        try
+        {
+            string a = Plain(pick), b = Plain(named);
+            if (a == null || b == null) return Same.Unsure;
+            if (string.Equals(a, b, StringComparison.OrdinalIgnoreCase)) return Same.Yes;
+            if (!ShareOk(b)) return Same.Unsure;
+            string ra = Real(a), rb = Real(b);
+            if (ra == null || rb == null) return Same.Unsure; // (a link to somewhere that isn't looked at)
+            if (string.Equals(ra, rb, StringComparison.OrdinalIgnoreCase)) return Same.Yes;
+            var far = ra.StartsWith(@"\\") || rb.StartsWith(@"\\");
+            if (!File.Exists(rb)) return far && !Directory.Exists(Path.GetDirectoryName(rb)) ? Same.Unsure : Same.No; // (moved or deleted, or a server that's gone)
+            // By the number the disk gave the file. (The disk's own number can differ for a folder shared twice.)
+            if (Native.FileNumber(ra) is not var (da, na) || Native.FileNumber(rb) is not var (db, nb) || na == 0 || nb == 0)
+                return string.Equals(Path.GetFileName(ra), Path.GetFileName(rb), StringComparison.OrdinalIgnoreCase) ? Same.Unsure : Same.No;
+            return na != nb ? Same.No : da == db ? Same.Yes : far ? Same.Unsure : Same.No;
+        }
+        catch { return Same.Unsure; }
+    }
+
+    // A path written the plain way, to compare with another (nothing on disk is touched): "." and ".." worked out,
+    // and \\?\ and \\?\UNC\ taken off. Null if it isn't a whole path to a file.
+    static string Plain(string path)
+    {
+        var p = path.Replace('/', '\\');
+        if (p.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase)) p = @"\\" + p[8..];
+        else if (p.StartsWith(@"\\?\")) p = p[4..];
+        if (!Path.IsPathFullyQualified(p) || p.StartsWith(@"\\.\") || p.StartsWith(@"\\?\") || p[2..].Contains(':')) return null;
+        return Path.GetFullPath(p);
     }
 
     // The real place of a full path: each folder on the way that is a link (symbolic link or junction) is

@@ -57,6 +57,18 @@ static class Native
         catch { return null; }
     }
 
+    [StructLayout(LayoutKind.Sequential, Pack = 4)]
+    struct FileInformation { public uint Attributes; public long Created, Accessed, Written; public uint Disk, SizeHigh, SizeLow, Links, NumberHigh, NumberLow; }
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetFileInformationByHandle(Microsoft.Win32.SafeHandles.SafeFileHandle h, out FileInformation info);
+    // The numbers of a file's disk and of the file on it: the same whatever way leads to it. The file isn't read
+    // (a cloud-only one stays so). Null if they can't be had.
+    public static (uint Disk, ulong File)? FileNumber(string path)
+    {
+        using var h = CreateFileW(path, 0, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero);
+        if (h.IsInvalid || !GetFileInformationByHandle(h, out var x)) return null;
+        return (x.Disk, (ulong)x.NumberHigh << 32 | x.NumberLow);
+    }
+
     [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hWnd);
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();

@@ -158,8 +158,10 @@ static class Commands
                 if (to == null) return null;
                 // keep: the signed PDF this is a copy of, which mustn't be replaced by it (also picked by another
                 // way to the same file: a short name, a link, a mapped drive).
-                if (S(b, "keep") is { Length: > 0 } keep && File.Exists(to) && File.Exists(keep)
-                    && string.Equals(PathRules.Real(to) ?? Path.GetFullPath(to), PathRules.Real(keep) ?? Path.GetFullPath(keep), StringComparison.OrdinalIgnoreCase))
+                var same = PathRules.SameFile(to, S(b, "keep"));
+                if (same == PathRules.Same.Unsure)
+                    throw new HostError($"PlanMark can't tell if “{Path.GetFileName(to)}” is the PDF this copy was made from, so it wasn't replaced. Give the copy another name.");
+                if (same == PathRules.Same.Yes)
                     throw new HostError($"“{Path.GetFileName(to)}” is the signed PDF itself, so the copy wasn't saved over it. Give the copy another name.");
                 app.Recents.Add(to);
                 return Write(app, data, to);
@@ -374,9 +376,8 @@ static class Commands
                 {
                     var arr = new JsonArray();
                     if (!Directory.Exists(root)) return (JsonNode)arr;
-                    var opts = new EnumerationOptions { RecurseSubdirectories = deep, IgnoreInaccessible = true, MatchCasing = MatchCasing.CaseInsensitive, AttributesToSkip = FileAttributes.Hidden | FileAttributes.System };
-                    foreach (var f in Directory.EnumerateFiles(root, "*.pdf", opts).Take(20_000)) // a sane limit for one batch
-                        arr.Add(new JsonObject { ["path"] = f, ["name"] = Path.GetFileName(f), ["size"] = new FileInfo(f).Length });
+                    foreach (var (f, size) in PathRules.Pdfs(root, deep).Take(20_000)) // a sane limit for one batch
+                        arr.Add(new JsonObject { ["path"] = f, ["name"] = Path.GetFileName(f), ["size"] = size });
                     return arr;
                 });
             }
