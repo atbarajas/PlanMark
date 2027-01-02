@@ -85,26 +85,58 @@ static class Dialogs
     }
 }
 
-// Message boxes in the Windows style: the first paragraph is the heading, the rest the details.
+// Message boxes in the Windows style: a short first paragraph is the heading, the rest the details.
 static class Ask
 {
     static (string head, string rest) Split(string message)
     {
         var i = message.IndexOf("\n\n", StringComparison.Ordinal);
-        return i < 0 ? (message, null) : (message[..i], message[(i + 2)..]);
+        var (head, rest) = i < 0 ? (message, null) : (message[..i], message[(i + 2)..]);
+        // A heading is big: a long one, or a list, reads better as plain text.
+        return head.Length > 160 || head.Contains('\n') ? (null, message) : (head, rest);
     }
 
-    public static void Message(IWin32Window owner, string message)
-    {
-        var (h, r) = Split(message);
-        TaskDialog.ShowDialog(owner, new TaskDialogPage { Caption = "PlanMark", Heading = h, Text = r, Buttons = { TaskDialogButton.OK } });
-    }
+    public static void Message(IWin32Window owner, string message) => Show(owner, message, TaskDialogButton.OK);
 
-    public static bool Confirm(IWin32Window owner, string message)
+    public static bool Confirm(IWin32Window owner, string message) => Show(owner, message, TaskDialogButton.OK, TaskDialogButton.Cancel);
+
+    // Whether OK was clicked.
+    static bool Show(IWin32Window owner, string message, params TaskDialogButton[] buttons)
     {
+        if (message.Length > 2500 || message.Count(c => c == '\n') > 24) return Scrolling(owner, message, buttons.Length > 1);
         var (h, r) = Split(message);
-        var page = new TaskDialogPage { Caption = "PlanMark", Heading = h, Text = r, Buttons = { TaskDialogButton.OK, TaskDialogButton.Cancel } };
+        var page = new TaskDialogPage { Caption = "PlanMark", Heading = h, Text = r };
+        foreach (var b in buttons) page.Buttons.Add(b);
         return TaskDialog.ShowDialog(owner, page) == TaskDialogButton.OK;
+    }
+
+    // A long message (a list of many files): Windows' own message box would grow past the screen, its buttons too.
+    static bool Scrolling(IWin32Window owner, string message, bool cancel)
+    {
+        using var f = new Form
+        {
+            Text = "PlanMark", FormBorderStyle = FormBorderStyle.Sizable, MaximizeBox = false, MinimizeBox = false, ShowIcon = false,
+            ShowInTaskbar = false, StartPosition = FormStartPosition.CenterParent, AutoScaleDimensions = new SizeF(96, 96), AutoScaleMode = AutoScaleMode.Dpi,
+            ClientSize = new Size(560, 420), MinimumSize = new Size(360, 240), Padding = new Padding(14), Font = SystemFonts.MessageBoxFont,
+        };
+        f.SuspendLayout(); // (the sizes above are for 100% display scaling: made bigger once, when it's all in)
+        var text = new TextBox
+        {
+            Text = message.ReplaceLineEndings(), Multiline = true, ReadOnly = true, WordWrap = true, ScrollBars = ScrollBars.Vertical,
+            Dock = DockStyle.Fill, BorderStyle = BorderStyle.None, BackColor = SystemColors.Window, TabStop = false,
+        };
+        var buttons = new FlowLayoutPanel { FlowDirection = FlowDirection.RightToLeft, AutoSize = true, Dock = DockStyle.Bottom, Padding = new Padding(0, 10, 0, 0) };
+        var ok = new Button { Text = "OK", DialogResult = DialogResult.OK, AutoSize = true };
+        var no = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, AutoSize = true };
+        if (cancel) buttons.Controls.Add(no);
+        buttons.Controls.Add(ok);
+        f.Controls.Add(text);
+        f.Controls.Add(buttons);
+        f.ResumeLayout(true);
+        f.AcceptButton = ok;
+        f.CancelButton = cancel ? no : ok;
+        f.Shown += (_, _) => { text.Select(0, 0); ok.Focus(); };
+        return f.ShowDialog(owner) == DialogResult.OK;
     }
 
     // Yes = Save, No = Don't Save.
@@ -131,8 +163,8 @@ static class Ask
             AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Padding = new Padding(14),
         };
         var layout = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, WrapContents = false, Dock = DockStyle.Fill };
-        layout.Controls.Add(new Label { Text = h, AutoSize = true, MaximumSize = new Size(420, 0), Font = new Font(SystemFonts.MessageBoxFont, FontStyle.Bold), Margin = new Padding(0, 0, 0, 6) });
-        if (!string.IsNullOrEmpty(rest)) layout.Controls.Add(new Label { Text = rest, AutoSize = true, MaximumSize = new Size(420, 0), Margin = new Padding(0, 0, 0, 6) });
+        layout.Controls.Add(new Label { Text = h ?? message, UseMnemonic = false, AutoSize = true, MaximumSize = new Size(420, 0), Font = new Font(SystemFonts.MessageBoxFont, FontStyle.Bold), Margin = new Padding(0, 0, 0, 6) });
+        if (h != null && !string.IsNullOrEmpty(rest)) layout.Controls.Add(new Label { Text = rest, UseMnemonic = false, AutoSize = true, MaximumSize = new Size(420, 0), Margin = new Padding(0, 0, 0, 6) });
         var box = new TextBox { Text = def ?? "", Width = 400, UseSystemPasswordChar = secret };
         layout.Controls.Add(box);
         var buttons = new FlowLayoutPanel { FlowDirection = FlowDirection.RightToLeft, AutoSize = true, Width = 400, Margin = new Padding(0, 10, 0, 0) };

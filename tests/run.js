@@ -16062,6 +16062,21 @@ test('slip sheet: markups follow their page, copies go to the new sheet, groups 
   eq(slipRemap({ rows, newAt, oldAt, keep: true, carry: true, copy, extras })([]).map((x) => x.id), ['own'], 'a PDF with no markups still gets the new sheets’ own');
 });
 
+section('Windows messages');
+
+// WebView2 shows alert(), confirm() and prompt() itself, headed "planmark.example says", and never asks PlanMark,
+// unless its own are turned off. The C# can't run here: this reads it.
+test('messages in Windows are PlanMark\'s own windows, not headed with the page\'s address', async () => {
+  const src = async (f) => (await (await fetch(`../${f}`)).text()).replace(/(^|\s)\/\/.*$/gm, ''); // code, not comments
+  const doc = await src('win/DocForm.cs'), ui = await src('win/UI.cs');
+  ok(/\bs\.AreDefaultScriptDialogsEnabled = false;/.test(doc), 'WebView2\'s own messages are off');
+  ok(/cw\.ScriptDialogOpening \+= OnScriptDialog;/.test(doc), 'PlanMark shows them instead');
+  for (const kind of ['Alert', 'Confirm', 'Prompt']) ok(new RegExp(`case CoreWebView2ScriptDialogKind\\.${kind}:`).test(doc), `${kind} is answered`);
+  ok(doc.indexOf('AreDefaultScriptDialogsEnabled = false') < doc.indexOf('cw.Navigate('), 'before the page loads');
+  const ask = ui.slice(ui.indexOf('static class Ask'));
+  ok(!/Caption = (?!"PlanMark")/.test(ask) && /Caption = "PlanMark"/.test(ask), 'each headed PlanMark');
+});
+
 section('Updates');
 
 // The apps look for a new version only when they open (owner, 2026-12-08: not hourly): after a few
