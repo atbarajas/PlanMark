@@ -134,17 +134,31 @@ def look(p):  # as the apps say it: gone for sure, or only out of reach
     except OSError:
         return 'unreachable'
 
+def taken(p, want):
+    if want.get('absent'):
+        return ValueError(f'There\'s a file called “{os.path.basename(p)}” there already, so nothing was written.')
+    return ValueError(f'“{os.path.basename(p)}” was changed on disk just now (by a coworker or OneDrive), so nothing was written. Save again to choose what to do.')
+
 def check_unchanged(p, want):  # true: it's gone, and is only to be made anew
+    if want and want.get('absent') and os.path.lexists(p):  # only ever a new file
+        raise taken(p, want)
+    if want and want.get('sha256'):  # and with that in it
+        try:
+            with open(p, 'rb') as f:
+                same = hashlib.sha256(f.read()).hexdigest() == want['sha256']
+        except OSError:
+            same = False
+        if not same:
+            raise taken(p, want)
     if want:
-        gone = want.get('gone') is True
         at = look(p)
         if at == 'missing':
             return True
         if at != 'there':
             raise ValueError(f'PlanMark can\'t check “{os.path.basename(p)}” just now, so nothing was written.')
         now = stamp(p)
-        if gone or abs(now['mtime'] - want['mtime']) > 1 or now['size'] != want['size']:
-            raise ValueError(f'“{os.path.basename(p)}” was changed on disk just now (by a coworker or OneDrive), so nothing was written. Save again to choose what to do.')
+        if want.get('absent') or abs(now['mtime'] - want['mtime']) > 1 or now['size'] != want['size']:
+            raise taken(p, want)
 
 def host_command(msg):
     cmd = msg.get('cmd')
@@ -173,9 +187,9 @@ def host_command(msg):
             raise
         if gone:
             try:
-                os.link(tmp, p)  # (never over one that came back just now)
+                os.link(tmp, p)  # (never over one that turned up just now)
             except FileExistsError:
-                raise ValueError(f'“{os.path.basename(p)}” was changed on disk just now (by a coworker or OneDrive), so nothing was written. Save again to choose what to do.')
+                raise taken(p, msg['expect'])
             finally:
                 os.remove(tmp)
         else:

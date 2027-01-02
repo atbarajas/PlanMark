@@ -641,7 +641,7 @@ static class Commands
                 f.Write(data, 0, data.Length);
                 f.Flush(true); // on the disk before it replaces the old file
             }
-            FileSafety.Swap(tmp, path, expect);
+            FileSafety.SwapIn(tmp, path, expect);
         }
         catch (UnauthorizedAccessException) { throw new HostError($"PlanMark isn't allowed to save \"{Path.GetFileName(path)}\" there. The file may be read-only."); }
         catch (IOException e) when (e.HResult == unchecked((int)0x80070020) || e.HResult == unchecked((int)0x80070021))

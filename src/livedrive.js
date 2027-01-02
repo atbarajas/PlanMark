@@ -157,6 +157,9 @@ export async function newSessionFolder(fileName, { graph: g = graph } = {}) {
   return { root, name: f.name || name };
 }
 
+// Takes away a session folder that was just made here, when the session couldn't be started (it goes to the recycle bin).
+export const dropFolder = (root, { graph: g = graph } = {}) => g('DELETE', graphAddr(root), { level: 1 });
+
 // A link people in the company can open (and write with), for inviting them.
 export async function shareLink(root, { graph: g = graph } = {}) {
   const r = await g('POST', `${graphAddr(root)}/createLink`, { body: { type: 'edit', scope: 'organization' }, level: 1 });

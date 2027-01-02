@@ -129,7 +129,7 @@ const theirs = Buffer.concat([sample, Buffer.from('\n% a coworker\'s newer versi
         s.before = () => s.theirs(); // (it's back by the time the app writes)
         await s.save('cancel');
         const e = s.saves[0]?.expect;
-        check(s.said.some((x) => /no longer where/.test(x)) && (known ? e?.size === sample.length : e?.gone === true) && s.is(theirs) && await s.dirty(), `gone, its version ${known ? '' : 'not '}known, and back while it's saved: not replaced`, JSON.stringify([e, s.said]));
+        check(s.said.some((x) => /no longer where/.test(x)) && (known ? e?.size === sample.length : e?.absent === true) && s.is(theirs) && await s.dirty(), `gone, its version ${known ? '' : 'not '}known, and back while it's saved: not replaced`, JSON.stringify([e, s.said]));
         s.before = null; fs.rmSync(s.file);
         await s.save('cancel');
         check(fs.existsSync(s.file) && !await s.dirty(), '...really gone: saved there again');

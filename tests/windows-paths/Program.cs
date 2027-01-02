@@ -110,9 +110,9 @@ namespace PlanMark
                 bool Swapped(System.Text.Json.Nodes.JsonNode expect, Action then)
                 {
                     File.WriteAllText(tmp, "mine");
-                    try { FileSafety.Swap(tmp, late, expect, then); return true; } catch (HostError) { return false; }
+                    try { FileSafety.SwapIn(tmp, late, expect, then); return true; } catch (HostError) { return false; }
                 }
-                var nothing = System.Text.Json.Nodes.JsonNode.Parse("{\"gone\":true}");
+                var nothing = System.Text.Json.Nodes.JsonNode.Parse("{\"absent\":true}");
                 foreach (var (what, expect) in new[] { ("gone since it was opened", was), ("gone, and its version not known", nothing) })
                 {
                     File.Delete(late);

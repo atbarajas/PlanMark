@@ -2534,7 +2534,7 @@ markups from coworkers' copies of the same PDF into the one you have open. Pick 
 Several people mark up the same PDF at the same time, each in PlanMark on their own computer,
 through a folder you already share (a OneDrive or SharePoint folder synced to each computer).
 - **Start:** open the PDF from the shared folder, then **Review › Live session** (or **Start a session…**
-  in the Sessions panel). Give it a name, type yours, and pick when it ends: today, in a week or two, any
+  in the Sessions panel), and choose **On the PDF I have open**. (Or load files into the session: see below.) Give it a name, type yours, and pick when it ends: today, in a week or two, any
   date and time, or no end date. You're the host.
 - **Come and go:** everyone can leave and come back until the host finishes it. So can the host:
   **Leave for now** saves the PDF as it is so far and the session stays on, also with your computer off.
@@ -2584,6 +2584,22 @@ through a folder you already share (a OneDrive or SharePoint folder synced to ea
   session, theirs stays. If a markup may have been moved, changed or deleted in the PDF since, PlanMark asks
   before it puts yours in its place. For a session in OneDrive, get the saved PDF from the host, open it, and choose **Add to this PDF** on the session
   in the Sessions panel.
+- **Load files into the session:** one or more PDFs from anywhere, in place of a PDF in a shared folder. It needs
+  your Microsoft work sign-in. Copies go into a folder in your OneDrive, and you share the session with a
+  link or an email invitation. The PDFs you loaded stay as they are until you finish it.
+  - **Files** in the Sessions panel lists them, with who has each one open and how much is new. Click one to open it. The
+    host adds more with **Add files…** (up to 50), from the computer the session was started on.
+  - The record, the chat and the people are for the whole session; each line says which file it's about. What
+    happens in files you don't have open shows a little later than in the one you're in.
+  - The host's Save keeps the file in the session. **Leave for now** closes its files here, apart from
+    any with something that isn't in the session, and **Enter** opens the one you were in.
+  - **Finish session…** opens each file in turn and saves it with everyone's changes. Then it asks where they go: **over the PDFs
+    they were loaded from**, **in a folder** you choose, or **not now** (**Save the PDFs…** on the session in the panel
+    does it later, on the same computer). A PDF that has changed since it was loaded is never written over: the finished one
+    goes next to it, as “… - from session.pdf”, and never in place of another file. If one file can't be finished, it stops there, and Finish session
+    (in the panel, also after PlanMark was closed) carries on from that one. The finished ones can be saved meanwhile.
+  - Everyone who was in it can open the finished PDFs from the Sessions panel, under **Finished**.
+  - Everyone needs this version or later. A PDF locked by a signature can't be loaded.
 - **If the end can't be written** (the host is offline), the host is asked: stay in the session, and
   nobody has been told it ended; or end it anyway, and PlanMark keeps trying to tell the others, the next
   time it's opened too. The host is also told if any of their own changes haven't been sent, and a guest
@@ -2856,6 +2872,7 @@ wording you can change).
 - `src/main.js`: UI, tools, panels, page rendering (PDF.js), undo and saving
 - `src/shapes.js`: how each markup is drawn, shared by the screen and the saved PDF
 - `src/render-svg.js`: draws markups on screen
+- `src/sessionfiles.js`: a live session with files of its own: its folder in OneDrive and its list of files
 - `src/pdfio.js`: reading and writing PlanMark data in the PDF (pdf-lib)
 - `src/pdfcache.js`: one parsed copy of the open PDF, shared by everything that reads it while a file opens (layers, other apps' markups, signatures…), so a big drawing set is read once, not five times
 - `src/redact.js`: true redaction, and the rewriting of a page's content it shares with Snapshot and Erase Content; `src/textcheck.js`: checks that redacting moved no other text and left nothing under a box, and finds words at a box's edge

@@ -62,6 +62,9 @@ namespace PlanMark
                 File.WriteAllText(pdf, "made up");
                 File.WriteAllText(other, "made up");
 
+                Swaps(Path.Combine(temp, "swaps"));
+                Swaps(Path.Combine(share, "swaps"));
+
                 string Home(string name) { var h = Path.Combine(temp, name); Directory.CreateDirectory(h); return h; }
                 string Run(string home, params string[] args)
                 {
@@ -287,6 +290,45 @@ namespace PlanMark
             }
             Console.WriteLine(failed == 0 ? "All passed" : $"{failed} FAILED");
             return failed == 0 ? 0 : 1;
+        }
+
+        // What a save may put in place of what (FileSafety.SwapIn), in this folder.
+        static void Swaps(string dir)
+        {
+            Directory.CreateDirectory(dir);
+            var to = Path.Combine(dir, "plan.pdf");
+            string Put(JsonNode expect, string was)
+            {
+                if (was == null) File.Delete(to); else File.WriteAllText(to, was);
+                var tmp = Path.Combine(dir, ".new.tmp");
+                File.WriteAllText(tmp, "new");
+                string said = null;
+                try { FileSafety.SwapIn(tmp, to, expect); } catch (HostError e) { said = e.Message; }
+                var left = File.Exists(tmp);
+                File.Delete(tmp);
+                return $"{(File.Exists(to) ? File.ReadAllText(to) : "nothing")}{(said == null ? "" : ", refused")}{(left && was != null ? ", left over" : "")}";
+            }
+            string Sha(string text) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(text))).ToLowerInvariant();
+            JsonObject Is(string sha) { var s = FileSafety.Stamp(to); return (JsonObject)JsonNode.Parse($"{{\"mtime\":{s["mtime"]},\"size\":{s["size"]},\"sha256\":\"{sha}\"}}"); } // (read from text, as the page's are)
+            Check("a new file goes in under a free name", Put(new JsonObject { ["absent"] = true }, null) == "new");
+            Check("but never over another one", Put(new JsonObject { ["absent"] = true }, "theirs") == "theirs, refused");
+            File.WriteAllText(to, "old1");
+            var t = File.GetLastWriteTimeUtc(to);
+            var want = Is(Sha("old1"));
+            File.WriteAllText(to, "old2");
+            File.SetLastWriteTimeUtc(to, t);
+            var tmp2 = Path.Combine(dir, ".new.tmp");
+            File.WriteAllText(tmp2, "new");
+            var no = false;
+            try { FileSafety.SwapIn(tmp2, to, want); } catch (HostError) { no = true; }
+            Check("nor over one of the same size and time with something else in it", no && File.ReadAllText(to) == "old2" && !File.Exists(tmp2));
+            Check("one that's gone isn't the one that was loaded", Put(want, null) == "nothing, refused");
+            File.WriteAllText(to, "old1");
+            File.SetLastWriteTimeUtc(to, t);
+            File.WriteAllText(tmp2, "new");
+            FileSafety.SwapIn(tmp2, to, want);
+            Check("the one that was loaded is replaced", File.ReadAllText(to) == "new" && !File.Exists(tmp2));
+            Check("with nothing said about it, as before", Put(null, "old") == "new" && Put(null, null) == "new");
         }
 
         // One start of PlanMark, which ends without tidying up, as in a crash.

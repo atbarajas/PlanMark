@@ -807,7 +807,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
                     let keep = ([body["keep"] as? String].compactMap { $0 } + (body["keepToo"] as? [String] ?? [])).filter { !$0.isEmpty }
                     // What it may replace, looked at before the names are compared: the file there now, or nothing. One that
                     // turns up after that (the PDF itself, back on its server) stays as it is.
-                    let may: Any? = keep.isEmpty ? nil : FileSafety.stamp(url) ?? ["gone": true]
+                    let may: Any? = keep.isEmpty ? nil : FileSafety.stamp(url) ?? ["absent": true]
                     let same = keep.map { FileSafety.sameFile(url, URL(fileURLWithPath: $0)) }
                     if same.contains(.yes) {
                         return replyHandler(nil, "“\(url.lastPathComponent)” is the signed PDF itself, so the copy wasn't saved over it. Give the copy another name.")
@@ -1472,7 +1472,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
                     return reply(nil, no)
                 }
                 if gone {
-                    if let no = try FileSafety.putNew(tmp, at: url) {
+                    if let no = try FileSafety.putNew(tmp, at: url, or: FileSafety.absent(expect) ? FileSafety.taken(url) : FileSafety.changedText(url)) {
                         try? fm.removeItem(at: tmp)
                         return reply(nil, no)
                     }
@@ -2409,35 +2409,45 @@ final class FileSafety {
 
     // Why the file can't be written over, if it isn't the version the page expects to replace any more
     // (nil: it is, or the page didn't say which), or can't be looked at just now. gone: there's none for sure, and it's
-    // only to be made anew, never over one that turns up. expect { gone: true }: there was none, and there must be none.
+    // only to be made anew, never over one that turns up.
+    // expect: { mtime, size }, with sha256: also what's in it. Or { absent: true }: a new file, never over one.
     static func changed(_ url: URL, since expect: Any?) -> String? { check(url, since: expect).no }
     static func check(_ url: URL, since expect: Any?) -> (no: String?, gone: Bool) {
         guard let ex = expect as? [String: Any] else { return (nil, false) }
-        let none = ex["gone"] as? Bool == true
+        let none = absent(expect)
+        if !none, let want = ex["sha256"] as? String {
+            let has = (try? Data(contentsOf: url)).map { SHA256.hash(data: $0).map { String(format: "%02x", $0) }.joined() }
+            if has != want.lowercased() { return ("“\(url.lastPathComponent)” was changed on disk just now (by a coworker or OneDrive), so nothing was written. Save again to choose what to do.", false) }
+        }
         let (mt, sz) = ((ex["mtime"] as? NSNumber)?.doubleValue, (ex["size"] as? NSNumber)?.doubleValue)
         if !none, mt == nil || sz == nil { return (nil, false) }
         guard let now = stamp(url) else {
             return look(url) == "missing" ? (nil, true) : ("PlanMark can't check “\(url.lastPathComponent)” just now, so nothing was written: its folder or drive may be out of reach. Save again in a moment, or use Save As.", false)
         }
-        if !none, let mt, let sz, let nm = (now["mtime"] as? NSNumber)?.doubleValue, let ns = (now["size"] as? NSNumber)?.doubleValue,
+        if none { return (taken(url), false) }
+        if let mt, let sz, let nm = (now["mtime"] as? NSNumber)?.doubleValue, let ns = (now["size"] as? NSNumber)?.doubleValue,
            abs(nm - mt) <= 1, ns == sz { return (nil, false) }
         return (changedText(url), false)
     }
-    private static func changedText(_ url: URL) -> String {
+    static func changedText(_ url: URL) -> String {
         let what = "“\(url.lastPathComponent)” was changed on disk just now"
         if url.pathExtension.lowercased() == "xlsx" { return what + "." } // (a linked workbook: the page reads it again first)
         return what + " (by a coworker or OneDrive), so nothing was written. Save again to choose what to do."
     }
-    /// Only where there's no file: one that came back just now (a sync) stays as it is, and then this says so.
-    static func putNew(_ tmp: URL, at url: URL) throws -> String? {
+    /// Only where there's no file, as the disk itself sees to: one that came back just now (a sync) stays as it is, and
+    /// then the answer is `no`. tmp is gone once it's in.
+    static func putNew(_ tmp: URL, at url: URL, or no: String) throws -> String? {
         if renamex_np(tmp.path, url.path, UInt32(RENAME_EXCL)) == 0 { return nil }
-        if errno == EEXIST { return changedText(url) }
-        // (a server or disk that can't do that: a move, which doesn't replace a file either)
-        do { try FileManager.default.moveItem(at: tmp, to: url); return nil } catch {
-            if FileManager.default.fileExists(atPath: url.path) { return changedText(url) }
-            throw error
-        }
+        let why = errno
+        if why == EEXIST { return no }
+        guard why == ENOTSUP || why == EINVAL else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(why)) }
+        // (a server or drive that can't do that by renaming: written under a name that must be new)
+        do { try Data(contentsOf: tmp).write(to: url, options: .withoutOverwriting) } catch let e as CocoaError where e.code == .fileWriteFileExists { return no }
+        try? FileManager.default.removeItem(at: tmp)
+        return nil
     }
+    static func absent(_ expect: Any?) -> Bool { (expect as? [String: Any])?["absent"] as? Bool == true }
+    static func taken(_ url: URL) -> String { "There's a file called “\(url.lastPathComponent)” there already, so nothing was written." }
     private func modDate(_ url: URL) -> Date? { (try? fm.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date }
 
     func noteWritten(_ url: URL) { written[url.path] = modDate(url) }

@@ -96,7 +96,8 @@ import {
 import { INK_COLORS, SIG_FONTS, initialsOf, knockOutPaper, trimCanvas, canvasPng, markupsDigest } from './mysigs.js';
 import { MS_LEVELS, msAvailable, msStatus, msSignIn, msSignOut, shareIdFromUrl, slowedDown, slowedLast, waitWords } from './msgraph.js';
 import { emptyStitch, cleanStitch, regionsOf, regionOfLine, defaultKeep, nextName, pairLines, autoPair, pairByName, lineProblem, stitchGroups, groupOf, groupBounds, insidePoly as stInPoly, rectPoly, MAX_SIDE, SAME_LENGTH } from './stitchplan.js';
-import { isRemote, driveIO, uploadFile, downloadFile, newSessionFolder, shareLink, openShared, setRootLevel, levelOf, findSessions, findFolders, invitePeople, sessionTrouble, slowText } from './livedrive.js';
+import { isRemote, driveIO, uploadFile, downloadFile, newSessionFolder, dropFolder, shareLink, openShared, setRootLevel, levelOf, findSessions, findFolders, invitePeople, sessionTrouble, slowText } from './livedrive.js';
+import { FILES_NAME, SAVED_NAME, MAX_FILES, newFileId, readFiles, freeName, besidePath, joinRecords } from './sessionfiles.js';
 import { Project, createProject, isProject, isProjectName, projectTitle, setProjectLevel, mapPage, pagesKnown, PROJECT_SUFFIX, HERE_EVERY } from './projects.js';
 import {
   IDENTITY, mul, inv, apply, similarity, renderMapped, composite, changeBoxes, mergeBoxes,
@@ -793,6 +794,7 @@ function normalizeItem(it) {
 // (plan: state.planChanges as it is, and pins, the PDF's own pin list: it's never changed in place, so it needs no copy)
 const snapOf = (state, tab) => ({ plan: state.planChanges, pins: state.pinLog, n: tab ? historyOf(tab).n : 0, items: JSON.stringify(state.items), bytes: state.baseBytes, nav: JSON.stringify([state.bookmarks, state.pageLabels, state.outlineDirty, state.labelsDirty, state.columns, state.formValues, state.stitch || null, state.project?.pageMap || null]) });
 const snap = () => snapOf(state, active);
+const onlyMarks = (a, b) => a.bytes === b.bytes && a.nav === b.nav && a.plan === b.plan && a.pins === b.pins;
 function begin() { if (!pending) { pending = snap(); if (mcpActive) aiQtyBefore = aiQuantities(); } }
 // Each count point is a markup of its own: a count holding several points (an older file, another
 // app's) is split on opening, with the same totals (checked; a difference is logged). Not an undo
@@ -849,7 +851,7 @@ function commit() {
     undoStack.push(pending);
     if (undoStack.length > 100) undoStack.shift();
     redoStack = [];
-    markDirty();
+    markDirty(true, false, { marks: onlyMarks(now, pending) });
   }
   pending = null;
   if (state.live) liveFlush(); else liveOutFlush();
@@ -915,7 +917,7 @@ async function restore(from, to) {
   renderBookmarks();
   updatePageNav();
   renderThumbs();
-  markDirty();
+  markDirty(true, false, { marks: onlyMarks(s, to[to.length - 1]) });
   renderAll();
   seqTilesSoon(); // (also when the last numbered one was undone: back to the start)
   if (state.live) liveFlush(); else liveOutFlush();
@@ -931,8 +933,10 @@ const undo = () => { if (undoing) return afterUndoing(undo); if (midPageChange()
 const redo = () => { if (undoing) return afterUndoing(redo); if (midPageChange()) return undefined; finishEdit(); return restore(redoStack, undoStack); };
 
 // `refresh` just redraws the title and tabs (switching documents); otherwise d=true is an edit.
-function markDirty(d = true, refresh = false) {
-  if (d && !refresh) { state.editSeq = (state.editSeq || 0) + 1; state.lastEditAt = Date.now(); takePrune(); xlChanged(); }
+// marks: only markups changed (or what others did came in), which a live session passes on by itself. Anything else
+// counts in onlyHere: it's in this tab, and nowhere else until it's saved (see setAllKept).
+function markDirty(d = true, refresh = false, { marks = false } = {}) {
+  if (d && !refresh) { state.editSeq = (state.editSeq || 0) + 1; if (!marks) state.onlyHere = (state.onlyHere || 0) + 1; state.lastEditAt = Date.now(); takePrune(); xlChanged(); }
   if (state.project && !state.project.working && !state.project.old) d = false; // (a project drawing: its markups go to the project as they're made; nothing to save)
   state.dirty = d;
   $('#fileName').textContent = state.fileName ? `${state.fileName}${d ? ' — edited' : ''}${state.readOnly ? ' (read-only)' : ''}` : '';
@@ -24371,7 +24375,8 @@ let liveTimer = 0;
 const liveIO = (op, path, extra = {}) => (isRemote(path) ? driveIO(op, path, extra, projFake() ? { graph: projFake().graph } : {}) : setHost({ cmd: 'sessionIO', op, path, ...extra }));
 const LIVE_POLL_REMOTE = 3000; // (Graph: a little less often, to stay well within Microsoft's limits)
 const LIVE_POLL_QUIET = 6000;  // (and less again when nobody has changed anything for a minute, or Microsoft asked for less in the last five)
-const livePace = (L) => (Date.now() - Math.max(L.activeAt || 0, L.joined) > 60000 || Date.now() - slowedLast() < 5 * 60000 ? LIVE_POLL_QUIET : LIVE_POLL_REMOTE);
+const LIVE_POLL_BEHIND = 12000; // (a session's other files that are open here, behind the one in front)
+const livePace = (L) => (L.info.set && state.live !== L ? LIVE_POLL_BEHIND : Date.now() - Math.max(L.activeAt || 0, L.joined) > 60000 || Date.now() - slowedLast() < 5 * 60000 ? LIVE_POLL_QUIET : LIVE_POLL_REMOTE);
 const liveNews = (o) => o.k !== 'here' || o.closing || o.closed || o.open; // (more than a "still here")
 const LIVE_SOON = 10000;     // ms: session.json, and what an ending holds the PDF for, wait no longer than this for their turn
 const LIVE_SLOW_ASK = 15000; // ms: a wait Microsoft asks for that's longer than this, a save doesn't sit through
@@ -24930,7 +24935,7 @@ function liveFetchPictures(tab, L, list) {
       const news = got.some((id) => L.picWant.get(id));
       for (const id of got) { L.picWant.delete(id); L.picKnown.add(id); }
       if (!sessions.includes(tab)) return;
-      if (tab === active) { if (news) markDirty(); renderAll(); renderLive(); } else if (news) liveTabChanged(tab);
+      if (tab === active) { if (news) markDirty(true, false, { marks: true }); renderAll(); renderLive(); } else if (news) liveTabChanged(tab);
     } finally { L.picFetching = null; }
   })();
   return L.picFetching;
@@ -25028,6 +25033,7 @@ async function startLive() {
   const st = await msStatusAsked('start');
   if (!st) return;
   if (st.signedIn) return startLiveRemote();
+  if (!state.pdf) { if (confirm('Open a PDF from the shared folder (OneDrive) first: a live session works on a file everyone opens from there.\n\nOr load PDFs into the session: that needs your Microsoft (work) sign-in. Open Preferences › Account to sign in?')) openPrefs('account'); return; }
   if (!state.pdf || !path) { alert('Save the PDF in the shared folder (OneDrive) first: a live session works on a file everyone opens from there. (Or sign in to Microsoft in Preferences › Account, to start one in OneDrive and invite people by link.)'); return; }
   const tab = active;
   if (!liveStill(tab, path)) return;
@@ -25050,6 +25056,7 @@ async function startLive() {
   }
   const ask = await askSession(`Everyone who opens “${state.fileName}” from the shared folder is asked to join.`);
   if (!ask) return;
+  if (ask.load) { startLoaded(ask); return; }
   if (!(await liveSavedFirst(path))) return;
   // (from here until it's written the PDF stays in front, and can't be saved as another file)
   const client = newClientId();
@@ -25101,8 +25108,11 @@ async function liveDrawingDiffers(root, info, bytes) {
 const LIVE_PDF = 'drawing.pdf';
 async function startLiveRemote() {
   const path = state.fileHandle?.path;
-  if (!state.pdf) return;
-  if (!path) { alert('Save the PDF first: as the host you save everyone\'s changes into it.'); return; }
+  if (!state.pdf || !path) { // (nothing that a session could be started on: files can still be loaded into one)
+    const ask = await askSession('', null, true);
+    if (ask?.load) startLoaded(ask);
+    return;
+  }
   const was = hostedRemote(path);
   if (was) {
     const tab = active;
@@ -25112,6 +25122,7 @@ async function startLiveRemote() {
   }
   const ask = await askSession(`A copy of “${state.fileName}” goes to a new folder in your OneDrive, shared with a link you send the others (Teams, email…).`);
   if (!ask) return;
+  if (ask.load) { startLoaded(ask); return; }
   if (!(await liveSavedFirst(path))) return;
   docJobStart('Starting the live session…'); // (the PDF stays in front, and the same file, until it's started)
   const prints = await livePrints();
@@ -25178,7 +25189,7 @@ async function joinLiveLink() {
     const on = [];
     for (let i = 0; i < list.length && on.length < 12; i += 6) {
       if (seq !== joinLiveLink.seq || !dlg.open) return;
-      const got = await Promise.all(list.slice(i, i + 6).map(async (s) => ({ ...s, info: await liveInfo(s.root).catch(() => null) })));
+      const got = await Promise.all(list.slice(i, i + 6).map(async (s) => ({ ...s, info: await sessionAt(s.root).catch(() => null) })));
       on.push(...got.filter((s) => s.info && !s.info.ended));
     }
     on.splice(12);
@@ -25209,9 +25220,10 @@ async function openSessionAt({ root = null, info = null, link = '', url = '' }) 
   try {
     if (!root) {
       ({ root, link } = await openShared(url, { shareIdFromUrl }));
-      info = await liveInfo(root);
+      info = await sessionAt(root);
     }
     if (!info) throw new Error('That link isn\'t to a PlanMark live session.');
+    if (info.files) { busy(null); await enterSet(root, link); return; }
     if (info.ended) throw new Error(`${info.host}'s live session has ended.`);
     const shut = await liveShut(root, info);
     if (shut) throw new Error(shut);
@@ -25431,7 +25443,7 @@ async function joinLive(info, host = false, client = newClientId()) {
   if (T) liveAtSet(state.fileHandle?.path, info.id, root, L.clock.last);
   L.lastHere = Date.now();
   L.toldPast = false;
-  if (!info.project) { liveKnow(tab, L.info, { over: 0 }); liveBeenIn(info.id); }
+  if (!info.project) { liveKnow(tab, L.info, { over: 0 }); liveBeenIn(info.id); if (info.set) liveBeenIn(info.set); }
   liveStartTimer();
   $('#liveBar').hidden = true;
   renderCats();
@@ -25916,7 +25928,7 @@ function liveApply(L, ops, catchUp) {
   const shown = taken.filter((t) => (t.op.k === 'put' ? JSON.stringify(t.before) !== JSON.stringify(t.op.item) : t.before));
   if (!shown.length) return;
   if (!catchUp) for (const t of shown) liveNewsAdd(L, opId(t.op));
-  markDirty();
+  markDirty(true, false, { marks: true });
   renderAll();
 }
 
@@ -25961,6 +25973,7 @@ async function liveEnded(tab, L, end) {
   if (isRemote(L.dir)) { // (a OneDrive session: this copy is all there is here, so whether it has everything is checked)
     if (lacks.pictures) { await Promise.race([pictures, new Promise((r) => setTimeout(r, 15000))]); lacks.pictures = liveLacks(tab, L, end).pictures; }
     if (!sessions.includes(tab)) return;
+    if (L.info.set && !lacks.lines && !lacks.pictures) { setSaidOver(tab, L, who); return; }
     const missing = [lacks.lines && 'some of the others\' last changes', lacks.pictures && `${manyPictures(lacks.pictures)} (an empty frame shows where)`].filter(Boolean).join(' and ');
     const copy = missing ? `This copy doesn't have everything: ${missing} didn't get here. Ask ${who} for the saved PDF rather than keeping this one.`
       : lacks.lines === null ? 'This copy has the changes that reached it: File › Save As keeps it, if you want one of your own.'
@@ -26048,6 +26061,7 @@ function liveStop() { liveStopTab(active); }
 // withHash (the end): also the file's SHA-256, so the others can tell the final PDF from an earlier save
 // of the same size.
 async function liveSavedStamp(withHash = false) {
+  if (state.live?.info.set) return state.live.savedStamp || null; // (in the session's folder: see setSave)
   const path = state.fileHandle?.path;
   const s = path ? await diskStamp(path) : null;
   if (!s) return null;
@@ -26251,7 +26265,7 @@ async function liveEndHosted(tab, L, stopIt) {
   liveKnow(tab, L.info, { over: Date.now() });
   stopIt();
   liveFinishAll();
-  if (isRemote(root)) rememberHosted(get(tab, 'fileHandle')?.path, { ...hostedRemote(get(tab, 'fileHandle')?.path), ended: true });
+  if (isRemote(root) && !L.info.set) rememberHosted(get(tab, 'fileHandle')?.path, { ...hostedRemote(get(tab, 'fileHandle')?.path), ended: true });
   $('#hint').textContent = !done ? 'Live session ended here. The others are told as soon as the shared folder can be written: keep PlanMark open a while, or open it again later.'
     : isRemote(root) ? 'Live session ended. Its record stays in your OneDrive (Apps › PlanMark).' : 'Live session ended. The session\'s record stays in the .planmark-session folder next to the PDF.';
 }
@@ -26324,6 +26338,8 @@ function liveFinishAll() { // (every few seconds at first, then every minute; on
 if (Object.values(hostingAll()).some((r) => r?.end)) liveFinishAll(); // (ended last time, and closed before it was written)
 
 // Leaving for now: the session stays on, for the host too, who comes back to it from the same computer.
+// Returns { L, seq } if this is what took the tab out of the session (seq: its editSeq right then). Nothing if it
+// stayed, or if it was out already: the host can finish the session while the last line is being sent.
 async function leaveLive() {
   const L = state.live;
   if (!L) return;
@@ -26334,10 +26350,13 @@ async function leaveLive() {
     if (get(tab, 'live') !== L) return;
   }
   await liveSend(L, [{ k: 'leave' }]);
-  if (get(tab, 'live') === L) liveStopTab(tab); // (lines still waiting keep being written)
+  if (get(tab, 'live') !== L) return;
+  liveStopTab(tab); // (lines still waiting keep being written)
+  const seq = get(tab, 'editSeq');
   const left = L.host ? `You left for now. “${sessionTitle(L.info)}” stays on${sessionEnds(L.info) ? `, ${sessionPast(L.info) ? 'past its end date' : endsText(L.info).replace('Ends', 'until')}` : ''}. Go back in from the Sessions panel; only you can finish it.`
     : 'You left the live session. Your changes are in it; the host saves them into the PDF.';
   $('#hint').textContent = liveUnsent(L) ? 'You left the live session. Some of your last changes are still waiting to be written to the shared folder: keep PlanMark open a moment.' + (isRemote(L.dir) && slowText() ? ` ${slowText()}` : '') : left;
+  return { L, seq };
 }
 
 // The host finishes it: for everyone, with the PDF saved.
@@ -26736,7 +26755,7 @@ function renderBadge() {
   const b = $('#ssBadge');
   b.hidden = !L;
   if (!L) return;
-  const n = L.news.size;
+  const n = L.news.size + (setOf() ? setHeld(setOf().root).badge.size : 0);
   b.classList.toggle('dot', !n);
   b.textContent = n ? (n > 99 ? '99+' : String(n)) : '';
   b.title = n ? `${n} new in the session` : 'You\'re in a session';
@@ -26758,6 +26777,7 @@ function endsText(info) {
 const liveKnown = () => { const x = store.get('liveKnown', []); return Array.isArray(x) ? x.filter((k) => k && validSessionId(k.id) && typeof k.root === 'string') : []; };
 function liveKnow(tab, info, more = {}) {
   if (!info || info.project) return;
+  if (info.set) { setKnow(tab && get(tab, 'liveRemote')?.set, tab ? { last: Date.now(), fid: get(tab, 'liveRemote')?.set?.fid } : {}); return; } // (one of a session's files: the session is what's listed)
   const was = liveKnown().find((k) => k.id === info.id);
   const root = tab ? liveRootOf(tab) : was?.root;
   if (!root) return;
@@ -26779,7 +26799,7 @@ function liveBeenIn(id) {
 // Past its end date a session takes nobody new. Someone who has been in it still gets in, until the host
 // finishes it: they may have changes it doesn't have yet. Returns why it can't be entered (null: it can).
 async function liveShut(root, info) {
-  if (!sessionPast(info) || myLiveClients.has(info.hostClient) || Object.hasOwn(store.get('liveBeen', {}), info.id)) return null;
+  if (!sessionPast(info) || myLiveClients.has(info.hostClient) || [info.id, info.set].some((id) => id && Object.hasOwn(store.get('liveBeen', {}), id))) return null;
   // (been in with an older PlanMark, which didn't note it: what that visit still had to send, or its journal)
   if (Object.keys(pendingAll()[info.id] || {}).some((c) => myLiveClients.has(c))) return null;
   let files;
@@ -26800,9 +26820,10 @@ async function ssLook(force = false) {
   ssLookedAt = Date.now();
   const over = liveKnown().filter((x) => x.over && !x.mine && !liveOverOf(x.id)?.done && Date.now() - x.over < LEFT_DAYS * 86400000).slice(0, 12);
   try {
-    for (const k of liveKnown().filter((x) => !x.over).slice(0, 12)) {
+    for (const k of liveKnown().filter((x) => !x.over || (x.set && x.mine && setMine(x.root) && !setMine(x.root).told)).slice(0, 12)) {
       if (!sessionsShown() && !force) return;
       if (isRemote(k.root)) setRootLevel(k.root, 1);
+      if (k.set) { await setLookAt(k); renderLive(); continue; }
       const info = await liveInfo(k.root);
       if (!info) { ssNow.set(k.id, { lost: true }); renderLive(); continue; }
       if (!liveKnown().some((x) => x.id === k.id && !x.over)) continue; // (taken off the list, or ended, meanwhile)
@@ -26821,6 +26842,7 @@ async function ssLook(force = false) {
     for (const k of over) {
       if (!sessionsShown() && !force) return;
       if (isRemote(k.root)) setRootLevel(k.root, 1);
+      if (k.set) { for (const x of setLost(k.root)) await liveLeftNote(x.root, x.id, null); continue; }
       const info = await liveInfo(k.root);
       if (info && info.id !== k.id) liveOverReplaced(k);
       await liveLeftNote(k.root, k.id, info);
@@ -26837,6 +26859,7 @@ function renderSessionsHome() {
   const done = list.filter((k) => k.over).slice(0, 10);
   const day = (t) => new Date(t).toLocaleDateString([], { month: 'short', day: 'numeric' });
   const card = (k) => {
+    if (k.set) return setCard(k, day);
     const s = ssNow.get(k.id);
     const was = k.over ? liveOverOf(k.id) : null;
     const lost = [was?.n && changesText(was.n), was?.pics && `${manyPictures(was.pics)} of yours`].filter(Boolean).join(' and ');
@@ -26864,6 +26887,7 @@ $('#ssHome').onclick = (e) => {
   const here = liveHere.get(active);
   const k = liveKnown().find((x) => x.id === id) || (here?.info.id === id ? { ...here.info, root: here.root, path: state.fileHandle?.path || null } : null);
   if (!k) return;
+  if (k.set && setCardClick(k, b)) return;
   if (b.dataset.s === 'record') openSessionRecords(k);
   else if (b.dataset.s === 'again') ssLook(true);
   else if (b.dataset.s === 'left') { if (!state.pdf) alert('Open the PDF they belong in first.'); else { liveLeft.delete(active); liveLeftLook(active, [[id, liveOverOf(id)?.root || k.root]], null, true); } }
@@ -26878,6 +26902,7 @@ async function ssEnter(k) {
     const inIt = sessions.find((s) => get(s, 'live')?.info.id === k.id);
     if (inIt) { switchTo(inIt); if (active === inIt) openLivePanel(); return; }
     if (isRemote(k.root)) setRootLevel(k.root, 1);
+    if (k.set) { await enterSet(k.root, k.link || '', k.fid); return; }
     if (!k.path) {
       const info = await liveInfo(k.root);
       if (!info) { alert('That session can\'t be reached just now. Check your connection and your Microsoft sign-in (Preferences › Account), then try again.'); return; }
@@ -26913,14 +26938,16 @@ function ssChipsShow() {
   const v = $('#ssEnds').value;
   for (const b of $('#ssEndChips').children) b.classList.toggle('on', b.dataset.days === '' ? !v : v === localTime(ssEndIn(+b.dataset.days)));
 }
-function askSession(text, now = null) {
+// loadOnly: there's no PDF open that one could be started on.
+function askSession(text, now = null, loadOnly = false) {
   ssAsked?.done(null);
   return new Promise((resolve) => {
     ssAsked = { tab: active, start: !now, done: (r) => { ssAsked = null; resolve(r); renderLive(); } };
     $('#ssFormTitle').textContent = now ? 'Change the session' : 'Start a session';
     $('#ssFormText').textContent = text;
     $('#ssFormOk').textContent = now ? 'Change' : 'Start';
-    $('#ssCalled').value = now ? sessionTitle(now) : state.fileName.replace(/\.pdf$/i, '');
+    $('#ssCalled').value = now ? sessionTitle(now) : loadOnly ? '' : String(state.fileName || '').replace(/\.pdf$/i, '');
+    ssHowStart(!!now, loadOnly, text);
     $('#ssYouRow').hidden = !!now;
     $('#ssYou').value = authorName || '';
     const ends = now ? sessionEnds(now) : ssEndIn(14);
@@ -26946,9 +26973,11 @@ $('#ssForm').onsubmit = (e) => {
   const v = $('#ssEnds').value;
   const ends = v ? new Date(v).getTime() : null;
   if (v && !(ends > Date.now())) { alert('The end date has passed already. Pick a later one, or No end date.'); return; }
-  const name = $('#ssCalled').value.trim();
+  const load = ssHow() === 'load' && ssAsked.start ? ssLoad.slice() : null;
+  if (load && !load.length) { alert('Add the PDFs to load into the session first (Add files…, or Add open PDFs).'); return; }
+  const name = $('#ssCalled').value.trim() || (load ? load[0].name.replace(/\.pdf$/i, '') : '');
   document.activeElement?.blur?.();
-  ssAsked.done({ ...(name ? { name } : {}), ...(ends ? { ends: new Date(ends).toISOString() } : {}) });
+  ssAsked.done({ ...(load ? { load } : {}), ...(name ? { name } : {}), ...(ends ? { ends: new Date(ends).toISOString() } : {}) });
 };
 // The host changes its name or end date: in session.json, which everyone in it reads.
 async function changeLive() {
@@ -26957,6 +26986,7 @@ async function changeLive() {
   if (!L?.host || L.ending || L.info.project) return;
   const ask = await askSession('Everyone in it sees the change.', L.info);
   if (!ask || get(tab, 'live') !== L || L.ending) return;
+  if (L.info.set) { await setChange(setOf(tab), ask); return; }
   const to = (x) => { const { name, ends, ending, ...rest } = x; return { ...rest, ...ask }; }; // (ending: one that was called off)
   const root = L.root;
   // (in its turn: by then it can be ending, or another visit's. Left for now, it still counts)
@@ -27004,7 +27034,7 @@ function renderLive() {
   if (liveNoticeOf && liveNoticeOf !== L) liveNotice(liveNoticeOf, null); // (another tab's, or over)
   if (ssAsked && (ssAsked.tab !== active || (ssAsked.start && L))) { ssAsked.done(null); return; } // (it was about the document that was in front, or that's in a session now)
   const shown = sessionsShown();
-  if (L && shown && !ssAsked) L.news.clear();
+  if (L && shown && !ssAsked) { L.news.clear(); if (setOf()) setHeld(setOf().root).badge.clear(); }
   renderBadge();
   if (!shown) return;
   $('#ssForm').hidden = !ssAsked;
@@ -27023,16 +27053,20 @@ function renderLive() {
   const cameBack = (c, p) => c !== L.info.hostClient && L.info.hostClients?.includes?.(c) && [...L.people].some(([d, q]) => d !== c && !q.gone && q.name === p.name);
   const listed = [...L.people].filter(([c, p]) => !p.gone && !myLiveClients.has(c) && !cameBack(c, p)).map(([, p]) => p); // (nor me, on an earlier visit)
   const people = listed.filter((p) => !liveQuiet(L, p) || ((p.host || (L.readAt || Date.now()) - p.heard < 15 * 60000) && !listed.some((q) => q !== p && q.name === p.name && !liveQuiet(L, q))));
-  const { rec, rows } = liveRecordNow(L);
+  const S = setOf() && setHeld(setOf().root);
+  const { rec, rows } = S?.g ? setRecordNow(S, L) : liveRecordNow(L);
+  // (and who's in another of the session's files, once each)
+  const others = [];
+  for (const f of S?.g?.files || []) for (const p of (f.id !== setOf().fid && S.files.get(f.id)?.people) || []) if (!people.some((q) => q.name === p.name) && !others.some((q) => q.name === p.name) && p.name !== liveName()) others.push({ ...p, file: f.name });
   // (and who has been in it, once each, with when they were last)
   const away = new Map();
   for (const p of rec.people) {
-    if (myLiveClients.has(p.c) || p.name === liveName() || people.some((q) => q.name === p.name)) continue;
+    if (myLiveClients.has(p.c) || p.name === liveName() || [...people, ...others].some((q) => q.name === p.name)) continue;
     const was = away.get(p.name);
     away.set(p.name, { name: p.name, host: p.host || !!was?.host, last: Math.max(p.last, was?.last || 0) });
   }
   const lastIn = (t) => (new Date(t).toDateString() === new Date().toDateString() ? `left ${liveClock(t)}` : `last in ${new Date(t).toLocaleDateString([], { month: 'short', day: 'numeric' })}`);
-  ssPut('#lvWho', `<li><span class="dot" style="background:#495057"></span>You${L.host ? ' (host)' : ''}</li>${people.map((p) => `<li><span class="dot" style="background:${/^#[0-9a-f]{3,8}$/i.test(p.color || '') ? p.color : '#868e96'}"></span>${esc(p.name)}${p.host ? ' (host)' : ''}${p.page != null || liveQuiet(L, p) ? ` <span class="muted">${esc([p.page != null && (hasLabels() ? pageLabel(p.page) : `p.${p.page + 1}`), liveQuiet(L, p) && `not heard from since ${liveClock(p.heard)}`].filter(Boolean).join(' · '))}</span>` : ''}</li>`).join('')}${[...away.values()].sort((a, b) => b.last - a.last).map((p) => `<li class="away"><span class="dot"></span>${esc(p.name)}${p.host ? ' (host)' : ''} <span class="muted">${esc(lastIn(p.last))}</span></li>`).join('')}`);
+  ssPut('#lvWho', `<li><span class="dot" style="background:#495057"></span>You${L.host ? ' (host)' : ''}</li>${people.map((p) => `<li><span class="dot" style="background:${/^#[0-9a-f]{3,8}$/i.test(p.color || '') ? p.color : '#868e96'}"></span>${esc(p.name)}${p.host ? ' (host)' : ''}${p.page != null || liveQuiet(L, p) ? ` <span class="muted">${esc([p.page != null && (hasLabels() ? pageLabel(p.page) : `p.${p.page + 1}`), liveQuiet(L, p) && `not heard from since ${liveClock(p.heard)}`].filter(Boolean).join(' · '))}</span>` : ''}</li>`).join('')}${others.map((p) => `<li><span class="dot" style="background:#868e96"></span>${esc(p.name)}${p.host ? ' (host)' : ''} <span class="muted">${esc(p.file)}</span></li>`).join('')}${[...away.values()].sort((a, b) => b.last - a.last).map((p) => `<li class="away"><span class="dot"></span>${esc(p.name)}${p.host ? ' (host)' : ''} <span class="muted">${esc(lastIn(p.last))}</span></li>`).join('')}`);
   for (const b of $('#ssFilter').children) b.classList.toggle('on', b.dataset.f === ssFilter());
   const kinds = SS_KINDS[ssFilter()];
   const list = kinds ? rows.filter((r) => kinds.includes(r.k)) : rows;
@@ -27042,10 +27076,11 @@ function renderLive() {
     const head = d === day ? '' : `<li class="day">${esc(`${d === new Date().toDateString() ? 'Today, ' : ''}${new Date(r.t).toLocaleDateString([], { ...(d === new Date().toDateString() ? {} : { weekday: 'short' }), month: 'short', day: 'numeric' })}`)}</li>`;
     day = d;
     const id = r.item?.id;
-    return `${head}<li class="${esc(r.k === 'chat' ? 'chat' : '')}"${id && find(id) ? ` data-id="${esc(id)}" title="Show it"` : ''}><time>${esc(recTime(r.t))}</time><span><b>${esc(myLiveClients.has(r.c) ? 'You' : r.who)}</b> ${esc(r.k === 'chat' ? r.text : recWhat(r))}</span></li>`;
+    const there = id && (r.file && !r.front ? r.k === 'put' : find(id));
+    return `${head}<li class="${esc(r.k === 'chat' ? 'chat' : '')}"${there ? ` data-id="${esc(id)}"${r.file && !r.front ? ` data-fid="${esc(r.file.id)}"` : ''} title="Show it"` : ''}><time>${esc(recTime(r.t))}</time><span><b>${esc(myLiveClients.has(r.c) ? 'You' : r.who)}</b> ${esc(r.k === 'chat' ? r.text : recOn(r, S?.g?.files.length > 1 && r.file?.name, !r.file || r.front))}</span></li>`;
   }).join('') + (list.length > ssRows ? `<li class="note"><button type="button" id="lvMore" class="small">Show earlier (${esc(list.length - ssRows)} more)</button></li>` : '') || '<li class="note">Nothing yet.</li>');
   const trouble = liveTroubleText(L);
-  $('#lvState').textContent = trouble || `${L.host ? 'You host it: Save saves everyone\'s changes into the PDF.' : `${L.info.host} hosts it and saves the PDF.`} ${isRemote(L.dir) ? 'Changes arrive within a few seconds, through OneDrive.' : 'Changes arrive as OneDrive syncs (usually within seconds).'}`;
+  $('#lvState').textContent = trouble || `${L.host ? (L.info.set ? 'You host it. The PDFs you loaded are as they were until you finish it.' : 'You host it: Save saves everyone\'s changes into the PDF.') : `${L.info.host} hosts it and saves the PDF.`} ${isRemote(L.dir) ? 'Changes arrive within a few seconds, through OneDrive.' : 'Changes arrive as OneDrive syncs (usually within seconds).'}`;
   const coming = liveMissingPictures(active, L).length;
   if (!trouble && L.unsureSaid && L.unsureSince) $('#lvState').textContent += ` ${L.info.host} may have ended it, but their computer hasn't confirmed that.`;
   if (!trouble && L.picOut.size) $('#lvState').textContent += ` Sending ${manyPictures(L.picOut.size)}…`;
@@ -27053,6 +27088,7 @@ function renderLive() {
   $('#lvFinish').hidden = !L.host;
   $('#lvInvite').hidden = !state.liveRemote?.link;
   $('#lvInvitePeople').hidden = !(state.liveRemote?.root && L.host);
+  setRender(L);
 }
 // (drawn again only when it has changed: it's looked at every second or so, and keeps its place)
 function ssPut(sel, html) { const el = $(sel); if (el._html !== html) { el._html = html; el.innerHTML = html; } }
@@ -27062,13 +27098,13 @@ $('#lvInvitePeople').onclick = () => inviteToLive();
 // their Join list (no link to pass on).
 async function inviteToLive() {
   const L = state.live;
-  const root = state.liveRemote?.root;
+  const root = setOf()?.root || state.liveRemote?.root;
   if (!L || !root) return;
   const typed = prompt('Invite people by their work email (several: separate them with commas):', '');
   if (!typed) return;
   busy('Inviting…');
   try {
-    const r = await invitePeople(root, typed.split(/[,;\s]+/), `${liveName()} invited you to a PlanMark live session on “${L.info.file}”. Open PlanMark, choose Join a session (Review tab), and pick it, or paste this email's link there.`);
+    const r = await invitePeople(root, typed.split(/[,;\s]+/), `${liveName()} invited you to a PlanMark live session on “${L.info.set ? sessionTitle(L.info) : L.info.file}”. Open PlanMark, choose Join a session (Review tab), and pick it, or paste this email's link there.`);
     busy(null);
     const ok = r.sent.length ? `Invited ${r.sent.join(', ')}: Microsoft emails them the link. In PlanMark they choose Join a session (Review tab) and paste it (it also shows in their list, usually within minutes).` : '';
     const bad = r.failed.length ? `Couldn't invite ${r.failed.join(', ')}${r.why ? ` (${r.why})` : ''}. Send them the link instead (Copy invite link).` : '';
@@ -27090,14 +27126,711 @@ $('#lvSend').onclick = () => {
   renderLive();
 };
 $('#lvMsg').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); $('#lvSend').click(); } };
-$('#lvLeave').onclick = () => leaveLive();
-$('#lvFinish').onclick = () => finishLive();
+$('#lvLeave').onclick = () => (setOf() ? leaveSet() : leaveLive());
+$('#lvFinish').onclick = () => (setOf() ? finishSet(setOf()) : finishLive());
 $('#lvRecord').onclick = (e) => {
   if (e.target.closest('#lvMore')) { ssRows += 200; renderLive(); return; }
   const li = e.target.closest('[data-id]');
+  if (li?.dataset.fid) { const set = setOf(); setOpenFile(set.root, li.dataset.fid, set.link).then((ok) => { const x = ok && find(li.dataset.id); if (x) { select(x.id); scrollToItem(x); } }); return; }
   const it = li && find(li.dataset.id);
   if (it) { select(it.id); scrollToItem(it); }
 };
+
+// ---- sessions with files of their own (see sessionfiles.js) ----
+// One or more PDFs loaded into a session, as copies in a OneDrive folder. Each file is a live session of its own
+// (everything above), and these are what makes them one: the list of files, one record, people and chat across
+// them, leaving and finishing them all.
+// A tab on one of them has liveRemote.set: { root: the session's folder, id, link, fid }.
+// What this computer loaded, and from where: { [root]: { link, files: { [fid]: { path, stamp, sha256, done, saved } } } } (sha256: of
+// the PDF as it was loaded. done: finished. saved: where the finished PDF was put). Only the computer that started it can add files, change it and finish it.
+const setOf = (tab = active) => get(tab, 'liveRemote')?.set || null;
+const setAll = () => { const x = store.get('liveLoaded', {}); return x && typeof x === 'object' ? x : {}; };
+const setMine = (root) => { const all = setAll(); return Object.hasOwn(all, root) ? all[root] : null; };
+function setMineChange(root, change) {
+  const all = setAll();
+  const was = Object.hasOwn(all, root) ? all[root] : { files: {} };
+  all[root] = { ...was, ...change, files: { ...was.files, ...change.files } };
+  store.set('liveLoaded', all);
+}
+const setFileRoot = (root, fid) => `${root}/${fid}`;
+const setOver = (root) => !!(liveSets.get(root)?.g?.finished || liveKnown().find((k) => k.set && k.root === root)?.over);
+
+// What's known of a session with files: { root, g: session-files.json, files: fid → what's read of the ones not
+// open here (see setReadFile), turn, badge: what's new in those since the panel was last in sight }.
+const liveSets = new Map();
+const setHeld = (root) => { if (!liveSets.has(root)) liveSets.set(root, { root, g: null, files: new Map(), turn: 0, visits: 0, badge: new Set(), rec: null }); return liveSets.get(root); };
+// Reads the list of files. null: there's none, or it can't be read.
+async function setRead(root) {
+  const r = await liveIO('read', `${root}/${FILES_NAME}`).catch(() => null);
+  const g = r?.text ? readFiles(r.text) : null;
+  if (g?.newer) throw new Error('This session was started by a newer PlanMark. Update PlanMark to go into it.');
+  if (g) setHeld(root).g = g;
+  return g;
+}
+const filesText = (files) => (files.length === 1 ? files[0].name : `${files.length} files`);
+// Changes the list: make(what it says now) gives the new one. Throws if it can't be read or written.
+const setWrite = (root, make) => liveInfoTurn(root, async () => {
+  const g = await setRead(root);
+  if (!g) throw new Error('The session\'s list of files can\'t be read just now.');
+  const next = make(g);
+  const text = `${JSON.stringify(next, null, 2)}\n`;
+  try { await liveIO('write', `${root}/${FILES_NAME}`, { text }); } catch (err) {
+    const now = await setRead(root).catch(() => null); // (written after all, only the answer lost?)
+    if (!now || JSON.stringify(now) !== JSON.stringify(readFiles(text))) throw err;
+  }
+  setHeld(root).g = readFiles(text);
+});
+// A session's folder: what its session.json says, or its list of files in the same words.
+async function sessionAt(root) {
+  const info = await liveInfo(root);
+  if (info) return info;
+  const g = await setRead(root);
+  return g && { id: g.id, name: g.name, ends: g.ends, host: g.host, hostClient: '', file: filesText(g.files), started: g.started, ended: !!g.finished, endedAt: g.finished, files: g.files };
+}
+// In the panel's list (see liveKnow).
+function setKnow(set, more = {}) {
+  if (!set) return;
+  const was = liveKnown().find((k) => k.id === set.id);
+  const g = liveSets.get(set.root)?.g;
+  const k = { ...was, id: set.id, root: set.root, set: true, path: null, link: set.link || was?.link || '', mine: !!setMine(set.root), ...(g ? { name: sessionTitle({ name: g.name, file: filesText(g.files) }), file: filesText(g.files), host: g.host, started: g.started, ends: g.ends, files: g.files.map((f) => ({ id: f.id, sid: f.sid, name: f.name })), over: setAllDone(set.root, g) ? was?.over || Date.parse(g.finished) || Date.now() : 0 } : {}), ...more };
+  store.set('liveKnown', [k, ...liveKnown().filter((x) => x.id !== set.id)].slice(0, 40));
+}
+
+// Which of its files are finished, for good. Noted as they're found to be (on the host's computer for the next start
+// too), so that the rest can be gone on with, and the finished ones saved, whatever else can't be reached.
+const setDone = (root, f) => !!(setMine(root)?.files[f.id]?.done || liveSets.get(root)?.done?.has(f.id) || hostingOf(f.sid)?.end);
+const setAllDone = (root, g) => !!g && (!!g.finished || (g.files.length > 0 && g.files.every((f) => setDone(root, f))));
+function setDoneNote(root, f) {
+  const S = setHeld(root);
+  (S.done ||= new Set()).add(f.id);
+  const mine = setMine(root)?.files[f.id];
+  if (mine && !mine.done) setMineChange(root, { files: { [f.id]: { ...mine, done: true } } });
+}
+// Is it finished, as its own session says? null: that can't be read just now.
+async function setDoneAsk(root, f) {
+  if (setDone(root, f)) { setDoneNote(root, f); return true; }
+  const info = await liveInfo(setFileRoot(root, f.id));
+  if (info?.id !== f.sid) return null;
+  if (!info.ended || !info.committed) return false;
+  setDoneNote(root, f);
+  return true;
+}
+// Every file is finished: the list says so too (told: it does, so there's nothing left to put right). Tried again each
+// time the panel is looked at, until it's written.
+async function setFinished(root) {
+  const g = liveSets.get(root)?.g;
+  if (!setMine(root) || !g || setMine(root).told) return;
+  if (!g.finished) { const at = nowIso(); try { await setWrite(root, (x) => (x.finished || !setAllDone(root, x) ? x : { ...x, finished: at })); } catch { return; } }
+  if (liveSets.get(root)?.g?.finished) setMineChange(root, { told: true });
+}
+
+// The form's choice: on the PDF that's open, or files loaded into it.
+let ssLoad = []; // [{ path, name, pages }]
+const ssHow = () => document.querySelector('input[name="ssHow"]:checked')?.value || 'open';
+function ssHowStart(change, loadOnly, text) {
+  ssLoad = [];
+  $('#ssHow').hidden = change;
+  $('#ssFormText').hidden = !change;
+  const open = document.querySelector('input[name="ssHow"][value="open"]');
+  open.disabled = loadOnly;
+  document.querySelector(`input[name="ssHow"][value="${loadOnly ? 'load' : 'open'}"]`).checked = true;
+  $('#ssHowOpen').textContent = loadOnly ? (state.pdf ? 'Save the PDF that\'s open first, then start again.' : 'Open one first.') : text;
+  ssHowShow();
+}
+function ssHowShow() {
+  const load = ssHow() === 'load';
+  for (const l of document.querySelectorAll('#ssHow .sshow')) l.classList.toggle('on', l.querySelector('input').checked);
+  $('#ssLoad').hidden = !load;
+  $('#ssLoadList').innerHTML = ssLoad.map((f, i) => `<li><span>${esc(f.name)}</span><span class="muted">${f.pages ? esc(plural(f.pages, 'sheet')) : ''}</span><button type="button" class="small" data-i="${esc(i)}" title="Leave it out" aria-label="Leave out ${esc(f.name)}">×</button></li>`).join('');
+}
+for (const r of document.querySelectorAll('input[name="ssHow"]')) r.onchange = ssHowShow;
+$('#ssLoadList').onclick = (e) => { const b = e.target.closest('[data-i]'); if (b) { ssLoad.splice(+b.dataset.i, 1); ssHowShow(); } };
+function ssLoadAdd(files) {
+  const asked = ssAsked;
+  for (const { path } of files) {
+    if (ssLoad.some((f) => pathKey(f.path) === pathKey(path))) continue;
+    if (ssLoad.length >= MAX_FILES) { alert(`A session takes ${MAX_FILES} files at most.`); break; }
+    const f = { path, name: baseName(path), pages: null };
+    ssLoad.push(f);
+    (async () => { // (how many sheets it has: only to show)
+      const doc = await pdfjsLib.getDocument({ data: (await readPath(path)).bytes, isEvalSupported: false }).promise;
+      f.pages = doc.numPages;
+      await doc.destroy();
+      if (ssAsked === asked) ssHowShow();
+    })().catch(() => {});
+  }
+  ssHowShow();
+}
+$('#ssLoadPick').onclick = async () => {
+  const asked = ssAsked;
+  const paths = await pickPaths(['pdf'], true).catch(() => []);
+  if (asked && ssAsked === asked) ssLoadAdd(paths.map((path) => ({ path })));
+};
+// The PDFs open here, as they are on disk.
+$('#ssLoadOpen').onclick = () => {
+  const tabs = sessions.filter((s) => get(s, 'pdf') && !get(s, 'project') && !get(s, 'liveRemote') && !get(s, 'live'));
+  const ready = tabs.filter((s) => get(s, 'fileHandle')?.path && !get(s, 'dirty'));
+  const not = tabs.filter((s) => !ready.includes(s));
+  if (ready.length) ssLoadAdd(ready.map((s) => ({ path: get(s, 'fileHandle').path })));
+  if (not.length) alert(`${not.map((s) => `“${get(s, 'fileName')}”`).join(', ')} ${not.length === 1 ? 'has' : 'have'} changes that aren't saved. Save ${not.length === 1 ? 'it' : 'them'} first, then add ${not.length === 1 ? 'it' : 'them'}.`);
+  else if (!ready.length) alert('No other PDFs are open to add.');
+};
+
+const setSignIn = (err) => { if (confirm(`${err.message}\n\nOpen Preferences › Account to sign in?`)) openPrefs('account'); };
+// One PDF, into the session's folder as a copy with a live session of its own. It's opened for a moment: so it's
+// sure to open, to give each of its markups a name of its own if some came with the same one, and for its
+// password. Returns its entry in the list, and where it came from.
+async function setLoadFile(root, { path, name }, ask, setId, taken, say) {
+  const as = freeName(name, taken);
+  say(`Opening ${as}…`);
+  const was = await diskStamp(path);
+  const raw = (await readPath(path)).bytes;
+  // (the tab it opened in, as openBytes says: one that was open already can have the same name)
+  const { session: tab } = await openBytes(raw.slice(), as, null, { keepBoth: true });
+  if (!tab) throw new Error(`“${as}” didn't open.`);
+  const still = () => { if (active !== tab || !state.pdf) throw new Error('Another document came to the front meanwhile.'); };
+  try {
+    still();
+    if (state.sigLock?.p < 3) throw new Error(`“${as}” is ${sigLockText(state.sigLock)}, so markups can't be saved in it. Use a copy without the signature.`);
+    const may = await allowed('annotate');
+    still();
+    if (!may) throw new Error(`“${as}” doesn't allow markups without its owner's password.`);
+    say(`Reading ${as}…`);
+    let bytes = raw;
+    if (state.idsGiven && !state.idsSaved) { bytes = await fileBytes(); still(); await checkBuilt(bytes); still(); }
+    const prints = await printsOf(state.baseBytes);
+    still();
+    const pages = state.pages.length;
+    const client = newClientId();
+    const sid = `${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}-${client}`;
+    const fid = newFileId();
+    const at = setFileRoot(root, fid);
+    const info = { id: sid, file: as, ...ask, set: setId, pdf: LIVE_PDF, host: liveName(), hostClient: client, hostClients: [client], started: nowIso(), ended: false, ids: 1, remote: true, pages, drawing: await printOf(prints) };
+    const text = `${JSON.stringify(info, null, 2)}\n`;
+    await liveIO('write', `${at}/${sid}/session.json`, { text }); // (makes the folders too)
+    await uploadFile(at, LIVE_PDF, bytes, { onProgress: (f) => say(`Putting ${as} in the session… ${Math.round(f * 100)}%`) });
+    livePrintsWrite(`${at}/${sid}`, prints);
+    await liveIO('write', `${at}/session.json`, { text });
+    still();
+    const now = await diskStamp(path);
+    if (!was || !now || !sameStamp(was, now)) throw new Error(`“${as}” was changed on disk while it was being loaded. Try again.`);
+    rememberMyClient(client);
+    hostingSet(sid, { root: at, level: levelOf(at), clients: [client] });
+    return { entry: { id: fid, sid, name: as, pages }, from: { path, stamp: was, sha256: await sha256Hex(raw) } };
+  } finally {
+    await whenDocIdle();
+    if (sessions.includes(tab)) closeTab(tab, { safe: () => true }); // (only ever the one made here: a copy of what's on the disk)
+  }
+}
+
+async function startLoaded({ load, ...ask }) {
+  const st = await msStatusAsked('start');
+  if (!st) return;
+  if (!st.signedIn) { setSignIn({ message: 'Loading files into a session puts copies in your OneDrive, so it needs your Microsoft (work) sign-in.' }); return; }
+  const say = (t) => busy(t);
+  let root;
+  let link = '';
+  const id = `${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}-${newClientId()}`;
+  const loaded = [];
+  try {
+    say('Making the session folder in your OneDrive…');
+    root = (await newSessionFolder(ask.name || load[0].name)).root;
+    for (const [i, f] of load.entries()) {
+      const n = load.length > 1 ? ` (${i + 1} of ${load.length})` : '';
+      loaded.push(await setLoadFile(root, f, ask, id, loaded.map((x) => x.entry.name), (t) => say(`${t}${n}`)));
+    }
+    say('Starting the session…');
+    link = await shareLink(root);
+    // (noted here first: whatever happens from now on, this computer can go back into it and finish it)
+    setMineChange(root, { link, files: Object.fromEntries(loaded.map((x) => [x.entry.id, x.from])) });
+    const g = { v: 1, app: 'planmark', id, ...ask, host: liveName(), started: nowIso(), files: loaded.map((x) => x.entry) };
+    await liveIO('write', `${root}/${FILES_NAME}`, { text: `${JSON.stringify(g, null, 2)}\n` }).catch(async (err) => { if ((await setRead(root).catch(() => null))?.id !== id) throw err; });
+    setHeld(root).g = readFiles(JSON.stringify(g));
+  } catch (err) {
+    busy(null);
+    for (const x of loaded) hostingSet(x.entry.sid, null);
+    if (root) { const all = setAll(); delete all[root]; store.set('liveLoaded', all); dropFolder(root, liveGraph()).catch(() => {}); }
+    if (err.signIn) { setSignIn(err); return; }
+    alert(`The session wasn't started, and your PDFs are as they were.\n\n${err.message || err}`);
+    return;
+  }
+  busy(null);
+  setKnow({ root, id, link });
+  if (await setOpenFile(root, loaded[0].entry.id, link) && link) copyLiveLink(true);
+}
+
+// Goes into a session with files: its list, and one of them (fid: the one last open), in the session.
+// only: that one, and not another if it's finished.
+async function enterSet(root, link = '', fid = null, only = false) {
+  let g;
+  try { g = await setRead(root); } catch (err) { alert(err.message); return; }
+  if (!g) { alert('That session can\'t be reached just now. Check your connection and your Microsoft sign-in (Preferences › Account), then try again.'); return; }
+  store.set('liveJoined', [{ root, name: sessionTitle({ name: g.name, file: filesText(g.files) }), by: g.host, when: nowIso() }, ...store.get('liveJoined', []).filter((k) => k?.root !== root)].slice(0, 20));
+  link ||= setMine(root)?.link || '';
+  setKnow({ root, id: g.id, link });
+  const over = () => { alert(`${setMine(root) ? 'You' : g.host} finished this session. Its PDFs are in the Sessions panel, under Finished.`); openSessionsPanel(); renderLive(); };
+  if (setAllDone(root, g)) { over(); return; }
+  if (!g.files.length) { alert('This session has no files in it.'); return; }
+  if (!setMine(root) && !Object.hasOwn(store.get('liveBeen', {}), g.id) && !sessionPast(g)
+    && !(await askLiveName('Join the live session', `${g.host} started it, with ${filesText(g.files)}. Your markups go to everyone as you make them; ${g.host} finishes it and saves the PDFs.`))) return;
+  // (the one it was in last, or else the first that's still on: the host may have got partway with finishing them)
+  const last = g.files.find((f) => f.id === fid) || g.files[0];
+  let to = only ? last : null;
+  let lost = null; // (one that can't be read just now)
+  busy('Going into the session…');
+  try {
+    for (const f of to ? [] : [last, ...g.files.filter((x) => x !== last)]) {
+      const done = await setDoneAsk(root, f);
+      if (done === false) { to = f; break; }
+      if (done === null) lost ||= f;
+    }
+  } finally { busy(null); }
+  if (!to && !lost) { setKnow({ root, id: g.id, link }); setFinished(root).catch(() => {}); over(); return; }
+  await setOpenFile(root, (to || lost).id, link);
+}
+
+// Opens one of a session's files, in the session. Returns whether it's in front and in it.
+let setOpening = false;
+async function setOpenFile(root, fid, link = setMine(root)?.link || '') {
+  if (setOpening) return false;
+  setOpening = true;
+  try {
+    const at = setFileRoot(root, fid);
+    const g = liveSets.get(root)?.g || await setRead(root).catch(() => null);
+    const f = g?.files.find((x) => x.id === fid);
+    if (!f) { alert('That file can\'t be reached just now. Try again in a moment.'); return false; }
+    const same = sessions.filter((s) => get(s, 'liveRemote')?.root === at);
+    for (const s of same) { const T = liveOut.get(s); if (T?.id === f.sid && !get(s, 'live') && liveApart(s, T)) liveOutKeep(T, [...T.out.values()]); }
+    const there = same.find((s) => get(s, 'live') || !liveApart(s));
+    if (there && get(there, 'live')) { switchTo(there); return active === there; }
+    busy(`Opening ${f.name}…`);
+    let info;
+    let bytes;
+    let mine;
+    try {
+      info = await liveInfo(at);
+      if (!info || info.id !== f.sid) { busy(null); alert(`“${f.name}” can't be reached just now. Check your connection and your Microsoft sign-in (Preferences › Account), then try again.`); return false; }
+      if (info.ended || hostingOf(info.id)?.end) { busy(null); await setOpenSaved(root, f); return false; }
+      mine = myLiveClients.has(info.hostClient);
+      const shut = await liveShut(at, info);
+      if (shut) { busy(null); alert(shut); return false; }
+      if (!there) {
+        // (the host goes on from what it saved last: that has what isn't a markup too)
+        if (mine) bytes = await downloadFile(at, SAVED_NAME, liveGraph()).catch((err) => { if (err?.status === 404) return null; throw err; });
+        bytes ||= await downloadFile(at, LIVE_PDF, liveGraph());
+      }
+    } catch (err) {
+      busy(null);
+      if (err.signIn) setSignIn(err); else alert(`Couldn't open “${f.name}”.\n\n${err.message || err}`);
+      return false;
+    }
+    busy(null);
+    if (there) { switchTo(there); if (active !== there) return false; } else {
+      const { session } = await openBytes(bytes, f.name, null, { keepBoth: true });
+      if (!session) return false; // (its password wasn't given, or it couldn't be opened: what was in front stays as it is)
+      if (active !== session) { await whenDocIdle(); if (sessions.includes(session)) switchTo(session); }
+      if (active !== session || !state.pdf) return false;
+      state.liveRemote = { root: at, link, set: { root, id: g.id, link, fid } };
+    }
+    const tab = active;
+    await joinLive(info, mine);
+    const L = setHeld(root).files.get(fid);
+    if (L) { L.news.clear(); L.seenAt = Date.now(); }
+    return active === tab && state.live?.root === at && state.live.info.id === f.sid;
+  } finally { setOpening = false; }
+}
+const liveGraph = () => (projFake() ? { graph: projFake().graph } : {});
+
+// The host's save, in one of a session's files: into the session's folder. The markups are in the session already;
+// this keeps what isn't (the scales, pay items, a form…), and at the end it's the finished PDF.
+async function setSave(tab, seq, bytes) {
+  const L = state.live;
+  const sha256 = await sha256Hex(bytes);
+  await uploadFile(L.root, SAVED_NAME, bytes, { ...liveGraph(), onProgress: (f) => { if (f < 1) busy(`Saving into the session… ${Math.round(f * 100)}%`); } });
+  L.savedStamp = { size: bytes.length, sha256 };
+  if (active !== tab || state.live !== L) throw new Error('Another document came to the front while saving. Save again.');
+  savedClean(seq, bytes);
+  await liveAfterHostSave();
+  $('#hint').textContent = 'Saved in the session. The PDF it was loaded from is as it was, until you finish the session.';
+  return true;
+}
+
+// More files, while it's on.
+async function setAddFiles() {
+  const set = setOf();
+  const S = set && liveSets.get(set.root);
+  const back = active;
+  const L = state.live;
+  if (!S?.g || !L?.host || !setMine(set.root)) return;
+  const paths = await pickPaths(['pdf'], true).catch(() => []);
+  if (!paths.length || active !== back || state.live !== L) return;
+  const from = setMine(set.root).files;
+  const have = new Set(S.g.files.map((f) => from[f.id]?.path).filter(Boolean).map(pathKey));
+  const fresh = paths.filter((p) => !have.has(pathKey(p)));
+  if (!fresh.length) { alert(paths.length === 1 ? 'That PDF is in the session already.' : 'Those PDFs are in the session already.'); return; }
+  if (S.g.files.length + fresh.length > MAX_FILES) { alert(`A session takes ${MAX_FILES} files at most.`); return; }
+  let n = 0;
+  let why = null;
+  for (const path of fresh) {
+    try {
+      const { name, ends } = S.g;
+      const x = await setLoadFile(set.root, { path, name: baseName(path) }, { ...(name ? { name } : {}), ...(ends ? { ends } : {}) }, set.id, S.g.files.map((f) => f.name), (t) => busy(`${t}${fresh.length > 1 ? ` (${n + 1} of ${fresh.length})` : ''}`));
+      setMineChange(set.root, { files: { [x.entry.id]: x.from } }); // (noted first, and it stays: the list can get it although it seemed not to)
+      await setWrite(set.root, (g) => ({ ...g, files: [...g.files, x.entry] }));
+      n++;
+    } catch (err) {
+      why = err;
+      break;
+    }
+  }
+  busy(null);
+  if (sessions.includes(back)) switchTo(back);
+  setKnow(set);
+  renderLive();
+  if (why?.signIn) { setSignIn(why); return; }
+  if (why) alert(`${n ? `${plural(n, 'file')} went into the session. The next one didn't` : 'That didn\'t go into the session'}, and your PDFs are as they were.\n\n${why.message || why}`);
+  else $('#hint').textContent = `${n === 1 ? 'The file is' : `${n} files are`} in the session: everyone sees ${n === 1 ? 'it' : 'them'} in the list within a minute.`;
+}
+
+// Its name or its end date, for the session and each of its files.
+async function setChange(set, ask) {
+  const S = setHeld(set.root);
+  const to = (x) => { const { name, ends, ending, ...rest } = x; return { ...rest, ...ask }; };
+  let missed = 0;
+  busy('Changing the session…');
+  try {
+    await setWrite(set.root, to);
+    for (const f of S.g.files) {
+      const at = setFileRoot(set.root, f.id);
+      const tab = liveTabs().find((s) => get(s, 'live').root === at);
+      const L = tab && get(tab, 'live');
+      if (L) L.info = to(L.info); // (as it's to be: if something older is there, the host's tab puts it right)
+      const { wrote, info, err } = await liveChangeInfo(at, (now) => (now.ended || now.ending || !myLiveClients.has(now.hostClient) || (now.name === ask.name && now.ends === ask.ends) ? null : to(now)));
+      if (L) liveRecordCopy(L);
+      if (err || (!wrote && !info)) missed++;
+    }
+  } catch (err) { busy(null); alert(`The change couldn't be written just now, so the session is as it was.\n\n${err.message || err}`); return; }
+  busy(null);
+  setKnow(set);
+  renderLive();
+  if (missed) alert(`The change didn't reach ${missed === 1 ? 'one of the files' : `${missed} of the files`} just now. Open the change again in a moment and choose Change, to send it again.`);
+}
+
+// What goes on in the files that aren't open here, one at a time, every few seconds: who's in them, and their
+// part of the record (with the chat). Also the list of files itself.
+const SET_TURN = 6000;
+setInterval(() => {
+  const roots = new Set(liveTabs().map((s) => setOf(s)?.root).filter(Boolean));
+  for (const root of roots) setTurn(setHeld(root)).catch((err) => console.warn('Session files', err));
+}, SET_TURN);
+async function setTurn(S) {
+  if (S.busy || slowedDown()?.left > 0 || benchRun) return;
+  S.busy = true;
+  try {
+    const open = new Set(liveTabs().filter((s) => setOf(s)?.root === S.root).map((s) => setOf(s).fid));
+    const rest = (S.g?.files || []).filter((f) => !open.has(f.id));
+    const at = S.turn++ % (rest.length + 1);
+    if (!at) { await setRead(S.root).catch(() => null); } else await setReadFile(S, rest[at - 1]);
+  } finally { S.busy = false; }
+  if (setOf()?.root === S.root) renderLive();
+}
+async function setReadFile(S, f) {
+  if (!S.files.has(f.id)) S.files.set(f.id, { log: [], here: new Map(), offsets: new Map(), seen: new Set(), people: [], news: new Set(), logged: 0, visits: 0, info: null, seenAt: 0 });
+  const W = S.files.get(f.id);
+  const at = setFileRoot(S.root, f.id);
+  if (!(W.visits++ % 3) || !W.info) W.info = (await liveInfo(at)) || W.info;
+  const list = await liveIO('list', `${at}/${f.sid}`);
+  const first = !W.read;
+  const fresh = [];
+  for (const x of list) {
+    const owner = x.dir ? null : journalClient(x.name);
+    if (!owner) continue;
+    let from = W.offsets.get(x.name) || 0;
+    if (x.size < from) from = 0;
+    if (x.size <= from) continue;
+    const r = await liveRead(`${at}/${f.sid}/${x.name}`, from);
+    W.offsets.set(x.name, r.next);
+    for (const o of parseJournal(r.text).ops) {
+      const key = `${o.c}:${o.s}`;
+      if (o.c !== owner || W.seen.has(key)) continue;
+      W.seen.add(key);
+      liveLog({ log: W.log, logHere: W.here }, o);
+      fresh.push(o);
+    }
+  }
+  W.logged += fresh.length;
+  W.read = true;
+  // (new: what others did there since I was last in it)
+  const mine = Math.max(W.seenAt, ...W.log.filter((o) => myLiveClients.has(o.c)).map((o) => o.t));
+  for (const o of first ? W.log : fresh) {
+    if (myLiveClients.has(o.c) || !['put', 'del', 'chat'].includes(o.k) || o.t <= mine) continue;
+    W.news.add(o.item?.id || o.id || `${o.c}:${o.s}`);
+    if (!first) S.badge.add(`${f.id}:${o.item?.id || o.id || o.s}`);
+  }
+  // (in it: heard from in the last minute and a half, and hasn't left since)
+  W.people = [];
+  for (const x of list) {
+    const c = x.dir ? null : journalClient(x.name);
+    if (!c || myLiveClients.has(c) || Date.now() - x.mtime * 1000 > LIVE_GONE * 2) continue;
+    const last = W.log.findLast((o) => o.c === c);
+    const here = W.here.get(c);
+    if (last?.k === 'leave' && !(here?.s > last.s)) continue;
+    const name = (here?.s > (last?.s || 0) ? here : last)?.u;
+    if (name && !W.people.some((p) => p.c === c)) W.people.push({ c, name, host: !!W.info?.hostClients?.includes?.(c) });
+  }
+}
+
+// The record of the whole session, all its files together (L: the one in front).
+function setRecordNow(S, L) {
+  const parts = [];
+  let key = `${Math.floor(Date.now() / 30000)}`;
+  for (const f of S.g?.files || []) {
+    const tab = liveTabs().find((s) => setOf(s)?.root === S.root && setOf(s).fid === f.id);
+    const X = tab ? get(tab, 'live') : S.files.get(f.id);
+    if (!X) continue;
+    parts.push({ f, ops: [...X.log, ...(X.logHere || X.here).values()], hosts: new Set([...(Array.isArray(X.info?.hostClients) ? X.info.hostClients : []), X.info?.hostClient].filter(Boolean)), front: X === L });
+    key += `|${f.id}:${X.logged}:${X === L}:${X.info?.hostClient}`;
+  }
+  if (S.rec?.key !== key) {
+    const recs = parts.map((p) => ({ ...p, rec: sessionRecord(p.ops, p.hosts, { quietBefore: Date.now() - LIVE_GONE * 2 }) }));
+    S.rec = { key, rec: { people: recs.flatMap((p) => p.rec.people) }, rows: joinRecords(recs.map((p) => ({ file: p.f, events: recordRows(p.rec.events).map((r) => ({ ...r, front: p.front })) }))).reverse() };
+  }
+  return S.rec;
+}
+// Its part of the panel: the files, with who's in each and what's new there.
+function setRender(L) {
+  const set = setOf();
+  const S = set && setHeld(set.root);
+  $('#lvFilesBox').hidden = !S;
+  if (!S) return;
+  $('#lvAddFiles').hidden = !(L.host && setMine(set.root));
+  ssPut('#lvFiles', (S.g?.files || []).map((f) => {
+    const tab = liveTabs().find((s) => setOf(s)?.root === S.root && setOf(s).fid === f.id);
+    const W = S.files.get(f.id);
+    const X = tab && get(tab, 'live');
+    const n = X ? [...X.people].filter(([c, p]) => !p.gone && !myLiveClients.has(c) && !liveQuiet(X, p)).length + 1 : W?.people.length || 0;
+    const news = X ? X.news.size : W?.news.size || 0;
+    const what = W?.info?.ended && !X ? 'Finished' : [X && 'open', (X ? n > 1 : n) && (n === 1 ? '1 person' : `${n} people`), X !== L && news && `${news > 99 ? '99+' : news} new`].filter(Boolean).join(' · ');
+    return `<li class="${X === L ? 'on' : ''}"><button type="button" data-fid="${esc(f.id)}"${X === L ? ' aria-current="true"' : ''}>${esc(f.name)}</button><span class="muted">${esc(what)}</span></li>`;
+  }).join('') || '<li class="muted">…</li>');
+}
+$('#lvFiles').onclick = (e) => { const fid = e.target.closest('[data-fid]')?.dataset.fid; const set = setOf(); if (fid && set && set.fid !== fid) setOpenFile(set.root, fid, set.link); };
+$('#lvAddFiles').onclick = () => setAddFiles();
+
+// Whether everything in the tab in front, which has just left its session, is kept there, with nothing changed since
+// (seq: its editSeq right then). For the host that's its save. A guest's markups are in the session, with their
+// pictures (not one that's too big to send); anything else they changed is only here. Not sure: no.
+const setAllKept = (L, seq) => !liveUnsent(L) && !L.over && state.editSeq === seq && (!state.dirty || (!L.host && !L.madeOn && !L.queue.length && !state.onlyHere
+  && state.items.flatMap(picturesOf).every((id) => !hasPicture(id) || (L.picKnown.has(id) && !L.picTooBig.has(id)))));
+// Leaving for now: every file of it that's in the session here. Each one's tab closes as it's left, if everything in
+// it is kept in the session. One that had left it before (finished by the host, or left without its save) stays
+// open: what's been done in it since isn't in the session.
+async function leaveSet() {
+  const set = setOf();
+  if (!set) return;
+  const name = sessionTitle(state.live.info);
+  const host = state.live.host;
+  let kept = 0;
+  for (const s of sessions.filter((x) => setOf(x)?.root === set.root)) {
+    if (!get(s, 'live')) continue;
+    if (active !== s) switchTo(s);
+    if (active !== s) return;
+    finishEdit(); // (words being typed go to the session too)
+    await whenDocIdle();
+    if (active !== s || !get(s, 'live')) return;
+    const left = await leaveLive();
+    if (get(s, 'live')) return; // (stayed: what couldn't be saved is in front)
+    if (left && s === active) closeTab(s, { safe: () => setAllKept(left.L, left.seq) });
+    if (sessions.includes(s)) kept++;
+  }
+  if (state.pdf) markDirty(state.dirty, true);
+  setKnow(set, { last: Date.now() });
+  renderLive();
+  $('#hint').textContent = `You left “${name}” for now. Go back in from the Sessions panel${host ? '; only you can finish it' : ''}.${kept ? ` ${plural(kept, 'file')} ${kept === 1 ? 'is' : 'are'} still open, as ${kept === 1 ? 'it has' : 'they have'} something that may not be in the session. Save a copy (File › Save As) to keep it.` : ''}`;
+}
+
+// The host finishes it: each file in turn, as a session on one PDF is finished (everyone's last changes, saved, ended).
+// One that can't be stops there; the ones before it are finished, and it carries on from there the next time.
+let setFinishing = false;
+async function finishSet(set) {
+  if (!setMine(set.root) || setFinishing) return;
+  setFinishing = true;
+  try {
+    const g = await setRead(set.root).catch(() => null);
+    if (!g) { alert('The session\'s files can\'t be read just now, so it isn\'t finished. Try again in a moment.'); return; }
+    if (!confirm(`Finish “${sessionTitle({ name: g.name, file: filesText(g.files) })}” for everyone?\n\n${g.files.length === 1 ? 'Its PDF is' : `Its ${g.files.length} PDFs are opened one after another and`} saved with everyone's changes. Then you choose where ${g.files.length === 1 ? 'it goes' : 'they go'}.`)) return;
+    let done = 0;
+    const stop = (why) => alert(`${why ? `${why}\n\n` : ''}${done ? `${done} of ${g.files.length} files ${done === 1 ? 'is' : 'are'} finished. The session is still on for the rest` : 'The session is still on'}. Choose Finish session again when you're ready.`);
+    for (const f of g.files) {
+      const was = await setDoneAsk(set.root, f);
+      if (was === null) { stop(`“${f.name}” can't be reached just now.`); return; }
+      if (was) { done++; continue; }
+      if (!(await setOpenFile(set.root, f.id, set.link)) || !state.live?.host) { stop(`“${f.name}” couldn't be opened to finish it.`); return; }
+      const tab = active;
+      const L = state.live;
+      await whenDocIdle();
+      try { await liveEndHosted(tab, L, () => { if (get(tab, 'live') === L) liveStopTab(tab); }); } finally {
+        if (get(tab, 'live') === L && L.askedToken) liveSend(L, [{ k: 'here', page: get(tab, 'currentPage'), open: L.askedToken, gen: hostGen(L.info) }]);
+        L.askedToken = null;
+      }
+      if (get(tab, 'live') === L || !(hostingOf(f.sid)?.end || L.over)) { stop(''); return; }
+      setDoneNote(set.root, f);
+      done++;
+      if (sessions.includes(tab) && !get(tab, 'dirty')) closeTab(tab);
+    }
+    await setFinished(set.root); // (if that can't be written: each file says it's over, and the list is put right when the panel is next looked at)
+    setKnow(set, { over: Date.now() });
+  } finally { setFinishing = false; }
+  openSessionsPanel();
+  renderLive();
+  await setSaveWhere(set.root);
+}
+
+// Where the finished PDFs go: over the ones they were loaded from, into a folder, or nowhere yet (they stay in the session's
+// folder in OneDrive). One whose PDF has changed since it was loaded goes next to it, and nothing is written over.
+async function setSaveWhere(root) {
+  const g = liveSets.get(root)?.g || await setRead(root).catch(() => null);
+  const from = setMine(root)?.files;
+  if (!g || !from) { alert('That session can\'t be reached just now. Check your connection and your Microsoft sign-in (Preferences › Account), then try again.'); return; }
+  // (some can be finished while others are still on: those can be saved already)
+  const files = g.files.filter((f) => from[f.id] && !from[f.id].saved && (g.finished || setDone(root, f)));
+  if (!files.length) { alert('These PDFs are saved already.'); return; }
+  const dlg = $('#ssSaveDlg');
+  $('#ssSaveText').textContent = `${files.length === 1 ? 'This PDF has' : 'These PDFs have'} everyone's changes. Where should ${files.length === 1 ? 'it' : 'they'} go?`;
+  $('#ssSaveList').innerHTML = files.map((f) => `<li>${esc(f.name)} <span class="muted">from ${esc(from[f.id].path.split(/[\\/]/).slice(-2, -1)[0] || from[f.id].path)}</span></li>`).join('');
+  dlg.querySelector('input[value="over"]').checked = true;
+  if ((await showDialog(dlg)) !== 'ok') return;
+  const how = dlg.querySelector('input[name="ssSaveTo"]:checked').value;
+  let dir = null;
+  if (how === 'folder') {
+    dir = (await setHost({ cmd: 'pickFolder', message: 'Choose the folder for the session\'s PDFs', path: window.__devFolder }).catch(() => null))?.path?.replace(/[\\/]+$/, '');
+    if (!dir) return;
+  }
+  const sep = (p) => (p.includes('\\') ? '\\' : '/');
+  // Under the first free name. It's only ever made new there ("absent"): if a file of that name turns up meanwhile (a
+  // coworker's, or one OneDrive brings), the app writes nothing and the next name is tried.
+  const putNew = async (bytes, name) => {
+    for (let n = 1; n < 100; n++) {
+      const p = name(n);
+      const there = await diskStamp(p);
+      if (there === undefined) throw new Error('PlanMark can\'t tell which files are in that folder just now.');
+      if (there) continue;
+      try { return await writePath(p, bytes, { expect: { absent: true } }); } catch (err) { if (!(await diskStamp(p))) throw err; }
+    }
+    throw new Error('There are too many files of that name there.');
+  };
+  const over = [];
+  const beside = [];
+  const failed = [];
+  for (const [i, f] of files.entries()) {
+    busy(`Saving ${f.name}…${files.length > 1 ? ` (${i + 1} of ${files.length})` : ''}`);
+    try {
+      const at = setFileRoot(root, f.id);
+      const bytes = await downloadFile(at, SAVED_NAME, liveGraph());
+      const info = await liveInfo(at);
+      const sha = hostingOf(f.sid)?.end?.stamp?.sha256 || (info?.ended ? info.stamp?.sha256 : null);
+      if (!sha || await sha256Hex(bytes) !== sha) throw new Error('The finished PDF hasn\'t come through whole yet.');
+      const src = from[f.id];
+      let r = null;
+      if (dir) r = await putNew(bytes, (n) => `${dir}${sep(dir)}${f.name.replace(/\.pdf$/i, '')}${n > 1 ? ` (${n})` : ''}.pdf`);
+      else {
+        // (over the original only if it's still what was loaded: the app looks at what's in it once more, right before)
+        const now = await diskStamp(src.path);
+        const tab = findOpen(src.path);
+        if (now && src.stamp && src.sha256 && now.mtime === src.stamp.mtime && now.size === src.stamp.size && !(tab && (get(tab, 'dirty') || hasStrayEditor(tab)))) {
+          r = await writePath(src.path, bytes, { expect: { ...now, sha256: src.sha256 } }).catch((err) => { console.warn('Not written over the original', err); return null; });
+        }
+        r ||= await putNew(bytes, (n) => besidePath(src.path, n));
+      }
+      if (!r?.path) throw new Error('It wasn\'t written.');
+      setMineChange(root, { files: { [f.id]: { ...src, ...setMine(root).files[f.id], saved: r.path } } });
+      if (!dir && pathKey(r.path) !== pathKey(src.path)) beside.push(baseName(r.path)); else over.push(baseName(r.path));
+    } catch (err) { failed.push(`${f.name}: ${err.message || err}`); }
+  }
+  busy(null);
+  renderLive();
+  alert([
+    over.length && `Saved ${over.length === 1 ? `“${over[0]}”` : `${over.length} PDFs`}${dir ? ` in ${dir}` : ' over the PDF it was loaded from'.replace('PDF it was', over.length === 1 ? 'PDF it was' : 'PDFs they were')}.`,
+    beside.length && `${beside.length === 1 ? 'One of the PDFs they were loaded from has' : `${beside.length} of the PDFs they were loaded from have`} changed since, or ${beside.length === 1 ? 'isn\'t' : 'aren\'t'} there any more, so nothing was written over. The finished ${beside.length === 1 ? 'one is' : 'ones are'} next to ${beside.length === 1 ? 'it' : 'them'}: ${beside.map((n) => `“${n}”`).join(', ')}.`,
+    failed.length && `Not saved yet:\n${failed.join('\n')}\n\nThey're kept in the session's folder. Choose Save the PDFs… on the session in the Sessions panel to try again.`,
+  ].filter(Boolean).join('\n\n'));
+}
+// A finished one, to look at: the session's own copy, as the host saved it.
+async function setOpenSaved(root, f) {
+  busy(`Opening ${f.name}…`);
+  let bytes;
+  try { bytes = await downloadFile(setFileRoot(root, f.id), SAVED_NAME, liveGraph()); } catch (err) { busy(null); if (err.signIn) setSignIn(err); else alert(`Couldn't open “${f.name}”.\n\n${err.message || err}`); return; }
+  busy(null);
+  if (!(await openBytes(bytes, f.name, null, { keepBoth: true })).session) return;
+  $('#hint').textContent = `“${f.name}” is finished. This is its PDF with everyone's changes: Save keeps a copy of your own.`;
+}
+// A guest hears that the host is finishing it: once, for all its files.
+function setSaidOver(tab, L, who) {
+  const S = setHeld(setOf(tab).root);
+  const name = get(tab, 'fileName');
+  $('#hint').textContent = `${who} finished “${name}”, with everyone's changes in it.`;
+  if (S.toldOver) return;
+  S.toldOver = true;
+  alert(`${who} is finishing the session “${sessionTitle(L.info)}”. “${name}” is saved, with your changes in it. The finished PDFs are in the Sessions panel: click one to open it.`);
+}
+
+// ---- its card in the Sessions panel ----
+// (changes of mine its files didn't get: see liveLeftFind)
+const setLost = (root) => Object.entries(liveOverAll()).filter(([, x]) => typeof x?.root === 'string' && x.root.startsWith(`${root}/`) && !x.done).map(([id, x]) => ({ id, ...x }));
+async function setLookAt(k) {
+  let g = null;
+  try { g = await setRead(k.root); } catch { /* a newer PlanMark's */ }
+  if (!g) { ssNow.set(k.id, { lost: true }); return; }
+  const now = { inNow: 0, news: false };
+  const names = new Set();
+  for (const f of g.finished ? [] : g.files.slice(0, 12)) {
+    const files = ((await liveIO('list', `${setFileRoot(k.root, f.id)}/${f.sid}`).catch(() => null)) || []).filter((x) => !x.dir && journalClient(x.name) && !myLiveClients.has(journalClient(x.name)));
+    for (const x of files) { if (Date.now() - x.mtime * 1000 < LIVE_GONE * 2) names.add(x.name.replace(/-[0-9a-f]{10}.*$/i, '')); if (x.mtime * 1000 > (k.last || 0) + 1000) now.news = true; }
+  }
+  // (how far finishing it got: they're finished in order, so it's only looked at up to the first that isn't)
+  if (!g.finished && !setFinishing) for (const f of g.files) if (slowedDown()?.left > 0 || !(await setDoneAsk(k.root, f))) break;
+  // (finished, but for saying so in the list: PlanMark was closed, or OneDrive was out of reach, right then)
+  if (setAllDone(k.root, g) && !setFinishing) await setFinished(k.root);
+  now.inNow = names.size;
+  ssNow.set(k.id, now);
+  const was = liveKnown().find((x) => x.id === k.id);
+  if (was) { setKnow({ root: k.root, id: k.id, link: k.link }, { last: was.last }); }
+}
+function setCard(k, day) {
+  const s = ssNow.get(k.id);
+  const mine = setMine(k.root);
+  const done = (f) => !!k.over || setDone(k.root, f);
+  const some = !k.over && (k.files || []).some(done); // (finishing it stopped partway)
+  const toSave = mine && (k.files || []).some((f) => mine.files[f.id] && !mine.files[f.id].saved && done(f));
+  const now = k.over ? `${k.started ? `${day(k.started)} to ` : ''}${day(k.over)}`
+    : s?.lost ? 'Can\'t be reached just now'
+      : [s && (s.inNow ? `${s.inNow === 1 ? '1 person' : `${s.inNow} people`} in it just now` : 'Nobody in it just now'), s?.news && 'someone\'s been in since you left'].filter(Boolean).join(' · ');
+  const lost = setLost(k.root).filter((x) => x.n || x.pics).map((x) => ({ ...x, file: (k.files || []).find((f) => f.sid === x.id)?.name || 'A file' }));
+  return `<div class="sscard" data-sid="${esc(k.id)}"><div class="sshead"><b>${esc(k.name)}</b><span class="sspill${k.over ? ' off' : ''}">${esc(k.over ? 'Finished' : endsText(k))}</span></div>
+    <span class="muted">${esc(k.file)} · ${esc(k.mine ? 'started by you' : `started by ${k.host}`)}</span>${now ? `<span class="muted">${esc(now)}</span>` : ''}
+    <ul class="lvfiles">${(k.files || []).map((f) => `<li><button type="button" data-s="${done(f) ? 'saved' : 'file'}" data-fid="${esc(f.id)}" title="${done(f) ? 'Open the finished PDF' : 'Go into the session, in this file'}">${esc(f.name)}</button>${some && done(f) ? '<span class="muted">Finished</span>' : ''}</li>`).join('')}</ul>
+    ${lost.map((x) => `<span>${esc(`${x.file}: ${[x.n && changesText(x.n), x.pics && `${manyPictures(x.pics)} of yours`].filter(Boolean).join(' and ')} didn't get there in time. Kept on this computer.`)} <button type="button" class="small" data-s="setleft" data-lost="${esc(x.id)}" title="Put your changes in the PDF you have open">Add to this PDF</button></span>`).join('')}
+    ${toSave ? `<span>${some ? 'Some of its files are finished, and aren\'t saved on this computer yet.' : 'The finished PDFs aren\'t saved on this computer yet.'}</span>` : ''}
+    <div class="btns">${k.over ? '' : '<button type="button" class="small primary" data-s="enter">Enter</button>'}${mine && !k.over ? '<button type="button" class="small" data-s="finish" title="Save everyone\'s changes and finish it for everyone">Finish session…</button>' : ''}${toSave ? '<button type="button" class="small primary" data-s="save">Save the PDFs…</button>' : ''}<button type="button" class="small" data-s="record">Record</button>${(k.mine && !k.over) || toSave ? '' : '<button type="button" class="small" data-s="drop" title="Take it off this list (the session itself isn\'t changed)">Remove</button>'}</div></div>`;
+}
+function setCardClick(k, b) {
+  const s = b.dataset.s;
+  if (isRemote(k.root)) setRootLevel(k.root, 1);
+  if (s === 'save') setSaveWhere(k.root);
+  else if (s === 'finish') finishSet({ root: k.root, id: k.id, link: k.link || '' });
+  else if (s === 'file') enterSet(k.root, k.link || '', b.dataset.fid, true);
+  else if (s === 'saved') { const f = k.files?.find((x) => x.id === b.dataset.fid); if (f) setOpenSaved(k.root, f); }
+  else if (s === 'setleft') {
+    const x = setLost(k.root).find((y) => y.id === b.dataset.lost);
+    const name = k.files?.find((f) => f.sid === x?.id)?.name;
+    if (!x) return true;
+    if (!state.pdf) { alert(`Open ${name ? `“${name}”` : 'the PDF they belong in'} first.`); return true; }
+    if (name && state.fileName !== name && !confirm(`These are for “${name}”, and “${state.fileName}” is open.\n\nOK: add them to this PDF anyway. Cancel: open the right one first.`)) return true;
+    liveLeft.delete(active);
+    liveLeftLook(active, [[x.id, x.root]], null, true);
+  } else return false;
+  return true;
+}
 
 // ---- session records: what happened in past (and current) sessions on this PDF ----
 let recSessions = [];
@@ -27123,6 +27856,13 @@ function recWhat(e, here = true) {
   }[e.k] || e.k;
 }
 
+// The same, in a session with files: and which one it was on.
+function recOn(e, file, here) {
+  const what = recWhat(e, here);
+  if (!file || e.k === 'chat') return what;
+  return e.k === 'join' ? `opened ${file}` : e.k === 'leave' ? what.replace('left', `left ${file}`) : e.k === 'end' ? `finished ${file}` : e.k === 'saved' ? `saved ${file}` : `${what} (${file})`;
+}
+
 // at: a session's folder, file and id, from the Sessions panel (none: the PDF in front).
 async function openSessionRecords(at = null) {
   const hosted = hostedRemote(state.fileHandle?.path); // (my last session on it in OneDrive, ended or not)
@@ -27133,9 +27873,13 @@ async function openSessionRecords(at = null) {
   if (!dir) { alert('Open the PDF from its folder first: its session records are kept next to it.'); return; }
   busy('Reading the session records…');
   try {
-    const subs = ((await liveIO('list', dir).catch(() => null)) || []).filter((f) => f.dir).map((f) => f.name).sort().reverse();
     recSessions = [];
-    const now = await liveInfo(dir); // (the session going on, if any: its host)
+    // (a session with files: theirs as one record. Each has a folder in it, with its session's in that)
+    const set = at?.set ? await setRead(dir) : null;
+    if (at?.set && !set) throw new Error('The session can\'t be reached just now.');
+    const subs = set ? set.files.map((f) => `${f.id}/${f.sid}`) : ((await liveIO('list', dir).catch(() => null)) || []).filter((f) => f.dir).map((f) => f.name).sort().reverse();
+    const parts = [];
+    const now = set ? null : await liveInfo(dir); // (the session going on, if any: its host)
     for (const id of subs) {
       const files = ((await liveIO('list', `${dir}/${id}`).catch(() => null)) || []).filter((f) => !f.dir && f.name.endsWith('.jsonl'));
       const ops = [];
@@ -27151,9 +27895,12 @@ async function openSessionRecords(at = null) {
       const kept = await liveIO('read', `${dir}/${id}/session.json`).then((r) => { try { return JSON.parse(r?.text || ''); } catch { return null; } }, () => null);
       const info = now?.id === id ? now : kept;
       const hosts = new Set((Array.isArray(info?.hostClients) ? info.hostClients : info?.hostClient ? [info.hostClient] : [/-([0-9a-f]{10})$/i.exec(id)?.[1]]).filter((x) => typeof x === 'string').map((x) => x.toLowerCase()));
-      if (ops.length) recSessions.push({ id, name: info?.name ? sessionTitle(info) : '', ...sessionRecord(ops, hosts.size ? hosts : new Set(['-']), { quietBefore: Date.now() - LIVE_GONE * 2 }) });
+      const rec = ops.length && sessionRecord(ops, hosts.size ? hosts : new Set(['-']), { quietBefore: Date.now() - LIVE_GONE * 2 });
+      if (rec && set) parts.push({ ...rec, file: set.files.find((f) => id.startsWith(`${f.id}/`)).name });
+      else if (rec) recSessions.push({ id, name: info?.name ? sessionTitle(info) : '', ...rec });
     }
-  } finally { busy(null); }
+    if (parts.length) recSessions.push({ id: set.id, name: sessionTitle({ name: set.name, file: filesText(set.files) }), events: joinRecords(parts), people: parts.flatMap((p) => p.people), start: Math.min(...parts.map((p) => p.start)), end: Math.max(...parts.map((p) => p.end)) });
+  } catch (err) { recSessions = []; console.warn('Session records', err); } finally { busy(null); }
   if (!recSessions.length) { alert(at ? 'This session\'s record can\'t be read just now: its folder isn\'t there, or can\'t be reached.' : `No live sessions on “${state.fileName}” yet. (Their records are kept in a “.planmark-session” folder next to the PDF.)`); return; }
   recFile = at?.file || state.fileName;
   recHere = dir === own;
@@ -27162,6 +27909,7 @@ async function openSessionRecords(at = null) {
   if (!$('#recDlg').open) $('#recDlg').showModal();
 }
 
+const recLine = (e) => recOn(e, e.file, recHere);
 function renderRecords() {
   $('#recList').innerHTML = recSessions.map((r, i) => {
     const host = r.people.find((p) => p.host)?.name || '';
@@ -27178,7 +27926,7 @@ function renderRecords() {
   $('#recEvents').innerHTML = list.map((e) => {
     const id = e.item?.id || e.id;
     const there = recHere && id && find(id);
-    return `<tr${there ? ` data-id="${esc(id)}" title="Show it"` : ''}><td>${esc(todayYmd(new Date(r.start)) === todayYmd(new Date(r.end)) ? recTime(e.t) : recWhen(e.t))}</td><td>${esc(e.who)}</td><td class="${esc(e.k === 'chat' ? 'chat' : '')}">${esc(recWhat(e, recHere))}</td></tr>`;
+    return `<tr${there ? ` data-id="${esc(id)}" title="Show it"` : ''}><td>${esc(todayYmd(new Date(r.start)) === todayYmd(new Date(r.end)) ? recTime(e.t) : recWhen(e.t))}</td><td>${esc(e.who)}</td><td class="${esc(e.k === 'chat' ? 'chat' : '')}">${esc(recLine(e))}</td></tr>`;
   }).join('') || '<tr><td colspan="3" class="muted">Nothing of that kind in this session.</td></tr>';
   $('#recSum').textContent = r.people.filter((p, j, a) => a.findIndex((x) => x.name === p.name) === j).map((p) => {
     const same = r.people.filter((x) => x.name === p.name);
@@ -27206,7 +27954,7 @@ $('#recPdf').onclick = async () => {
       title: `Live session: ${r.name ? `${r.name}, ` : ''}${recFile}`,
       subtitle: [`${recWhen(r.start)} · ${recLength(r.end - r.start)} · host ${r.people.find((p) => p.host)?.name || '?'}`, $('#recSum').textContent],
       columns: [{ key: 'time', name: 'Time', align: 'left' }, { key: 'who', name: 'Who', align: 'left' }, { key: 'what', name: 'What', align: 'left' }],
-      sections: [{ title: null, rows: r.events.map((e) => ({ cells: { time: todayYmd(new Date(r.start)) === todayYmd(new Date(r.end)) ? new Date(e.t).toLocaleTimeString() : recWhen(e.t), who: e.who, what: recWhat(e, recHere) } })) }],
+      sections: [{ title: null, rows: r.events.map((e) => ({ cells: { time: todayYmd(new Date(r.start)) === todayYmd(new Date(r.end)) ? new Date(e.t).toLocaleTimeString() : recWhen(e.t), who: e.who, what: recLine(e) } })) }],
       grand: null,
     });
     busy(null);
@@ -31242,6 +31990,7 @@ onViewers('input', (e) => {
   if (!typedNew(e.target) || !state.pages.some((p) => p.formEl?.contains(e.target))) return;
   if (!state.dirty) { markDirty(); return; }
   state.editSeq = (state.editSeq || 0) + 1; // (a save under way doesn't have this yet)
+  state.onlyHere = (state.onlyHere || 0) + 1;
   state.lastEditAt = Date.now();
 });
 onViewers('focusout', (e) => keepTyped(e.target)); // (typed back to what it was: no 'change' then)
@@ -34643,7 +35392,7 @@ async function writePath(path, bytes, { payLoss = false, expect = null, before =
   if (/\.pdf$/i.test(path)) {
     // Nor one with less pay data than the file it replaces (pay items, markups on them), unless the
     // job takes it out on purpose (flattening markups, replacing everything): payLoss.
-    if (!payLoss) {
+    if (!payLoss && !expect?.absent) { // (absent: a new file, or nothing is written)
       let old = null;
       try { old = await payDataIn((await readPath(path)).bytes); } catch { /* not there yet: a new file */ }
       const now = old && (old.items || old.tags) ? await payDataIn(bytes) : null;
@@ -38653,7 +39402,7 @@ const DOC_KEYS = [
   'calloutFlow', 'countFlow', 'calibrating', 'cutoutFor', 'cloudFor', 'compare', 'align', 'flatCounts', 'textEdit',
   'currentPage', 'dirty', 'layers', 'layersAtOpen', 'layerKeys', 'activeLayer', 'ocConfig', 'removedLayers', 'renamedLayers', 'layerStates', 'layerStateCur', 'layerStatesTouched',
   'bookmarks', 'pageLabels', 'outlineDirty', 'labelsDirty', 'columns', 'formValues', 'foreign', 'fsel',
-  'crypt', 'fileStamp', 'editSeq', 'autoSeq', 'lastEditAt', 'diskSeen', 'saveDir', 'sigs', 'diskBytes', 'asOpened', 'viewMode', 'fit',
+  'crypt', 'fileStamp', 'editSeq', 'onlyHere', 'autoSeq', 'lastEditAt', 'diskSeen', 'saveDir', 'sigs', 'diskBytes', 'asOpened', 'viewMode', 'fit',
   'native', 'ocDefault', 'taking', 'sigLock', 'itemsAtOpen', 'listsAtOpen', 'notAllowed', 'notOver', 'notOverToo', 'idsGiven', 'idsSaved', 'hadRepeats', 'planAtOpen', 'pinsAtOpen', 'live', 'liveRemote', 'liveLeft', 'project', 'listView', 'stitch', 'takeEdits', 'looks',
   'planChanges', // (its plan changes: see planchange.js)
   'pinLog', // (its RFIs, submittals and change orders, when it isn't a set's: see pins.js)
@@ -38673,7 +39422,7 @@ const blankDoc = () => ({
   align: null, flatCounts: {}, textEdit: null, currentPage: 0, dirty: false,
   layers: [], layersAtOpen: null, layerKeys: null, activeLayer: '', ocConfig: null, removedLayers: [], renamedLayers: [], layerStates: [], layerStateCur: '', layerStatesTouched: false,
   bookmarks: [], pageLabels: null, outlineDirty: false, labelsDirty: false, columns: [], formValues: {}, foreign: [], fsel: null,
-  crypt: null, fileStamp: null, editSeq: 0, autoSeq: 0, lastEditAt: 0, diskSeen: null, saveDir: null, sigs: [], diskBytes: null, asOpened: null,
+  crypt: null, fileStamp: null, editSeq: 0, onlyHere: 0, autoSeq: 0, lastEditAt: 0, diskSeen: null, saveDir: null, sigs: [], diskBytes: null, asOpened: null,
   viewMode: openViewMode(), fit: null, native: null, ocDefault: null, taking: [], sigLock: null, itemsAtOpen: undefined, listsAtOpen: null, notAllowed: [], notOver: null, notOverToo: [], idsGiven: null, idsSaved: false, hadRepeats: false, planAtOpen: undefined, pinsAtOpen: undefined, takeEdits: null, looks: null,
   payItems: [], payItemsDirty: false, estimate: null, estimateDirty: false, assemblies: [], planChanges: null, pinLog: null,
   multi: null, csel: null, textSel: null, overwriteStamp: null,
@@ -38910,7 +39659,9 @@ function findOpen(path) {
 // remember: you closed it (File › Close Tab, ×, a middle-click, the tab's menu), so Reopen Closed Tab
 // offers it; not a tab PlanMark closes itself (moved to another window, reloaded, signed, a drawing
 // set's or a batch's).
-function closeTab(s = active, { remember = false } = {}) {
+// safe: asked once everything being typed or drawn is in: whether what's in the tab is kept somewhere else, so there's
+// nothing to ask. If it isn't, the tab stays open.
+function closeTab(s = active, { remember = false, safe = null } = {}) {
   if (!s || !get(s, 'pdf')) return;
   if (docLocked()) return;
   // A markup being moved or resized counts as a change before the check below. Other drags (drawing,
@@ -38920,7 +39671,8 @@ function closeTab(s = active, { remember = false } = {}) {
   // under way is ended: if the close is cancelled, it carries on.)
   if (s === active) finishEdit(); // (a typing box left behind too)
   const strayThere = hasStrayEditor(s); // (words not in yet, there or here: so ask)
-  if ((get(s, 'dirty') || strayThere) && !confirm(`“${get(s, 'fileName')}” has unsaved changes.\n\nClose it anyway? Your changes will be lost.`)) return;
+  if (safe && (strayThere || !safe())) return;
+  if (!safe && (get(s, 'dirty') || strayThere) && !confirm(`“${get(s, 'fileName')}” has unsaved changes.\n\nClose it anyway? Your changes will be lost.`)) return;
   if (get(s, 'dirty') || s.hasCopy) discardRecovery(s);
   strayWords = strayWords.filter((w) => w.session !== s.id); // (closed without them, as asked)
   if (remember) rememberClosed(s); // (File › Reopen Closed Tab)
@@ -42697,9 +43449,9 @@ async function diskStamp(path) {
 async function diskWhy(path) {
   try { return await setHost({ cmd: 'fileWhy', path }) || 'unknown'; } catch { return 'unknown'; }
 }
-// What a save over the file tells the app: the version it may replace, or { gone: true }, only if nothing is there. Null: it
+// What a save over the file tells the app: the version it may replace, or { absent: true }, only if nothing is there. Null: it
 // isn't known, and nothing may be written there.
-const mayReplace = () => [state.overwriteStamp, state.fileStamp].find((s) => s?.gone || isStamp(s)) || null;
+const mayReplace = () => [state.overwriteStamp, state.fileStamp].find((s) => s?.absent || isStamp(s)) || null;
 const replaceMsg = () => {
   const expect = mayReplace();
   if (!expect) throw new Error('PlanMark couldn\'t check the file on disk, so nothing was written. Save again in a moment, or use Save As.');
@@ -42742,7 +43494,7 @@ async function checkDiskBeforeSave(path) {
         : `PlanMark can't reach “${baseName(path)}” just now. Its network folder or drive may be off, or you may not be allowed in there.`} Your changes are still open here.\n\nOK: save them as another file. Cancel: don't save${why === 'refused' ? '' : ' (try again later)'}.`) ? 'copy' : 'cancel';
     }
     if (!confirm(`“${baseName(path)}” is no longer where it was opened from (it may have been moved, renamed or deleted, for example by OneDrive).\n\nOK: save it there again. Cancel: don't save.`)) return 'cancel';
-    if (!mayReplace()) state.overwriteStamp = { gone: true };
+    if (!mayReplace()) state.overwriteStamp = { absent: true };
     return 'save';
   }
   if (state.fileStamp && sameStamp(state.fileStamp, now)) return 'save';
@@ -43049,6 +43801,7 @@ async function openVersions() {
 function savedClean(seq, bytes, asWere = bytes?.idsAsWere) {
   if (!asWere) state.idsSaved = true;
   const clean = state.editSeq === seq;
+  if (clean) state.onlyHere = 0;
   liveOutSaved(active, bytes, clean);
   xlPdfSaved(xlPdfPath(), seq);
   discardRecovery(active, seq); // (what the copy has is in the file now)
@@ -44247,6 +45000,7 @@ async function saveFront(saveAs, set, asked = saveAs) {
       : 'Project drawings save themselves: your markups go to the project as you make them. (Save As keeps a copy of your own.)';
     return false;
   }
+  if (!saveAs && !state.live && setOf() && setMine(setOf().root) && !setOver(setOf().root)) { $('#hint').textContent = 'You\'ve left this session, so this copy isn\'t saved into it. Enter it again from the Sessions panel. (Save As keeps a copy of your own.)'; return false; }
   keepTyped(); // (before what the save changes is looked at)
   if (state.live && !state.live.host && !saveAs) { $('#hint').textContent = `In a live session ${state.live.info.host} saves the PDF: your changes are already in the session. (Save As makes your own copy.)`; return false; }
   // What the save changes: markups need the author's leave to annotate; a form filled in, only to fill forms; its
@@ -44309,6 +45063,8 @@ async function saveFront(saveAs, set, asked = saveAs) {
       if (v === 'cancel') return false;
       if (v === 'copy') { saveAs = true; original ||= { path: onDisk }; }
     }
+    if (state.live?.host && state.live.info.set && !saveAs) return await setSave(tab, seq, bytes);
+    const aCopy = saveAs && state.live?.host && state.live.info.set; // (the host stays in the session's own)
     if (HOST || onDisk) {
       // The version on disk it may replace: the host checks the file is still that one at the moment
       // it writes (a sync can land in between), and refuses if not.
@@ -44316,6 +45072,7 @@ async function saveFront(saveAs, set, asked = saveAs) {
       const r = await setHost({ cmd: 'save', data: await toBase64(bytes), name: saveAs ? suggest() : state.fileName, path: saveAs ? null : state.fileHandle?.path || null, dir: state.fileHandle?.path?.replace(/[\\/][^\\/]*$/, '') || state.saveDir, ...expect, ...(saveAs ? keepMsg(original?.path) : {}) }); // (looked at now: the file can have been signed while this was made)
       if (!r) return false;
       // The host of a live session: that stays on its own PDF, which everyone is waiting for, so this is only a copy.
+      if (aCopy) { $('#hint').textContent = `Saved a copy as “${r.name}”. You're still in the session: Save puts everyone's changes in the session's own PDF.`; return true; }
       if (saveAs && hosted && pathKey(r.path) !== pathKey(hosted)) {
         if (asked) { $('#hint').textContent = `Saved a copy as “${r.name}”. You're still on “${baseName(hosted)}”, the live session's PDF: Save puts everyone's changes in that one.`; return true; }
         alert(`Your changes are in the copy “${r.name}”, but “${baseName(hosted)}”, the live session's PDF, isn't saved.\n\nThe others get their changes from that one, so the session can't be finished until it is: choose Save again, and save over it. If it can't be saved over (it was signed, say), leave the session for now and start a new one on the copy.`);
