@@ -929,7 +929,11 @@ const until = async (fn, ms = 15000) => { for (const t = Date.now(); Date.now() 
         pdf.items = pdf.items.filter((x) => x.id !== 'gp2'); window.planmark.addItemForTest({ ...pdf.items.find((x) => x.id === 'gp'), id: 'spare' }); window.planmark.deleteItemForTest('spare');
       });
       fs.copyFileSync(PDF, mine);
-      await page.B.evaluate((p) => { window.planmark.state.fileHandle = { path: p }; window.planmark.state.fileStamp = null; }, mine);
+      // (with its version, as when it's opened from there: a save over one that isn't known asks first)
+      await page.B.evaluate(async (p) => {
+        const { result } = await (await fetch('/__host', { method: 'POST', body: JSON.stringify({ cmd: 'fileInfo', path: p }) })).json();
+        Object.assign(window.planmark.state, { fileHandle: { path: p }, fileStamp: result });
+      }, mine);
       await cmd('B', 'save'); await until(() => page.B.evaluate(() => !window.planmark.state.dirty));
       await start('B', { fresh: false });
       await open('B', mine); await sessionsPanel('B');
