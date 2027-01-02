@@ -86,16 +86,57 @@ namespace PlanMark
                 Check("...can be saved after a restart", Run(h5, "recover", mine) == "yes, 1 offered");
                 Check("...and nothing else in that folder", Run(h5, "recover", beside) == "no, 1 offered");
 
-                var h6 = Home("damaged");
+                // Offered isn't reopened: looking at the list, Not now and Delete allow nothing.
+                var h6 = Home("not-reopened");
                 Run(h6, "edit", pdf, "pick");
-                var note = Directory.GetFiles(Path.Combine(h6, "local", "Recovery"), "*.json").Single();
-                foreach (var bad in new[] { "5", "{}", "{\"files\":7,\"shares\":{}}", "{\"files\":[1,null],\"shares\":[null,\"\",\"C:\\\\\",\"\\\\\\\\x\"]}" })
+                Check("the copy is only listed: its share stays closed", Run(h6, "list", pdf) == "no, 1 offered");
+                Check("the copy is deleted instead: still closed", Run(h6, "delete", pdf) == "no, 1 offered" && Run(h6, "recover", pdf) == "no, 0 offered");
+
+                // A note that isn't whole, or isn't this copy's: the copy is offered and opens, and nothing is allowed.
+                void Bad(string what, Action<string> spoil)
                 {
-                    var o = (JsonObject)JsonNode.Parse(File.ReadAllText(note));
-                    o["picked"] = JsonNode.Parse(bad);
-                    File.WriteAllText(note, o.ToJsonString());
-                    Check($"a damaged note ({bad}): the copy is still offered", Run(h6, "recover", pdf) == "no, 1 offered");
+                    var h = Home("bad-" + Guid.NewGuid().ToString("N"));
+                    Run(h, "edit", pdf, "pick");
+                    spoil(Path.Combine(h, "local"));
+                    Check($"{what}: the copy is offered, nothing is allowed", Run(h, "recover", pdf) == "no, 1 offered");
                 }
+                static string Note(string local) => Path.Combine(local, "Recovery", "one.json");
+                void BadNote(string what, Action<JsonObject> change) => Bad(what, local =>
+                {
+                    var o = (JsonObject)JsonNode.Parse(File.ReadAllText(Note(local)));
+                    change(o);
+                    File.WriteAllText(Note(local), o.ToJsonString());
+                });
+                foreach (var bad in new[] { "5", "null", "{}", "[]", "{\"note\":7,\"seal\":{}}", "{\"note\":\"{}\",\"seal\":\"00\"}" })
+                    BadNote($"a note that's {bad}", o => o["picked"] = JsonNode.Parse(bad));
+                Bad("a note with the same name in it twice", local =>
+                {
+                    var was = File.ReadAllText(Note(local));
+                    var now = was.Replace("\"picked\":{", "\"picked\":{\"note\":\"{}\",");
+                    if (now == was) throw new Exception("No note to spoil");
+                    File.WriteAllText(Note(local), now);
+                });
+                BadNote("another path in the copy", o => o["path"] = other);
+                BadNote("another share added", o => o["picked"]["note"] = ((string)o["picked"]["note"]).Replace("\"shares\":[", "\"shares\":[\"\\\\\\\\elsewhere\\\\x\","));
+                BadNote("no seal", o => ((JsonObject)o["picked"]).Remove("seal"));
+                Bad("another PDF in the copy", local => File.WriteAllText(Path.Combine(local, "Recovery", "one.pdf"), "something else"));
+                Bad("the copy under another id", local =>
+                {
+                    foreach (var x in new[] { ".json", ".pdf" }) File.Move(Path.Combine(local, "Recovery", "one" + x), Path.Combine(local, "Recovery", "two" + x));
+                });
+                Bad("the key gone", local => File.Delete(Path.Combine(local, "recovery-key")));
+                Bad("another key", local => File.WriteAllBytes(Path.Combine(local, "recovery-key"), new byte[32]));
+
+                // What a note may say at all, also with a seal: only its own file, and the shares of that.
+                var h7 = Home("says");
+                string Q(params string[] x) => new JsonArray(x.Select(y => (JsonNode)y).ToArray()).ToJsonString();
+                var sh = PathRules.ShareOf(pdf);
+                string Says(string files, string on) => Run(h7, "says", pdf, $"{{\"files\":{files},\"shares\":{on}}}");
+                Check("a note of its own file and share counts", Says(Q(pdf), Q(sh)) == "taken, yes");
+                Check("...not with another file", Says(Q(other), Q(sh)) == "refused, no");
+                Check("...not with a share that isn't the file's", Says(Q(pdf), Q(sh, @"\\elsewhere\x")) == "refused, no");
+                Check("...not with three files", Says(Q(pdf, pdf, other), Q(sh)) == "refused, no");
+                Check("...not with something else in it", Says("7", Q(sh)) == "refused, no" && Says(Q(pdf), "{}") == "refused, no" && Says("[null]", Q(sh)) == "refused, no");
             }
             finally
             {
@@ -125,8 +166,19 @@ namespace PlanMark
             else if (what == "look") Console.WriteLine(MaySave());
             else
             {
+                if (what == "says")
+                {
+                    Console.WriteLine($"{(PathRules.AllowAgain(pdf, (JsonObject)JsonNode.Parse(a[1])) ? "taken" : "refused")}, {MaySave()}");
+                    return 0;
+                }
                 var list = files.RecoveryList();
                 if (list.Any(r => r.Meta.ContainsKey("picked"))) { Console.WriteLine("the page is given the note"); return 1; }
+                foreach (var r in list)
+                {
+                    if (what == "delete") files.DeleteRecovery(r.Id);
+                    else if (what != "list") files.Reopened(r.Id, File.ReadAllBytes(r.Path)); // (as win/Resources.cs does when the page reads it)
+                }
+                if (what == "delete") files.DiscardRecoveryFromThisRun(); // (waits for it)
                 if (what == "recover-edit") { Copy(Meta()); Console.WriteLine(MaySave()); }
                 else Console.WriteLine($"{MaySave()}, {list.Count} offered");
             }

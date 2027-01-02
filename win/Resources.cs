@@ -16,11 +16,12 @@ static class Resources
         var path = Uri.UnescapeDataString(uri.AbsolutePath);
         if (path.StartsWith("/__file/"))
         {
-            var file = d.App.Tokens.Lookup(path["/__file/".Length..]);
+            var file = d.App.Tokens.Lookup(path["/__file/".Length..], out var read);
             byte[] data = null;
             // Read whole and let go at once, so the file is never held open (Windows would then
             // refuse to save over it, here or in other apps).
             if (file != null) try { data = ReadShared(file); } catch (Exception ex) { Log.Write($"Read {file}: {ex.Message}"); }
+            if (data != null) read?.Invoke(data);
             e.Response = data == null ? Status(env, 404, "Not Found")
                 : env.CreateWebResourceResponse(new MemoryStream(data, false), 200, "OK",
                     $"Content-Type: {Mime(file)}\r\nContent-Length: {data.Length}\r\nCache-Control: no-store");

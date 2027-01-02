@@ -410,7 +410,7 @@ static class Commands
                 {
                     var o = (JsonObject)r.Meta.DeepClone();
                     o["id"] = r.Id;
-                    o["token"] = app.Tokens.Register(r.Path);
+                    o["token"] = app.Tokens.Register(r.Path, bytes => app.Files.Reopened(r.Id, bytes)); // (listed isn't reopened: not now, or deleted)
                     return (JsonNode)o;
                 }).ToArray());
 

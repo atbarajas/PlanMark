@@ -304,15 +304,24 @@ sealed class AppHost : ApplicationContext
 // Files the page may read, by token: /__file/<token> serves the bytes.
 sealed class FileTokens
 {
-    readonly Dictionary<string, string> map = new();
-    public string Register(string path)
+    readonly Dictionary<string, (string Path, Action<byte[]> Read)> map = new();
+    // read: called with the bytes each time the page has read the file (a recovery copy being reopened).
+    public string Register(string path, Action<byte[]> read = null)
     {
         lock (map)
         {
             var t = Guid.NewGuid().ToString("N");
-            map[t] = path;
+            map[t] = (path, read);
             return t;
         }
     }
-    public string Lookup(string token) { lock (map) return map.TryGetValue(token, out var p) ? p : null; }
+    public string Lookup(string token, out Action<byte[]> read)
+    {
+        lock (map)
+        {
+            var known = map.TryGetValue(token, out var f);
+            read = known ? f.Read : null;
+            return known ? f.Path : null;
+        }
+    }
 }

@@ -157,13 +157,16 @@ sealed class FileSafety
         recoveryIds.Add(id); // (now: quitting while it's being written still deletes it)
         meta["pid"] = Environment.ProcessId; // whose copy it is: another PlanMark that's still running isn't "crashed"
         // What the user picked, kept for after a restart. Only the app says so: the page's own word isn't taken.
+        meta = (JsonObject)meta.DeepClone();
         meta.Remove("picked");
-        if (meta["path"] is JsonValue at && at.TryGetValue<string>(out var file) && PathRules.PickedNote(file) is JsonObject note) meta["picked"] = note;
-        var json = Encoding.UTF8.GetBytes(meta.ToJsonString());
+        var file = meta["path"] is JsonValue at && at.TryGetValue<string>(out var p) ? p : null;
+        var note = PathRules.PickedNote(file)?.ToJsonString();
         return Queue(() =>
         {
             byte[] data;
             try { data = Convert.FromBase64String(base64); } catch { throw new HostError("No data"); }
+            if (note != null && PickedSeal(id, file, note, data) is string seal) meta["picked"] = new JsonObject { ["note"] = note, ["seal"] = seal };
+            var json = Encoding.UTF8.GetBytes(meta.ToJsonString());
             Directory.CreateDirectory(Recovery);
             string pdf = Path.Combine(Recovery, id + ".pdf"), info = Path.Combine(Recovery, id + ".json");
             // A document's first copy: what it is goes first, so a stop between the two can't leave a PDF
@@ -172,6 +175,48 @@ sealed class FileSafety
             AtomicWrite(pdf, data);
             AtomicWrite(info, json);
         });
+    }
+
+    // The note of what was picked counts only as the app wrote it, and only for the copy it was written with: its
+    // id, its file and the PDF itself go into the seal, made with a key that stays in PlanMark's own folder. Null
+    // without a key: then there's no note, and the file is picked again by hand.
+    static string PickedSeal(string id, string path, string note, byte[] pdf)
+    {
+        if (SealKey() is not byte[] key) return null;
+        var what = JsonSerializer.Serialize(new[] { id, path, note, Convert.ToHexString(SHA256.HashData(pdf)) });
+        return Convert.ToHexString(HMACSHA256.HashData(key, Encoding.UTF8.GetBytes(what)));
+    }
+
+    static byte[] SealKey()
+    {
+        var file = Path.Combine(Paths.Local, "recovery-key");
+        try
+        {
+            for (var i = 0; i < 2; i++)
+            {
+                try { if (File.ReadAllBytes(file) is { Length: 32 } key) return key; } catch (FileNotFoundException) { } catch (DirectoryNotFoundException) { }
+                Directory.CreateDirectory(Paths.Local);
+                AtomicWrite(file, RandomNumberGenerator.GetBytes(32)); // (then read back: another PlanMark may have made one too)
+            }
+        }
+        catch { }
+        return null;
+    }
+
+    // The page has read a recovery copy to open it again: the file it's of can be saved as before the restart, also
+    // on a network share. Anything wrong with the note, and nothing is allowed by it; the copy opens all the same.
+    public void Reopened(string id, byte[] pdf)
+    {
+        try
+        {
+            var meta = (JsonObject)JsonNode.Parse(File.ReadAllText(Path.Combine(Recovery, SafeId(id) + ".json")));
+            if (meta["picked"] is not JsonObject picked) return;
+            string path = (string)meta["path"], note = (string)picked["note"], seal = (string)picked["seal"];
+            if (path == null || note == null || seal == null || PickedSeal(id, path, note, pdf) is not string mine) return;
+            if (!CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(mine), Encoding.UTF8.GetBytes(seal))) return;
+            PathRules.AllowAgain(path, (JsonObject)JsonNode.Parse(note));
+        }
+        catch (Exception e) { Log.Write($"Recovery note: {e.GetType().Name}"); }
     }
 
     // Written whole to a temporary file of its own and flushed to the disk, then renamed into place:
@@ -243,8 +288,7 @@ sealed class FileSafety
                     // A copy belonging to a PlanMark that's still running (not this one) isn't offered.
                     var pid = (int?)meta["pid"] ?? 0;
                     if (pid != 0 && pid != Environment.ProcessId && Alive(pid)) continue;
-                    PathRules.AllowAgain(meta["picked"] as JsonObject); // (its file can be saved again, also on a network share)
-                    meta.Remove("picked");
+                    meta.Remove("picked"); // (the app's own: see Reopened)
                     list.Add(new(id, pdf, meta));
                 }
             }

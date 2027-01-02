@@ -18,7 +18,8 @@ namespace PlanMark;
 //  • a file or folder the user picked (Open and Save dialogs, Explorer, dropped files, Open Recent,
 //    folder pickers) is always fine, and so is anything in a folder they picked; a folder to list must
 //    be one they picked (folders picked are remembered, as a batch job's or the Search folder is);
-//  • a file with a recovery copy is remembered with the copy, so it can be saved after a restart.
+//  • a picked file with a recovery copy is remembered with the copy: once that's reopened after a restart, it's picked
+//    again.
 static class PathRules
 {
     static readonly HashSet<string> picked = new(StringComparer.OrdinalIgnoreCase);
@@ -228,9 +229,9 @@ static class PathRules
     }
 
     // A recovery copy's note of what the user picked, for after a restart: the file it's of is theirs to
-    // save then too (see AllowAgain). The app writes it, never the page, and only for a file picked since the
-    // start, or on a share something was picked on. From what's remembered: nothing on disk or the network is
-    // touched, so a server that's gone can't hold up the copy. Null if there's nothing to note.
+    // save then too (see AllowAgain, and FileSafety: PickedSeal). Only for a file picked since the start, or on a
+    // share something was picked on. From what's remembered: nothing on disk or the network is touched, so a
+    // server that's gone can't hold up the copy. Null if there's nothing to note.
     public static JsonObject PickedNote(string path)
     {
         var f = Form(path);
@@ -253,20 +254,26 @@ static class PathRules
         };
     }
 
-    // The copy is offered after a restart: what its note says was picked counts as picked again. (Nothing is
-    // touched here either: each path is judged by its real place when it's used, as always.)
-    public static void AllowAgain(JsonObject note)
+    // The copy was reopened after a restart: what its note says was picked counts as picked again. All of it must
+    // fit the copy's own path (that file, its real place, and the shares of those two), or none of it counts.
+    // (Nothing is touched here either: a path is judged by its real place when it's used, as always.)
+    public static bool AllowAgain(string path, JsonObject note)
     {
-        static List<string> Strings(JsonNode n) => n is JsonArray a ? a.Select(x => x is JsonValue v && v.TryGetValue<string>(out var t) ? t : null).Where(x => x != null).ToList() : new();
-        var files = Strings(note?["files"]).Select(Form).Where(f => f != null).ToList();
-        var on = Strings(note?["shares"]).Where(x => string.Equals(ShareOf(x), x, StringComparison.OrdinalIgnoreCase)).ToList();
+        var f = Form(path);
+        if (f == null || note["files"] is not JsonArray fs || note["shares"] is not JsonArray ss || fs.Count > 2) return false;
+        var files = fs.Select(x => Form((string)x)).ToList();
+        var on = ss.Select(x => (string)x).ToList();
+        if (files.Contains(null) || (files.Count > 0 && !string.Equals(files[0], f, StringComparison.OrdinalIgnoreCase))) return false;
+        var fits = files.Append(f).Select(ShareOf).Where(x => x != null).ToList();
+        if (on.Any(x => x == null || !fits.Contains(x, StringComparer.OrdinalIgnoreCase))) return false;
         lock (gate)
         {
             Load();
-            foreach (var f in files) picked.Add(f);
+            foreach (var x in files) picked.Add(x);
             if (files.Count > 0) realPlace[files[0]] = files[^1];
             foreach (var sh in on) shares.Add(sh);
         }
+        return true;
     }
 
     static bool Under(string f, string dir)
