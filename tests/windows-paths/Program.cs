@@ -44,6 +44,12 @@ namespace PlanMark
                 Check("a file on a share nothing was picked on isn't looked at", !PathRules.SameFile(here, there));
                 Check("...but by its own name it's still known", PathRules.SameFile(there, there));
 
+                // An address nobody has (192.0.2.1 is kept free for examples): only looking for it takes Windows seconds.
+                static bool AtOnce(Func<bool> f) { var t = Stopwatch.StartNew(); var r = f(); Console.WriteLine($"       ({t.ElapsedMilliseconds} ms)"); return r && t.ElapsedMilliseconds < 500; }
+                Check("a server nothing was picked on is never looked for: the window's folder", AtOnce(() => PathRules.StartFolder(@"\\192.0.2.1\jobs\plans") == null));
+                Check("...nor the top of its share", AtOnce(() => PathRules.StartFolder(@"\\192.0.2.1\tops") == null));
+                Check("...nor to compare a file", AtOnce(() => !PathRules.SameFile(here, @"\\192.0.2.1\files\plan.pdf")));
+
                 drive = "ZYXWVUTSRQPONM".Select(c => c + ":").First(d => !Directory.Exists(d + @"\") && !DriveInfo.GetDrives().Any(x => x.Name.StartsWith(d)));
                 Subst(drive, local);
                 Check("the same file by another drive letter, both ways", PathRules.SameFile(drive + @"\plan.pdf", here) && PathRules.SameFile(here, drive + @"\plan.pdf"));
