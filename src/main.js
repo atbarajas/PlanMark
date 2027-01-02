@@ -1045,7 +1045,7 @@ async function openBytesNow(bytes, name, handle, opts = {}) {
     Object.assign(state, {
       readOnly: res.readOnly, crypt: res.crypt, idsGiven: res.renamed.size ? res.renamed : null, idsSaved: false, hadRepeats: res.idsGiven, fileName: name, fileHandle: handle, saveDir, fileStamp: null, diskSeen: null,
       items: loadedItems(res.items.map(normalizeItem)), sel: null, draft: null, calloutFlow: null, countFlow: null, calibrating: null,
-      layers: [], layerKeys: null, activeLayer: '', ocConfig: null, removedLayers: [], renamedLayers: [], layerStates: [], layerStateCur: '', layerStatesTouched: false,
+      layers: [], layersAtOpen: null, layerKeys: null, activeLayer: '', ocConfig: null, removedLayers: [], renamedLayers: [], layerStates: [], layerStateCur: '', layerStatesTouched: false,
       bookmarks: [], pageLabels: null, outlineDirty: false, labelsDirty: false, columns: mergeColumns(res.columns), formValues: {}, foreign: [], fsel: null, payItems: res.payItems || [], payItemsDirty: false, estimate: res.estimate || null, estimateDirty: false,
       assemblies: res.assemblies || [],
       looks: res.looks || null, // (its text boxes' kept drawings, for fonts not on this computer: pdfio.js rememberLook)
@@ -1082,9 +1082,12 @@ async function openBytesNow(bytes, name, handle, opts = {}) {
     // Signed files are never rewritten (that would break the signatures): saves are added at the end.
     state.sigs = saveDir === null ? await readSignatures(asOnDisk, cryptPw(res.crypt)) : [];
     computeSigLock();
+    // (not noted, as in a copy an older version made: it may have anything)
+    state.notAllowed = (opts.recovered || opts.edited) && state.sigLock?.p < 3 ? opts.recovered?.notAllowed || opts.notAllowed || ['contents'] : [];
     renderSigs(); // (also with none: the panel may be open)
     syncPins();
     state.itemsAtOpen = JSON.stringify(state.items);
+    state.listsAtOpen = listsOf(state);
     state.planAtOpen = state.planChanges;
     state.pinsAtOpen = state.pinLog;
     if (!saveDir) checkPayDataOnOpen(); // (not an image just made into a PDF)
@@ -1191,6 +1194,37 @@ function updateSigLockBadge() {
 // Markups, or the plan changes or pin list kept with them, changed since the file was opened (signing re-opens it).
 const planChanged = () => state.planAtOpen !== state.planChanges && JSON.stringify(state.planAtOpen) !== JSON.stringify(state.planChanges);
 const markupsChanged = () => state.itemsAtOpen !== undefined && (planChanged() || state.pinsAtOpen !== state.pinLog || JSON.stringify(state.items) !== state.itemsAtOpen);
+// What else is kept with the document itself and was changed since then, by name: a certification for form fill-in
+// doesn't allow these either. Not how the Markups List is sorted or which layers show: a save just leaves those out.
+const LISTS = {
+  'pay items': (d) => d.payItems || [], 'pay estimate': (d) => d.estimate || null, columns: (d) => d.columns || [],
+  bookmarks: (d) => (d.outlineDirty ? d.bookmarks : null), 'page labels': (d) => (d.labelsDirty ? d.pageLabels : null),
+  'stitched view': (d) => d.stitch || null, layers: (d) => [d.layersAtOpen && d.layersAtOpen !== layerFacts(d) ? layerFacts(d) : null, layersSwapped(d), d.layerStatesTouched ? d.layerStates : null],
+};
+// What a save writes of the layers, but for which ones show. Kept as it was before the first change to them
+// (layersChange): they're read only after a PDF has opened, and each markup's layer is listed by itself.
+const layerFacts = (d) => JSON.stringify(d.layers.map((l) => [l.name, !!l.locked, ...['print', 'export'].map((k) => (l.mixed?.[k] ? 'mixed' : l[k] !== false))]).sort());
+// Layers now under a name another one had: two that swapped names, or a new one with a deleted one's name. The names
+// are all as they were (layerFacts), but not on the same parts of the drawing. Renamed and back again is no change.
+const layersSwapped = (d) => {
+  const was = new Map(); // (the name now → the name it had)
+  for (const [from, to] of d.renamedLayers || []) { const first = was.get(from) ?? from; was.delete(from); was.set(to, first); }
+  return d.layers.map((l) => l.name).filter((n) => (was.has(n) && was.get(n) !== n) || d.removedLayers?.includes(n)).map((n) => [n, was.get(n) ?? n]).sort();
+};
+const layersChange = () => { state.layersAtOpen ??= layerFacts(state); };
+const listsOf = (d) => Object.fromEntries(Object.entries(LISTS).map(([k, f]) => [k, JSON.stringify(f(d) ?? null)]));
+const listsChanged = (d = state) => { const now = listsOf(d); return d.listsAtOpen ? Object.keys(LISTS).filter((k) => now[k] !== d.listsAtOpen[k]) : []; };
+// What a PDF has now that its signature doesn't allow, by name. A recovery copy, and a PDF brought over from another
+// window with unsaved changes, already have that in what they opened with: it's noted with them (notAllowed).
+const beyondForm = (d = state) => (d.sigLock?.p < 3 ? [...new Set([...(d.notAllowed || []), ...(withDoc(d, markupsChanged) ? ['markups'] : []), ...listsChanged(d)])] : []);
+// Said before a signature is added to a PDF that only allows that and its form.
+function onlyForm(then) {
+  if (state.sigLock?.p !== 2) return true;
+  const what = listText(beyondForm());
+  if (what) alert(`This PDF allows only form fill-in and signing, but its ${what} changed too. Undo that (or close without saving and reopen), then ${then}.`);
+  return !what;
+}
+const listText = (l) => (l.length > 1 ? `${l.slice(0, -1).join(', ')} and ${l.at(-1)}` : l[0] || '');
 // Markups that came with one id each got their own on opening (idsGiven: ownIds in pdfio.js). In a PDF whose
 // markups may not be changed (its author's permissions, or a certification), a save of something else, such as
 // its form filled in, leaves them as the file has them: new ids would be a change to markups. Given again, the
@@ -16358,6 +16392,7 @@ function trimRunsEnd(runs) {
 }
 
 function finishEdit() {
+  keepTyped(); // (a form field being typed in)
   if (!state.editing) { $('#tfmt').hidden = true; putAwayStrayEditors(); return; }
   // Another document's note (split view: the other side's refit or page sync runs with that document
   // in front for a moment): it's finished in its own document, not looked for in this one.
@@ -30398,6 +30433,13 @@ function renderFormLayer(pv) {
 
 function setFormValue(pv, key, el) {
   begin();
+  putFormValue(pv, key, el);
+  commit();
+  for (const p of state.pages) { p.formKey = ''; renderFormLayer(p); }
+  renderTable();
+}
+function putFormValue(pv, key, el) {
+  if (isTypingField(el)) typedKept.set(el, el.value);
   if (key.startsWith('w:')) {
     const w = pv.widgets[+key.slice(2)];
     if (w.kind === 'checkbox') state.formValues[w.name] = el.checked ? w.on : '';
@@ -30412,10 +30454,29 @@ function setFormValue(pv, key, el) {
     } else if (it.ftype === 'checkbox') { if (el.checked) it.value = true; else delete it.value; }
     else if (el.value) it.value = el.value; else delete it.value;
   }
-  commit();
-  for (const p of state.pages) { p.formKey = ''; renderFormLayer(p); }
-  renderTable();
 }
+
+// What's being typed in a form field goes into the document when the field is left ('change'). Saving, signing,
+// printing, closing or a recovery copy doesn't wait for that: it goes in first (see finishEdit), and the field
+// keeps the cursor. Until then the document counts as changed, so closing or quitting asks.
+const typedKept = new WeakMap(); // field → what it said when its words last went in
+const isTypingField = (el) => !!el?.matches?.('.formlayer textarea[data-key], .formlayer input[data-key]:not([type=checkbox]):not([type=radio])');
+const typedNew = (el) => isTypingField(el) && el.value !== (typedKept.get(el) ?? el.defaultValue);
+function keepTyped(el = document.activeElement) {
+  if (!typedNew(el)) return;
+  const pv = state.pages.find((p) => p.formEl?.contains(el)); // (only this document's own fields)
+  if (!pv) return;
+  if (!pending) { setFormValue(pv, el.dataset.key, el); return; }
+  putFormValue(pv, el.dataset.key, el); // (another edit's step is open: the words are part of it)
+  markDirty();
+}
+onViewers('input', (e) => {
+  if (!typedNew(e.target) || !state.pages.some((p) => p.formEl?.contains(e.target))) return;
+  if (!state.dirty) { markDirty(); return; }
+  state.editSeq = (state.editSeq || 0) + 1; // (a save under way doesn't have this yet)
+  state.lastEditAt = Date.now();
+});
+onViewers('focusout', (e) => keepTyped(e.target)); // (typed back to what it was: no 'change' then)
 
 // Signed, or not open for signing: locked, or already signed by hand (ink in the page, not a digital signature).
 const sigSigned = (name) => !!state.sigs?.some((g) => g.name === name && (g.signed || g.locked || g.inked));
@@ -33573,6 +33634,7 @@ $('#lyNew').onclick = () => {
   if (!state.pdf) return;
   const name = newLayerName();
   if (!name) return;
+  layersChange();
   state.layers.push({ name, visible: true, content: false });
   state.activeLayer = name;
   markDirty(true);
@@ -33638,6 +33700,7 @@ $('#lyList').onclick = (e) => {
     begin();
     for (const it of state.items) if (it.layer === L.name) it.layer = name;
     commit();
+    layersChange();
     (state.renamedLayers ||= []).push([L.name, name]); // renamed in place in the PDF on save
     if (state.activeLayer === L.name) state.activeLayer = name;
     L.name = name;
@@ -33650,6 +33713,7 @@ $('#lyList').onclick = (e) => {
     begin();
     for (const it of state.items) if (it.layer === L.name) putOnLayer(it, '');
     commit();
+    layersChange();
     state.layers = state.layers.filter((l) => l !== L);
     (state.removedLayers ||= []).push(L.name);
     if (state.activeLayer === L.name) state.activeLayer = '';
@@ -33677,6 +33741,7 @@ $('#lyList').addEventListener('change', (e) => {
   const li = e.target.closest('li[data-layer]');
   if (!opt || !li) return;
   const names = layerSel.has(li.dataset.layer) && layerSel.size > 1 ? [...layerSel] : [li.dataset.layer];
+  layersChange();
   for (const L of state.layers) if (names.includes(L.name)) setLayer(L, opt, e.target.checked);
   if (opt === 'locked' && e.target.checked) {
     if (names.includes(state.activeLayer)) state.activeLayer = '';
@@ -33755,6 +33820,7 @@ function setItemLayer(it, name) {
   if (name === '__new') {
     name = newLayerName();
     if (!name) { renderProps(); return; }
+    layersChange();
     state.layers.push({ name, visible: true, content: false });
   }
   begin();
@@ -37796,10 +37862,10 @@ $('#cmpList').onclick = (e) => {
 const DOC_KEYS = [
   'pdf', 'baseBytes', 'readOnly', 'fileName', 'fileHandle', 'pages', 'zoom', 'items', 'sel', 'draft',
   'calloutFlow', 'countFlow', 'calibrating', 'cutoutFor', 'cloudFor', 'compare', 'align', 'flatCounts', 'textEdit',
-  'currentPage', 'dirty', 'layers', 'layerKeys', 'activeLayer', 'ocConfig', 'removedLayers', 'renamedLayers', 'layerStates', 'layerStateCur', 'layerStatesTouched',
+  'currentPage', 'dirty', 'layers', 'layersAtOpen', 'layerKeys', 'activeLayer', 'ocConfig', 'removedLayers', 'renamedLayers', 'layerStates', 'layerStateCur', 'layerStatesTouched',
   'bookmarks', 'pageLabels', 'outlineDirty', 'labelsDirty', 'columns', 'formValues', 'foreign', 'fsel',
   'crypt', 'fileStamp', 'editSeq', 'autoSeq', 'lastEditAt', 'diskSeen', 'saveDir', 'sigs', 'diskBytes', 'asOpened', 'viewMode', 'fit',
-  'native', 'ocDefault', 'taking', 'sigLock', 'itemsAtOpen', 'idsGiven', 'idsSaved', 'hadRepeats', 'planAtOpen', 'pinsAtOpen', 'live', 'liveRemote', 'liveLeft', 'project', 'listView', 'stitch', 'takeEdits', 'looks',
+  'native', 'ocDefault', 'taking', 'sigLock', 'itemsAtOpen', 'listsAtOpen', 'notAllowed', 'idsGiven', 'idsSaved', 'hadRepeats', 'planAtOpen', 'pinsAtOpen', 'live', 'liveRemote', 'liveLeft', 'project', 'listView', 'stitch', 'takeEdits', 'looks',
   'planChanges', // (its plan changes: see planchange.js)
   'pinLog', // (its RFIs, submittals and change orders, when it isn't a set's: see pins.js)
   // Each PDF's own pay items, estimate and assemblies (2026-12-14: they weren't parked, so with two PDFs
@@ -37816,10 +37882,10 @@ const blankDoc = () => ({
   pdf: null, baseBytes: null, readOnly: false, fileName: '', fileHandle: null, pages: [], zoom: 1, items: [],
   sel: null, draft: null, calloutFlow: null, countFlow: null, calibrating: null, cutoutFor: null, cloudFor: null, compare: null,
   align: null, flatCounts: {}, textEdit: null, currentPage: 0, dirty: false,
-  layers: [], layerKeys: null, activeLayer: '', ocConfig: null, removedLayers: [], renamedLayers: [], layerStates: [], layerStateCur: '', layerStatesTouched: false,
+  layers: [], layersAtOpen: null, layerKeys: null, activeLayer: '', ocConfig: null, removedLayers: [], renamedLayers: [], layerStates: [], layerStateCur: '', layerStatesTouched: false,
   bookmarks: [], pageLabels: null, outlineDirty: false, labelsDirty: false, columns: [], formValues: {}, foreign: [], fsel: null,
   crypt: null, fileStamp: null, editSeq: 0, autoSeq: 0, lastEditAt: 0, diskSeen: null, saveDir: null, sigs: [], diskBytes: null, asOpened: null,
-  viewMode: openViewMode(), fit: null, native: null, ocDefault: null, taking: [], sigLock: null, itemsAtOpen: undefined, idsGiven: null, idsSaved: false, hadRepeats: false, planAtOpen: undefined, pinsAtOpen: undefined, takeEdits: null, looks: null,
+  viewMode: openViewMode(), fit: null, native: null, ocDefault: null, taking: [], sigLock: null, itemsAtOpen: undefined, listsAtOpen: null, notAllowed: [], idsGiven: null, idsSaved: false, hadRepeats: false, planAtOpen: undefined, pinsAtOpen: undefined, takeEdits: null, looks: null,
   payItems: [], payItemsDirty: false, estimate: null, estimateDirty: false, assemblies: [], planChanges: null, pinLog: null,
   multi: null, csel: null, textSel: null, overwriteStamp: null,
   saveAsName: '', saveAsFor: null,
@@ -37920,6 +37986,7 @@ function settleView() {
 }
 // Ends anything in progress (typing, drawing, aligning) before leaving a document.
 function quiesce() {
+  if (document.activeElement?.closest('.formlayer')) document.activeElement.blur(); // (its words go into this document, not the next one)
   settleView();
   endFlows();
   clearTextSel();
@@ -38319,6 +38386,8 @@ let tabDragEnded = 0;
 // window `to` names. The Mac app answers null when there was nowhere to put it.
 async function sendTab(s, where) {
   if (!HOST || !get(s, 'pdf')) return false;
+  // (The app answers once the other window has opened it: "stayed" if it couldn't, or its password wasn't entered.
+  // Until then it stays open here, with its recovery copy.)
   // A typing box left behind there: brought to the front so its words go in, and they travel with it.
   if (s !== active && hasStrayEditor(s)) { switchTo(s); if (active !== s) return false; }
   if (s === active) quiesce();
@@ -38330,10 +38399,12 @@ async function sendTab(s, where) {
   docJobStart('Moving…');
   busy('Moving to another window…');
   let r;
+  const seq = d.editSeq;
   try {
     // Unsaved changes travel with it, markups and all; a saved file is simply opened again.
-    if (d.dirty || !path) Object.assign(msg, { data: await toBase64(await fileBytes(d, null, undefined, { breaks: true })), dirty: !!d.dirty, stamp: d.fileStamp || null });
-    r = await setHost(msg);
+    if (d.dirty || !path) Object.assign(msg, { notAllowed: beyondForm(d), data: await toBase64(await fileBytes(d, null, undefined, { breaks: true })), dirty: !!d.dirty, stamp: d.fileStamp || null });
+    const kept = new Promise((done) => { busy('Moving to another window…', () => done('stayed'), 'Keep it here'); });
+    r = await Promise.race([setHost(msg), kept]);
   } catch (err) {
     alert(`Couldn't move “${d.fileName}” to another window.\n\n${err.message || err}`);
     return false;
@@ -38342,6 +38413,7 @@ async function sendTab(s, where) {
     busy('');
   }
   if (!r) return false;
+  if (r === 'stayed' || d.editSeq !== seq) { $('#hint').textContent = `“${d.fileName}” is still open here: it wasn't moved.`; return false; }
   if (d.dirty) discardRecovery(s); // the other window keeps its own recovery copy
   d.dirty = false;
   closeTab(s);
@@ -41632,24 +41704,49 @@ async function fetchHostFile({ token }) {
 function openFromHost(f) {
   // (after a rendering benchmark under way: opening a tab would take the window from it)
   return wnTrack((benchRun ? benchRun.done : Promise.resolve()).then(() => openFromHostNow(f)).then(
-    () => { if (f.path) reopenSettled(f.path, !!findOpen(f.path)); },
+    (opened) => { if (f.path) reopenSettled(f.path, !!findOpen(f.path)); return opened; },
     (err) => { if (f.path) reopenSettled(f.path, false); throw err; },
   ));
 }
+// Resolves to whether it's open here now: a tab moved from another window stays there until it is.
 async function openFromHostNow(f) {
   // A set file opened from Finder goes to the Sets panel instead of a tab.
   if (f.path && new RegExp(`\\.(${SET_EXT}|${BEX_EXT})$`, 'i').test(f.path)) {
     showLeftTab('sets');
     try { await loadSet(f.path); } catch (err) { alert(err.message); }
-    return;
+    return true;
   }
   const twice = f.dirty && f.path && findOpen(f.path);
-  await openBytes(await fetchHostFile(f), f.name, f.path ? { path: f.path } : null, { keepBoth: !!f.dirty, edited: !!f.dirty });
+  const bytes = await fetchHostFile(f);
+  const copy = f.dirty ? await copyOfMoved(f, bytes) : null;
+  if (f.dirty && !copy) { // (without one here, the one where it came from must stay, and so must the tab)
+    setTimeout(() => alert(`“${f.name}” wasn't moved here: a recovery copy of it couldn't be written. Check that there's room on this disk.\n\nIt's still open in the window it came from.`));
+    return false;
+  }
+  let session = null;
+  try {
+    ({ session } = await openBytes(bytes, f.name, f.path ? { path: f.path } : null, { keepBoth: !!f.dirty, edited: !!f.dirty, notAllowed: f.notAllowed }));
+  } finally {
+    if (copy && session) Object.assign(session, { recoverId: copy, hasCopy: true });
+    else if (copy) setHost({ cmd: 'recoveryDelete', id: copy }).catch(() => {}); // (it's still open where it came from)
+  }
   if (twice) $('#hint').textContent = `“${f.name}” was open here already: the one brought over, with its unsaved changes, is the new tab.`;
   // A tab moved here from another window with its unsaved changes.
   if (f.dirty && state.pdf && state.fileName === f.name) {
     if (f.stamp) state.fileStamp = f.stamp; // the file as it was when first opened, to spot outside changes
     markDirty(true);
+  }
+  return !!session;
+}
+// A moved tab's unsaved changes, in the recovery folder from the start: the window it came from deletes its own copy
+// once it's open here. Its id there, or null if it couldn't be written.
+async function copyOfMoved(f, bytes) {
+  const id = `moved-${crypto.randomUUID()}`;
+  const meta = { name: f.name, path: f.path || null, stamp: f.stamp || null, savedAt: Date.now() };
+  if (f.notAllowed) Object.assign(meta, { notAllowed: f.notAllowed, notAllowedIn: await sha256Hex(bytes) });
+  try { await setHost({ cmd: 'recoverySave', id, data: await toBase64(bytes), meta }); return id; } catch {
+    setHost({ cmd: 'recoveryDelete', id }).catch(() => {}); // (what there is of it)
+    return null;
   }
 }
 
@@ -41757,10 +41854,12 @@ const asAllowed = (d, bytes, markups, breaks) => (d.asOpened && !d.crypt.owner &
   ? withMarkupsKept(d.asOpened.bytes, bytes, cryptPw(d.crypt), { pages: d.asOpened.base !== d.baseBytes, breaks }) : bytes);
 // (breaks: also markup changes its signatures don't allow: a copy the person agreed to, or a recovery copy)
 const fileBytes = async (d = state, pace = null, set = dset, { breaks = false } = {}) => {
+  if (!breaks && d.sigLock?.p < 3 && d.notAllowed?.length) throw new Error(`This PDF is ${sigLockText(d.sigLock)}, and has other changes that would break the signature. Save As makes a separate copy.`);
   const markups = d.itemsAtOpen === undefined ? undefined : withDoc(d, markupsChanged); // (as they are now: the build takes a while)
+  const lists = d.listsAtOpen ? listsChanged(d).length > 0 : undefined;
   const bytes = await (pace ? buildPdfGently(d, pace, set) : buildPdf(d, set));
   // signed: add the changes after the signatures; (what pay data went in comes along: see payBuiltOk)
-  const out = d.diskBytes ? await appendChanges(d.diskBytes, bytes, cryptPw(d.crypt), { markups, breaks, pages: !!d.asOpened && d.asOpened.base !== d.baseBytes }) : d.crypt ? await encryptPdf(await asAllowed(d, bytes, markups, breaks), d.crypt, pace) : bytes;
+  const out = d.diskBytes ? await appendChanges(d.diskBytes, bytes, cryptPw(d.crypt), { markups, lists, breaks, pages: !!d.asOpened && d.asOpened.base !== d.baseBytes }) : d.crypt ? await encryptPdf(await asAllowed(d, bytes, markups, breaks), d.crypt, pace) : bytes;
   if (out !== bytes && bytes.payWritten) out.payWritten = bytes.payWritten;
   out.idsAsWere = !!bytes.idsAsWere;
   return out;
@@ -41958,14 +42057,18 @@ async function makeRecoveryCopy(s, latest) {
     for (const until = Date.now() + COPY.gap; midStroke() && Date.now() < until;) await sleep(50);
     await takeJob; // (other apps' markups being taken out of the PDF just now)
     if (!wanted() || jobUnderWay(s)) return; // (the next round looks again)
+    if (s === active && !pending) keepTyped();
     const now = docOf(s);
     const seq = now.editSeq;
     const at = Date.now();
     const meta = { name: now.fileName, path: now.fileHandle?.path || null, stamp: now.fileStamp || null, savedAt: at };
-    const bytes = await fileBytes(captureDoc(now), pace, undefined, { breaks: true });
+    const doc = captureDoc(now);
+    meta.notAllowed = beyondForm(doc);
+    const bytes = await fileBytes(doc, pace, undefined, { breaks: true });
     while (wanted() && !autosaveMoment() && Date.now() < latest) await sleep(250);
     if (!wanted()) return;
     const data = await toBase64(bytes);
+    if (doc.sigLock?.p < 3) meta.notAllowedIn = await sha256Hex(bytes); // (which PDF that's said of: see offerRecovery)
     if (!wanted()) return;
     await setHost({ cmd: 'recoverySave', id: recoverId(s), data, meta });
     // (and if it was saved or closed while the copy was being written, the copy goes again)
@@ -42017,6 +42120,9 @@ async function offerRecovery() {
     const name = r.name || 'Recovered.pdf';
     try {
       const bytes = await fetchHostFile(r);
+      // The PDF and what's noted with it are two files. If PlanMark stopped after it had written only the first,
+      // the note is an older copy's: what this one has that its signature doesn't allow isn't known then.
+      if (r.notAllowed && (!r.notAllowedIn || await sha256Hex(bytes) !== r.notAllowedIn)) delete r.notAllowed;
       // The file is open already (PlanMark was opened by double-clicking it): the recovered copy opens
       // beside it, rather than being skipped, so the unsaved changes aren't lost.
       const res = await openBytes(bytes, name, r.path ? { path: r.path } : null, { keepBoth: true, recovered: r });
@@ -42118,7 +42224,7 @@ async function savedSigned(bytes, tab = active) {
     // these bytes). Written wherever it lives by then (it may have come to the front meanwhile).
     const sigs = await readSignatures(bytes, cryptPw(get(tab, 'crypt')));
     const d = tab === active ? state : tab;
-    Object.assign(d, { diskBytes: bytes, sigs, sigLock: sigLockOf(sigs), itemsAtOpen: JSON.stringify(d.items), planAtOpen: d.planChanges, pinsAtOpen: d.pinLog });
+    Object.assign(d, { diskBytes: bytes, sigs, sigLock: sigLockOf(sigs), itemsAtOpen: JSON.stringify(d.items), listsAtOpen: listsOf(d), notAllowed: [], planAtOpen: d.planChanges, pinsAtOpen: d.pinLog });
     if (tab === active) { updateSigLockBadge(); renderSigs(); checkSignatures(active); }
     return;
   }
@@ -42126,6 +42232,8 @@ async function savedSigned(bytes, tab = active) {
   state.sigs = await readSignatures(bytes, cryptPw(state.crypt));
   computeSigLock();
   state.itemsAtOpen = JSON.stringify(state.items);
+  state.listsAtOpen = listsOf(state);
+  state.notAllowed = [];
   state.planAtOpen = state.planChanges;
   state.pinsAtOpen = state.pinLog;
   renderSigs();
@@ -42653,7 +42761,7 @@ async function signDialog(page, rect, field = null) {
   setTool('select');
   if (!(await allowed('sign'))) return;
   if (state.sigLock && !field) { alert(`This PDF is ${sigLockText(state.sigLock)}, so new signature fields can't be added.\n\nSign in one of its empty signature fields (Signatures panel › Sign here…).`); return; }
-  if (state.sigLock?.p === 2 && markupsChanged()) { alert('This PDF allows only form fill-in and signing, and markups were changed. Undo them (or close without saving and reopen), then sign.'); return; }
+  if (!onlyForm('sign')) return;
   if (!HOST && !state.fileHandle?.path) { alert('Save the PDF first, then sign it.'); return; }
   const last = store.get('signLast', {});
   try { await loadIds(last.id); } catch (err) { alert(`Signing needs the PlanMark app (Mac or Windows).\n\n${err.message}`); return; }
@@ -43026,7 +43134,7 @@ async function docTimestampDialog() {
   const tab = active; // the PDF that's time stamped, whatever comes to the front meanwhile
   setTool('select');
   if (!(await allowed('sign'))) return;
-  if (state.sigLock?.p === 2 && markupsChanged()) { alert('This PDF allows only form fill-in and signing, and markups were changed. Undo them (or close without saving and reopen), then time stamp it.'); return; }
+  if (!onlyForm('time stamp it')) return;
   if (!HOST && !state.fileHandle?.path) { alert('Save the PDF first, then time stamp it.'); return; }
   const set = copyOfSet();
   const last = store.get('signLast', {});
@@ -43226,6 +43334,7 @@ async function saveFront(saveAs, set) {
       : 'Project drawings save themselves: your markups go to the project as you make them. (Save As keeps a copy of your own.)';
     return false;
   }
+  keepTyped(); // (before what the save changes is looked at)
   if (state.live && !state.live.host && !saveAs) { $('#hint').textContent = `In a live session ${state.live.info.host} saves the PDF: your changes are already in the session. (Save As makes your own copy.)`; return false; }
   // What the save changes: markups need the author's leave to annotate; a form filled in, only to fill forms; its
   // pages by themselves, only to change those.
@@ -43234,10 +43343,15 @@ async function saveFront(saveAs, set) {
   if (!wordsAllIn()) { $('#hint').textContent = WORDS_WAITING; return false; } // (nothing saved without them)
   endFlows();
   const lk = state.sigLock;
-  if (lk && (lk.p === 1 || (lk.p === 2 && markupsChanged()))) {
-    const what = lk.p === 1 ? 'no changes' : 'no markup changes';
-    if (!saveAs) { alert(`This PDF is ${sigLockText(lk)}, so ${what} can be saved into it: that would break the signature.\n\nSave As makes a separate copy instead.`); return false; }
+  const more = lk?.p === 2 ? beyondForm() : [];
+  const marks = more.includes('markups');
+  const lists = marks ? '' : listText(more);
+  let original = null; // (the signed PDF a copy must not replace)
+  if (lk && (lk.p === 1 || marks || lists)) {
+    const what = lk.p === 1 ? 'no changes can' : lists ? `changes to its ${lists} can't` : 'no markup changes can';
+    if (!saveAs) { alert(`This PDF is ${sigLockText(lk)}, so ${what} be saved into it: that would break the signature.\n\nSave As makes a separate copy instead.${!lists ? '' : state.notAllowed.length ? ' To save only its form, open the signed PDF again and fill it in there.' : ' To save only its form, undo those changes first.'}`); return false; }
     if (!confirm(`This PDF is ${sigLockText(lk)}.\n\nThe copy will still hold the signature, but readers will show it as changed after signing. Save the copy anyway?`)) return false;
+    original = state.fileHandle;
   }
   if (!payDataSaveOk(saveAs)) return false;
   const pendingRedactions = state.items.filter((it) => it.type === 'redact').length;
@@ -43258,7 +43372,7 @@ async function saveFront(saveAs, set) {
   const tab = active; // the document being saved: nothing may switch it away while this runs
   // (a redacted PDF is offered a name of its own; not once the redaction is undone or the pages change again)
   const redacted = saveAs && state.saveAsName && state.saveAsFor === state.baseBytes;
-  const suggest = redacted ? state.saveAsName : state.fileName;
+  const suggest = redacted ? state.saveAsName : original ? state.fileName.replace(/(\.pdf)?$/i, ' - copy.pdf') : state.fileName;
   busy('Saving…');
   try {
     const seq = state.editSeq;
@@ -43277,7 +43391,7 @@ async function saveFront(saveAs, set) {
       // The version on disk it may replace: the host checks the file is still that one at the moment
       // it writes (a sync can land in between), and refuses if not.
       const expect = !saveAs && onDisk ? (state.overwriteStamp || state.fileStamp || null) : null;
-      const r = await setHost({ cmd: 'save', data: await toBase64(bytes), name: saveAs ? suggest : state.fileName, path: saveAs ? null : state.fileHandle?.path || null, dir: state.fileHandle?.path?.replace(/[\\/][^\\/]*$/, '') || state.saveDir, ...(expect ? { expect } : {}) });
+      const r = await setHost({ cmd: 'save', data: await toBase64(bytes), name: saveAs ? suggest : state.fileName, path: saveAs ? null : state.fileHandle?.path || null, dir: state.fileHandle?.path?.replace(/[\\/][^\\/]*$/, '') || state.saveDir, ...(expect ? { expect } : {}), ...(original?.path ? { keep: original.path } : {}) });
       if (!r) return false;
       const stamp = r.mtime ? { mtime: r.mtime, size: r.size } : await diskStamp(r.path);
       if (active !== tab) {
@@ -43313,6 +43427,7 @@ async function saveFront(saveAs, set) {
       handle = await window.showSaveFilePicker({ suggestedName: suggest, types: PDF_TYPES });
       busy('Saving…');
     }
+    if (handle && original?.isSameEntry && await original.isSameEntry(handle)) throw new Error(`“${state.fileName}” is the signed PDF itself, so the copy wasn't saved over it. Give the copy another name.`);
     if (handle) {
       const w = await handle.createWritable();
       await w.write(bytes);

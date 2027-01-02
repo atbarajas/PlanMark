@@ -36,7 +36,7 @@ static class Commands
                 app.PageReady(doc);
                 var opens = doc.Opens.ToList();
                 doc.Opens.Clear();
-                foreach (var f in opens) doc.Deliver(f);
+                foreach (var (moved, heard) in opens) _ = doc.DeliverTo(moved, heard);
                 return true;
 
             case "menuChecks":
@@ -110,14 +110,15 @@ static class Commands
                 else throw new HostError("Couldn't find the document to move.");
                 if (b["dirty"] != null) f["dirty"] = B(b, "dirty");
                 if (b["stamp"] is JsonObject st) f["stamp"] = st.DeepClone();
+                if (b["notAllowed"] is JsonArray no) f["notAllowed"] = no.DeepClone(); // (what its signature doesn't allow)
                 if (target != null)
                 {
-                    target.Deliver(f);
+                    // Answered once it's open there, or couldn't be: until then the page keeps it.
+                    var there = target.Deliver(f);
                     target.Activate();
-                    return "moved";
+                    return await there ? "moved" : "stayed";
                 }
-                app.MakeDoc(b["x"] != null ? pt : null).Opens.Add(f);
-                return "new";
+                return await app.MakeDoc(b["x"] != null ? pt : null).Deliver(f) ? "new" : "stayed";
             }
 
             case "closeWindow": // its last tab was moved to another window
@@ -155,6 +156,11 @@ static class Commands
                 }
                 var to = Dialogs.SaveAs(doc, S(b, "name", "Untitled.pdf"), "pdf", S(b, "dir"));
                 if (to == null) return null;
+                // keep: the signed PDF this is a copy of, which mustn't be replaced by it (also picked by another
+                // way to the same file: a short name, a link, a mapped drive).
+                if (S(b, "keep") is { Length: > 0 } keep && File.Exists(to) && File.Exists(keep)
+                    && string.Equals(PathRules.Real(to) ?? Path.GetFullPath(to), PathRules.Real(keep) ?? Path.GetFullPath(keep), StringComparison.OrdinalIgnoreCase))
+                    throw new HostError($"“{Path.GetFileName(to)}” is the signed PDF itself, so the copy wasn't saved over it. Give the copy another name.");
                 app.Recents.Add(to);
                 return Write(app, data, to);
             }

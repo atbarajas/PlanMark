@@ -1,6 +1,6 @@
 // Saving a PDF that's certified, or whose password allows only form fill-in, clicked through in the real app:
 // filling in its form and saving writes no markup or legend again (also an older PDF's, which PlanMark would
-// write differently today), a changed markup isn't saved into it, and Save As makes a copy.
+// write differently today), a changed markup or pay item isn't saved into it, and Save As makes a copy.
 // The app host is stood in for here, and the saved files are kept in the page.
 // Run with `python3 serve.py` going, then: node tests/ui-certified-save.js   (OUT=folder keeps the files)
 const { chromium } = require('playwright');
@@ -17,13 +17,15 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
     const p = await (await b.newContext({ viewport: { width: 1400, height: 900 } })).newPage();
     p.on('pageerror', (e) => { console.log('page error:', e.message); failed++; });
     const said = [];
-    p.on('dialog', async (d) => { said.push(d.message()); await d.accept(); });
+    p.on('dialog', async (d) => { said.push(d.message()); await d.accept(d.type() === 'prompt' ? d.defaultValue() : undefined); });
     await p.addInitScript(() => {
       window.__saves = [];
       const dev = async (m) => { const r = await (await fetch('/__host', { method: 'POST', body: JSON.stringify(m) })).json(); if (r.error) throw new Error(r.error); return r.result; };
       window.planmarkWinHost = { postMessage: async (m) => {
         if (['idList', 'idCreate', 'sign', 'verifySig', 'certTrust'].includes(m.cmd)) return dev(m);
-        if (m.cmd === 'save') { window.__saves.push(m.data); return { name: m.name, path: '/tmp/certified.pdf' }; }
+        if (m.cmd === 'save') { window.__asked = { ...m, data: null }; if (window.__refuse) throw new Error(window.__refuse); window.__saves.push(m.data); return { name: m.name, path: '/tmp/certified.pdf' }; }
+        if (m.cmd === 'recoverySave') window.__copy = m;
+        if (m.cmd === 'moveTab') { window.__moved = m; return window.__stay ? null : 'new'; }
         return undefined;
       } };
     });
@@ -41,6 +43,14 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
         const L = await import('/vendor/pdf-lib.esm.min.js');
         const d = await L.PDFDocument.load(plain, { updateMetadata: false });
         d.addPage([600, 800]);
+        from = await d.save();
+      }
+      if (kind.includes('layers')) { // (a drawing layer, "Water", or two)
+        const L = await import('/vendor/pdf-lib.esm.min.js');
+        const d = await L.PDFDocument.load(from, { updateMetadata: false });
+        const ocg = d.context.register(d.context.obj({ Type: 'OCG', Name: L.PDFString.of('Water') }));
+        const all = kind.includes('two') ? [ocg, d.context.register(d.context.obj({ Type: 'OCG', Name: L.PDFString.of('Sewer') }))] : [ocg];
+        d.catalog.set(L.PDFName.of('OCProperties'), d.context.obj({ OCGs: all, D: { Order: [...all] } }));
         from = await d.save();
       }
       if (kind.includes('password')) {
@@ -97,6 +107,187 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
     const copy = await t.look(await t.last());
     check(await t.saves() === n + 1 && copy.names.endsWith('later'), 'Save As makes a copy with it, once agreed to', t.said.at(-1));
     await t.p.close();
+  }
+  // What PlanMark keeps with the document itself: nothing of it goes in with the form.
+  const rest = (p, bytes) => p.evaluate(async (bytes) => { // the PDF's own list of what it has, without its form
+    const L = await import('/vendor/pdf-lib.esm.min.js');
+    const d = await L.PDFDocument.load(new Uint8Array(bytes), { updateMetadata: false });
+    return { has: d.catalog.entries().filter(([k]) => String(k) !== '/AcroForm').map(([k, v]) => `${k} ${v}`).sort().join(), filled: d.getForm().getTextField('Inspector').getText() || '' };
+  }, [...bytes]);
+  let certified;
+  {
+    const t = await start('certify2');
+    certified = t.file;
+    const was = await rest(t.p, t.file);
+    await t.fill('Filled in');
+    await t.p.evaluate(() => document.activeElement?.blur());
+    const head = t.p.locator('#mtHead th', { hasText: 'Subject' }).first();
+    if (!(await head.isVisible())) { await t.p.keyboard.press('Alt+l'); await t.p.waitForTimeout(600); }
+    await head.click();
+    await t.p.waitForTimeout(600);
+    check(await t.p.evaluate(() => !!window.planmark.state.listView?.sort), 'the Markups List is sorted');
+    await t.save();
+    const now = await rest(t.p, await t.last());
+    check(await t.saves() === 1 && now.filled === 'Filled in' && now.has === was.has, 'sorted and filled in: only the form is saved', JSON.stringify([was, now]));
+    await t.p.evaluate(() => window.planmarkHost.command('payItems'));
+    await t.p.waitForTimeout(500);
+    await t.p.locator('#payItemsDlg button', { hasText: 'Add' }).first().click();
+    await t.p.locator('#payItemsDlg tbody input').nth(0).fill('1');
+    await t.p.locator('#payItemsDlg tbody input').nth(1).fill('Pipe');
+    await t.p.locator('#payItemsDlg button[value=ok]').click();
+    await t.p.waitForTimeout(400);
+    await t.save();
+    check(await t.saves() === 1 && /changes to its pay items can't be saved into it/.test(t.said.at(-1)), 'a pay item isn\'t saved into it, and PlanMark says so', t.said.at(-1));
+    await t.save('Control+Shift+s');
+    const copy = await rest(t.p, await t.last());
+    check(await t.saves() === 2 && /PMPayItems/.test(copy.has) && copy.filled === 'Filled in', 'Save As makes a copy with it, once agreed to', JSON.stringify([copy, t.said.at(-1)]));
+    await t.fill('And again');
+    await t.save();
+    check(await t.saves() === 3 && (await rest(t.p, await t.last())).filled === 'And again', 'and the copy\'s form saves as usual', t.said.at(-1));
+    await t.p.close();
+  }
+  // Layers: which ones show just isn't kept, anything else is refused, and kept in a copy.
+  const layers = (p, bytes) => p.evaluate(async (bytes) => {
+    const L = await import('/vendor/pdf-lib.esm.min.js');
+    const N = (k) => L.PDFName.of(k);
+    const d = await L.PDFDocument.load(new Uint8Array(bytes), { updateMetadata: false });
+    const oc = d.catalog.lookup(N('OCProperties'));
+    const names = (a) => (a?.asArray() || []).map((r) => d.context.lookup(r).lookup(N('Name')).decodeText());
+    return { names: names(oc.lookup(N('OCGs'))).join(), locked: names(oc.lookup(N('D')).lookup(N('Locked'))).join(), off: names(oc.lookup(N('D')).lookup(N('OFF'))).join(),
+      usage: String(d.context.lookup(oc.lookup(N('OCGs')).get(0)).lookup(N('Usage')) || ''), filled: d.getForm().getTextField('Inspector').getText() || '' };
+  }, [...bytes]);
+  const act = async (p, name, what, to) => { await p.evaluate((to) => { window.prompt = () => to; }, to); await p.hover(`#lyList li[data-layer="${name}"]`); await p.click(`#lyList li[data-layer="${name}"] [data-act=${what}]`); };
+  for (const [what, change, has, kind = 'certify2 layers'] of [
+    ['hidden', (p) => p.click('#lyList li[data-layer="Water"] [data-act=eye]'), null],
+    ['left out of printing', (p) => p.click('#lyList li[data-layer="Water"] [data-opt=print]'), (l) => /PrintState \/OFF/.test(l.usage)],
+    ['left out of exporting', (p) => p.click('#lyList li[data-layer="Water"] [data-opt=export]'), (l) => /ExportState \/OFF/.test(l.usage)],
+    ['renamed', (p) => act(p, 'Water', 'rename', 'Sewer'), (l) => l.names === 'Sewer'],
+    ['renamed and back', async (p) => { await act(p, 'Water', 'rename', 'Sewer'); await act(p, 'Sewer', 'rename', 'Water'); }, null],
+    // (the same names as before, but not on the same parts of the drawing)
+    ['and another that swapped names', async (p) => { await act(p, 'Water', 'rename', 'Old'); await act(p, 'Sewer', 'rename', 'Water'); await act(p, 'Old', 'rename', 'Sewer'); }, (l) => l.names === 'Sewer,Water', 'certify2 layers two'],
+    ['deleted, and a new one with its name', async (p) => { await act(p, 'Water', 'delete', 'Water'); await p.click('#lyNew'); }, (l) => l.names === 'Water'],
+    ['locked', (p) => p.click('#lyList li[data-layer="Water"] [data-opt=locked]'), (l) => l.locked === 'Water'],
+    ['a new one', (p) => p.click('#lyNew'), (l) => l.names === 'Water,Layer 2'],
+  ]) {
+    const t = await start(kind);
+    const was = await layers(t.p, t.file);
+    await t.fill('Filled in');
+    await t.p.evaluate(() => { document.activeElement?.blur(); document.querySelector('[data-ltab="layers"]').click(); });
+    await t.p.waitForTimeout(500);
+    await change(t.p);
+    await t.p.waitForTimeout(400);
+    await t.save();
+    if (!has) {
+      const now = await t.saves() && await layers(t.p, await t.last());
+      check(now && now.filled === 'Filled in' && JSON.stringify({ ...now, filled: '' }) === JSON.stringify(was), `a layer ${what}: only the form is saved`, JSON.stringify([was, now, t.said]));
+    } else {
+      check(await t.saves() === 0 && /changes to its layers can't be saved/.test(t.said.at(-1)) && await t.p.evaluate(() => window.planmark.state.dirty), `a layer ${what}: not saved into it, and PlanMark says so`, t.said.at(-1));
+      await t.p.evaluate(async () => { window.__stay = true; await window.planmarkHost.moveAllTo(2); });
+      check(JSON.stringify(await t.p.evaluate(() => window.__moved.notAllowed)) === '["layers"]', `a layer ${what}: another window is told of it`, JSON.stringify(await t.p.evaluate(() => window.__moved?.notAllowed)));
+      // (the original picked in the Save As window: the app refuses, and nothing is taken as saved)
+      await t.p.evaluate(() => { window.planmark.state.fileHandle = { path: '/tmp/original.pdf' }; window.__refuse = 'the signed PDF itself'; });
+      await t.save('Control+Shift+s');
+      const asked = await t.p.evaluate(() => window.__asked);
+      check(asked.keep === '/tmp/original.pdf' && !asked.path && asked.name === 'certified - copy.pdf' && await t.p.evaluate(() => window.planmark.state.dirty && window.planmark.state.fileHandle.path === '/tmp/original.pdf'), `a layer ${what}: the copy may not replace the signed PDF`, JSON.stringify(asked));
+      await t.p.evaluate(() => { window.__refuse = ''; });
+      await t.save('Control+Shift+s');
+      const copy = await t.saves() && await layers(t.p, await t.last());
+      check(copy && has(copy) && copy.filled === 'Filled in' && !await t.p.evaluate(() => window.planmark.state.dirty), `a layer ${what}: kept in the copy`, JSON.stringify([copy, t.said.at(-1)]));
+    }
+    await t.p.close();
+  }
+  // Unsaved changes that come back after a crash, or go to another window with their tab: the PDF there still knows
+  // what its signature doesn't allow. (A new window here, given what this one handed the app.)
+  for (const how of ['recovered', 'from an older version\'s copy', 'stopped halfway through a new copy', 'moved to another window']) for (const change of ['only filled in', 'a pay item', 'a markup']) {
+    if (how.includes('older') && change === 'a markup') continue;
+    const half = how.includes('halfway'); // (the new PDF was written, and what it says of it wasn't: the copy before had only the form)
+    if (half && change !== 'a markup') continue;
+    const t = await start('certify2');
+    await t.p.evaluate(() => { window.planmark.state.fileHandle = { path: '/tmp/original.pdf' }; });
+    await t.fill('Filled in');
+    const copied = async () => { await t.p.evaluate(async () => { const m = await import('/src/recovery.js'); m.COPY.latest = 3000; m.COPY.most = 3000; }); for (let i = 0; i < 150 && !await t.p.evaluate(() => !!window.__copy); i++) await t.p.waitForTimeout(200); return t.p.evaluate(() => { const c = window.__copy; window.__copy = null; return c; }); };
+    if (half) await t.p.evaluate(() => document.activeElement?.blur());
+    const before = half ? await copied() : null;
+    await t.p.evaluate((change) => {
+      const s = window.planmark.state;
+      if (change === 'a pay item') { s.payItems = [{ no: '1', desc: 'Pipe', unit: 'LF', price: 10, qty: 5 }]; s.payItemsDirty = true; }
+      document.activeElement?.blur();
+    }, change);
+    if (change === 'a markup') { await t.draw(); await t.p.evaluate(() => { window.planmark.state.editSeq++; }); } // (an edit, so a new copy is due)
+    if (how.includes('moved')) await t.p.evaluate(() => window.planmarkHost.moveAllTo(2));
+    const given = how.includes('moved') ? await t.p.evaluate(() => window.__moved) : await copied();
+    if (half) {
+      check(before.meta.notAllowed.length === 0 && given.meta.notAllowed.join() === 'markups' && before.data !== given.data, `${how}: the two copies differ in what they say`, JSON.stringify([before.meta, given.meta]));
+      given.meta = before.meta;
+    }
+    await t.p.close();
+    const p = await (await b.newContext({ viewport: { width: 1400, height: 900 } })).newPage();
+    const said = [];
+    p.on('dialog', async (d) => { said.push(d.message()); await d.accept(); });
+    await p.route('**/__file/brought', (r) => r.fulfill({ body: Buffer.from(given.data, 'base64'), contentType: 'application/pdf' }));
+    const copy = given.cmd === 'recoverySave' ? { ...given.meta, id: given.id, token: 'brought' } : null;
+    if (how.includes('older')) delete copy.notAllowed;
+    await p.addInitScript((copy) => {
+      window.__saves = [];
+      window.planmarkWinHost = { postMessage: async (m) => {
+        if (m.cmd === 'recoveryList') return copy ? [copy] : [];
+        if (m.cmd === 'moveTab') window.__moved = m;
+        if (m.cmd === 'save') { window.__asked = { ...m, data: null }; window.__saves.push(m.data); return { name: m.name, path: m.path || '/tmp/copy.pdf' }; }
+        return undefined;
+      } };
+    }, copy);
+    await p.goto(URL);
+    if (copy) { await p.waitForSelector('#recoverDlg[open]'); await p.click('#recoverDlg button[value=ok]'); } else {
+      await p.waitForTimeout(800);
+      await p.evaluate((f) => window.planmarkHost.open(f), { name: given.name, path: given.path, token: 'brought', dirty: given.dirty, notAllowed: given.notAllowed }); // (as both apps hand it on)
+    }
+    await p.waitForTimeout(2000);
+    const press = async (key) => { await p.evaluate(() => document.activeElement?.blur()); await p.keyboard.press(key); await p.waitForTimeout(1500); };
+    const saves = () => p.evaluate(() => window.__saves.length);
+    await press('Control+s');
+    const name = `${how}, ${change}`;
+    if (change === 'only filled in' && !how.includes('older')) check(await saves() === 1 && await p.evaluate(() => window.__asked.path) === '/tmp/original.pdf', `${name}: saved over the signed PDF as usual`, said.at(-1));
+    else {
+      check(await saves() === 0 && /can('t)? be saved into it/.test(said.at(-1)) && await p.evaluate(() => window.planmark.state.dirty), `${name}: not saved over the signed PDF, and PlanMark says so`, JSON.stringify([await saves(), said.at(-1)]));
+      await p.evaluate(() => window.planmarkHost.moveAllTo(2)); // (and on to one more window, which doesn't take it)
+      check(JSON.stringify(await p.evaluate(() => window.__moved.notAllowed)) === JSON.stringify([how.includes('older') || half ? 'contents' : change === 'a markup' ? 'markups' : 'pay items']), `${name}: and that goes on with the PDF`, JSON.stringify(await p.evaluate(() => window.__moved?.notAllowed)));
+      await press('Control+Shift+s');
+      check(await saves() === 1 && await p.evaluate(() => window.__asked.keep === '/tmp/original.pdf' && !window.__asked.path && !window.planmark.state.dirty), `${name}: Save As makes a copy`, said.at(-1));
+      await press('Control+s');
+      check(await saves() === 2, `${name}: and the copy saves as usual`, said.at(-1));
+    }
+    await p.close();
+  }
+  // A sheet of a set that has pay items: filling in its form is enough to offer them in Bluebeam's Pay Item column.
+  {
+    const dir = path.join(__dirname, 'tmp', `certified-${process.pid}`);
+    fs.mkdirSync(dir, { recursive: true });
+    const [pdf, set] = [path.join(dir, 'Form.pdf'), path.join(dir, 'Job.planmarkset')];
+    fs.writeFileSync(pdf, Buffer.from(certified));
+    fs.writeFileSync(set, JSON.stringify({ planmarkSet: 1, name: 'Job', payItems: [{ no: '1', desc: 'Pipe', unit: 'LF', price: 10, qty: 5 }],
+      sheets: [{ id: 's1', number: 'C-1', title: 'Form', versions: [{ id: 'v1', file: 'Form.pdf', page: 0, rev: '0' }] }] }));
+    const p = await (await b.newContext({ viewport: { width: 1400, height: 900 } })).newPage();
+    const said = [];
+    p.on('dialog', async (d) => { said.push(d.message()); await d.accept(); });
+    await p.goto(URL);
+    await p.waitForTimeout(800);
+    if (await p.locator('button[value=later]').isVisible()) { await p.locator('button[value=later]').click(); await p.waitForTimeout(300); }
+    await p.evaluate((s) => window.planmark.loadSetForTest(s), set);
+    await p.click('[data-ltab="sets"]');
+    await p.click('#dsList li.sheet[data-sheet="s1"]');
+    await p.waitForTimeout(2500);
+    const f = p.locator('.formlayer [title="Inspector"], [title="Inspector"]').first();
+    await f.fill('Filled in');
+    await f.dispatchEvent('change');
+    await p.waitForTimeout(200);
+    await p.evaluate(() => document.activeElement?.blur());
+    await p.keyboard.press('Control+s');
+    await p.waitForTimeout(1500);
+    const [was, now] = [await rest(p, certified), await rest(p, fs.readFileSync(pdf))];
+    check(now.filled === 'Filled in' && now.has === was.has, 'a sheet of a set with pay items: only the form is saved', JSON.stringify([was, now, said]));
+    if (process.env.OUT) fs.copyFileSync(pdf, path.join(process.env.OUT, 'set.pdf'));
+    fs.rmSync(dir, { recursive: true });
+    await p.close();
   }
   {
     const t = await start('certify1');
@@ -191,6 +382,57 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
     await t.fill('Filled in');
     await t.save();
     check(await t.saves() === n + 1 && /don't allow filling in its form/.test(await t.p.locator('#pwDlg').innerText()) && await t.p.locator('#pwDlg[open]').count() === 1, 'only page changes allowed: with a field filled in, saving asks for the permissions password', JSON.stringify(t.said));
+    await t.p.close();
+  }
+  // Words still being typed in a form field (the cursor is in it): saving takes them along, and closing asks.
+  {
+    const t = await start('certify2');
+    const field = t.p.locator('.formlayer input[title="Inspector"]').first();
+    const at = () => t.p.evaluate(() => ({ dirty: window.planmark.state.dirty, typing: document.activeElement?.title === 'Inspector', tabs: document.querySelectorAll('#tabbar [data-sid]').length }));
+    const command = (name) => t.p.evaluate((name) => window.planmarkHost.command(name), name); // (a choice from the app's menu: the cursor stays in the field)
+    await field.click();
+    await t.p.keyboard.type('Typed');
+    let now = await at();
+    check(now.dirty && now.typing, 'typing in a form field: the PDF counts as changed at once', JSON.stringify(now));
+    await command('save');
+    await t.p.waitForTimeout(1500);
+    now = await at();
+    check((await t.look(await t.last())).filled === 'Typed' && !now.dirty && now.typing, 'saved while typing: the words are in the file, and the field keeps the cursor', JSON.stringify([now, t.said]));
+    await t.p.keyboard.type(' more');
+    await command('save');
+    await t.p.waitForTimeout(1500);
+    check((await t.look(await t.last())).filled === 'Typed more', 'typed on and saved again: all of it is in the file');
+    await t.p.evaluate(() => document.activeElement.blur());
+    await t.p.waitForTimeout(300);
+    now = await at();
+    check(!now.dirty, 'leaving the field afterwards changes nothing more', JSON.stringify(now));
+    // Typed back to what the field said at first: there's no 'change' to go by then.
+    await field.click();
+    await t.p.keyboard.press('End');
+    await t.p.keyboard.type('!');
+    await command('save');
+    await t.p.waitForTimeout(1500);
+    await t.p.keyboard.press('Backspace');
+    await t.p.evaluate(() => document.activeElement.blur());
+    await t.p.waitForTimeout(300);
+    check((await at()).dirty, 'typed back after a save: counts as changed');
+    await t.save();
+    check((await t.look(await t.last())).filled === 'Typed more', 'typed back after a save, and saved: the file says so too');
+    // A recovery copy made meanwhile has the words as well.
+    await field.click();
+    await t.p.keyboard.type('Kept ');
+    await t.p.evaluate(() => { window.__copy = null; });
+    await t.p.waitForFunction(() => window.__copy, null, { timeout: 30000 }).catch(() => {});
+    const copy = await t.p.evaluate(() => window.__copy?.data);
+    now = await at();
+    check(!!copy && /Kept/.test((await t.look(Buffer.from(copy, 'base64'))).filled) && now.typing, 'a recovery copy made while typing has the words, and the field keeps the cursor', JSON.stringify([!!copy, now]));
+    // Closing the tab asks, as for any change; kept open, nothing typed is lost.
+    await t.p.keyboard.type('again ');
+    await t.p.evaluate(() => { window.__asks = []; window.confirm = (s) => { window.__asks.push(s); return false; }; });
+    await command('closeTab');
+    await t.p.waitForTimeout(500);
+    const asks = await t.p.evaluate(() => window.__asks);
+    check(asks.length === 1 && /unsaved changes/.test(asks[0]) && /again/.test(await field.inputValue()), 'closing the tab while typing asks first', JSON.stringify([asks, await at()]));
     await t.p.close();
   }
   await b.close();
