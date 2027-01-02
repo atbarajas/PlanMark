@@ -43175,7 +43175,7 @@ async function saveSignedAndReopen(signed, path, release, seq, reopen = true) {
   busy('Saving…');
   const data = await toBase64(signed);
   if (state.editSeq !== seq) throw new Error('The PDF was changed meanwhile, so nothing was saved. Those changes are still here: try again.');
-  const keep = !path && state.notOver; // (one left behind by a signed PDF, signed itself now: not over that one either)
+  const keep = !path && notOverThis();
   const r = await setHost({ cmd: 'save', data, name: keep ? copyName() : state.fileName, path, dir: docDir(), ...(expect ? { expect } : {}), ...(keep ? { keep } : {}) });
   if (!r) return false;
   const page = state.currentPage;
@@ -43409,6 +43409,9 @@ async function downloadImages(bytes, fmt, base, labels, sizes) {
 // The document in front when it's asked for is the one saved: no other can come to the front from here
 // until it's done or given up (the questions and the check of the file on disk take a moment, and what
 // follows reads the document in front).
+// The file a save under another name mustn't replace: the signed PDF this one was left behind by, or the one a PDF
+// brought back with its changes came from (someone can sign that while the Save window is open).
+const notOverThis = () => state.notOver || (active.brought && state.fileHandle?.path) || null;
 const copyName = () => state.fileName.replace(/(\.pdf)?$/i, ' - copy.pdf');
 async function save(saveAs = false) {
   if (!state.pdf || docLocked()) return false;
@@ -43447,7 +43450,7 @@ async function saveFront(saveAs, set) {
     const now = await diskStamp(source);
     if (!now || await signedSince(source, now)) state.notOver = source;
   }
-  if (state.notOver && saveAs) original = { path: state.notOver }; // (and not over the signed one)
+  if (saveAs && notOverThis()) original = { path: notOverThis() };
   if (!payDataSaveOk(saveAs)) return false;
   const pendingRedactions = state.items.filter((it) => it.type === 'redact').length;
   if (pendingRedactions && !confirm(`${pendingRedactions === 1 ? '1 redaction is' : `${pendingRedactions} redactions are`} marked but not applied, so the content under them is still in the file.\n\nOK: save anyway (the marks are kept, to apply later). Cancel: go back (then press Apply… at the top).`)) return false;
@@ -43487,7 +43490,7 @@ async function saveFront(saveAs, set) {
       // The version on disk it may replace: the host checks the file is still that one at the moment
       // it writes (a sync can land in between), and refuses if not.
       const expect = !saveAs && onDisk ? (state.overwriteStamp || state.fileStamp || null) : null;
-      const r = await setHost({ cmd: 'save', data: await toBase64(bytes), name: saveAs ? suggest : state.fileName, path: saveAs ? null : state.fileHandle?.path || null, dir: state.fileHandle?.path?.replace(/[\\/][^\\/]*$/, '') || state.saveDir, ...(expect ? { expect } : {}), ...(original?.path || (saveAs && state.notOver) ? { keep: state.notOver || original.path } : {}) });
+      const r = await setHost({ cmd: 'save', data: await toBase64(bytes), name: saveAs ? suggest : state.fileName, path: saveAs ? null : state.fileHandle?.path || null, dir: state.fileHandle?.path?.replace(/[\\/][^\\/]*$/, '') || state.saveDir, ...(expect ? { expect } : {}), ...(saveAs && (notOverThis() || original?.path) ? { keep: notOverThis() || original.path } : {}) });
       if (!r) return false;
       const stamp = r.mtime ? { mtime: r.mtime, size: r.size } : await diskStamp(r.path);
       if (active !== tab) {
@@ -43547,7 +43550,8 @@ async function saveFront(saveAs, set) {
     savedClean(seq, undefined, bytes.idsAsWere);
     return true;
   } catch (err) {
-    if (err.name !== 'AbortError') { console.error(err); alert(`Couldn't save.\n\n${err.message || err}`); }
+    if (err.name !== 'AbortError') { console.error(err); const own = /is the signed PDF itself/.test(err.message) && active.brought && !state.notOver; // (not known to be signed)
+      alert(`Couldn't save.\n\n${own ? `“${state.fileName}” is the file these changes came from, so Save As doesn't replace it. Use Save for that, or give the copy another name.` : err.message || err}`); }
     return false;
   } finally {
     busy(null);
