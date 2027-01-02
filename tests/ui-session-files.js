@@ -2,7 +2,7 @@
 // saved where the host says. Like ui-live-onedrive.js: PlanMark's own request code, against a OneDrive in memory that
 // can be told to fail, with two browsers for two computers.
 // Run with `python3 serve.py` going, then: node tests/ui-session-files.js. Exits 1 on a failure.
-// (one part alone, so parts can run side by side: node tests/ui-session-files.js files | changed | stopped | later | loadfail | addmore | leave | folder | password | past | lateguest)
+// (one part alone, so parts can run side by side: node tests/ui-session-files.js files | changed | stopped | later | loadfail | addmore | leave | folder | password | past | lateguest | detached | namesake | taken | sametime | partway | many)
 const { chromium } = require('playwright');
 const fs = require('fs');
 const path = require('path');
@@ -27,6 +27,7 @@ const until = async (fn, ms = 15000) => { for (const t = Date.now(); Date.now() 
   // What goes wrong, newest first: { who, method, path, how }. how: 'hang' (no answer, until the app gives
   // up or it's put right), 'offline', a status, 'lost' (done, but its answer never comes) or 'late' (done, its answer held till it's put right). times: only that many. then: what goes wrong from there on.
   let faults = [];
+  let onSave = null; // what happens right as the app is asked to write a file (m: the command)
   const seen = []; // [who, method, path]
   const offline = () => { throw new Error("Couldn't reach Microsoft: The Internet connection appears to be offline."); };
   let giveUp = 6000; // (the app's own limit, 30 s for a session's files, made shorter here)
@@ -68,6 +69,7 @@ const until = async (fn, ms = 15000) => { for (const t = Date.now(); Date.now() 
       await contexts[k]?.close();
       contexts[k] = await b.newContext({ viewport: { width: 1400, height: 900 } });
       await contexts[k].exposeFunction('__app', async (m) => { try { return { ok: await handle(k, m) }; } catch (e) { return { no: e.message }; } });
+      await contexts[k].exposeFunction('__saving', (m) => onSave?.(m));
       await contexts[k].addInitScript(() => {
         window.webkit = { messageHandlers: { host: { postMessage: async (m) => {
           if (m.cmd === 'msStatus') return { signedIn: true, name: 'Ann Lee', email: 'ann@example.com', level: 2 };
@@ -75,6 +77,7 @@ const until = async (fn, ms = 15000) => { for (const t = Date.now(); Date.now() 
           if (m.cmd === 'open') return window.__pick || null;
           if (m.cmd === 'recents' || m.cmd === 'recoveryList') return [];
           if (!['fileToken', 'save', 'fileInfo', 'saveFile'].includes(m.cmd)) return undefined;
+          if (m.cmd === 'save') await window.__saving({ path: m.path, expect: m.expect });
           const r = await (await fetch('/__host', { method: 'POST', body: JSON.stringify(m) })).json();
           if (r.error) throw new Error(r.error);
           return r.result;
@@ -124,7 +127,7 @@ const until = async (fn, ms = 15000) => { for (const t = Date.now(); Date.now() 
     await page[k].fill('#ssYou', you);
   };
   const fresh = async () => {
-    faults = []; decline = null; seen.length = 0;
+    faults = []; decline = null; onSave = null; seen.length = 0;
     for (const [n, s] of [['C-101.pdf', 'samples/sample-plan.pdf'], ['Traffic.pdf', 'samples/sample-plan.pdf'], ['Extra.pdf', 'samples/sample-plan.pdf']]) fs.copyFileSync(path.join(ROOT, s), at(n));
     for (const n of fs.readdirSync(WORK)) if (/from session/.test(n)) fs.unlinkSync(at(n));
     await drive?.close();
@@ -376,6 +379,173 @@ const until = async (fn, ms = 15000) => { for (const t = Date.now(); Date.now() 
       await cmd('B', 'liveJoinLink');
       await page.B.click('#lvjList [data-i="0"]', { timeout: 15000 });
       check(await until(() => said.B.some((m) => /nobody new can come in/.test(m))) && !(await live('B')), 'nobody new comes in', said.B.at(-1));
+    },
+    // A file that has left the session already (finished, or left without its save) is never closed by Leave for now.
+    async detached() {
+      await begin();
+      await go('B', 'Traffic.pdf');
+      const second = (await list()).files[1].id;
+      faults = [{ who: 'A', method: 'PUT', path: new RegExp(`${second}/saved`), how: 'offline' }];
+      await finish();
+      check(await until(() => said.A.some((m) => /1 of 2 files is finished/.test(m)), 90000), 'the first file is finished, the second still on');
+      faults = [];
+      const tab = (k, name) => page[k].locator('.tab', { hasText: name }).first().click();
+      await tab('B', 'C-101.pdf');
+      check(await until(async () => (await front('B')) === 'C-101.pdf' && !(await live('B'))), 'the guest goes back to the finished one');
+      await add('B', 'mine');
+      await tab('B', 'Traffic.pdf');
+      await inFile('B', 'Traffic.pdf');
+      await panel('B');
+      said.B.length = 0;
+      await page.B.click('#lvLeave');
+      check(await until(async () => (await front('B')) === 'C-101.pdf') && await has('B', 'mine') === 1 && await page.B.evaluate(() => window.planmark.state.dirty), 'leaving closes the second, and the first stays open with what was added to it', said.B.join(' | '));
+      check(!(await page.B.locator('.tab', { hasText: 'Traffic.pdf' }).count()), 'the second, all of it in the session, is closed');
+      decline = /unsaved changes/;
+      await cmd('B', 'closeTab');
+      check(await until(() => said.B.some((m) => /unsaved changes/.test(m))) && await has('B', 'mine') === 1, 'closing it asks, as for any unsaved PDF');
+      const out = at('mine.pdf');
+      const raw = await page.B.evaluate(async () => { const u = await window.planmark.buildPdf(); let t = ''; for (let i = 0; i < u.length; i += 8192) t += String.fromCharCode(...u.subarray(i, i + 8192)); return btoa(t); });
+      fs.writeFileSync(out, Buffer.from(raw, 'base64'));
+      check((await idsIn(out)).includes('mine'), 'and a saved copy of it has the markup');
+      // (the host: left one whose save didn't get through, and stayed in the other)
+      decline = null;
+      await start('A', { fresh: false });
+      await start('B');
+      await begin();
+      await go('A', 'Traffic.pdf');
+      await add('A', 'a2');
+      await tab('A', 'C-101.pdf');
+      await add('A', 'a1');
+      faults = [{ who: 'A', method: 'PUT', path: /saved/, how: 'offline' }];
+      let asks = 0;
+      decline = { test: (m) => /isn't saved/.test(m) && ++asks === 2 };
+      await panel('A');
+      await page.A.click('#lvLeave');
+      check(await until(async () => asks === 2 && await live('A'), 60000), 'the host leaves one file unsaved, and stays in the other');
+      faults = []; decline = null;
+      await wait(500);
+      const other = (await front('A')) === 'C-101.pdf' ? ['Traffic.pdf', 'a2'] : ['C-101.pdf', 'a1'];
+      await page.A.click('#lvLeave');
+      check(await until(async () => (await front('A')) === other[0] && !(await live('A'))) && await has('A', other[1]) === 1 && await page.A.evaluate(() => window.planmark.state.dirty), 'leaving again keeps the first one open, still unsaved');
+    },
+    // A PDF that isn't opened after all (its password canceled) is never taken for another one of that name.
+    async namesake() {
+      await fresh();
+      const raw = await page.A.evaluate(async (url) => {
+        const { encryptPdf, newSecurity } = await import('/src/crypt.js');
+        const out = await encryptPdf(new Uint8Array(await (await fetch(url)).arrayBuffer()), await newSecurity({ openPassword: 'Reader 1' }));
+        let t = ''; for (let i = 0; i < out.length; i += 8192) t += String.fromCharCode(...out.subarray(i, i + 8192)); return btoa(t);
+      }, '/samples/sample-plan.pdf');
+      fs.writeFileSync(at('C-101.pdf'), Buffer.from(raw, 'base64'));
+      const open = () => page.A.evaluate(async () => { await window.planmark.openBytes(new Uint8Array(await (await fetch('/samples/sample-plan.pdf')).arrayBuffer()), 'C-101.pdf'); });
+      const pw = async (v) => { await page.A.locator('#pwDlg[open]').waitFor(); if (v) await page.A.fill('#pwInput', v); await page.A.click(`#pwDlg button[value=${v ? 'ok' : 'cancel'}]`); };
+      await open();
+      await add('A', 'x1');
+      await form('A', [at('C-101.pdf')]);
+      await page.A.click('#ssFormOk');
+      await pw('');
+      check(await until(() => said.A.some((m) => /wasn't started/.test(m))), 'password canceled: no session', said.A.join(' | '));
+      check((await front('A')) === 'C-101.pdf' && await has('A', 'x1') === 1 && await page.A.evaluate(() => window.planmark.state.dirty), 'the other PDF of that name is still open, with its unsaved markup');
+      await form('A', [at('C-101.pdf')]);
+      await page.A.click('#ssFormOk');
+      await pw('Reader 1');
+      await pw(''); // (the session's copy)
+      await until(async () => !(await page.A.locator('#pwDlg[open]').count()));
+      await wait(1000);
+      check(!(await live('A')) && await has('A', 'x1') === 1 && await page.A.evaluate(() => !window.planmark.state.liveRemote), 'nor is it taken for the session\'s own copy');
+    },
+    // Another file turns up under the name just as it's written, in the folder and next to the original.
+    async taken() {
+      await begin();
+      await add('B', 'b1');
+      await until(() => has('A', 'b1'));
+      fs.mkdirSync(at('out'), { recursive: true });
+      for (const n of fs.readdirSync(at('out'))) fs.unlinkSync(at(`out/${n}`));
+      await page.A.evaluate((d) => { window.__devFolder = d; const f = window.webkit.messageHandlers.host.postMessage; window.webkit.messageHandlers.host.postMessage = async (m) => (m.cmd === 'pickFolder' ? { path: m.path, name: 'out' } : f(m)); }, at('out'));
+      const theirs = sum(at('Extra.pdf'));
+      onSave = ({ path: p }) => { if (p === at('out/C-101.pdf') && !fs.existsSync(p)) fs.copyFileSync(at('Extra.pdf'), p); };
+      await finish('folder');
+      check(sum(at('out/C-101.pdf')) === theirs, 'the one that turned up is as it came');
+      check(fs.existsSync(at('out/C-101 (2).pdf')) && (await idsIn(at('out/C-101 (2).pdf'))).includes('b1'), 'the finished one has the next name', said.A.at(-1));
+      check(!fs.readdirSync(at('out')).some((n) => /saving|tmp/.test(n)), 'nothing else is left there', fs.readdirSync(at('out')).join());
+    },
+    // An original swapped for another one of the same size and time.
+    async sametime() {
+      await begin();
+      await add('B', 'b1');
+      await until(() => has('A', 'b1'));
+      const f = at('C-101.pdf');
+      const { atime, mtime } = fs.statSync(f);
+      const raw = fs.readFileSync(f);
+      raw[raw.indexOf('%', 8) + 1] ^= 1; // (in a comment: another PDF, just as long)
+      fs.writeFileSync(f, raw);
+      fs.utimesSync(f, atime, mtime);
+      const was = sum(f);
+      await finish('over');
+      check(sum(f) === was, 'it\'s as it was');
+      check(fs.existsSync(at('C-101 - from session.pdf')) && (await idsIn(at('C-101 - from session.pdf'))).includes('b1'), 'and the finished one is next to it', said.A.at(-1));
+    },
+    // The first file is finished, the second can't be; PlanMark closes. Everything can be gone on with from the panel.
+    async partway() {
+      await begin();
+      await add('B', 'b1');
+      await until(() => has('A', 'b1'));
+      await go('B', 'Traffic.pdf');
+      await add('B', 'b2');
+      const second = (await list()).files[1].id;
+      faults = [{ who: 'A', method: 'GET', path: new RegExp(`${second}/(drawing|saved)`), how: 'offline' }];
+      await finish();
+      check(await until(() => said.A.some((m) => /1 of 2 files is finished/.test(m)), 90000), 'it stops after the first', said.A.at(-1));
+      await start('A', { fresh: false });
+      faults = [];
+      await panel('A');
+      const card = page.A.locator('#ssHome .sscard').first();
+      check(await until(async () => /C-101\.pdfFinished/.test(await card.textContent())), 'after a restart, the card says which file is finished', await card.textContent());
+      await card.locator('[data-s="save"]').click();
+      await page.A.locator('#ssSaveDlg[open]').waitFor();
+      check((await page.A.locator('#ssSaveList li').count()) === 1, 'that one can be saved already');
+      await page.A.click('#ssSaveDlg button[value=ok]');
+      check(await until(async () => (await idsIn(at('C-101.pdf'))).includes('b1'), 20000) && !(await list()).finished, 'and is, with the session still on');
+      await card.locator('[data-s="enter"]').click();
+      check(await inFile('A', 'Traffic.pdf') && await until(() => has('A', 'b2')), 'Enter goes into the one that\'s still on');
+      await page.A.click('#lvLeave');
+      await until(() => page.A.evaluate(() => window.planmark.state.pdf == null));
+      said.A.length = 0;
+      await card.locator('[data-s="finish"]').click();
+      await page.A.locator('#ssSaveDlg[open]').waitFor({ timeout: 90000 });
+      check((await page.A.locator('#ssSaveList li').count()) === 1, 'finished from the card; only the second is left to save');
+      await page.A.click('#ssSaveDlg button[value=ok]');
+      check(await until(async () => (await idsIn(at('Traffic.pdf'))).includes('b2'), 20000) && !!(await list()).finished, 'and it\'s saved, with the session finished');
+    },
+    // 13 files, and the last thing, saying so in the list, doesn't get there. Put right after a restart.
+    async many() {
+      await fresh();
+      const names = Array.from({ length: 13 }, (_, i) => `M-${String(i + 1).padStart(2, '0')}.pdf`);
+      for (const n of names) fs.copyFileSync(path.join(ROOT, 'samples/sample-plan.pdf'), at(n));
+      await form('A', names.map(at));
+      await page.A.click('#ssFormOk');
+      check(await until(async () => await live('A') && (await front('A')) === names[0], 120000), 'a session with 13 files');
+      await add('A', 'first');
+      await go('A', names[12]);
+      await add('A', 'last');
+      faults = [{ who: 'A', method: 'PUT', path: /session-files/, how: 'offline' }];
+      await panel('A');
+      await page.A.click('#lvFinish');
+      await page.A.locator('#ssSaveDlg[open]').waitFor({ timeout: 240000 });
+      check(!(await list()).finished, 'all finished, but the list doesn\'t say so');
+      // (the note of what's finished is lost too: each file says it)
+      await page.A.evaluate(() => { const all = JSON.parse(localStorage.getItem('planmark.liveLoaded')); for (const r of Object.values(all)) for (const f of Object.values(r.files)) delete f.done; localStorage.setItem('planmark.liveLoaded', JSON.stringify(all)); localStorage.removeItem('planmark.liveHosting'); const k = JSON.parse(localStorage.getItem('planmark.liveKnown')); for (const x of k) x.over = 0; localStorage.setItem('planmark.liveKnown', JSON.stringify(k)); });
+      await start('A', { fresh: false });
+      faults = [];
+      await panel('A');
+      await page.A.click('#ssRefresh');
+      check(await until(async () => !!(await list()).finished, 60000), 'after a restart, it\'s put right');
+      await page.A.locator('.sscard [data-s="save"]').click({ timeout: 15000 });
+      await page.A.locator('#ssSaveDlg[open]').waitFor();
+      check((await page.A.locator('#ssSaveList li').count()) === 13, 'all 13 can be saved');
+      await page.A.click('#ssSaveDlg button[value=ok]');
+      await until(() => said.A.some((m) => /^Saved 13/.test(m)), 90000);
+      check((await idsIn(at(names[0]))).includes('first') && (await idsIn(at(names[12]))).includes('last'), 'and they have their markups', said.A.at(-1));
     },
     // A guest's changes that didn't get there before one of the files was finished.
     async lateguest() {

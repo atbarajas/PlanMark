@@ -126,6 +126,18 @@ def session_io(msg):
     raise ValueError('Unknown session operation')
 
 def check_unchanged(p, want):
+    if want and want.get('absent'):  # only ever a new file
+        if os.path.lexists(p):
+            raise ValueError(f'There\'s a file called “{os.path.basename(p)}” there already, so nothing was written.')
+        return
+    if want and want.get('sha256'):  # and with that in it
+        try:
+            with open(p, 'rb') as f:
+                same = hashlib.sha256(f.read()).hexdigest() == want['sha256']
+        except OSError:
+            same = False
+        if not same:
+            raise ValueError(f'“{os.path.basename(p)}” was changed on disk just now (by a coworker or OneDrive), so nothing was written. Save again to choose what to do.')
     if want and os.path.isfile(p):
         now = stamp(p)
         if abs(now['mtime'] - want['mtime']) > 1 or now['size'] != want['size']:
@@ -156,7 +168,15 @@ def host_command(msg):
         except ValueError:
             os.remove(tmp)
             raise
-        os.replace(tmp, p)
+        if (msg.get('expect') or {}).get('absent'):
+            try:
+                os.link(tmp, p)  # (refused if the name was taken just now)
+            except FileExistsError:
+                raise ValueError(f'There\'s a file called “{os.path.basename(p)}” there already, so nothing was written.')
+            finally:
+                os.remove(tmp)
+        else:
+            os.replace(tmp, p)
         WRITTEN[p] = os.stat(p).st_mtime_ns
         return {'path': p, 'name': os.path.basename(p), **stamp(p)}
     if cmd == 'pickFolder':  # no folder panel in the browser: tests pass the path

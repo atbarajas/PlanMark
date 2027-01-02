@@ -2591,13 +2591,13 @@ through a folder you already share (a OneDrive or SharePoint folder synced to ea
     host adds more with **Add files…** (up to 50), from the computer the session was started on.
   - The record, the chat and the people are for the whole session; each line says which file it's about. What
     happens in files you don't have open shows a little later than in the one you're in.
-  - The host's Save keeps the file in the session. **Leave for now** closes all its files here, and **Enter** opens the
-    one you were in.
+  - The host's Save keeps the file in the session. **Leave for now** closes its files here, apart from
+    any with something that isn't in the session, and **Enter** opens the one you were in.
   - **Finish session…** opens each file in turn and saves it with everyone's changes. Then it asks where they go: **over the PDFs
     they were loaded from**, **in a folder** you choose, or **not now** (**Save the PDFs…** on the session in the panel
     does it later, on the same computer). A PDF that has changed since it was loaded is never written over: the finished one
-    goes next to it, as “… - from session.pdf”. If one file can't be finished, it stops there, and Finish session
-    carries on from that one.
+    goes next to it, as “… - from session.pdf”, and never in place of another file. If one file can't be finished, it stops there, and Finish session
+    (in the panel, also after PlanMark was closed) carries on from that one. The finished ones can be saved meanwhile.
   - Everyone who was in it can open the finished PDFs from the Sessions panel, under **Finished**.
   - Everyone needs this version or later. A PDF locked by a signature can't be loaded.
 - **If the end can't be written** (the host is offline), the host is asked: stay in the session, and
