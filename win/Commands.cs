@@ -405,12 +405,32 @@ static class Commands
                 app.Files.DeleteRecovery(S(b, "id", ""));
                 return true;
 
+            case "recoveryReopen": // before recovery copies are opened again (Windows only: the Mac has no rule for network shares)
+            {
+                await Task.Yield(); // (the question is asked after the page's message has been taken in)
+                var ids = (b["ids"] as JsonArray ?? new JsonArray()).Select(x => x is JsonValue v && v.TryGetValue<string>(out var s) ? s : "");
+                await app.Files.Reopen(ids, paths =>
+                {
+                    // Asked here, by the app, not by the page.
+                    var yes = new TaskDialogButton("Save Back There");
+                    var ask = new TaskDialogPage
+                    {
+                        Caption = "PlanMark", Heading = paths.Count == 1 ? "Save the recovered PDF back where it was?" : "Save the recovered PDFs back where they were?",
+                        Text = $"PlanMark stopped while {(paths.Count == 1 ? "this PDF was" : "these PDFs were")} open:\n\n{string.Join("\n", paths.Take(8))}{(paths.Count > 8 ? $"\nand {paths.Count - 8} more" : "")}\n\n"
+                            + $"Save Back There lets PlanMark open and save in {(paths.Count == 1 ? "that place" : "those places")} again. Nothing is saved until you choose Save.\n\nWith Not There the recovered PDF{(paths.Count == 1 ? " opens" : "s open")} too, and you use Save As to keep the changes.",
+                        Buttons = { yes, new TaskDialogButton("Not There") }, DefaultButton = yes, AllowCancel = true, // (Esc: not there)
+                    };
+                    return TaskDialog.ShowDialog(doc, ask) == yes;
+                });
+                return true;
+            }
+
             case "recoveryList":
                 return new JsonArray(app.Files.RecoveryList().Select(r =>
                 {
                     var o = (JsonObject)r.Meta.DeepClone();
                     o["id"] = r.Id;
-                    o["token"] = app.Tokens.Register(r.Path, bytes => app.Files.Reopened(r.Id, bytes)); // (listed isn't reopened: not now, or deleted)
+                    o["token"] = app.Tokens.Register(r.Path);
                     return (JsonNode)o;
                 }).ToArray());
 

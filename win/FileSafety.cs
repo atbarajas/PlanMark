@@ -187,41 +187,79 @@ sealed class FileSafety
         return Convert.ToHexString(HMACSHA256.HashData(key, Encoding.UTF8.GetBytes(what)));
     }
 
+    // Made once and never over one that's there: another PlanMark starting at the same time may have made it, and
+    // sealed a copy with it already. Only one at a time looks, so a broken key is put right only once too.
     static byte[] SealKey()
     {
         var file = Path.Combine(Paths.Local, "recovery-key");
+        byte[] Read() { try { return File.ReadAllBytes(file); } catch (FileNotFoundException) { return null; } catch (DirectoryNotFoundException) { return null; } }
         try
         {
-            for (var i = 0; i < 2; i++)
+            if (Read() is { Length: 32 } key) return key;
+            using var one = new Mutex(false, @"Local\PlanMark recovery key");
+            try { if (!one.WaitOne(10000)) return null; } catch (AbandonedMutexException) { } // (that one stopped: it's ours now)
+            try
             {
-                try { if (File.ReadAllBytes(file) is { Length: 32 } key) return key; } catch (FileNotFoundException) { } catch (DirectoryNotFoundException) { }
+                var there = Read();
+                if (there is { Length: 32 }) return there;
                 Directory.CreateDirectory(Paths.Local);
-                AtomicWrite(file, RandomNumberGenerator.GetBytes(32)); // (then read back: another PlanMark may have made one too)
+                if (there != null) File.Delete(file);
+                try { AtomicWrite(file, RandomNumberGenerator.GetBytes(32), over: false); } catch (IOException) { } // (made meanwhile, under another sign-in to Windows)
+                return Read() is { Length: 32 } made ? made : null;
             }
+            finally { one.ReleaseMutex(); }
         }
-        catch { }
-        return null;
+        catch { return null; }
     }
 
-    // The page has read a recovery copy to open it again: the file it's of can be saved as before the restart, also
-    // on a network share. Anything wrong with the note, and nothing is allowed by it; the copy opens all the same.
-    public void Reopened(string id, byte[] pdf)
+    // What's noted beside a copy, and the app's own note of what was picked. A name that's in it twice doesn't hide
+    // the copy (the last one counts), except for the app's own note: then there is none.
+    JsonObject Sidecar(string id, out JsonObject picked)
+    {
+        picked = null;
+        using var doc = JsonDocument.Parse(File.ReadAllText(Path.Combine(Recovery, id + ".json")));
+        if (doc.RootElement.ValueKind != JsonValueKind.Object) return null;
+        var meta = new JsonObject();
+        var notes = new List<string>();
+        foreach (var x in doc.RootElement.EnumerateObject())
+            if (x.Name == "picked") notes.Add(x.Value.GetRawText());
+            else meta[x.Name] = JsonNode.Parse(x.Value.GetRawText());
+        if (notes.Count == 1) picked = JsonNode.Parse(notes[0]) as JsonObject;
+        return meta;
+    }
+
+    readonly HashSet<string> asked = new(); // (each copy is asked about once)
+
+    // Recovery copies are about to be opened again. Where a file couldn't be saved back to its place by itself (on a
+    // network share, until something is picked there), the user is asked, and their yes counts as picking it again.
+    // ask: gets those files' paths and puts the question itself, in a window of the app: that the page says so isn't
+    // enough. Anything wrong with a copy's note and it isn't asked about; it opens all the same.
+    public async Task Reopen(IEnumerable<string> ids, Func<List<string>, bool> ask)
+    {
+        var mine = ids.Select(SafeId).Where(x => x.Length > 0).Distinct().Where(asked.Add).ToList();
+        var found = await Task.Run(() => mine.Select(Noted).Where(x => x.Path != null).ToList());
+        if (found.Count == 0 || !ask(found.Select(x => x.Path).Distinct(StringComparer.OrdinalIgnoreCase).ToList())) return;
+        foreach (var (path, note) in found) PathRules.AllowAgain(path, note);
+    }
+
+    (string Path, JsonObject Note) Noted(string id)
     {
         try
         {
-            var meta = (JsonObject)JsonNode.Parse(File.ReadAllText(Path.Combine(Recovery, SafeId(id) + ".json")));
-            if (meta["picked"] is not JsonObject picked) return;
+            var meta = Sidecar(id, out var picked);
+            if (meta == null || picked == null) return default;
             string path = (string)meta["path"], note = (string)picked["note"], seal = (string)picked["seal"];
-            if (path == null || note == null || seal == null || PickedSeal(id, path, note, pdf) is not string mine) return;
-            if (!CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(mine), Encoding.UTF8.GetBytes(seal))) return;
-            PathRules.AllowAgain(path, (JsonObject)JsonNode.Parse(note));
+            if (path == null || note == null || seal == null || PathRules.Allowed(path, write: true) != null) return default;
+            if (PickedSeal(id, path, note, File.ReadAllBytes(Path.Combine(Recovery, id + ".pdf"))) is not string right) return default;
+            if (!CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(right), Encoding.UTF8.GetBytes(seal))) return default;
+            return (path, (JsonObject)JsonNode.Parse(note));
         }
-        catch (Exception e) { Log.Write($"Recovery note: {e.GetType().Name}"); }
+        catch (Exception e) { Log.Write($"Recovery note: {e.GetType().Name}"); return default; }
     }
 
     // Written whole to a temporary file of its own and flushed to the disk, then renamed into place:
     // a power cut can't leave a half-written copy in place of a good one.
-    public static void AtomicWrite(string path, byte[] data)
+    public static void AtomicWrite(string path, byte[] data, bool over = true)
     {
         var tmp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
@@ -231,7 +269,7 @@ sealed class FileSafety
                 f.Write(data, 0, data.Length);
                 f.Flush(true);
             }
-            File.Move(tmp, path, true);
+            File.Move(tmp, path, over);
         }
         catch { try { File.Delete(tmp); } catch { } throw; }
     }
@@ -283,12 +321,11 @@ sealed class FileSafety
             var pdf = Path.Combine(Recovery, id + ".pdf");
             try
             {
-                if (File.Exists(pdf) && JsonNode.Parse(File.ReadAllText(j)) is JsonObject meta)
+                if (File.Exists(pdf) && Sidecar(id, out _) is JsonObject meta) // (without the app's own note: see Reopen)
                 {
                     // A copy belonging to a PlanMark that's still running (not this one) isn't offered.
                     var pid = (int?)meta["pid"] ?? 0;
                     if (pid != 0 && pid != Environment.ProcessId && Alive(pid)) continue;
-                    meta.Remove("picked"); // (the app's own: see Reopened)
                     list.Add(new(id, pdf, meta));
                 }
             }

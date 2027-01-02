@@ -2702,7 +2702,8 @@ panel under **From other apps**.
   deletes the copy.
   - If PlanMark quits unexpectedly (a crash, a power cut, a forced restart), the next launch offers
     to **reopen** the copies. They open as edited documents, still tied to their files: save to keep
-    the changes, also in a network folder. **Not now** asks again next time; **Delete the copies** throws them away.
+    the changes. In Windows, PlanMark first asks if a PDF from a network folder may be saved back there.
+    **Not now** asks again next time; **Delete the copies** throws them away.
     One that can't be reopened (its password isn't entered, say) is named, and its copy is kept and
     offered again next time.
   - Quitting with **Don't Save** deletes the copies too.

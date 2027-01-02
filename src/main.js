@@ -42166,6 +42166,8 @@ async function offerRecovery() {
     return;
   }
   if (v !== 'ok') return;
+  // (Windows itself asks if they may be saved back to a network folder: this page's word isn't enough there)
+  if (IS_WIN) try { await setHost({ cmd: 'recoveryReopen', ids: list.map((r) => r.id) }); } catch {}
   const back = [];
   const not = []; // (each one's copy stays, and is offered again at the next start)
   for (const r of list) {

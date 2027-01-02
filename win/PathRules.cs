@@ -18,8 +18,8 @@ namespace PlanMark;
 //  • a file or folder the user picked (Open and Save dialogs, Explorer, dropped files, Open Recent,
 //    folder pickers) is always fine, and so is anything in a folder they picked; a folder to list must
 //    be one they picked (folders picked are remembered, as a batch job's or the Search folder is);
-//  • a picked file with a recovery copy is remembered with the copy: once that's reopened after a restart, it's picked
-//    again.
+//  • a picked file with a recovery copy is remembered with the copy: when that's reopened after a restart,
+//    the app asks, and the user's yes picks it again.
 static class PathRules
 {
     static readonly HashSet<string> picked = new(StringComparer.OrdinalIgnoreCase);
@@ -254,7 +254,7 @@ static class PathRules
         };
     }
 
-    // The copy was reopened after a restart: what its note says was picked counts as picked again. All of it must
+    // The copy is reopened after a restart and the user said yes: what its note says was picked is picked again. All of it must
     // fit the copy's own path (that file, its real place, and the shares of those two), or none of it counts.
     // (Nothing is touched here either: a path is judged by its real place when it's used, as always.)
     public static bool AllowAgain(string path, JsonObject note)

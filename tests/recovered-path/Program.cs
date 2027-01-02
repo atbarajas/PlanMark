@@ -92,6 +92,36 @@ namespace PlanMark
                 Check("the copy is only listed: its share stays closed", Run(h6, "list", pdf) == "no, 1 offered");
                 Check("the copy is deleted instead: still closed", Run(h6, "delete", pdf) == "no, 1 offered" && Run(h6, "recover", pdf) == "no, 0 offered");
 
+                // Opening the copy isn't a yes either: only the answer to the app's own question is.
+                var h8 = Home("asked");
+                Run(h8, "edit", pdf, "pick");
+                Check("the copy is read, and nobody was asked: still closed", Run(h8, "read", pdf) == "no, 1 offered");
+                Check("the question is up: still closed, and it names the file", Run(h8, "waiting", pdf) == $"no, asked about {pdf}");
+                Check("the answer is no: still closed, and it isn't asked again", Run(h8, "no", pdf) == "no, asked 1");
+                Check("...the next start asks again, and yes opens it", Run(h8, "recover", pdf) == "yes, 1 offered");
+                Check("a copy that isn't there isn't asked about", Run(h8, "wrong-ids", pdf) == "no, asked 0");
+                var h9 = Home("local");
+                var plain = Path.Combine(h9, "plan.pdf");
+                File.WriteAllText(plain, "made up");
+                Run(h9, "edit", plain, "pick");
+                Check("a PDF in an ordinary folder isn't asked about", Run(h9, "no", plain) == "yes, asked 0");
+
+                // Several start at once, the first time: each one's copy counts after the restart.
+                var race = Home("at-once");
+                ThreadPool.SetMinThreads(16, 16);
+                Task<string>[] AtOnce()
+                {
+                    var at = DateTime.UtcNow.AddSeconds(4).Ticks.ToString();
+                    var all = Enumerable.Range(1, 8).Select(n => Task.Run(() => Run(race, "edit-at", pdf, $"c{n}", at))).ToArray();
+                    Task.WaitAll(all);
+                    return all;
+                }
+                var many = AtOnce();
+                Check("eight PlanMarks start at once without a key: each one's copy counts", many.All(x => x.Result == "yes") && Run(race, "recover-each", pdf) == "8 of 8");
+                File.WriteAllBytes(Path.Combine(race, "local", "recovery-key"), new byte[5]);
+                many = AtOnce();
+                Check("...also with a broken key", many.All(x => x.Result == "yes") && Run(race, "recover-each", pdf) == "8 of 8");
+
                 // A note that isn't whole, or isn't this copy's: the copy is offered and opens, and nothing is allowed.
                 void Bad(string what, Action<string> spoil)
                 {
@@ -116,6 +146,17 @@ namespace PlanMark
                     if (now == was) throw new Exception("No note to spoil");
                     File.WriteAllText(Note(local), now);
                 });
+                foreach (var twice in new[] { "\"picked\":{},", "\"picked\":null,", "\"pick\\u0065d\":{}," })
+                    Bad($"two notes in the copy ({twice.TrimEnd(',')} first)", local => File.WriteAllText(Note(local), "{" + twice + File.ReadAllText(Note(local))[1..]));
+                Bad("two whole notes in the copy", local =>
+                {
+                    var was = File.ReadAllText(Note(local));
+                    File.WriteAllText(Note(local), was[..^1] + ",\"picked\":" + JsonNode.Parse(was)["picked"].ToJsonString() + "}");
+                });
+                var h10 = Home("twice");
+                Run(h10, "edit", pdf, "pick");
+                File.WriteAllText(Note(Path.Combine(h10, "local")), "{\"name\":\"old.pdf\"," + File.ReadAllText(Note(Path.Combine(h10, "local")))[1..]);
+                Check("something else in the copy twice: it's offered, and counts", Run(h10, "recover", pdf) == "yes, 1 offered");
                 BadNote("another path in the copy", o => o["path"] = other);
                 BadNote("another share added", o => o["picked"]["note"] = ((string)o["picked"]["note"]).Replace("\"shares\":[", "\"shares\":[\"\\\\\\\\elsewhere\\\\x\","));
                 BadNote("no seal", o => ((JsonObject)o["picked"]).Remove("seal"));
@@ -152,7 +193,7 @@ namespace PlanMark
             var pdf = a[0];
             var files = new FileSafety();
             string MaySave() => PathRules.Allowed(pdf, write: true) != null && PathRules.Allowed(pdf) != null ? "yes" : "no";
-            void Copy(JsonObject meta) => files.SaveRecovery("one", Convert.ToBase64String(Encoding.UTF8.GetBytes("made up")), meta).Wait();
+            void Copy(JsonObject meta, string id = "one") => files.SaveRecovery(id, Convert.ToBase64String(Encoding.UTF8.GetBytes("made up")), meta).Wait();
             JsonObject Meta() => new() { ["name"] = "plan.pdf", ["path"] = pdf };
             if (what == "edit")
             {
@@ -161,6 +202,13 @@ namespace PlanMark
                 var meta = Meta();
                 if (a[1] == "claimed") meta["picked"] = new JsonObject { ["files"] = new JsonArray(pdf), ["shares"] = new JsonArray(PathRules.ShareOf(pdf)) };
                 Copy(meta);
+                Console.WriteLine(MaySave());
+            }
+            else if (what == "edit-at") // (all at the same moment)
+            {
+                PathRules.Pick(pdf);
+                while (DateTime.UtcNow.Ticks < long.Parse(a[2])) { }
+                Copy(Meta(), a[1]);
                 Console.WriteLine(MaySave());
             }
             else if (what == "look") Console.WriteLine(MaySave());
@@ -172,12 +220,34 @@ namespace PlanMark
                     return 0;
                 }
                 var list = files.RecoveryList();
+                var all = list.Select(r => r.Id).ToList();
+                if (what == "recover-each")
+                {
+                    var n = 0;
+                    foreach (var id in all) files.Reopen(new[] { id }, _ => { n++; return false; }).Wait();
+                    Console.WriteLine($"{n} of {all.Count}");
+                    return 0;
+                }
+                if (what == "waiting")
+                {
+                    files.Reopen(all, x => { Console.WriteLine($"{MaySave()}, asked about {string.Join(" and ", x)}"); return false; }).Wait();
+                    return 0;
+                }
+                if (what is "no" or "wrong-ids")
+                {
+                    var n = 0;
+                    if (what == "wrong-ids") all = new() { "two", "..\\one", "", "one.json" };
+                    for (var i = 0; i < 2; i++) files.Reopen(all, _ => { n++; return what != "no"; }).Wait();
+                    Console.WriteLine($"{MaySave()}, asked {n}");
+                    return 0;
+                }
                 if (list.Any(r => r.Meta.ContainsKey("picked"))) { Console.WriteLine("the page is given the note"); return 1; }
                 foreach (var r in list)
                 {
                     if (what == "delete") files.DeleteRecovery(r.Id);
-                    else if (what != "list") files.Reopened(r.Id, File.ReadAllBytes(r.Path)); // (as win/Resources.cs does when the page reads it)
+                    else if (what == "read") File.ReadAllBytes(r.Path);
                 }
+                if (what.StartsWith("recover")) files.Reopen(all, _ => true).Wait();
                 if (what == "delete") files.DiscardRecoveryFromThisRun(); // (waits for it)
                 if (what == "recover-edit") { Copy(Meta()); Console.WriteLine(MaySave()); }
                 else Console.WriteLine($"{MaySave()}, {list.Count} offered");
