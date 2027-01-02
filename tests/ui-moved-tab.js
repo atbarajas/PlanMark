@@ -22,6 +22,8 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
       if (m.cmd === 'recoverySave') { if (p.full) throw new Error('No room on the disk'); p.copies.set(m.id, m); p.log.push('copy'); return true; }
       if (m.cmd === 'recoveryDelete') { if (p.copies.delete(m.id)) p.log.push('deleted'); return true; }
       if (m.cmd === 'save') { p.saved = m; return { name: m.name, path: m.path || '/tmp/x.pdf' }; }
+      if (m.cmd === 'fileInfo') return { mtime: 1000, size: 10 }; // (the file's there, as it was: the apps say so)
+      if (m.cmd === 'fileToken') return { token: 'first', name: 'Plan.pdf' };
       if (m.cmd === 'moveTab') return p.moved(m);
       return null;
     };
@@ -48,6 +50,7 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
     }, password);
     const serve = (p, token, body) => p.route(`**/__file/${token}`, (r) => r.fulfill({ body: Buffer.from(body, 'base64'), contentType: 'application/pdf' }));
     await serve(A, 'first', data);
+    await serve(B, 'first', data);
     const opening = A.evaluate(() => window.planmarkHost.open({ token: 'first', name: 'Plan.pdf', path: '/tmp/Plan.pdf' }));
     if (password) await enter(A, password);
     await opening;

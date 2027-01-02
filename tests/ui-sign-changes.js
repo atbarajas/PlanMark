@@ -25,7 +25,7 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
       localStorage.setItem('planmark.styleBar', JSON.stringify('top'));
       Object.assign(window, { __saves: [], __asked: [], __deleted: 0, __refused: 0, __pick: '/tmp/signed.pdf', __copy: null, __hold: null, __held: null });
       if (plain) return;
-      if (copy) window.__copies = [{ ...copy.meta, id: copy.id, token: 'copy' }];
+      if (copy && !copy.moved) window.__copies = [{ ...copy.meta, id: copy.id, token: 'copy' }];
       const dev = async (m) => { const r = await (await fetch('/__host', { method: 'POST', body: JSON.stringify(m) })).json(); if (r.error) throw new Error(r.error); return r.result; };
       window.planmarkWinHost = {
         postMessage: async (m) => {
@@ -35,7 +35,7 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
             const to = m.path || window.__pick;
             // (as both apps do: the signed PDF this is a copy of isn't replaced by it)
             if (!m.path && m.keep === to) { window.__refused++; throw new Error(`“${to}” is the signed PDF itself, so the copy wasn't saved over it.`); }
-            window.__saves.push(m.data); window.__asked.push(m.path || null);
+            window.__saves.push(m.data); window.__asked.push(m.path || null); window.__expect = m.expect;
             return { name: to.split('/').pop(), path: to };
           }
           if (m.cmd === 'fileInfo' && stamp) return stamp;
@@ -195,16 +195,41 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
     await t.p.waitForFunction(() => window.__saves.length === 1);
     const disk = await t.p.evaluate(() => window.__saves[0]);
     check(copy.meta.path === '/tmp/signed.pdf' && !copy.meta.notOver, `${what}: a recovery copy from before the signed PDF was there`, JSON.stringify(copy.meta));
-    for (const way of ['save', 'sign', 'stamp']) {
-      const again = await start({ copy, disk, stamp: { mtime: 9000, size: 99 } });
-      await again.p.click('#recoverDlg button[value="ok"]');
-      await again.p.waitForFunction(() => window.planmark.state.dirty);
-      await again.p.waitForTimeout(1500);
-      if (way === 'save') await again.p.evaluate(() => window.planmarkHost.command('save'));
-      else { await again.begin(way, 'save'); await again.go(); }
-      await again.p.waitForFunction(() => window.__refused === 1 || document.querySelector('#conflictDlg[open]') || window.__saves.length);
-      check(await again.p.evaluate(() => window.__refused === 1 && !window.__saves.length) && await again.marks() === 2 && /was signed/.test(again.said.join()), `${what}, recovered from that copy: ${{ save: 'saving', sign: 'signing', stamp: 'time stamping' }[way]} doesn't go over the signed one, and the changes are there`, again.said.at(-1));
+    const ways = { save: 'saving', saveAs: 'Save As', sign: 'signing', stamp: 'time stamping' };
+    const unknown = { ...copy, meta: { ...copy.meta, stamp: null } }; // (the copy doesn't say which version it's from)
+    const there = { mtime: 9000, size: 99 };
+    for (const [from, c, seen, file] of [['', copy, there, disk], [' that doesn\'t know its version', unknown, there, disk], [', the file not to be checked', unknown, null, null], [', the file not to be read', unknown, there, null]]) {
+      await Promise.all(Object.keys(ways).map(async (way) => {
+        const again = await start({ copy: c, disk: file, stamp: seen });
+        await again.p.click('#recoverDlg button[value="ok"]');
+        await again.p.waitForFunction(() => window.planmark.state.dirty);
+        await again.p.waitForTimeout(1500);
+        if (way === 'save') await again.p.evaluate(() => window.planmarkHost.command('save'));
+        else if (way === 'saveAs') await again.p.evaluate(() => { window.planmark.save(true); });
+        else { await again.begin(way, 'save'); await again.go(); }
+        await again.p.waitForFunction(() => window.__refused === 1 || document.querySelector('#conflictDlg[open]') || window.__saves.length);
+        check(await again.p.evaluate(() => window.__refused === 1 && !window.__saves.length) && await again.marks() === 2, `${what}, recovered from a copy${from}: ${ways[way]} doesn't go over the signed one, and the changes are there`, again.said.at(-1));
+        await again.p.context().close();
+      }));
     }
+    // The same for a tab another window hands over with its changes.
+    for (const [from, was] of [['', { mtime: 1000, size: 10 }], [' that doesn\'t know its version', null]]) for (const way of ['save', 'saveAs']) {
+      const again = await start({ copy: { ...copy, moved: true }, disk, stamp: there });
+      await again.p.evaluate((st) => window.planmarkHost.open({ name: 'sample-plan.pdf', path: '/tmp/signed.pdf', token: 'copy', dirty: true, stamp: st }), was);
+      await again.p.waitForTimeout(500);
+      await again.p.evaluate((how) => { window.planmark.save(how === 'saveAs'); }, way);
+      await again.p.waitForFunction(() => window.__refused === 1 || document.querySelector('#conflictDlg[open]') || window.__saves.length);
+      check(await again.p.evaluate(() => window.__refused === 1 && !window.__saves.length) && await again.marks() === 2, `${what}, a tab moved here${from}: ${ways[way]} doesn't go over the signed one`);
+      await again.p.context().close();
+    }
+    // One that isn't signed is saved over as usual, also when the copy doesn't say which version it's from.
+    const plain = await start({ copy: unknown, disk: fs.readFileSync(PDF).toString('base64'), stamp: there });
+    await plain.p.click('#recoverDlg button[value="ok"]');
+    await plain.p.waitForFunction(() => window.planmark.state.dirty);
+    await plain.p.waitForTimeout(1500);
+    await plain.p.evaluate(() => window.planmarkHost.command('save'));
+    await plain.p.waitForFunction(() => window.__saves.length);
+    check(await plain.p.evaluate(() => window.__asked[0] === '/tmp/signed.pdf' && window.__expect.mtime === 9000), `${what}: recovered over a file that isn't signed, it's saved there, only over the version looked at`);
   };
   // Another PDF open beside it is none of its business: nothing about that one changes, and nothing's said.
   const other = async (how, every = false) => {

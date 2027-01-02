@@ -1074,8 +1074,9 @@ async function openBytesNow(bytes, name, handle, opts = {}) {
     if (handle?.path && !handle.createWritable) state.fileStamp = stamp || await diskStamp(handle.path);
     session.fromRecovery = !!opts.recovered;
     session.brought = !!(opts.recovered || opts.edited); // (its changes are from before: see signedSince)
+    if (opts.edited) state.fileStamp = opts.stamp || null;
     if (opts.recovered) { // (a recovery copy: it has unsaved changes from the start, and keeps its place in the recovery folder)
-      if (opts.recovered.stamp) state.fileStamp = opts.recovered.stamp; // compare with the file as it was when you opened it
+      state.fileStamp = opts.recovered.stamp || null; // compare with the file as it was when you opened it (not known: not the one there now, see signedSince)
       session.recoverId = opts.recovered.id;
       session.hasCopy = true;
       markDirty(true);
@@ -41750,7 +41751,7 @@ async function openFromHostNow(f) {
   }
   let session = null;
   try {
-    ({ session } = await openBytes(bytes, f.name, f.path ? { path: f.path } : null, { keepBoth: !!f.dirty, edited: !!f.dirty, notAllowed: f.notAllowed }));
+    ({ session } = await openBytes(bytes, f.name, f.path ? { path: f.path } : null, { keepBoth: !!f.dirty, edited: !!f.dirty, stamp: f.stamp, notAllowed: f.notAllowed }));
   } finally {
     if (copy && session) Object.assign(session, { recoverId: copy, hasCopy: true });
     else if (copy) setHost({ cmd: 'recoveryDelete', id: copy }).catch(() => {}); // (it's still open where it came from)
@@ -41758,7 +41759,7 @@ async function openFromHostNow(f) {
   if (twice) $('#hint').textContent = `“${f.name}” was open here already: the one brought over, with its unsaved changes, is the new tab.`;
   // A tab moved here from another window with its unsaved changes.
   if (f.dirty && state.pdf && state.fileName === f.name) {
-    if (f.stamp) state.fileStamp = f.stamp; // the file as it was when first opened, to spot outside changes
+    state.fileStamp = f.stamp || null; // the file as it was when first opened, to spot outside changes (not known: see signedSince)
     markDirty(true);
   }
   return !!session;
@@ -41920,28 +41921,34 @@ async function diskStamp(path) {
 const sameStamp = (a, b) => !a || !b || (a.mtime === b.mtime && a.size === b.size);
 const fmtWhen = (ms) => new Date(ms).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 
-// Whether the file was signed since a PDF brought back with its changes (recovered, or moved from another window) was
-// read from it: PlanMark can have stopped right after signing it, with a recovery copy from before. Saving over
-// it would take the signature out. (Can't be read: taken for signed.)
+// A PDF brought back with its changes (recovered, or moved from another window) is from an earlier version of its
+// file. PlanMark can have stopped right after signing that file, with a recovery copy from before, and saving over
+// it would take the signature out. So until it's saved here: 'signed' if the file there was signed since, 'unknown' if
+// that can't be told, or null. `now`: the file's stamp, asked before this.
 async function signedSince(path, now) {
-  if (!active.brought || (state.fileStamp && sameStamp(state.fileStamp, now))) return false;
+  if (!active.brought) return null;
+  const from = state.fileStamp; // (the version it's from, if that's known)
+  if (!now) return from ? null : 'unknown'; // (with it, the app itself refuses to replace any other version)
+  if (from && sameStamp(from, now)) return null;
   try {
     const there = (await readPath(path)).bytes;
-    if (!(await hasSignature(there))) return false;
+    if (!(await hasSignature(there))) return null;
     const mine = state.diskBytes;
-    return !mine || mine.length < there.length || there.some((b, i) => b !== mine[i]);
-  } catch { return true; }
+    return !mine || mine.length < there.length || there.some((b, i) => b !== mine[i]) ? 'signed' : null;
+  } catch { return 'unknown'; }
 }
 
 // 'save' | 'copy' | 'cancel'
 async function checkDiskBeforeSave(path) {
   const now = await diskStamp(path);
-  if (now === undefined) return 'save';
-  if (now && await signedSince(path, now)) {
+  const since = await signedSince(path, now);
+  if (since) {
     Object.assign(state, { fileHandle: null, fileStamp: null, overwriteStamp: null, notOver: path });
-    alert(`“${baseName(path)}” was signed or changed after these changes were made, so they can't be saved over it: that would take the signature out.\n\nSave them as another file.`);
+    alert(`${since === 'signed' ? `“${baseName(path)}” was signed after these changes were made, so they can't be saved over it: that would take the signature out.` : `PlanMark can't check whether “${baseName(path)}” was signed after these changes were made, so they aren't saved over it.`}\n\nSave them as another file.`);
     return 'copy';
   }
+  if (now === undefined) return 'save';
+  if (active.brought && now && !state.fileStamp) state.overwriteStamp = now; // (looked at just now, and not signed: only that version is replaced)
   if (now === null) {
     return confirm(`“${baseName(path)}” is no longer where it was opened from (it may have been moved, renamed or deleted, for example by OneDrive).\n\nOK: save it there again. Cancel: don't save.`) ? 'save' : 'cancel';
   }
@@ -43435,6 +43442,11 @@ async function saveFront(saveAs, set) {
     if (!confirm(`This PDF is ${sigLockText(lk)}.\n\nThe copy will still hold the signature, but readers will show it as changed after signing. Save the copy anyway?`)) return false;
     original = state.fileHandle;
   }
+  const source = saveAs && active.brought && !state.notOver && state.fileHandle?.path;
+  if (source) { // (a Save window can pick the file it came from)
+    const now = await diskStamp(source);
+    if (!now || await signedSince(source, now)) state.notOver = source;
+  }
   if (state.notOver && saveAs) original = { path: state.notOver }; // (and not over the signed one)
   if (!payDataSaveOk(saveAs)) return false;
   const pendingRedactions = state.items.filter((it) => it.type === 'redact').length;
@@ -43482,6 +43494,7 @@ async function saveFront(saveAs, set) {
         // Saved, but another document is in front now: the saved document's own record is brought up to
         // date (so its next save doesn't mistake this one for someone else's change).
         Object.assign(tab, { overwriteStamp: null, fileHandle: { path: r.path }, fileName: r.name, fileStamp: stamp, diskSeen: null });
+        tab.brought = false;
         xlPdfSaved(r.path, seq, tab.pdf);
         discardRecovery(tab, seq);
         if (tab.editSeq === seq) tab.dirty = false;
@@ -43497,6 +43510,7 @@ async function saveFront(saveAs, set) {
       state.fileHandle = { path: r.path };
       state.fileName = r.name;
       state.fileStamp = stamp;
+      tab.brought = false; // (it's that file now)
       state.diskSeen = null;
       hideDiskBar();
       savedClean(seq, bytes);

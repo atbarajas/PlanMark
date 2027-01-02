@@ -232,12 +232,14 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
     const said = [];
     p.on('dialog', async (d) => { said.push(d.message()); await d.accept(); });
     await p.route('**/__file/brought', (r) => r.fulfill({ body: Buffer.from(given.data, 'base64'), contentType: 'application/pdf' }));
-    const copy = given.cmd === 'recoverySave' ? { ...given.meta, id: given.id, token: 'brought' } : null;
+    const stamp = { mtime: 1000, size: 10 }; // (the file's there, and hasn't changed since: the apps say so, and PlanMark hands it on)
+    const copy = given.cmd === 'recoverySave' ? { ...given.meta, stamp, id: given.id, token: 'brought' } : null;
     if (how.includes('older')) delete copy.notAllowed;
     await p.addInitScript((copy) => {
       window.__saves = [];
       window.planmarkWinHost = { postMessage: async (m) => {
         if (m.cmd === 'recoveryList') return copy ? [copy] : [];
+        if (m.cmd === 'fileInfo') return { mtime: 1000, size: 10 };
         if (m.cmd === 'moveTab') window.__moved = m;
         if (m.cmd === 'save') { window.__asked = { ...m, data: null }; window.__saves.push(m.data); return { name: m.name, path: m.path || '/tmp/copy.pdf' }; }
         return undefined;
@@ -246,7 +248,7 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
     await p.goto(URL);
     if (copy) { await p.waitForSelector('#recoverDlg[open]'); await p.click('#recoverDlg button[value=ok]'); } else {
       await p.waitForTimeout(800);
-      await p.evaluate((f) => window.planmarkHost.open(f), { name: given.name, path: given.path, token: 'brought', dirty: given.dirty, notAllowed: given.notAllowed }); // (as both apps hand it on)
+      await p.evaluate((f) => window.planmarkHost.open(f), { name: given.name, path: given.path, token: 'brought', dirty: given.dirty, stamp, notAllowed: given.notAllowed }); // (as both apps hand it on)
     }
     await p.waitForTimeout(2000);
     const press = async (key) => { await p.evaluate(() => document.activeElement?.blur()); await p.keyboard.press(key); await p.waitForTimeout(1500); };
