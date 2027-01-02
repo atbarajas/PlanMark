@@ -1,10 +1,12 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 
 // The folder a Save window starts in, and "is this the same file?", by the same path rules as everything else
 // (win/PathRules.cs itself).
 //
 //   dotnet publish tests/windows-paths/windows-paths.csproj -c Release -r win-x64 --self-contained -o <folder>
 //   <folder>\windows-paths.exe \\server\share\some-folder      (in Windows: a folder on a network share it may write in)
+//   (and, after it, the same folder by another share or server name, if there is one: \\other\share2\some-folder)
 //
 // Everything it makes is in new folders of its own, in that folder and in the temporary one, and goes afterwards.
 
@@ -18,11 +20,14 @@ namespace PlanMark
     {
         static int failed;
         static void Check(string what, bool ok) { Console.WriteLine($"{(ok ? "ok    " : "FAILED")} {what}"); if (!ok) failed++; }
+        static bool Same(string pick, string named) => PathRules.SameFile(pick, named) == PathRules.Same.Yes;
+        static bool Unsure(string pick, string named) => PathRules.SameFile(pick, named) == PathRules.Same.Unsure;
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool CreateHardLinkW(string name, string of, IntPtr no);
         static void Subst(params string[] a) { using var p = Process.Start(new ProcessStartInfo("subst.exe", a) { UseShellExecute = false }); p.WaitForExit(); }
 
         static int Main(string[] a)
         {
-            if (a.Length != 1 || !a[0].StartsWith(@"\\")) { Console.WriteLine(@"Name a folder on a network share: \\server\share\folder"); return 2; }
+            if (a.Length is < 1 or > 2 || a.Any(x => !x.StartsWith(@"\\"))) { Console.WriteLine(@"Name a folder on a network share: \\server\share\folder"); return 2; }
             var share = Path.Combine(a[0], "PlanMark windows-paths " + Guid.NewGuid().ToString("N"));
             var local = Path.Combine(Paths.Roaming, "jobs");
             string drive = null;
@@ -50,24 +55,24 @@ namespace PlanMark
                 Check("a path that isn't a whole, plain one: it doesn't", PathRules.StartFolder(@"jobs") == null && PathRules.StartFolder(local + @"\..\jobs") == null && PathRules.StartFolder(@"\\?\" + local) == null);
                 Check("a share nothing was picked on: it doesn't", PathRules.StartFolder(share) == null);
 
-                Check("the same local file", PathRules.SameFile(here, here) && PathRules.SameFile(here, here.ToUpperInvariant()) && PathRules.SameFile(here, here.Replace('\\', '/')));
+                Check("the same local file", Same(here, here) && Same(here, here.ToUpperInvariant()) && Same(here, here.Replace('\\', '/')));
                 // (the same file, written in ways the other rules refuse)
                 foreach (var way in new[] { local + @"\.\plan.pdf", local + @"\gone\..\plan.pdf", @"\\?\" + here, (local + @"\.\plan.pdf").Replace('\\', '/'), here + ".", here + " " })
-                    Check($"the same file as {way.Replace(local, "…").Replace(local.Replace('\\', '/'), "…")}", PathRules.SameFile(here, way) && !PathRules.SameFile(other, way));
-                Check("the same file on a share nothing was picked on, written another way", PathRules.SameFile(there, share + @"\.\plan.pdf") && PathRules.SameFile(there, @"\\?\UNC\" + there[2..]));
+                    Check($"the same file as {way.Replace(local, "…").Replace(local.Replace('\\', '/'), "…")}", Same(here, way) && !Same(other, way));
+                Check("the same file on a share nothing was picked on, written another way", Same(there, share + @"\.\plan.pdf") && Same(there, @"\\?\UNC\" + there[2..]));
                 foreach (var odd in new[] { "plan.pdf", @"C:plan.pdf", @"\\.\C:\plan.pdf", @"\\?\GLOBALROOT\x", here + "::$DATA" })
-                    Check($"a name that isn't a whole plain path ({odd.Replace(local, "…")}): no file that's there is replaced", PathRules.SameFile(here, odd) && !PathRules.SameFile(Path.Combine(local, "new.pdf"), odd));
-                Check("another file, or none", !PathRules.SameFile(here, other) && !PathRules.SameFile(here, null) && !PathRules.SameFile(here, ""));
-                Check("a new file isn't one that's there", !PathRules.SameFile(Path.Combine(local, "new.pdf"), Path.Combine(local, "new.pdf")));
-                Check("a file on a share nothing was picked on isn't looked at", !PathRules.SameFile(here, there));
-                Check("...but by its own name it's still known", PathRules.SameFile(there, there));
+                    Check($"a name that isn't a whole plain path ({odd.Replace(local, "…")}): no file that's there is replaced", Unsure(here, odd) && PathRules.SameFile(Path.Combine(local, "new.pdf"), odd) == PathRules.Same.No);
+                Check("another file, or none", !Same(here, other) && !Same(here, null) && !Same(here, ""));
+                Check("a new file isn't one that's there", !Same(Path.Combine(local, "new.pdf"), Path.Combine(local, "new.pdf")));
+                Check("a file on a share nothing was picked on isn't looked at: another could be it, so it isn't replaced, a new one is fine", Unsure(here, there) && PathRules.SameFile(Path.Combine(local, "new.pdf"), there) == PathRules.Same.No);
+                Check("...but by its own name it's still known", Same(there, there));
 
                 // Addresses nobody has (kept free for examples): only looking for one takes Windows seconds. Another each
                 // time, as Windows remembers for a while which one didn't answer.
                 static bool AtOnce(Func<bool> f) { var t = Stopwatch.StartNew(); var r = f(); Console.WriteLine($"       ({t.ElapsedMilliseconds} ms)"); return r && t.ElapsedMilliseconds < 500; }
                 Check("a server nothing was picked on is never looked for: the window's folder", AtOnce(() => PathRules.StartFolder(@"\\192.0.2.1\jobs\plans") == null));
                 Check("...nor the top of its share", AtOnce(() => PathRules.StartFolder(@"\\198.51.100.1\tops") == null));
-                Check("...nor to compare a file", AtOnce(() => !PathRules.SameFile(here, @"\\203.0.113.1\files\plan.pdf")));
+                Check("...nor to compare a file", AtOnce(() => Unsure(here, @"\\203.0.113.1\files\plan.pdf")));
 
                 // Folders in a folder, and links to others. (Making a link needs Windows' developer mode or an administrator.)
                 string set = Path.Combine(local, "set"), far = Path.Combine(Paths.Roaming, "far");
@@ -89,12 +94,28 @@ namespace PlanMark
 
                 drive = "ZYXWVUTSRQPONM".Select(c => c + ":").First(d => !Directory.Exists(d + @"\") && !DriveInfo.GetDrives().Any(x => x.Name.StartsWith(d)));
                 Subst(drive, local);
-                Check("the same file by another drive letter, both ways", PathRules.SameFile(drive + @"\plan.pdf", here) && PathRules.SameFile(here, drive + @"\plan.pdf"));
+                Check("the same file by another drive letter, both ways", Same(drive + @"\plan.pdf", here) && Same(here, drive + @"\plan.pdf"));
+
+                var twin = Path.Combine(local, "twin.pdf");
+                if (CreateHardLinkW(twin, here, IntPtr.Zero)) Check("the same file under two names", Same(twin, here) && !Same(twin, other));
+
+                // The same folder by two names: first only the other one was picked on, then both.
+                string alias = a.Length > 1 ? Path.Combine(a[1], Path.GetFileName(share)) : null, beside = Path.Combine(share, "beside.pdf");
+                File.WriteAllText(beside, "made up");
+                if (alias == null) Console.WriteLine("NOT TRIED: a folder shared under two names (none given)");
+                else
+                {
+                    PathRules.Pick(Path.Combine(alias, "beside.pdf"));
+                    Check("a folder shared under two names, one picked on: its file isn't replaced under the other", Unsure(Path.Combine(alias, "plan.pdf"), there));
+                    Check("...but a new file can be saved there", PathRules.SameFile(Path.Combine(alias, "new.pdf"), there) == PathRules.Same.No);
+                }
 
                 PathRules.Pick(there);
+                if (alias != null) Check("...both picked on: still not, and another file there can be", PathRules.SameFile(Path.Combine(alias, "plan.pdf"), there) != PathRules.Same.No && PathRules.SameFile(Path.Combine(alias, "beside.pdf"), there) == PathRules.Same.No);
                 Check("once a file on the share was picked: the window starts there", PathRules.StartFolder(share) == share);
                 if (links) Check("...and a link to it is gone into", Found(true).Contains(@"shared\plan.pdf"));
-                Check("...and its files are compared", PathRules.SameFile(there, there) && !PathRules.SameFile(there, here));
+                Check("...and its files are compared", Same(there, there) && PathRules.SameFile(beside, there) == PathRules.Same.No);
+                Check("...one that was moved away since is no reason to refuse another", PathRules.SameFile(beside, Path.Combine(share, "gone.pdf")) == PathRules.Same.No);
             }
             finally
             {

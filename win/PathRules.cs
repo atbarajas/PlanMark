@@ -123,20 +123,32 @@ static class PathRules
     static bool MayEnter(string dir) { try { return Real(dir) != null; } catch { return false; } } // (OneDrive's folders aren't links: see Real)
 
     // Whether a file the user picked is the one named, which mustn't be replaced: also by another way to it (a short
-    // name, a link, a mapped drive) or written another way. Not a question of what may be opened: a name the other
-    // rules refuse can still be that file. On a share nothing was picked on only the names are compared. A name
-    // that can't be understood could be any file, so then it's yes for every file that's there.
-    public static bool SameFile(string pick, string named)
+    // name, a link, a mapped drive, the same folder shared under two names) or written another way. Not a question of
+    // what may be opened: a name the other rules refuse can still be that file. On a share nothing was picked on only
+    // the names are compared, so another name there can't be told from it: then no file that's there is replaced. Nor
+    // is it for a name that can't be understood, or a place that can't be looked at.
+    public enum Same { No, Yes, Unsure }
+
+    public static Same SameFile(string pick, string named)
     {
-        if (string.IsNullOrEmpty(named) || !File.Exists(pick)) return false;
+        if (string.IsNullOrEmpty(named) || !File.Exists(pick)) return Same.No;
         try
         {
             string a = Plain(pick), b = Plain(named);
-            if (a == null || b == null) return true;
-            if (string.Equals(a, b, StringComparison.OrdinalIgnoreCase)) return true;
-            return ShareOk(b) && string.Equals(Real(a) ?? a, Real(b) ?? b, StringComparison.OrdinalIgnoreCase);
+            if (a == null || b == null) return Same.Unsure;
+            if (string.Equals(a, b, StringComparison.OrdinalIgnoreCase)) return Same.Yes;
+            if (!ShareOk(b)) return Same.Unsure;
+            string ra = Real(a), rb = Real(b);
+            if (ra == null || rb == null) return Same.Unsure; // (a link to somewhere that isn't looked at)
+            if (string.Equals(ra, rb, StringComparison.OrdinalIgnoreCase)) return Same.Yes;
+            var far = ra.StartsWith(@"\\") || rb.StartsWith(@"\\");
+            if (!File.Exists(rb)) return far && !Directory.Exists(Path.GetDirectoryName(rb)) ? Same.Unsure : Same.No; // (moved or deleted, or a server that's gone)
+            // By the number the disk gave the file. (The disk's own number can differ for a folder shared twice.)
+            if (Native.FileNumber(ra) is not var (da, na) || Native.FileNumber(rb) is not var (db, nb) || na == 0 || nb == 0)
+                return string.Equals(Path.GetFileName(ra), Path.GetFileName(rb), StringComparison.OrdinalIgnoreCase) ? Same.Unsure : Same.No;
+            return na != nb ? Same.No : da == db ? Same.Yes : far ? Same.Unsure : Same.No;
         }
-        catch { return true; }
+        catch { return Same.Unsure; }
     }
 
     // A path written the plain way, to compare with another (nothing on disk is touched): "." and ".." worked out,

@@ -158,7 +158,10 @@ static class Commands
                 if (to == null) return null;
                 // keep: the signed PDF this is a copy of, which mustn't be replaced by it (also picked by another
                 // way to the same file: a short name, a link, a mapped drive).
-                if (PathRules.SameFile(to, S(b, "keep")))
+                var same = PathRules.SameFile(to, S(b, "keep"));
+                if (same == PathRules.Same.Unsure)
+                    throw new HostError($"PlanMark can't tell if “{Path.GetFileName(to)}” is the PDF this copy was made from, so it wasn't replaced. Give the copy another name.");
+                if (same == PathRules.Same.Yes)
                     throw new HostError($"“{Path.GetFileName(to)}” is the signed PDF itself, so the copy wasn't saved over it. Give the copy another name.");
                 app.Recents.Add(to);
                 return Write(app, data, to);
