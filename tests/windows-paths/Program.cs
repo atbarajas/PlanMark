@@ -95,14 +95,15 @@ namespace PlanMark
                 }
 
                 // Why there's nothing to say about a file: gone for sure, out of reach, or not to be looked at.
-                Check("a file that's there, one that's gone, and one whose folder is gone", PathRules.Why(here) == "there" && PathRules.Why(Path.Combine(local, "gone.pdf")) == "missing" && PathRules.Why(Path.Combine(local, "gone", "plan.pdf")) == "missing");
+                Check("a file that's there, one that's gone, and one whose folder is gone", PathRules.Look(here) == "there" && PathRules.Look(Path.Combine(local, "gone.pdf")) == "missing" && PathRules.Look(Path.Combine(local, "gone", "plan.pdf")) == "missing");
                 Check("one on a drive that isn't there can't be reached", PathRules.Look(@"Q:\jobs\plan.pdf") == "unreachable" || Directory.Exists(@"Q:\"));
                 Check("a share nothing was picked on is refused, and a server there never looked for", PathRules.Why(there) == "refused" && AtOnce(() => PathRules.Why(@"\\192.0.2.2\jobs\plan.pdf") == "refused"));
-                System.Text.Json.Nodes.JsonObject Was(string f) => new() { ["mtime"] = (double)new DateTimeOffset(File.GetLastWriteTimeUtc(f)).ToUnixTimeMilliseconds(), ["size"] = new FileInfo(f).Length };
+                // (the version as the page sends it)
+                static System.Text.Json.Nodes.JsonNode Version(long mtime, long size) => System.Text.Json.Nodes.JsonNode.Parse($"{{\"mtime\":{mtime},\"size\":{size}}}");
                 static bool Written(string f, System.Text.Json.Nodes.JsonNode expect) { try { FileSafety.CheckUnchanged(f, expect); return true; } catch (HostError) { return false; } }
-                var was = Was(here);
+                var was = Version(new DateTimeOffset(File.GetLastWriteTimeUtc(here)).ToUnixTimeMilliseconds(), new FileInfo(here).Length);
                 Check("a save may replace the version it's from, and write one that's gone anew", Written(here, was) && Written(Path.Combine(local, "gone.pdf"), was) && Written(here, null));
-                Check("...not another version, nor one that can't be looked at", !Written(here, new System.Text.Json.Nodes.JsonObject { ["mtime"] = 1, ["size"] = 1 }) && (Directory.Exists(@"Q:\") || !Written(@"Q:\jobs\plan.pdf", was)));
+                Check("...not another version, nor one that can't be looked at", !Written(here, Version(1, 1)) && (Directory.Exists(@"Q:\") || !Written(@"Q:\jobs\plan.pdf", was)));
 
                 drive = "ZYXWVUTSRQPONM".Select(c => c + ":").First(d => !Directory.Exists(d + @"\") && !DriveInfo.GetDrives().Any(x => x.Name.StartsWith(d)));
                 Subst(drive, local);
