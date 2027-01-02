@@ -63,7 +63,14 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
       if (!ids.length) { await host({ cmd: 'idCreate', name: 'Test Engineer' }); ids = await host({ cmd: 'idList' }); }
       const prep = await S.prepareSignature(from, { page: 0, rect: [400, 700, 580, 760], name: ids[0].name, look: { lines: ['Signed'] }, lock: kind.split(' ')[0], password });
       const { cms } = await host({ cmd: 'sign', id: ids[0].id, data: b64(prep.toSign) });
-      return [...S.fillSignature(prep, Uint8Array.from(atob(cms), (c) => c.charCodeAt(0)))];
+      const out = S.fillSignature(prep, Uint8Array.from(atob(cms), (c) => c.charCodeAt(0)));
+      if (kind.includes('unread')) { // (what it allows, written as words instead of a list: PlanMark can't read that)
+        const all = Array.from(out, (c) => String.fromCharCode(c)).join('');
+        const at = all.lastIndexOf('/Reference');
+        out[all.indexOf('[', at)] = 0x28;
+        out[all.indexOf(']', at)] = 0x29;
+      }
+      return [...out];
     }, kind);
     await p.setInputFiles('#fileInput', { name: 'certified.pdf', mimeType: 'application/pdf', buffer: Buffer.from(file) });
     await p.waitForTimeout(2500);
@@ -433,6 +440,48 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
     await t.p.waitForTimeout(500);
     const asks = await t.p.evaluate(() => window.__asks);
     check(asks.length === 1 && /unsaved changes/.test(asks[0]) && /again/.test(await field.inputValue()), 'closing the tab while typing asks first', JSON.stringify([asks, await at()]));
+    await t.p.close();
+  }
+  // A change made while a save is still being written isn't in that file: the next save has to see it, to save
+  // it where the signature allows markups, and to say so where it doesn't.
+  for (const kind of ['none', 'certify2']) {
+    const t = await start(kind);
+    await t.fill('Filled in');
+    await t.p.evaluate(() => {
+      window.__tamperSave = (bytes) => new Promise((r) => { window.__write = () => { window.__tamperSave = null; r(bytes); }; });
+      const S = window.planmark.state;
+      S.sel = { id: 'box' };
+    });
+    await t.p.evaluate(() => document.activeElement?.blur());
+    await t.p.keyboard.press('Control+s');
+    await t.p.waitForFunction(() => window.__write);
+    await t.p.keyboard.press('Delete');
+    const open = () => t.p.evaluate(() => window.planmark.state.items.some((x) => x.id === 'box'));
+    check(!(await open()) && await t.saves() === 0, `${kind}: a markup deleted while the PDF is being saved`);
+    await t.p.evaluate(() => window.__write());
+    await t.p.waitForFunction(() => window.__saves.length === 1 && !document.querySelector('.spinner')?.offsetParent);
+    await t.p.waitForTimeout(500);
+    const first = await t.look(await t.last());
+    check(first.names.split(',').includes('box') && await t.p.evaluate(() => window.planmark.state.dirty), `${kind}: that save was made before it, and the PDF still counts as changed`, first.names);
+    await t.save();
+    if (kind === 'none') {
+      const now = await t.look(await t.last());
+      check(await t.saves() === 2 && !now.names.split(',').includes('box') && now.names.split(',').length === first.names.split(',').length - 1, 'none: the next save takes it out of the file', `${first.names} / ${now.names}`);
+    } else check(await t.saves() === 1 && t.said.some((s) => /no markup changes can be saved into it/.test(s)) && await t.p.evaluate(() => window.planmark.state.dirty), 'certify2: the next save says it can\'t be saved', t.said.at(-1));
+    await t.p.close();
+  }
+  // A signature PlanMark can't read: the PDF is never saved over, and the panel says why.
+  {
+    const t = await start('certify2 unread');
+    const said = t.said.join();
+    check(/can't read its signature/.test(said), 'a signature that can\'t be read: said on opening', said);
+    check(/can't read/.test(await t.p.locator('#sgSummary').textContent()), 'and in the Signatures panel');
+    await t.draw();
+    await t.p.evaluate(() => { window.planmark.markDirty(); window.planmark.state.fileHandle = { path: '/tmp/certified.pdf' }; });
+    await t.save();
+    check(await t.saves() === 0 && /can't read its signature, so no changes can be saved into it/.test(t.said.at(-1)), 'it isn\'t saved over', t.said.at(-1));
+    await t.save('Control+Shift+s');
+    check(await t.saves() === 1 && await t.p.evaluate(() => window.__asked.name !== 'certified.pdf' && !window.__asked.path), 'Save As makes a separate copy, under another name', await t.p.evaluate(() => JSON.stringify(window.__asked)));
     await t.p.close();
   }
   await b.close();

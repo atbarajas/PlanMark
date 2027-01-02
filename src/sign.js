@@ -769,13 +769,25 @@ function derLength(b) {
 // coversWhole, wellFormed, reason, location, signer, time, certify }].
 // `password`: a password-protected file's (its signatures' names, reasons and dates are encrypted).
 // `read`: the file as already read, and decrypted (only looked at here).
+// Its `unread` is true when a part of the file couldn't be read and it mentions more signatures than
+// were found: there's one that can't be shown or checked, and saving over the file would break it.
 export async function readSignatures(bytes, password = '', read = null) {
-  // Looking for signatures must never stop a file opening: anything it can't read means none found.
-  try { return await readSignaturesIn(bytes, password, read); } catch { return []; }
+  // Looking for signatures must never stop a file opening: what it can't read is left out.
+  const out = [];
+  let odd = false;
+  try { await readSignaturesIn(bytes, password, read, out, () => { odd = true; }); } catch { odd = true; }
+  if (odd && timesSigned(bytes) > out.filter((g) => g.signed).length) out.unread = true;
+  return out;
 }
-async function readSignaturesIn(bytes, password, read) {
-  let doc = read;
-  if (!doc) try { doc = await readDoc(bytes); } catch { return []; }
+// (a signature says which bytes it covers, and that's in the file as it is, never encrypted or packed away)
+function timesSigned(bytes) {
+  const word = [...'/ByteRange'].map((c) => c.charCodeAt(0));
+  let n = 0;
+  for (let i = bytes.indexOf(word[1]); i >= 0; i = bytes.indexOf(word[1], i + 1)) if (word.every((c, k) => bytes[i - 1 + k] === c)) n++;
+  return n;
+}
+async function readSignaturesIn(bytes, password, read, out, odd) {
+  let doc = read || await readDoc(bytes);
   let encrypted = !read && isEncrypted(doc);
   // An encrypted file is read from a decrypted copy: its catalog and pages may sit in encrypted
   // object streams (as in Caltrans' Standard Specifications), and its signatures' names, reasons
@@ -789,13 +801,13 @@ async function readSignaturesIn(bytes, password, read) {
       encrypted = false;
     } else doc.getPages(); // (throws, so none found, if its structure is encrypted too)
   }
-  const out = [];
   const seen = new Set();
   const perms = doc.catalog.lookupMaybe(N('Perms'), PDFDict);
   const docMdp = perms?.get(N('DocMDP'));
   doc.getPages().forEach((page, pi) => {
-    const annots = page.node.lookupMaybe(N('Annots'), PDFArray);
-    for (let i = 0; i < (annots?.size() || 0); i++) {
+    let annots;
+    try { annots = page.node.lookupMaybe(N('Annots'), PDFArray); } catch { odd(); }
+    for (let i = 0; i < (annots?.size() || 0); i++) try { // (one thing that can't be read doesn't hide the signatures beside it)
       const w = annots.lookupMaybe(i, PDFDict);
       if (!w || String(w.get(N('Subtype'))) !== '/Widget' || String(inherited(w, 'FT')) !== '/Sig') continue;
       const key = String(annots.get(i));
@@ -863,9 +875,8 @@ async function readSignaturesIn(bytes, password, read) {
         subFilter: String(v.get(N('SubFilter')) || '').slice(1), certify, mdp,
         docTimestamp: String(v.get(N('SubFilter')) || '') === '/ETSI.RFC3161',
       });
-    }
+    } catch { odd(); }
   });
-  return out;
 }
 
 // ---------- signing ----------

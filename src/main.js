@@ -1174,6 +1174,7 @@ const ALLOW_TEXT = {
 // doesn't allow would show its signature as broken, so they're refused.
 const LOCK_TEXT = { 1: 'no changes', 2: 'only form fill-in and signing', 3: 'only form fill-in, signing and markups' };
 function sigLockOf(sigs) {
+  if (sigs?.unread) return { kind: 'unread', p: 1, by: '' }; // (nothing is saved over a signature that can't be read)
   let lk = null;
   for (const g of sigs || []) {
     if (!g.signed || !g.mdp) continue;
@@ -1185,7 +1186,7 @@ function computeSigLock() {
   state.sigLock = sigLockOf(state.sigs);
   updateSigLockBadge();
 }
-const sigLockText = (lk) => `${lk.kind === 'certify' ? 'certified' : 'signed and locked'} by ${lk.by}, allowing ${LOCK_TEXT[lk.p]}`;
+const sigLockText = (lk) => (lk.kind === 'unread' ? 'signed, but PlanMark can\'t read its signature' : `${lk.kind === 'certify' ? 'certified' : 'signed and locked'} by ${lk.by}, allowing ${LOCK_TEXT[lk.p]}`);
 function updateSigLockBadge() {
   const lk = state.sigLock;
   const b = $('#sgLockNote');
@@ -35423,7 +35424,9 @@ async function setsSetScale(sheets) {
         await pdf.destroy();
         if (!changed) continue;
         const out = await exportPdf(res.bytes, items, { getAsset, looks: res.looks, idsGiven: res.idsGiven });
-        const signed = (await readSignatures(bytes)).some((g) => g.signed);
+        const sigs = await readSignatures(bytes);
+        if (sigs.unread) throw new Error(`it's ${sigLockText(sigLockOf(sigs))}`);
+        const signed = sigs.some((g) => g.signed);
         await writePath(path, signed ? await appendChanges(bytes, out, '', { markups: true }) : res.crypt ? await encryptPdf(out, res.crypt) : out);
         set += changed;
         files++;
@@ -42215,7 +42218,12 @@ function savedClean(seq, bytes, asWere = bytes?.idsAsWere) {
 // and can open the signed version.
 
 
-async function savedSigned(bytes, tab = active) {
+// What a save puts in the file, noted before it's made: a change made while it was being written isn't in
+// it, so the next save must still see that one as a change (to save it, or to say that it can't be).
+const savingNow = (d) => ({ seq: d.editSeq, itemsAtOpen: JSON.stringify(d.items), listsAtOpen: listsOf(d), planAtOpen: d.planChanges, pinsAtOpen: d.pinLog });
+// (nothing changed meanwhile: as it is now, with what making the file may have filled in)
+const savedAs = (d, was) => { const { seq, ...then } = !was || was.seq === d.editSeq ? savingNow(d) : was; return then; };
+async function savedSigned(bytes, tab = active, saving = null) {
   // (changed pages are in the file now: the next save goes by these, see fileBytes)
   const was = tab === active ? state : tab;
   if (was.asOpened) was.asOpened = { bytes, base: was.baseBytes };
@@ -42224,18 +42232,14 @@ async function savedSigned(bytes, tab = active) {
     // these bytes). Written wherever it lives by then (it may have come to the front meanwhile).
     const sigs = await readSignatures(bytes, cryptPw(get(tab, 'crypt')));
     const d = tab === active ? state : tab;
-    Object.assign(d, { diskBytes: bytes, sigs, sigLock: sigLockOf(sigs), itemsAtOpen: JSON.stringify(d.items), listsAtOpen: listsOf(d), notAllowed: [], planAtOpen: d.planChanges, pinsAtOpen: d.pinLog });
+    Object.assign(d, { diskBytes: bytes, sigs, sigLock: sigLockOf(sigs), ...savedAs(d, saving), notAllowed: [] });
     if (tab === active) { updateSigLockBadge(); renderSigs(); checkSignatures(active); }
     return;
   }
   state.diskBytes = bytes;
   state.sigs = await readSignatures(bytes, cryptPw(state.crypt));
   computeSigLock();
-  state.itemsAtOpen = JSON.stringify(state.items);
-  state.listsAtOpen = listsOf(state);
-  state.notAllowed = [];
-  state.planAtOpen = state.planChanges;
-  state.pinsAtOpen = state.pinLog;
+  Object.assign(state, savedAs(state, saving), { notAllowed: [] });
   renderSigs();
   checkSignatures(active);
 }
@@ -42344,6 +42348,7 @@ function renderSigs() {
   const signed = sigs.filter((g) => g.signed && !g.docTimestamp);
   const stamps = sigs.filter((g) => g.signed && g.docTimestamp).length;
   $('#sgSummary').textContent = !state.pdf ? 'Open a PDF to see or add signatures.'
+    : sigs.unread ? 'There\'s a signature in this PDF that PlanMark can\'t read. Save As makes a separate copy, so this one stays as it is.'
     : !sigs.length ? 'No signatures in this PDF. Sign… lets you draw where yours goes.'
       : (() => {
         const hand = sigs.filter((g) => !g.signed && g.inked).length;
@@ -43376,6 +43381,7 @@ async function saveFront(saveAs, set) {
   busy('Saving…');
   try {
     const seq = state.editSeq;
+    const saving = state.diskBytes ? savingNow(state) : null;
     let bytes = await fileBytes(state, null, set, { breaks: !!lk && lk.p < 3 && saveAs });
     if (window.__tamperSave) bytes = await window.__tamperSave(bytes); // (tests: a fault in saving, see tests/ui-pay-safe.js)
     await checkBuilt(bytes);
@@ -43404,7 +43410,7 @@ async function saveFront(saveAs, set) {
         if (!bytes.idsAsWere) tab.idsSaved = true;
         liveOutSaved(tab, bytes);
         rememberPayData(tab);
-        if (tab.diskBytes) await savedSigned(bytes, tab);
+        if (tab.diskBytes) await savedSigned(bytes, tab, saving);
         renderTabs();
         return true;
       }
@@ -43417,7 +43423,7 @@ async function saveFront(saveAs, set) {
       hideDiskBar();
       savedClean(seq, bytes);
       rememberPayData(state, { replaced: over });
-      if (state.diskBytes) await savedSigned(bytes);
+      if (state.diskBytes) await savedSigned(bytes, active, saving);
       if (state.live?.host && !saveAs) await liveAfterHostSave(); // the others are told (and when it has synced), before anything after
       return true;
     }
@@ -43435,7 +43441,7 @@ async function saveFront(saveAs, set) {
       state.fileHandle = handle;
       state.fileName = handle.name;
       rememberPayData();
-      if (state.diskBytes) await savedSigned(bytes);
+      if (state.diskBytes) await savedSigned(bytes, active, saving);
     } else {
       const a = document.createElement('a');
       a.href = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));

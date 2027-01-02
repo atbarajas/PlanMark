@@ -6063,6 +6063,29 @@ const annotTypes = async (bytes) => {
 };
 const RECT = { id: 'r1', type: 'rect', page: 0, rect: [50, 50, 200, 150], color: '#e03131', width: 2 };
 
+// A signature PlanMark can't read is never taken for none (saving over the file would break it), and one odd
+// thing on a page doesn't hide the signatures beside it.
+test('a signature that can\'t be read is said, not taken for none', async () => {
+  const base = (await importPdf(await fetchBytes('../samples/sample-plan.pdf'), color)).bytes;
+  const signed = await signFile(base, { lock: 'certify2' });
+  const good = await readSignatures(signed);
+  eq([good.filter((g) => g.signed).length, !!good.unread], [1, false], 'as it should be');
+  const broken = signed.slice(); // (what it allows, written as words instead of a list)
+  const all = Array.from(broken, (c) => String.fromCharCode(c)).join('');
+  const at = all.lastIndexOf('/Reference');
+  broken[all.indexOf('[', at)] = 0x28;
+  broken[all.indexOf(']', at)] = 0x29;
+  const bad = await readSignatures(broken);
+  eq([bad.filter((g) => g.signed).length, bad.unread], [0, true], 'its signature can\'t be read: said');
+  const doc = await PDFDocument.load(base, { updateMetadata: false });
+  const odd = doc.getPages()[0].node;
+  odd.set(PDFName.of('Annots'), doc.context.obj([5, ...(odd.Annots()?.asArray() || [])]));
+  const loose = await doc.save();
+  eq(!!(await readSignatures(loose)).unread, false, 'an odd page without a signature: nothing to say');
+  const beside = await readSignatures(await signFile(loose));
+  eq([beside.filter((g) => g.signed).length, !!beside.unread], [1, false], 'a signature beside something odd is still found');
+});
+
 test('pages are never added to a signed PDF', async () => {
   const printed = await fetchBytes('fixtures/paragraphs.pdf');
   const base = (await importPdf(await fetchBytes('../samples/sample-plan.pdf'), color)).bytes;
