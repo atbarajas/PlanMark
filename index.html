@@ -54,7 +54,7 @@
       <button data-ltab="symbols" title="Symbols: traffic control, survey and utilities"><svg data-icon="symbols"></svg><span>Symbols</span></button>
       <button data-ltab="layers" title="Layers"><svg data-icon="layers"></svg><span>Layers</span></button>
       <button data-ltab="sets" title="Drawing sets"><svg data-icon="sets"></svg><span>Sets</span></button>
-      <button data-ltab="projects" title="Projects in OneDrive (experimental): shared drawings with versions, check-out and everyone's markups"><svg data-icon="project"></svg><span>Projects</span></button>
+      <button data-ltab="projects" title="Sessions: mark up together, now or over days. And Projects in OneDrive (experimental): shared drawings with versions and check-out"><svg data-icon="project"></svg><span>Sessions</span><i id="ssBadge" class="railbadge" hidden></i></button>
       <button data-ltab="recent" title="Recent files (⌥A)"><svg data-icon="history"></svg><span>Recent</span></button>
       <span class="spacer"></span>
       <button class="railfold" data-fold="left" title="Fold this side away (click the arrow to bring it back)"><svg viewBox="0 0 10 10" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M6.5 1.5l-3.5 3.5l3.5 3.5"/></svg></button>
@@ -104,8 +104,35 @@
         <p class="muted small lyhelp">Click the eye to show or hide a layer, both its drawing and its markups. Click layers to pick them (Shift-click a range, ⌘-click one more): the eye and the buttons then work on all of them. Double-click a layer to put new markups on it. Lock keeps its markups from being changed; untick Print or Export to leave a layer out of printing or exported copies. Layer states save which layers show, to switch between. All of it is saved in the PDF the standard way, so it opens the same in Bluebeam and Acrobat.</p>
       </div>
       <div data-lpanel="projects" class="lpanel pjpanel" hidden>
-        <p class="xp-note"><span class="xp">Experimental</span> Not tried in real use yet: try it on a test drawing first, and tell us what happens.</p>
-        <div id="pjPanel"></div>
+        <div class="sstabs" role="tablist"><button type="button" role="tab" data-shared="sessions">Sessions</button><button type="button" role="tab" data-shared="projects">Projects</button></div>
+        <div id="pjWrap" hidden>
+          <p class="xp-note"><span class="xp">Experimental</span> Not tried in real use yet: try it on a test drawing first, and tell us what happens.</p>
+          <div id="pjPanel"></div>
+        </div>
+        <div id="ssPanel">
+          <div id="ssHome"></div>
+          <form id="ssForm" hidden>
+            <h3 id="ssFormTitle"></h3>
+            <p id="ssFormText" class="muted small"></p>
+            <label>Session name <input id="ssName" maxlength="120" autocomplete="off"></label>
+            <label id="ssYouRow">Your name <input id="ssYou" placeholder="e.g. Riley" autocomplete="off"></label>
+            <label>Ends <input id="ssEnds" type="datetime-local"></label>
+            <div class="sschips" id="ssEndChips"><button type="button" data-days="0">Today</button><button type="button" data-days="7">1 week</button><button type="button" data-days="14">2 weeks</button><button type="button" data-days="">No end date</button></div>
+            <p class="muted small">People can come and go until then. You don't have to stay in it: they can keep marking up while you're away. You finish it, and save the PDF.</p>
+            <div class="btns"><button type="submit" id="ssFormOk" class="primary"></button><button type="button" id="ssFormCancel">Cancel</button></div>
+          </form>
+          <div id="ssLive" hidden>
+            <div class="sshead"><b id="ssTitle"></b><button type="button" id="ssEndsPill" class="sspill"></button></div>
+            <p id="lvState" class="muted small"></p>
+            <div class="btns"><button type="button" id="lvInvitePeople" class="small" hidden>Invite…</button><button type="button" id="lvInvite" class="small" hidden>Copy invite link</button></div>
+            <h4>People</h4>
+            <ul id="lvWho" class="lvwho"></ul>
+            <div class="sshead"><h4>Record</h4><span class="sschips" id="ssFilter"><button type="button" data-f="all">All</button><button type="button" data-f="markups">Markups</button><button type="button" data-f="chat">Chat</button><button type="button" data-f="people">People</button></span></div>
+            <ul id="lvRecord" class="lvrecord"></ul>
+            <div class="ssrow"><input id="lvMsg" placeholder="Message everyone…" autocomplete="off"><button type="button" id="lvSend">Send</button></div>
+            <div class="ssfoot"><button type="button" id="lvLeave" class="small">Leave for now</button><button type="button" id="lvFinish" class="small danger">Finish session…</button></div>
+          </div>
+        </div>
       </div>
       <div data-lpanel="sets" class="lpanel dset" hidden>
         <div id="dsEmpty">
@@ -2526,17 +2553,6 @@
       <menu><span class="spacer"></span><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary">OK</button></menu>
     </form>
   </dialog>
-  <dialog id="liveDlg" class="floating live">
-    <h3>Live session</h3>
-    <p class="xp-note"><span class="xp">Experimental</span> Sessions through Microsoft sign-in haven't been tried between two people yet: tell us how it goes.</p>
-    <p id="lvState" class="muted small"></p>
-    <ul id="lvWho" class="lvwho"></ul>
-    <div id="lvChat" class="lvchat"></div>
-    <div class="row"><input id="lvMsg" placeholder="Message everyone…" style="flex:1"><button type="button" id="lvSend">Send</button></div>
-    <h4>What's happened</h4>
-    <ul id="lvRecord" class="lvrecord"></ul>
-    <menu><button type="button" id="lvLeave" class="danger">Leave</button><span class="spacer"></span><button type="button" id="lvInvitePeople" hidden>Invite…</button><button type="button" id="lvInvite" hidden>Copy invite link</button><button type="button" id="lvClose" class="primary">Hide</button></menu>
-  </dialog>
 
   <dialog id="pjCmtDlg" class="pjcmt">
     <h3 id="pjcTitle">Comments</h3>
@@ -2565,7 +2581,7 @@
     <form method="dialog">
       <h3>Session records</h3>
       <p class="hint">Live sessions on this PDF, newest first. Pick one to see who did what and the chat. They're kept in the “.planmark-session” folder next to the PDF.</p>
-      <div class="tablewrap short"><table class="datable"><thead><tr><th>Started</th><th>Length</th><th>Host</th><th>Who took part</th><th>Changes</th><th>Messages</th></tr></thead><tbody id="recList"></tbody></table></div>
+      <div class="tablewrap short"><table class="datable"><thead><tr><th>Started</th><th>Name</th><th>Length</th><th>Host</th><th>Who took part</th><th>Changes</th><th>Messages</th></tr></thead><tbody id="recList"></tbody></table></div>
       <div class="row"><label>Show <select id="recShow"><option value="all">Everything</option><option value="changes">Changes only</option><option value="chat">Chat only</option></select></label><span id="recSum" class="muted small" style="flex:1"></span></div>
       <div class="tablewrap"><table class="datable"><thead><tr><th>Time</th><th>Who</th><th>What</th></tr></thead><tbody id="recEvents"></tbody></table></div>
       <menu><button type="button" id="recPdf">Save as PDF</button><span class="spacer"></span><button value="cancel" class="primary">Close</button></menu>

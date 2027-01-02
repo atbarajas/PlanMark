@@ -1,0 +1,349 @@
+// The Sessions panel (owner, 2027-01-01): a session people come and go in until a date, with a record of what
+// everyone did, in a side panel that's easy to get back. Three browsers stand in for three people, two folders
+// for two computers' copies of the shared one, and a small copier for OneDrive.
+// Run with `python3 serve.py` going, then: node tests/ui-sessions-panel.js [panel | away | replace | past | saveas | hostcopy | been]
+// (one part alone, so they can run side by side). SHOT=<folder> also keeps pictures. Exits 1 on a failure.
+const { chromium } = require('playwright');
+const fs = require('fs');
+const path = require('path');
+
+const URL = 'http://127.0.0.1:8765/index.html';
+const ROOT = path.resolve(__dirname, '..');
+const WORK = path.join(ROOT, 'tests/tmp', `sessions-${process.pid}`); // (inside the folder serve.py works in)
+const PART = process.argv[2] || '';
+const DIR = { A: path.join(WORK, 'A'), B: path.join(WORK, 'B') };
+DIR.C = DIR.B;
+const INFO = 'Plan.pdf.planmark-session/session.json';
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const until = async (fn, ms = 15000) => { for (const t = Date.now(); Date.now() - t < ms; await wait(200)) if (await fn()) return true; return false; };
+let failed = 0;
+const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${!ok && info != null ? ` (${info})` : ''}`); if (!ok) failed++; };
+
+const walk = (d) => (fs.existsSync(d) ? fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)])) : []);
+function sync() { // the newer file wins, both ways
+  for (const [from, to] of [['A', 'B'], ['B', 'A']]) for (const f of walk(DIR[from])) {
+    if (/(tmp|saving)$/.test(f)) continue;
+    const g = path.join(DIR[to], path.relative(DIR[from], f));
+    try {
+      const s = fs.statSync(f);
+      if (fs.existsSync(g) && s.mtimeMs <= fs.statSync(g).mtimeMs + 1) continue;
+      fs.mkdirSync(path.dirname(g), { recursive: true });
+      fs.copyFileSync(f, g);
+      fs.utimesSync(g, s.atime, s.mtime);
+    } catch { /* being written: next time */ }
+  }
+}
+
+(async () => {
+  const b = await chromium.launch();
+  const page = {};
+  const said = {};
+  let decline = null; // a question to answer Cancel to
+  const copyTo = {}; // (on: see start)
+  const start = async (k, storageState) => {
+    await page[k]?.context().close();
+    const c = await b.newContext({ viewport: { width: 1400, height: 900 }, ...(process.env.SHOT ? { deviceScaleFactor: 2 } : {}), ...(storageState ? { storageState } : {}) });
+    const p = page[k] = await c.newPage();
+    said[k] = [];
+    p.on('pageerror', (e) => check(false, `no page errors (${k})`, e.message));
+    p.on('dialog', async (d) => { said[k].push(d.message()); if (decline?.test(d.message())) await d.dismiss(); else await d.accept(); });
+    // (the app, signed out, for what a browser doesn't do: a Save window, which picks copyTo's file)
+    await c.exposeFunction('__copyTo', () => copyTo[k]);
+    if (copyTo.on) await c.addInitScript(() => {
+      window.webkit = { messageHandlers: { host: { postMessage: async (m) => {
+        if (m.cmd === 'msStatus') return { signedIn: false };
+        if (m.cmd === 'recents' || m.cmd === 'recoveryList') return [];
+        if (!['fileToken', 'save', 'fileInfo', 'saveFile', 'sessionIO'].includes(m.cmd)) return undefined;
+        const r = await (await fetch('/__host', { method: 'POST', body: JSON.stringify(m.cmd === 'save' && !m.path ? { ...m, path: await window.__copyTo() } : m) })).json();
+        if (r.error) throw new Error(r.error);
+        return r.result;
+      } } } };
+    });
+    await p.goto(URL);
+    await p.waitForFunction(() => window.planmark && window.planmarkHost);
+    await wait(500);
+    if (await p.locator('button[value=later]').isVisible()) await p.click('button[value=later]');
+    await p.evaluate(async ([url, full]) => { await window.planmark.openBytes(new Uint8Array(await (await fetch(url, { cache: 'no-store' })).arrayBuffer()), 'Plan.pdf', { path: full }); }, [`/${path.relative(ROOT, DIR[k])}/Plan.pdf`, path.join(DIR[k], 'Plan.pdf')]);
+    await wait(500);
+  };
+  const cmd = (k, c) => page[k].evaluate((c) => { window.planmarkHost.command(c); }, c);
+  const live = (k) => page[k].evaluate(() => !!window.planmark.state.live);
+  const has = (k, id) => page[k].evaluate((id) => window.planmark.state.items.some((x) => x.id === id), id);
+  const text = (k, sel) => page[k].locator(sel).innerText();
+  const add = (k, id, more = {}) => page[k].evaluate(([id, more]) => window.planmark.addItemForTest({ id, type: 'rect', page: 0, rect: [100, 100, 200, 200], color: '#ff0000', width: 1, opacity: 1, created: new Date().toISOString(), ...more }), [id, more]);
+  const info = (k = 'A') => JSON.parse(fs.readFileSync(path.join(DIR[k], INFO), 'utf8'));
+  const begin = async (name = '60% review') => {
+    await cmd('A', 'liveSession');
+    await page.A.fill('#ssName', name);
+    await page.A.fill('#ssYou', 'Alex');
+    await page.A.click('#ssEndChips [data-days="7"]');
+    await page.A.click('#ssFormOk');
+    check(await until(() => live('A')), 'the session starts from the form in the panel', said.A.join(' | '));
+    await until(() => fs.existsSync(path.join(DIR.B, INFO)));
+  };
+  const join = async (k, name) => {
+    await cmd(k, 'panel:projects');
+    if (!(await page[k].locator('#ssHome').isVisible())) await cmd(k, 'panel:projects');
+    await page[k].click('#ssRefresh');
+    await page[k].click('#ssHome [data-s="enter"]');
+    await page[k].fill('#lvName', name);
+    await page[k].click('#liveStartDlg button[value=ok]');
+    return until(() => live(k));
+  };
+  const saveAs = async (k, file) => {
+    copyTo[k] = file;
+    await cmd(k, 'saveAs');
+    await page[k].selectOption('#saFormat', 'pdf');
+    await page[k].click('#saOk');
+    await until(() => fs.existsSync(file)); await wait(600);
+  };
+  const shot = async (k, name) => { if (process.env.SHOT) await page[k].screenshot({ path: path.join(process.env.SHOT, `${name}.png`) }); };
+  const fresh = async (...who) => {
+    fs.rmSync(WORK, { recursive: true, force: true });
+    for (const d of Object.values(DIR)) { fs.mkdirSync(d, { recursive: true }); fs.copyFileSync(path.join(ROOT, 'samples/sample-plan.pdf'), path.join(d, 'Plan.pdf')); }
+    await Promise.all(who.map((k) => start(k)));
+  };
+  const syncing = setInterval(sync, 250);
+
+  try {
+    if (!PART || PART === 'panel') {
+      await fresh('A', 'B');
+      const A = page.A;
+      await cmd('A', 'liveSession');
+      await shot('A', 'start');
+      await A.fill('#ssYou', 'Alex');
+      await A.fill('#ssEnds', '2020-01-01T10:00');
+      await A.click('#ssFormOk');
+      check(/passed already/.test(said.A.join()) && !(await live('A')), 'an end date in the past isn\'t taken');
+      await A.click('#ssFormCancel');
+      check(await A.locator('#ssHome').isVisible() && !fs.existsSync(path.join(DIR.A, INFO)), 'Cancel starts nothing');
+      await begin('<b>60%</b> review');
+      const days = (Date.parse(info().ends) - Date.now()) / 86400000;
+      check(info().name === '<b>60%</b> review' && days > 6 && days < 8, 'its name and end date are in session.json', JSON.stringify(info()));
+      check(await text('A', '#ssTitle') === '<b>60%</b> review' && /^Ends /.test(await text('A', '#ssEndsPill')), 'and in the panel, the name as it was typed');
+      check(await join('B', 'Riley'), 'someone else enters it from their Sessions panel', said.B.join(' | '));
+      await until(async () => /Riley/.test(await text('A', '#lvWho')));
+      // Hidden and brought back.
+      await A.click('[data-ltab="projects"]');
+      check(!(await A.locator('#ssLive').isVisible()) && await A.locator('#ssBadge').isVisible(), 'hidden: its button still shows there\'s a session');
+      await add('B', 'r1', { comment: 'Check <i>cover</i>' }); await add('B', 'r2'); await wait(300); await add('B', 'r3', { type: 'cloud', rect: undefined, pts: [[300, 300], [380, 300], [380, 360], [300, 360]], comment: 'Is this right?' });
+      check(await until(async () => await text('A', '#ssBadge') === '3'), 'and how much is new', await text('A', '#ssBadge'));
+      await A.click('[data-ltab="projects"]');
+      check(await A.locator('#ssLive').isVisible() && await text('A', '#ssBadge') === '', 'one click brings it back, and nothing is new any more');
+      const rec = () => text('A', '#lvRecord');
+      check(/Riley added 2 markups \(rectangle\)/.test(await rec()) && /Riley added a cloud on [^\n]*: “Is this right\?”/.test(await rec()) && /Riley joined/.test(await rec()), 'the record: who did what, where and the words, a run of the same as one line', await rec());
+      await page.B.fill('#lvMsg', 'Ready & <waiting>'); await page.B.click('#lvSend');
+      check(await until(async () => /Riley Ready & <waiting>/.test(await rec())), 'the chat is in it too, as it was typed', await rec());
+      await A.click('#ssFilter [data-f="chat"]');
+      check(/Ready/.test(await rec()) && !/cloud|joined/.test(await rec()), 'only the chat, when asked');
+      await A.click('#ssFilter [data-f="markups"]');
+      check(!/Ready|joined/.test(await rec()) && /cloud/.test(await rec()), 'or only the markups');
+      await A.click('#ssFilter [data-f="all"]');
+      await A.click('#lvRecord [data-id="r3"]');
+      check(await A.evaluate(() => window.planmark.state.sel?.id) === 'r3', 'a line goes to its markup');
+      await shot('A', 'in');
+      // The host gives it more time.
+      await A.click('#ssEndsPill');
+      await A.fill('#ssName', '90% review');
+      await A.click('#ssEndChips [data-days=""]');
+      await A.click('#ssFormOk');
+      check(await until(() => info().name === '90% review' && !info().ends), 'the host changes the name and end date', JSON.stringify(info()));
+      check(await until(async () => await text('B', '#ssTitle') === '90% review' && await text('B', '#ssEndsPill') === 'No end date', 20000), 'and the others see it', await text('B', '#ssTitle'));
+      check(await page.B.locator('#ssEndsPill').isDisabled() && !(await page.B.locator('#lvFinish').isVisible()), 'who can\'t change or finish it');
+      // The other tab, and back.
+      await A.click('[data-shared="projects"]');
+      check(await A.locator('#pjPanel').isVisible() && !(await A.locator('#ssPanel').isVisible()), 'Projects is the other tab');
+      await cmd('A', 'liveSession');
+      check(await A.locator('#ssLive').isVisible(), 'the Session button comes back to it');
+    }
+
+    if (!PART || PART === 'away') {
+      await fresh('A', 'B', 'C');
+      await begin();
+      await join('B', 'Riley');
+      await add('A', 'a1');
+      await until(() => has('B', 'a1'));
+      // The host leaves for now; the others carry on, and someone new comes in.
+      await page.A.click('#lvLeave');
+      check(await until(async () => !(await live('A'))) && !info().ended, 'the host leaves for now: the session stays on');
+      check(/stays on, until [A-Z]/.test(await text('A', '#hint')), 'and is told until when', await text('A', '#hint'));
+      check(await page.A.locator('#ssHome [data-s="enter"]').isVisible() && /60% review/.test(await text('A', '#ssHome')), 'and is in the host\'s list, to go back into');
+      check(await until(async () => /Alex \(host\)\s+left/.test(await text('B', '#lvWho'))), 'the others see the host has left', await text('B', '#lvWho'));
+      await add('B', 'b1');
+      check(await join('C', 'Sam') && await until(() => has('C', 'b1')), 'someone new enters while the host is away, and gets everything');
+      await add('C', 'c1');
+      await until(() => has('B', 'c1'));
+      await page.C.click('#lvLeave');
+      check(await until(async () => !(await live('C'))), 'and leaves again');
+      // PlanMark is closed on the host's computer, and opened again.
+      await start('A', await page.A.context().storageState());
+      await cmd('A', 'panel:projects');
+      if (!(await page.A.locator('#ssHome').isVisible())) await cmd('A', 'panel:projects');
+      check(await until(async () => /(1 person|2 people) in it just now/.test(await text('A', '#ssHome')) && /someone's been in/.test(await text('A', '#ssHome'))), 'the list says who\'s in and that there\'s news', await text('A', '#ssHome'));
+      await shot('A', 'list');
+      await page.A.click('#ssHome [data-s="enter"]');
+      check(await until(async () => await live('A') && await has('A', 'b1') && await has('A', 'c1')), 'the host goes back in and gets what was done meanwhile', said.A.join(' | '));
+      check(await page.A.locator('#lvFinish').isVisible(), 'as the host');
+      const rec = await text('A', '#lvRecord');
+      check(/Sam left/.test(rec) && /Sam added a rectangle/.test(rec) && /You added a rectangle/.test(rec), 'the record has it all, the host\'s own earlier visit too', rec);
+      check(/Sam\s+left/.test(await text('A', '#lvWho')), 'and who was in before', await text('A', '#lvWho'));
+      await add('A', 'a2');
+      check(await until(() => has('B', 'a2')), 'changes go both ways again');
+      await page.A.click('#lvFinish');
+      check(await until(async () => !(await live('A')) && info().ended, 30000), 'Finish ends it', said.A.join(' | '));
+      check(await until(async () => !(await live('B')), 30000), 'for everyone');
+      await start('C');
+      check(await has('C', 'a1') && await has('C', 'b1') && await has('C', 'c1') && await has('C', 'a2'), 'and the saved PDF has everyone\'s');
+      check(/Finished/.test(await text('A', '#ssHome')), 'it\'s under Finished');
+      await page.A.click('#ssHome [data-s="record"]');
+      check(await until(async () => /60% review/.test(await text('A', '#recList')) && /Sam/.test(await text('A', '#recEvents'))), 'with its record');
+    }
+
+    if (!PART || PART === 'replace') {
+      await fresh('A', 'B');
+      await begin();
+      await add('A', 'a1');
+      await page.A.click('#lvLeave');
+      await until(async () => !(await live('A')));
+      const id = info().id;
+      // (the host's file looks old: away for a good while)
+      await wait(1000);
+      const age = () => { for (const d of [DIR.A, DIR.B]) for (const f of walk(d)) if (/\.jsonl$/.test(f)) { const t = (Date.now() - 3600000) / 1000; fs.utimesSync(f, t, t); } };
+      age();
+      decline = /still open/;
+      await cmd('B', 'liveSession');
+      await until(() => said.B.length > 0);
+      check(/Alex's session “60% review” on this PDF is still open/.test(said.B.join()) && !(await page.B.locator('#ssForm').isVisible()), 'starting another while its host is away asks first', said.B.join(' | '));
+      check(info('B').id === id && !info('B').ended, 'and Cancel leaves it as it is');
+      decline = null;
+      await cmd('A', 'liveSession');
+      check(await until(() => live('A')) && info().id === id, 'the host\'s own Live session button goes back into it');
+    }
+
+    if (!PART || PART === 'past') {
+      await fresh('A', 'B', 'C');
+      await begin();
+      await join('B', 'Riley');
+      await page.B.click('#lvLeave');
+      await until(async () => !(await live('B')));
+      await add('B', 'late'); // (made after leaving, not in the session yet)
+      // The date passes.
+      const was = { ...info(), ends: new Date(Date.now() - 60000).toISOString() };
+      fs.writeFileSync(path.join(DIR.A, INFO), JSON.stringify(was)); await wait(600);
+      await page.A.evaluate((ends) => { window.planmark.state.live.info.ends = ends; }, was.ends);
+      check(await until(async () => /past its end date/.test(await text('A', '#liveSaid'))), 'the host is told when the date has passed', await text('A', '#liveSaid'));
+      check(await live('A') && !info().ended, 'and it isn\'t ended by itself');
+      await cmd('C', 'panel:projects');
+      if (!(await page.C.locator('#ssHome').isVisible())) await cmd('C', 'panel:projects');
+      await page.C.click('#ssRefresh');
+      await until(async () => /Past its end date/.test(await text('C', '#ssHome')));
+      await page.C.click('#ssHome [data-s="enter"]');
+      check(await until(() => /nobody new can come in/.test(said.C.join())) && !(await live('C')), 'nobody new comes in', said.C.join(' | '));
+      check(await join('B', 'Riley') && await until(() => has('A', 'late')), 'someone who was in it still gets their changes in', said.B.join(' | '));
+      await page.A.click('#lvFinish');
+      check(await until(async () => !(await live('A')) && info().ended, 30000), 'the host finishes it');
+      await start('C');
+      check(await has('C', 'late'), 'and the late change is in the saved PDF');
+    }
+    // The form doesn't cover PlanMark: the PDF can become another file while it's open.
+    if (!PART || PART === 'saveas') {
+      copyTo.on = true;
+      const B2 = path.join(DIR.A, 'Other.pdf');
+      await fresh('A');
+      await cmd('A', 'liveSession');
+      await page.A.fill('#ssYou', 'Alex');
+      await saveAs('A', B2);
+      check(await page.A.evaluate(() => window.planmark.state.fileName) === 'Other.pdf', 'saved as another file with the form open');
+      await page.A.click('#ssFormOk');
+      check(await until(() => /wasn't started: the PDF was saved as another file/.test(said.A.join())), 'it isn\'t started, and says so', said.A.join(' | '));
+      await wait(1000);
+      check(!(await live('A')) && !walk(DIR.A).some((f) => /planmark-session/.test(f)), 'and nothing is written for either file', walk(DIR.A).join());
+      await fresh('A');
+      await cmd('A', 'liveSession');
+      await page.A.fill('#ssYou', 'Alex');
+      const during = await page.A.evaluate(async () => {
+        document.querySelector('#ssFormOk').click();
+        await new Promise((r) => setTimeout(r, 0));
+        return { saved: await window.planmark.save(), hint: document.querySelector('#hint').textContent };
+      });
+      check(during.saved === false && /One moment: starting the live session/.test(during.hint), 'a save (or Save As) can\'t get in while it\'s being started', JSON.stringify(during));
+      check(await until(() => live('A')), 'it starts', said.A.join(' | '));
+    }
+    // The host's Save As in a session is a copy: the session, and everyone in it, stays with its own PDF.
+    if (!PART || PART === 'hostcopy') {
+      copyTo.on = true;
+      const B2 = path.join(DIR.A, 'Other.pdf');
+      const sha = (f) => require('crypto').createHash('sha256').update(fs.readFileSync(f)).digest('hex');
+      const PLAN = path.join(DIR.A, 'Plan.pdf');
+      await fresh('A', 'B');
+      await begin();
+      await join('B', 'Riley');
+      await add('A', 'a1');
+      const first = sha(PLAN);
+      await saveAs('A', B2);
+      check(fs.existsSync(B2) && sha(PLAN) === first, 'the host saves a copy under another name');
+      check(await page.A.evaluate(() => [window.planmark.state.fileName, window.planmark.state.dirty].join()) === 'Plan.pdf,true' && /Saved a copy as “Other.pdf”/.test(await text('A', '#hint')), 'and stays on the session\'s PDF, which still has changes to save', await text('A', '#hint'));
+      await add('B', 'b1');
+      await until(() => has('A', 'b1'));
+      // The file changed on disk, and the host picks a copy rather than saving over it.
+      fs.appendFileSync(PLAN, '\n'); await wait(600);
+      said.A.length = 0;
+      copyTo.A = B2;
+      await page.A.click('#lvFinish');
+      await page.A.locator('#conflictDlg[open]').waitFor();
+      await page.A.click('#conflictDlg button[value=copy]');
+      check(await until(() => /isn't saved/.test(said.A.join())), 'a copy instead of saving over it: said that the session\'s PDF isn\'t saved', said.A.join(' | '));
+      await wait(1000);
+      check(await live('A') && await live('B') && !info().ended && !info().ending, 'and the session isn\'t finished');
+      await page.A.click('#lvFinish');
+      await page.A.locator('#conflictDlg[open]').waitFor();
+      await page.A.click('#conflictDlg button[value=overwrite]');
+      check(await until(async () => !(await live('A')) && info().ended, 30000), 'saved over it: finished', said.A.join(' | '));
+      check(info().stamp?.sha256 === sha(PLAN), 'what the others wait for is the session\'s own PDF');
+      check(await until(() => /Their saved PDF has your changes/.test(said.B.join()), 30000), 'the guest is told it\'s here', said.B.join(' | '));
+      await start('B');
+      check(await has('B', 'a1') && await has('B', 'b1'), 'and it has everyone\'s markups');
+    }
+
+    copyTo.on = false;
+    // Who has been in it can come back after the date, whatever their list shows.
+    if (!PART || PART === 'been') {
+      await fresh('A', 'B', 'C');
+      await begin();
+      const past = async () => { const was = { ...info(), ends: new Date(Date.now() - 60000).toISOString() }; fs.writeFileSync(path.join(DIR.A, INFO), JSON.stringify(was)); await page.A.evaluate((ends) => { window.planmark.state.live.info.ends = ends; }, was.ends); await until(() => info('B').ends === was.ends); };
+      await join('B', 'Riley');
+      await page.B.click('#lvLeave');
+      await until(async () => !(await live('B')));
+      await add('B', 'late');
+      await page.B.click('#ssHome [data-s="drop"]');
+      await past();
+      check(await page.B.evaluate(() => JSON.parse(localStorage.getItem('planmark.liveKnown')).length) === 0, 'taken off the list with Remove');
+      check(await join('B', 'Riley') && await until(() => has('A', 'late')), 'they still get back in after the date, with their changes', said.B.join(' | '));
+      await page.B.click('#lvLeave');
+      await until(async () => !(await live('B')));
+      // 45 newer sessions, and PlanMark opened again.
+      await page.B.evaluate(() => localStorage.setItem('planmark.liveKnown', JSON.stringify(Array.from({ length: 45 }, (_, n) => ({ id: `other-${n}`, root: '/nowhere', name: `Other ${n}`, file: 'x.pdf', host: 'Kim', over: 1 })))));
+      await start('B', await page.B.context().storageState());
+      check(await join('B', 'Riley'), 'nor do 40 newer ones, or opening PlanMark again, shut them out', said.B.join(' | '));
+      await page.B.click('#lvLeave');
+      await until(async () => !(await live('B')));
+      // A visit from before PlanMark noted them: only its journal tells.
+      await page.B.evaluate(() => { for (const k of ['liveKnown', 'liveBeen', 'livePending', 'liveAt']) localStorage.removeItem(`planmark.${k}`); });
+      await start('B', await page.B.context().storageState());
+      check(await join('B', 'Riley'), 'a visit with an older PlanMark counts too', said.B.join(' | '));
+      await add('C', 'c0'); // (marking up the PDF outside isn't having been in it)
+      await cmd('C', 'panel:projects');
+      if (!(await page.C.locator('#ssHome').isVisible())) await cmd('C', 'panel:projects');
+      await page.C.click('#ssRefresh');
+      await until(async () => /Past its end date/.test(await text('C', '#ssHome')));
+      await page.C.click('#ssHome [data-s="enter"]');
+      check(await until(() => /nobody new can come in/.test(said.C.join())) && !(await live('C')), 'someone really new is still kept out', said.C.join(' | '));
+    }
+  } catch (err) { check(false, 'runs to the end', err.stack); } finally {
+    clearInterval(syncing);
+    await b.close();
+    fs.rmSync(WORK, { recursive: true, force: true });
+  }
+  console.log(failed ? `${failed} failed` : 'all ok');
+  process.exit(failed ? 1 : 0);
+})();

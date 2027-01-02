@@ -3,7 +3,7 @@
 // request without an answer, refuse it, or do it and lose the answer. Two browsers stand in for two
 // computers. Real computers, sign-ins and networks are tried by hand.
 // Run with `python3 serve.py` going, then: node tests/ui-live-onedrive.js. Exits 1 on a failure.
-// (one part alone, so parts can run side by side: node tests/ui-live-onedrive.js changes | hosthung | guesthung | offline | lost | force | vanish | carryon | switch | outage | endlater | former | newhost | unsentpic | unsentline | displaced | displacedback | invited | sheets | slowdown | slowend | cancelend | slowfinish1 | slowfinish2 | leftlong | gaveup | gaveupslow | lateend1 | lateend2 | savedcopy)
+// (one part alone, so parts can run side by side: node tests/ui-live-onedrive.js changes | hosthung | guesthung | offline | lost | force | vanish | carryon | switch | outage | endlater | former | newhost | unsentpic | unsentline | displaced | displacedback | invited | sheets | slowdown | slowend | cancelend | slowfinish1 | slowfinish2 | leftlong | gaveup | gaveupslow | lateend1 | lateend2 | savedcopy | editend | editleave | editlost | edittwice | editafter | nofolder)
 const { chromium } = require('playwright');
 const fs = require('fs');
 const path = require('path');
@@ -26,14 +26,14 @@ const until = async (fn, ms = 15000) => { for (const t = Date.now(); Date.now() 
   const said = { A: [], B: [] };
   let decline = null; // a question to answer Cancel to
   // What goes wrong, newest first: { who, method, path, how }. how: 'hang' (no answer, until the app gives
-  // up or it's put right), 'offline', a status, or 'lost' (done, but its answer never comes). then: what goes wrong from there on.
+  // up or it's put right), 'offline', a status, 'lost' (done, but its answer never comes) or 'late' (done, its answer held till it's put right). times: only that many. then: what goes wrong from there on.
   let faults = [];
   const seen = []; // [who, method, path]
   const offline = () => { throw new Error("Couldn't reach Microsoft: The Internet connection appears to be offline."); };
   let giveUp = 6000; // (the app's own limit, 30 s for a session's files, made shorter here)
   const handle = async (who, m) => {
     seen.push([who, m.method, m.path]);
-    const f = faults.find((x) => (!x.who || x.who === who) && (!x.method || x.method === m.method) && (!x.path || x.path.test(m.path)) && (!x.body || x.body.test(Buffer.from(m.body || '', 'base64').toString())));
+    const f = faults.find((x) => (!x.times || (x.hit || 0) < x.times) && (!x.who || x.who === who) && (!x.method || x.method === m.method) && (!x.path || x.path.test(m.path)) && (!x.body || x.body.test(Buffer.from(m.body || '', 'base64').toString())));
     if (f) {
       f.hit = (f.hit || 0) + 1;
       if (f.how === 'offline') offline();
@@ -52,6 +52,7 @@ const until = async (fn, ms = 15000) => { for (const t = Date.now(); Date.now() 
         return { status: 200, body: b64(raw ? out : new TextEncoder().encode(JSON.stringify(out))) };
       } catch (e) { return { status: e.status || 500, body: b64(new TextEncoder().encode(JSON.stringify({ error: { code: e.code, message: e.message } }))) }; }
     }, m);
+    if (f?.how === 'late') while (faults.includes(f)) await wait(50);
     if (f?.then) faults = f.then;
     if (f?.how === 'lost') throw new Error("Couldn't reach Microsoft: The network connection was lost.");
     return r;
@@ -93,7 +94,12 @@ const until = async (fn, ms = 15000) => { for (const t = Date.now(); Date.now() 
   const PDF = path.join(WORK, 'Plan.pdf');
   const cmd = (k, c) => page[k].evaluate((c) => { window.planmarkHost.command(c); }, c);
   const open = async (k, file, name) => { await page[k].evaluate(async ([url, full, name]) => { await window.planmark.openBytes(new Uint8Array(await (await fetch(url, { cache: 'no-store' })).arrayBuffer()), name, { path: full }); }, [`/${path.relative(ROOT, file)}`, file, name || path.basename(file)]); await wait(300); };
-  const name = async (k, v) => { await page[k].fill('#lvName', v); await page[k].click('#liveStartDlg button[value=ok]'); };
+  const name = async (k, v) => { // (starting one: the form in the Sessions panel; joining: a dialog)
+    const form = page[k].locator('#ssForm');
+    await page[k].locator('#ssForm:visible, #liveStartDlg[open]').first().waitFor();
+    if (await form.isVisible()) { await page[k].fill('#ssYou', v); await page[k].click('#ssFormOk'); return; }
+    await page[k].fill('#lvName', v); await page[k].click('#liveStartDlg button[value=ok]');
+  };
   const live = (k) => page[k].evaluate(() => !!window.planmark.state.live);
   const has = (k, id) => page[k].evaluate((id) => window.planmark.state.items.filter((x) => x.id === id).length, id);
   const both = async (id) => (await has('A', id)) === 1 && (await has('B', id)) === 1;
@@ -111,7 +117,7 @@ const until = async (fn, ms = 15000) => { for (const t = Date.now(); Date.now() 
     window.planmark.addItemForTest({ id, type: 'stamp', kind: 'png', asset: `pic${id}`, name: id, page: 0, rect: [300, 300, 400, 400], opacity: 1, color: '#000000' });
     return bytes.length;
   }, id);
-  const end = async () => { if (!(await page.A.locator('#liveDlg').isVisible())) await cmd('A', 'liveSession'); await page.A.click('#lvLeave'); };
+  const end = async () => { if (!(await page.A.locator('#ssLive').isVisible())) await cmd('A', 'liveSession'); await page.A.click('#lvFinish'); };
   // (the guest can't hear that it's ending: not waited for)
   const endNow = async () => { await end(); await until(() => page.A.locator('#busyCancel').isVisible()); await page.A.click('#busyCancel'); };
   const join = async () => {
@@ -335,7 +341,7 @@ const until = async (fn, ms = 15000) => { for (const t = Date.now(); Date.now() 
       await page.A.click('#lvBarJoin');
       check(await until(() => live('A')) && await until(() => both('during')), 'the guest\'s change meanwhile is there, once');
       check(!/Alex/.test(await text('A', '#lvWho')), 'the host\'s own earlier visit isn\'t listed', await text('A', '#lvWho'));
-      if (!(await page.B.locator('#liveDlg').isVisible())) await cmd('B', 'liveSession');
+      if (!(await page.B.locator('#ssLive').isVisible())) await cmd('B', 'liveSession');
       await until(() => page.B.evaluate(() => window.planmark.state.live.people.size > 1)); await wait(300);
       check(((await text('B', '#lvWho')).match(/Alex/g) || []).length === 1, 'the guest sees the host once, not as two people', await text('B', '#lvWho'));
       await add('A', 'h2'); await add('B', 'g2');
@@ -743,6 +749,146 @@ const until = async (fn, ms = 15000) => { for (const t = Date.now(); Date.now() 
         check(await until(() => said.A.some((t) => /took over hosting/.test(t)), 20000), 'and the host is told', said.A.at(-1));
       });
     }
+
+    // ---- the session's name or end date changed, and OneDrive slow with that write ----
+    const rename = async (to) => { await page.A.click('#ssEndsPill'); await page.A.fill('#ssName', to); await page.A.click('#ssFormOk'); };
+    // (the one everyone reads, not its copy in the session's own folder)
+    const main = () => drive.evaluate(() => { const all = [...window.fg.items.values()]; return JSON.parse(new TextDecoder().decode(all.find((x) => x.name === 'session.json' && all.some((y) => y.parent === x.parent && y.name === 'drawing.pdf')).bytes)); });
+    const slowEdit = (to) => ({ who: 'A', method: 'PUT', path: ROOTINFO, body: new RegExp(`"name": "${to}"`), how: 'hang' });
+    await part('editend', async () => {
+      giveUp = 26000;
+      await add('A', 'h1'); await add('B', 'g1'); await until(async () => (await both('h1')) && (await both('g1')));
+      const slow = slowEdit('Renamed');
+      faults = [slow];
+      await rename('Renamed');
+      check(await until(() => slow.hit > 0), 'the new name is on its way, and slow');
+      await end();
+      const early = await until(ended, 12000);
+      check(!early, 'finishing waits for it');
+      faults = [];
+      check(await until(async () => !(await live('A')) && !(await live('B')), 60000), 'then it ends for both', said.A.join(' | '));
+      await wait(6000);
+      const now = await main();
+      check(now.ended && now.committed && now.name === 'Renamed', 'and stays ended, with the new name', JSON.stringify([now.name, now.ended, now.committed]));
+      check(same(await saved(), ['h1', 'g1']), 'the saved PDF has both markups');
+    });
+    await part('editleave', async () => {
+      giveUp = 26000;
+      const first = (await main()).hostClient;
+      const slow = slowEdit('Renamed');
+      faults = [slow];
+      await rename('Renamed');
+      await until(() => slow.hit > 0);
+      await rename('Renamed twice'); // (a second one, right behind it)
+      await page.A.click('#lvLeave');
+      check(await until(async () => !(await live('A'))), 'the host leaves with a new name still on its way');
+      await page.A.click('#ssHome [data-s="enter"]');
+      await wait(4000);
+      check((await main()).hostClient === first, 'going back in waits for both');
+      faults = [];
+      check(await until(() => live('A')), 'then the host is back in', said.A.join(' | '));
+      await wait(500);
+      const now = await main();
+      check(now.hostClients.length === 2 && now.hostClient !== first && now.name === 'Renamed twice', 'as its host, with the last name given', JSON.stringify([now.name, now.hostClients]));
+      await add('A', 'h2'); await add('B', 'g2');
+      check(await until(async () => (await both('h2')) && (await both('g2'))), 'changes go both ways');
+      await endsWell(['h2', 'g2']);
+    });
+    await part('editlost', async () => {
+      faults = [{ ...slowEdit('Renamed'), how: 'lost', then: [] }];
+      await rename('Renamed');
+      check(await until(async () => await text('A', '#ssTitle') === 'Renamed') && !said.A.length, 'written, the answer lost: it counts', said.A.join(' | '));
+      const unsure = () => page.A.evaluate(() => Object.values(JSON.parse(localStorage.getItem('planmark.liveHosting'))).some((r) => r.unsure));
+      check(await unsure(), 'but that one got no answer is remembered (another of the same can have done it)');
+      faults = [{ ...slowEdit('Other'), how: 'offline' }];
+      await rename('Other');
+      check(await until(() => said.A.some((t) => /session is as it was/.test(t))) && await text('A', '#ssTitle') === 'Renamed', 'not written: said, and as it was');
+      faults = [];
+      await leave('i.name = "Other"'); // (that one comes through after all)
+      check(await until(async () => (await infos()).every((x) => x.name === 'Renamed'), 20000), 'coming through late, it\'s put right');
+      // The same again: nothing is written.
+      const no = slowEdit('Renamed');
+      faults = [no];
+      said.A.length = 0;
+      await rename('Renamed');
+      await wait(3000);
+      check(!no.hit && !said.A.length, 'changed to what it is already: nothing is written', said.A.join(' | '));
+      faults = [];
+      await endsWell([]);
+    });
+    await part('edittwice', async () => {
+      const look = { who: 'A', method: 'GET', path: ROOTINFO, how: 'late', times: 1 };
+      faults = [{ ...slowEdit('Renamed'), how: 'lost', then: [look] }];
+      await rename('Renamed');
+      check(await until(() => look.hit > 0), 'the answer is lost, and looking whether it got there is slow');
+      await page.A.click('#ssEndsPill'); await page.A.fill('#ssName', 'Second'); await page.A.click('#ssEndChips [data-days=""]'); await page.A.click('#ssFormOk');
+      await wait(3000); // (time for the second to be written, were it not to wait)
+      faults = [];
+      check(await until(async () => (await infos()).every((x) => x.name === 'Second' && !x.ends)), 'a second change goes in after it');
+      await wait(17000); // (two more looks by the host)
+      check((await infos()).every((x) => x.name === 'Second' && !x.ends) && await text('A', '#ssTitle') === 'Second' && await text('B', '#ssTitle') === 'Second', 'and stays, for both', JSON.stringify((await infos()).map((x) => [x.name, x.ends])));
+      await endsWell([]);
+      check((await main()).name === 'Second', 'also once it has ended');
+    });
+    await part('editafter', async () => {
+      const first = await main();
+      faults = [slowEdit('Renamed')];
+      await rename('Renamed');
+      check(await until(() => said.A.some((t) => /session is as it was/.test(t)), 30000), 'a new name gets no answer: said');
+      faults = [];
+      await page.A.click('#lvLeave'); await until(async () => !(await live('A')));
+      await page.A.click('#ssHome [data-s="enter"]');
+      check(await until(() => live('A')), 'the host leaves and comes back');
+      await add('A', 'h1'); await until(() => both('h1'));
+      await endsWell(['h1']);
+      await wait(25000);
+      // Only now that write comes through: as it was before, open, and with the host's earlier visit.
+      const stale = async () => { await leave(`for (const k of Object.keys(i)) delete i[k]; Object.assign(i, ${JSON.stringify({ ...first, name: 'Renamed' })})`); check(!(await main()).ended, 'that write comes through long after the end'); };
+      await stale();
+      const tries = async (words, what) => {
+        said.B.length = 0;
+        await cmd('B', 'liveJoinLink');
+        await page.B.click('#lvjList [data-i="0"]', { timeout: 15000 });
+        await name('B', 'Riley');
+        check(await until(() => said.B.some((t) => words.test(t))) && !(await live('B')), what, said.B.at(-1));
+      };
+      await tries(/has ended/, 'nobody gets into it');
+      faults = [{ who: 'B', method: 'GET', path: /\.jsonl:/, how: 403 }];
+      await tries(/has ended/, 'nor when the journals can\'t be read');
+      faults = [{ who: 'B', method: 'GET', path: new RegExp(first.id), how: 403 }];
+      await tries(/couldn't read all of Alex's live session/, 'nor when nothing in its folder can: try again later');
+      faults = [{ who: 'B', method: 'GET', path: new RegExp(first.id), how: 404 }];
+      await tries(/couldn't read all of Alex's live session/, 'nor when its folder isn\'t there');
+      faults = [];
+      await start('A', { fresh: false });
+      check(await until(async () => (await main()).ended, 20000), 'the host\'s PlanMark ends it again');
+      const now = await main();
+      check(now.committed && now.hostClients.length === 2 && now.hostClient !== first.hostClient && !said.A.length, 'with its last host, and without a word', JSON.stringify([now.hostClients, said.A]));
+    });
+
+    // ---- the session's folder can't be found, though session.json says it's on ----
+    await part('nofolder', async () => {
+      const { id } = await main();
+      await page.B.click('#lvLeave'); await until(async () => !(await live('B')));
+      await wait(1000);
+      await add('B', 'kept');
+      seen.length = 0; said.B.length = 0;
+      faults = [{ who: 'B', path: new RegExp(id), how: 404 }];
+      const enter = async () => { await cmd('B', 'liveJoinLink'); await page.B.click('#lvjList [data-i="0"]', { timeout: 15000 }); await name('B', 'Riley'); };
+      await enter();
+      check(await until(() => said.B.some((t) => /couldn't read all of Alex's live session/.test(t)), 30000) && !(await live('B')), 'a guest isn\'t let in, and told to try again', said.B.join(' | '));
+      check(!seen.some(([who, m, p]) => who === 'B' && m === 'PUT' && p.includes(id)) && await has('B', 'kept') === 1, 'nothing is sent, and their change is still in their PDF');
+      faults = []; said.B.length = 0;
+      await enter();
+      check(await until(() => live('B')) && await until(() => both('kept')), 'there again: they get in, and it\'s sent', said.B.join(' | '));
+      await page.B.click('#lvLeave'); await until(async () => !(await live('B')));
+      // Only the copy is missing (one that was never written, say): the host's journal is enough.
+      faults = [{ who: 'B', method: 'GET', path: new RegExp(`${id}/session`), how: 404 }];
+      await enter();
+      check(await until(() => live('B')), 'with only session.json\'s copy missing they get in too', said.B.join(' | '));
+      faults = [];
+      await endsWell(['kept']);
+    });
 
     // ---- another document in front while it's ending: the guest's, and the host's ----
     await part('switch', async () => {
