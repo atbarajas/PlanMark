@@ -32,7 +32,7 @@ import { peekText, replaceText, fontInfo, glyphNameText, originalCode, tokenize,
 import { bendMid } from '../src/geometry.js';
 import { textLineAt, textParagraphAt } from '../src/textblocks.js';
 import { editFormField, readFieldStyle, unlockAllFields } from '../src/formedit.js';
-import { reducePdf, hasSignature, inkThreshold, unpredict } from '../src/reduce.js';
+import { reducePdf, hasSignature, mentionsSignature, inkThreshold, unpredict } from '../src/reduce.js';
 import { snapshotContent, outlineCuts, clipPageContent, eraseContent, polygonBoxes, eraseContentPoly, snapshotContentPoly, transformContent, recolorContent, recolorStream, flattenLayers, cropPage, pictureCopy, blankCopy, pdfPicture } from '../src/content.js';
 import { toPdfA, srgbProfile, cmykProfile, standInFor } from '../src/pdfa.js';
 import { parseBax, injectBax, exportBax, exportBtx, packRevuText } from '../src/bax.js';
@@ -6084,6 +6084,86 @@ test('a signature that can\'t be read is said, not taken for none', async () => 
   eq(!!(await readSignatures(loose)).unread, false, 'an odd page without a signature: nothing to say');
   const beside = await readSignatures(await signFile(loose));
   eq([beside.filter((g) => g.signed).length, !!beside.unread], [1, false], 'a signature beside something odd is still found');
+});
+
+// The same one, with its box taken off the page, or its names written with codes: still a signature, and what it
+// allows still counts. One that's in use but belongs to no field can't be shown: said, and nothing's saved over it.
+test('a signature on no page, or written oddly, is still a signature', async () => {
+  const base = (await importPdf(await fetchBytes('../samples/sample-plan.pdf'), color)).bytes;
+  const signed = await signFile(base, { lock: 'certify2' });
+  const text = (b) => Array.from(b, (c) => String.fromCharCode(c)).join('');
+  const bytesOf = (t) => Uint8Array.from(t, (c) => c.charCodeAt(0));
+  // `make` changes the document; what changed is added at the end, as an outside program would add it.
+  const later = async (from, make) => {
+    const doc = await PDFDocument.load(from, { updateMetadata: false });
+    const refs = make(doc);
+    const t = text(from);
+    let out = `${t}\n`;
+    const at = refs.map((ref) => { const o = out.length; out += `${ref.objectNumber} 0 obj\n${doc.context.lookup(ref)}\nendobj\n`; return o; });
+    const xref = out.length;
+    out += `xref\n${refs.map((ref, i) => `${ref.objectNumber} 1\n${String(at[i]).padStart(10, '0')} 00000 n \n`).join('')}`;
+    out += `trailer\n<< /Size ${doc.context.largestObjectNumber + 1} /Root ${doc.context.trailerInfo.Root} /Prev ${t.slice(t.lastIndexOf('startxref') + 9).match(/\d+/)[0]} >>\nstartxref\n${xref}\n%%EOF\n`;
+    return bytesOf(out);
+  };
+  const K = PDFName.of;
+  const isSig = (d) => String(d?.get(K('FT'))) === '/Sig';
+  const offPage = (doc) => { // (its box isn't on the page any more)
+    const page = doc.getPages()[0];
+    const keep = page.node.Annots().asArray().filter((ref) => !isSig(doc.context.lookup(ref)));
+    page.node.set(K('Annots'), doc.context.obj(keep));
+    return [page.ref];
+  };
+  const form = (doc) => doc.catalog.lookup(K('AcroForm'));
+  const formRef = (doc) => (doc.catalog.get(K('AcroForm')).objectNumber ? doc.catalog.get(K('AcroForm')) : doc.context.trailerInfo.Root);
+  const noChange = async (file, what) => {
+    const built = await exportPdf((await importPdf(file, color)).bytes, [RECT]);
+    for (const [how, opts] of [['markups', { markups: true }], ['not said', {}]]) {
+      let msg = 'saved';
+      try { await appendChanges(file, built, '', opts); } catch (err) { msg = err.message; }
+      ok(/would break the signature/.test(msg), `${what}, ${how}: ${msg}`);
+    }
+  };
+  const loose = await later(signed, offPage);
+  const sigs = await checks(loose);
+  eq(sigs.map((g) => [g.ok, g.mdp?.p]), [[true, 2]], 'in the form, on no page: found, whole, and for fill-in only');
+  eq(!!(await readSignatures(loose)).unread, false, 'nothing else to say');
+  await noChange(loose, 'on no page');
+  // In no field either, but the document still goes by it (its certification).
+  const noField = (doc) => { form(doc).set(K('Fields'), doc.context.obj([])); return [...offPage(doc), formRef(doc)]; };
+  const only = await readSignatures(await later(signed, noField));
+  eq([only.filter((g) => g.signed).length, only.unread], [0, true], 'in no field, but in use');
+  await noChange(await later(signed, noField), 'in no field');
+  // Beside one that can be read: an older certification that can't be shown.
+  const two = await later(await signFile(signed, { lock: 'none', rect: [100, 40, 300, 110] }), (doc) => {
+    const ref = form(doc).lookup(K('Fields')).asArray().find((f) => doc.context.lookup(f).get(K('V')) === doc.catalog.lookup(K('Perms')).get(K('DocMDP')));
+    form(doc).set(K('Fields'), doc.context.obj(form(doc).lookup(K('Fields')).asArray().filter((f) => f !== ref)));
+    const page = doc.getPages()[0];
+    page.node.set(K('Annots'), doc.context.obj(page.node.Annots().asArray().filter((f) => f !== ref)));
+    return [page.ref, formRef(doc)];
+  });
+  const both = await readSignatures(two);
+  eq([both.filter((g) => g.signed).length, both.unread], [1, true], 'one that can be read and one that can\'t');
+  await noChange(two, 'one that can\'t be read beside one that can');
+  // Cleared (as Acrobat does it): it's still in the file, but nothing goes by it any more.
+  const cleared = await readSignatures(await later(await signFile(base), (doc) => {
+    const ref = doc.getPages()[0].node.Annots().asArray().find((f) => isSig(doc.context.lookup(f)));
+    doc.context.lookup(ref).delete(K('V'));
+    return [ref];
+  }));
+  eq([cleared.length, cleared[0].signed, !!cleared.unread], [1, false, false], 'a cleared signature isn\'t one');
+  // Usage rights aren't someone's signature.
+  const usage = await readSignatures(await later(base, (doc) => {
+    const v = doc.context.register(doc.context.obj({ Type: 'Sig', ByteRange: [0, 1, 2, 3], Contents: PDFHexString.of('00') }));
+    doc.catalog.set(K('Perms'), doc.context.obj({ UR3: v }));
+    return [v, doc.context.trailerInfo.Root];
+  }));
+  eq(!!usage.unread, false, 'usage rights');
+  // Names with codes for their letters, and what it allows written wrong.
+  const coded = text(signed).replace(/\/ByteRange(?= ?\[)/, '/Byte#52ange');
+  eq([(await readSignatures(bytesOf(coded))).filter((g) => g.signed).length, mentionsSignature(bytesOf(coded))], [1, true], 'a name with codes');
+  const at = coded.lastIndexOf('/Reference');
+  const bad = await readSignatures(bytesOf(`${coded.slice(0, at)}${coded.slice(at).replace('[', '(').replace(']', ')')}`));
+  eq([bad.filter((g) => g.signed).length, bad.unread], [0, true], 'a name with codes, and it can\'t be read');
 });
 
 test('pages are never added to a signed PDF', async () => {

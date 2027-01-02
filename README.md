@@ -1751,6 +1751,8 @@ apps. They're standard PDF signatures (the kind Acrobat, Bluebeam and Foxit make
     password-protected without allowing markups, are skipped, and the summary lists them.
 - **Signing saves the file.** PlanMark checks the new signature before writing anything.
   The PDF you started on is the one that's signed or time stamped: the tabs stay put until it's saved.
+  Editing waits too. If a change still comes in from a live session or an AI app, nothing is signed, and
+  PlanMark says so.
   If a coworker saved the file while you were signing, PlanMark asks before replacing their version.
 - **Time stamp** (in the Sign window): a time stamp server (DigiCert to begin with; GlobalSign,
   Sectigo, SSL.com, or **Other server…** for your company's or certificate authority's address)

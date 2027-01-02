@@ -1098,7 +1098,7 @@ async function openBytesNow(bytes, name, handle, opts = {}) {
     openTimes.length = Math.min(openTimes.length, 10);
     delete rec.t0;
     openWatch = { rec, t0: T.t0, pdf: state.pdf }; // the first sharp page, timed in renderPage
-    state.diskBytes = state.sigs.some((g) => g.signed) ? asOnDisk : null;
+    state.diskBytes = state.sigs.some((g) => g.signed) || state.sigs.unread ? asOnDisk : null;
     // (one whose password doesn't allow markups: filling its form or changing its pages keeps them exactly as they came)
     state.asOpened = res.crypt && !res.crypt.owner && !res.crypt.perms.annotate ? { bytes: asOnDisk, base: state.baseBytes } : null;
     if (state.sigs.length) { renderSigs(); showTab('sigs'); checkSignatures(active); }
@@ -35396,6 +35396,8 @@ async function setsSetScale(sheets) {
     for (const [path, pages] of byFile) {
       busy(`Setting scales: ${++k} of ${byFile.size} files…`);
       try {
+        const was = await diskStamp(path); // (the version read here is the only one the new one may replace)
+        if (!was) throw new Error(CANT_CHECK);
         const { bytes } = await readPath(path);
         const res = await importPdf(bytes, () => '#1c62b9');
         if (res.crypt && !res.crypt.owner && !res.crypt.perms.annotate) throw new Error('password-protected');
@@ -35427,7 +35429,7 @@ async function setsSetScale(sheets) {
         const sigs = await readSignatures(bytes);
         if (sigs.unread) throw new Error(`it's ${sigLockText(sigLockOf(sigs))}`);
         const signed = sigs.some((g) => g.signed);
-        await writePath(path, signed ? await appendChanges(bytes, out, '', { markups: true }) : res.crypt ? await encryptPdf(out, res.crypt) : out);
+        await writePath(path, signed ? await appendChanges(bytes, out, '', { markups: true }) : res.crypt ? await encryptPdf(out, res.crypt) : out, { expect: was });
         set += changed;
         files++;
         touched.push(path);
@@ -35806,14 +35808,21 @@ async function addDrawingsDialog() {
 }
 
 // A set's PDF, read to be changed; and its new bytes after. (docs.pdf is destroyed by the caller.)
+// `stamp`: the version that was read, the only one its new bytes may replace (someone can save or sign it meanwhile).
+const CANT_CHECK = 'PlanMark couldn\'t check the file on disk, so it wasn\'t changed. Try again in a moment';
+async function writeSetPdf(path, d, bytes) {
+  if (!d.stamp) throw new Error(CANT_CHECK);
+  return writePath(path, bytes, { expect: d.stamp });
+}
 async function loadSetPdf(path) {
+  const stamp = await diskStamp(path);
   const { bytes } = await readPath(path);
   const res = await importPdf(bytes, () => '#1c62b9');
   (res.assets || []).forEach(addAsset);
   const pdf = await pdfjsLib.getDocument({ data: res.bytes.slice(), isEvalSupported: false }).promise;
   const sigs = await readSignatures(bytes);
   const signed = sigs.some((g) => g.signed);
-  return { sigLock: sigLockOf(sigs), bytes: res.bytes, items: res.items.map(normalizeItem), pdf, crypt: res.crypt, name: baseName(path), disk: signed ? bytes : null, was: bytes, looks: res.looks, idsGiven: res.idsGiven, planChanges: planFrom(res), pinLog: pinsFrom(res), payItems: res.payItems || [] };
+  return { stamp, sigLock: sigLockOf(sigs), bytes: res.bytes, items: res.items.map(normalizeItem), pdf, crypt: res.crypt, name: baseName(path), disk: signed ? bytes : null, was: bytes, looks: res.looks, idsGiven: res.idsGiven, planChanges: planFrom(res), pinLog: pinsFrom(res), payItems: res.payItems || [] };
 }
 async function setPdfBytes(d) {
   if (d.crypt && !d.crypt.owner && !d.crypt.perms.annotate) throw new Error(`${d.name} is password-protected and its security settings don't allow markups.`);
@@ -35867,7 +35876,7 @@ async function stampOldRevisions() {
         add++;
       }
       if (!add) continue;
-      await writePath(path, await setPdfBytes(d));
+      await writeSetPdf(path, d, await setPdfBytes(d));
       done.push(path);
       n += add;
     } catch (err) { console.warn('Stamp old revisions', path, err); problems.push(`${baseName(path)}: ${err.message || err}`); } finally { d?.pdf.destroy(); }
@@ -36334,8 +36343,9 @@ async function applyDrawingsHeld(rows, opts, letGo) {
   let saved = false;
   const undoAll = async () => {
     const stuck = [];
-    // (payLoss: the markups carried onto a new sheet go again, pay items on them too.)
-    for (const path of written.splice(0)) try { await writePath(path, docs.get(path).was, { payLoss: true }); } catch (e) { console.error(e); stuck.push(baseName(path)); }
+    // (payLoss: the markups carried onto a new sheet go again, pay items on them too. expect: only over what
+    // was written here: one someone changed since is left alone, and named.)
+    for (const path of written.splice(0)) try { await writePath(path, docs.get(path).was, { payLoss: true, expect: docs.get(path).written }); } catch (e) { console.error(e); stuck.push(baseName(path)); }
     const b = JSON.parse(before);
     set0.sheets = b.sheets;
     for (const k of ['categories', 'view', 'planChanges']) if (b[k]) set0[k] = b[k]; else delete set0[k];
@@ -36514,7 +36524,11 @@ async function applyDrawingsHeld(rows, opts, letGo) {
     // Every PDF is made first, so one that can't be stops this before any file is changed.
     const outs = [];
     for (const path of touched) outs.push([path, await setPdfBytes(docs.get(path))]);
-    for (const [path, out] of outs) { await writePath(path, out); written.push(path); }
+    for (const [path, out] of outs) {
+      const r = await writeSetPdf(path, docs.get(path), out);
+      written.push(path);
+      docs.get(path).written = r?.mtime ? { mtime: r.mtime, size: r.size } : await diskStamp(path);
+    }
     const planned = planNow?.finish(planTo);
     if (!(await saveSetNow(set0))) { // (someone else changed the set, and you opened theirs instead)
       const note = await undoAll();
@@ -43026,6 +43040,19 @@ $('#sgImportId').onclick = async () => {
   } catch (err) { alert(`Couldn't add the digital ID.\n\n${err.message}`); }
 };
 
+// What's signed is the PDF as it was when signing began, and that takes the place of the one open here. So nothing
+// is changed meanwhile: the mouse is stopped by the note on the screen, and these stop the keyboard, pasting
+// and the apps' menus. (A question asked meanwhile can still be answered.)
+let signing = 0;
+const signingNow = () => signing > 0 && !document.querySelector('dialog[open]:not(.floating)');
+for (const ev of ['keydown', 'paste', 'cut', 'beforeinput']) window.addEventListener(ev, (e) => { if (signingNow()) { e.preventDefault(); e.stopImmediatePropagation(); } }, true);
+function holdToSign() {
+  const release = holdDoc('Signing…');
+  signing++;
+  let held = true;
+  return () => { if (held) { held = false; signing--; } release(); };
+}
+
 async function signAndSave(tab, box, id, opts) {
   try {
     await signCore(tab, box, id, opts);
@@ -43040,7 +43067,7 @@ async function signAndSave(tab, box, id, opts) {
 async function signCore(tab, box, id, { set, reason, location, contact, lines, image, lock = 'none', reopen = true, tsa = null, tsaState = {}, format = 'pkcs7', invisible = false }) {
   while (docJobs) await whenDocIdle();
   if (active !== tab || !state.pdf) throw new Error('Another PDF came to the front, so nothing was signed.');
-  const release = holdDoc('Signing…');
+  const release = holdToSign();
   try {
     finishEdit();
     endFlows();
@@ -43052,6 +43079,7 @@ async function signCore(tab, box, id, { set, reason, location, contact, lines, i
     }
     busy('Signing…');
     if (path && !payDataSaveOk()) return false; // (signed over the file itself: as a save, pay data kept)
+    const seq = state.editSeq; // (a change after this isn't in what's signed)
     const prev = await fileBytes(state, null, set); // the document as it is now, markups and all
     await checkBuilt(prev);
     if (!(await payBuiltOk(prev))) return false; // (the signature is added after it: this is what's signed)
@@ -43090,14 +43118,15 @@ async function signCore(tab, box, id, { set, reason, location, contact, lines, i
     const chk = mine && await setHost({ cmd: 'verifySig', data: await toBase64(mine.signedBytes), cms: await toBase64(mine.cms) });
     if (!chk?.intact) throw new Error('The new signature didn\'t check out, so nothing was saved.');
     if (tsa && !tsaState.skip && !(await signatureTimestamp(mine.cms))?.ok) throw new Error('The time stamp didn\'t check out, so nothing was saved.');
-    return await saveSignedAndReopen(signed, path, release, reopen);
+    return await saveSignedAndReopen(signed, path, release, seq, reopen);
   } finally { release(); }
 }
 
 // Saves a newly signed (or time stamped) file, and reopens it so everything from now on is added
 // after the signature. Returns true when saved. `release`: lets the tabs go again, once it's written
-// (its tab can't be closed and opened again while they're held).
-async function saveSignedAndReopen(signed, path, release, reopen = true) {
+// (its tab can't be closed and opened again while they're held). `seq`: the changes that are in it. One made
+// since (someone else's, in a live session) isn't: then nothing is written, and it stays here.
+async function saveSignedAndReopen(signed, path, release, seq, reopen = true) {
   const tab = active;
   // Signing takes a while (the digital ID's question, a time stamp server): a coworker's save or a sync
   // may have changed the file since it was checked. Asked again, and the version it may replace goes
@@ -43109,19 +43138,34 @@ async function saveSignedAndReopen(signed, path, release, reopen = true) {
   }
   const expect = path ? state.overwriteStamp || state.fileStamp || null : null;
   busy('Saving…');
-  const r = await setHost({ cmd: 'save', data: await toBase64(signed), name: state.fileName, path, dir: docDir(), ...(expect ? { expect } : {}) });
+  const data = await toBase64(signed);
+  if (state.editSeq !== seq) throw new Error('The PDF was changed meanwhile, so nothing was saved. Those changes are still here: try again.');
+  const r = await setHost({ cmd: 'save', data, name: state.fileName, path, dir: docDir(), ...(expect ? { expect } : {}) });
   if (!r) return false;
   const page = state.currentPage;
-  xlPdfSaved(r.path, state.editSeq);
-  discardRecovery(tab);
-  markDirty(false, true);
   const password = cryptPw(state.crypt); // (reopened with the same access: no asking again)
-  release();
-  while (docJobs) await whenDocIdle(); // (never left open as it was before: its next save would take the signature out)
-  closeTab(tab);
+  xlPdfSaved(r.path, seq, docOf(tab).pdf);
+  if (docOf(tab).editSeq === seq) {
+    discardRecovery(tab);
+    markDirty(false, true);
+  }
+  signing++; // (still no edits, until its tab is closed)
+  let d;
+  try {
+    release();
+    while (docJobs) await whenDocIdle(); // (never left open as it was before: its next save would take the signature out)
+    d = docOf(tab);
+    if (d.editSeq === seq) closeTab(tab);
+  } finally { signing--; }
+  if (d.editSeq !== seq) { // changed while it was being written: it stays open, and its next save asks where (never over the signed one)
+    d.dirty = true;
+    if (!d.live) Object.assign(d, { fileHandle: null, fileStamp: null, overwriteStamp: null, diskSeen: null });
+    if (tab === active) markDirty(true, true); else renderTabs();
+    alert(`“${r.name}” was saved with its signature or time stamp. A change was made while it was being written, so it isn't in the signed PDF. The PDF with that change stays open in its own tab, not saved.`);
+  }
   // Held again at once, before any open that's waiting (this same file from Finder, say) gets its turn:
   // the signed version comes up first, and that one then finds it open.
-  const again = reopen ? holdDoc('Signing…') : null;
+  const again = reopen ? holdToSign() : null;
   busy(null);
   if (reopen) {
     try {
@@ -43151,7 +43195,7 @@ async function docTimestampDialog() {
   rememberTsa($('#dtTsa'), $('#dtTsaUrl'));
   store.set('signLast', { ...store.get('signLast', {}), docTsa: $('#dtTsa').value });
   if (active !== tab) return void alert('Another PDF came to the front, so nothing was time stamped. Go back to the PDF and try again.');
-  const release = holdDoc('Signing…'); // (as in signCore)
+  const release = holdToSign(); // (as in signCore)
   try {
     finishEdit();
     endFlows();
@@ -43163,6 +43207,7 @@ async function docTimestampDialog() {
     }
     busy('Preparing…');
     if (path && !payDataSaveOk()) return;
+    const seq = state.editSeq; // (as in signCore)
     const prev = await fileBytes(state, null, set);
     await checkBuilt(prev);
     if (!(await payBuiltOk(prev))) return; // (the time stamp is added after it)
@@ -43173,7 +43218,7 @@ async function docTimestampDialog() {
     busy('Checking the time stamp…');
     const mine = (await readSignatures(stamped, cryptPw(state.crypt))).find((g) => g.signed && g.docTimestamp && g.revisionEnd === stamped.length);
     if (!mine || !(await documentTimestamp(mine.cms, mine.signedBytes)).ok) throw new Error('The time stamp didn\'t check out, so nothing was saved.');
-    await saveSignedAndReopen(stamped, path, release);
+    await saveSignedAndReopen(stamped, path, release, seq);
   } catch (err) {
     console.error(err);
     alert(`Couldn't time stamp the PDF.\n\n${err.message || err}`);
@@ -43501,7 +43546,7 @@ if (!HOST) window.addEventListener('beforeunload', (e) => { if (anyDirty()) { e.
 const editingText = () => !strayEditorOf(document.activeElement) && !!document.activeElement?.matches('input, textarea, [contenteditable]'); // (a note box left behind isn't typing)
 window.planmarkHost = {
   open: openFromHost,
-  edit: (kind, os) => (benchBusy() ? undefined : (putAwayStrayEditors(), editMarkups(kind, os))), // (a box left behind isn't typing)
+  edit: (kind, os) => (benchBusy() || signingNow() ? undefined : (putAwayStrayEditors(), editMarkups(kind, os))), // (a box left behind isn't typing)
   saveNow: saveAll,
   // Window > Merge All Windows: every tab here goes to window `id`, then this window closes.
   async moveAllTo(id) {
@@ -43509,7 +43554,7 @@ window.planmarkHost = {
   },
   discardAll() { for (const s of sessions) if (get(s, 'pdf') && get(s, 'dirty')) discardRecovery(s); },
   command(name) {
-    if (benchBusy()) return;
+    if (benchBusy() || signingNow()) return; // (nothing is changed while a PDF is being signed)
     putAwayStrayEditors(); // (a typing box left behind isn't typing: ⌘Z is the drawing's undo)
     if (present.on) { // only page turning (the menu takes Page Up / Down first) and stopping
       if (name === 'nextPage' || name === 'prevPage') presentStep(name === 'nextPage' ? 1 : -1);

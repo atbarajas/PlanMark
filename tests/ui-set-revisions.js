@@ -246,6 +246,58 @@ const same = (a, b, what) => { const ok = JSON.stringify(a) === JSON.stringify(b
         same(got, [['box', 'box~copy2'], 0, true], `repeated markups, ${way === 'add' ? 'a revision added' : 'the set\'s scale set'}: each has its own id, and the PDF says so`);
       }
     },
+    // Someone saves and signs a sheet between PlanMark reading it and writing it: theirs is never written over.
+    meanwhile: async () => {
+      const signed = (t, b) => t.page.evaluate(async (from) => {
+        const S = await import('/src/sign.js');
+        const host = async (m) => (await (await fetch('/__host', { method: 'POST', body: JSON.stringify(m) })).json()).result;
+        const b64 = (u) => { let x = ''; for (const c of u) x += String.fromCharCode(c); return btoa(x); };
+        let [id] = await host({ cmd: 'idList' });
+        if (!id) { await host({ cmd: 'idCreate', name: 'Test Engineer', email: 'pe@example.com' }); [id] = await host({ cmd: 'idList' }); }
+        const prep = await S.prepareSignature(new Uint8Array(from), { page: 0, rect: [400, 200, 620, 270], name: id.name, look: { lines: ['Signed'] }, lock: 'certify2' });
+        const { cms } = await host({ cmd: 'sign', id: id.id, data: b64(prep.toSign) });
+        return [...S.fillSignature(prep, Uint8Array.from(atob(cms), (c) => c.charCodeAt(0)))];
+      }, [...b]).then((x) => Buffer.from(x));
+      const isPdf = (m) => m.cmd === 'save' && /\.pdf$/i.test(m.path);
+      for (const way of ['scale', 'stamp', 'add']) {
+        const set = { planmarkSet: 1, name: 'S', sheets: [{ id: 's1', number: 'C-101', title: '', versions: ['0', ...(way === 'stamp' ? ['1'] : [])].map((rev, i) => ({ id: `v${i}`, file: `Rev${i}.pdf`, page: 0, rev })) }] };
+        const t = await open(`meanwhile-${way}`, set, { 'Rev0.pdf': [['C-101', 0]], ...(way === 'stamp' ? { 'Rev1.pdf': [['C-101', 1]] } : {}) });
+        const f = path.join(t.dir, 'Rev0.pdf');
+        const theirs = await signed(t, fs.readFileSync(f));
+        let put = false;
+        await t.page.route('**/__host', (route) => {
+          const m = route.request().postDataJSON();
+          if (isPdf(m) && path.basename(m.path) === 'Rev0.pdf' && !put) { put = true; fs.writeFileSync(f, theirs); }
+          return route.continue();
+        });
+        const n = t.said.length;
+        if (way === 'add') await t.add(r('C-101', 1));
+        else {
+          await t.page.click('#dsMore');
+          await t.page.getByText(way === 'stamp' ? /^Stamp old revisions/ : 'Set scale for all sheets…', { exact: way !== 'stamp' }).click();
+          if (way === 'scale') { await t.page.waitForSelector('#setScaleDlg[open]'); await t.page.selectOption('#ssPreset', { label: '1" = 20\'' }); await t.page.click('#setScaleDlg button[value="ok"]'); }
+          for (let i = 0; i < 100 && !(put && t.said.slice(n).some((x) => /couldn't|Couldn't/.test(x))); i++) await t.page.waitForTimeout(50);
+        }
+        const what = { scale: 'a scale set for every sheet', stamp: 'Stamp old revisions', add: 'a revision added' }[way];
+        same([put, fs.readFileSync(f).equals(theirs)], [true, true], `${what}: a sheet signed meanwhile stays as it is`);
+        same(/couldn't|Couldn't/.test(t.said.at(-1)), true, `${what}: and it's said`);
+      }
+      // The same while a change that failed is put back: what was written here is, but not what someone changed since.
+      const t = await open('meanwhile-back');
+      await t.add(r('C-101', 0));
+      let first = null, saves = 0, theirs = null;
+      await t.page.route('**/__host', (route) => {
+        const m = route.request().postDataJSON();
+        if (isPdf(m)) first ||= m.path;
+        if (m.cmd !== 'save' || ++saves !== 3) return route.continue();
+        theirs = Buffer.concat([fs.readFileSync(first), Buffer.from('% theirs\n')]);
+        fs.writeFileSync(first, theirs);
+        return route.fulfill({ json: { error: 'The disk is full.' } });
+      });
+      await t.add(r('C-101', 1, 2));
+      same(fs.readFileSync(first).equals(theirs), true, 'putting back: a sheet someone changed since stays as it is');
+      same(t.said.at(-1).includes(`couldn't be put back: ${path.basename(first)}`), true, 'and it\'s named');
+    },
   };
   try {
     const only = process.argv.slice(2);
