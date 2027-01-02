@@ -59,7 +59,7 @@ static class Dialogs
             Filter = Filter(new[] { ext }), FileName = Clean(name), DefaultExt = ext, AddExtension = true,
             OverwritePrompt = true, RestoreDirectory = true, AutoUpgradeEnabled = true,
         };
-        var start = !string.IsNullOrEmpty(dir) && Directory.Exists(dir) ? dir : lastDir;
+        var start = PathRules.StartFolder(dir) ?? lastDir;
         if (start != null) d.InitialDirectory = start;
         if (d.ShowDialog(owner) != DialogResult.OK) return null;
         lastDir = Path.GetDirectoryName(d.FileName);
@@ -70,7 +70,7 @@ static class Dialogs
     public static string Folder(IWin32Window owner, string message, string dir)
     {
         using var d = new FolderBrowserDialog { Description = message, UseDescriptionForTitle = true, ShowNewFolderButton = true };
-        var start = !string.IsNullOrEmpty(dir) && Directory.Exists(dir) ? dir : lastDir;
+        var start = PathRules.StartFolder(dir) ?? lastDir;
         if (start != null) d.InitialDirectory = start;
         if (d.ShowDialog(owner) != DialogResult.OK) return null;
         PathRules.Pick(d.SelectedPath, folder: true);

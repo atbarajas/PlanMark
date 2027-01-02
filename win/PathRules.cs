@@ -224,6 +224,25 @@ static class PathRules
         }
     }
 
+    // The folder a Save or folder window starts in, as the page asks; null if it isn't there, or isn't one to
+    // look in (the same rule for network paths as everywhere).
+    public static string StartFolder(string dir)
+    {
+        var f = Form(dir);
+        try { return f != null && ShareOk(f) && Real(f) != null && Directory.Exists(f) ? f : null; } catch { return null; }
+    }
+
+    // Whether a file the user picked is the one the page names, also by another way to it (a short name, a link, a
+    // mapped drive). One the page may not name is compared by its name only.
+    public static bool SameFile(string pick, string named)
+    {
+        var f = Form(named);
+        if (f == null) return false;
+        if (string.Equals(Form(pick), f, StringComparison.OrdinalIgnoreCase)) return File.Exists(pick);
+        try { return ShareOk(f) && string.Equals(Real(pick) ?? Form(pick), Real(f) ?? f, StringComparison.OrdinalIgnoreCase) && File.Exists(pick); }
+        catch { return false; }
+    }
+
     static bool Under(string f, string dir)
     {
         if (string.IsNullOrEmpty(dir)) return false;
