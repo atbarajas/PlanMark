@@ -4,6 +4,7 @@
 // The app host is stood in for, and holds its answer (a digital ID that asks, a slow time stamp server) until told.
 // Run with serve.py running: node tests/ui-sign-changes.js [one of the cases below]
 const { chromium } = require('playwright');
+const fs = require('fs');
 const path = require('path');
 
 const PDF = path.join(__dirname, '..', 'samples', 'sample-plan.pdf');
@@ -12,31 +13,48 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
 
 (async () => {
   const b = await chromium.launch();
-  async function start() {
+  // (path: where the PDF is on disk; copy: a recovery copy to find; plain: no app stood in for, serve.py's own files)
+  async function start({ path: at = null, copy = null, plain = false } = {}) {
     const p = await (await b.newContext({ viewport: { width: 1400, height: 900 } })).newPage();
     p.setDefaultTimeout(20000);
     const said = [];
     p.on('pageerror', (e) => { console.log('page error:', e.message); failed++; });
     p.on('dialog', async (d) => { said.push(d.message()); await d.accept(); });
-    await p.addInitScript(() => {
+    await p.addInitScript(([copy, plain]) => {
       localStorage.setItem('planmark.styleBar', JSON.stringify('top'));
-      Object.assign(window, { __saves: [], __asked: [], __deleted: 0, __hold: null, __held: null });
+      Object.assign(window, { __saves: [], __asked: [], __deleted: 0, __refused: 0, __pick: '/tmp/signed.pdf', __copy: null, __hold: null, __held: null });
+      if (plain) return;
+      if (copy) window.__copies = [{ ...copy.meta, id: copy.id, token: 'copy' }];
       const dev = async (m) => { const r = await (await fetch('/__host', { method: 'POST', body: JSON.stringify(m) })).json(); if (r.error) throw new Error(r.error); return r.result; };
       window.planmarkWinHost = {
         postMessage: async (m) => {
           if (m.cmd === window.__hold) { window.__hold = null; await new Promise((go) => { window.__held = go; }); window.__held = null; }
           if (['idList', 'idCreate', 'sign', 'verifySig', 'tsa', 'certTrust', 'idCerts', 'signRaw'].includes(m.cmd)) return dev(m);
-          if (m.cmd === 'save') { window.__saves.push(m.data); window.__asked.push(m.path || null); return { name: m.name, path: '/tmp/signed.pdf' }; }
+          if (m.cmd === 'save') {
+            const to = m.path || window.__pick;
+            // (as both apps do: the signed PDF this is a copy of isn't replaced by it)
+            if (!m.path && m.keep === to) { window.__refused++; throw new Error(`“${to}” is the signed PDF itself, so the copy wasn't saved over it.`); }
+            window.__saves.push(m.data); window.__asked.push(m.path || null);
+            return { name: to.split('/').pop(), path: to };
+          }
           if (m.cmd === 'recoveryDelete') window.__deleted++;
+          if (m.cmd === 'recoverySave') window.__copy = m;
+          if (m.cmd === 'recoveryList') return window.__copies || [];
           return undefined;
         },
       };
-    });
+    }, [copy, plain]);
+    if (copy) await p.route(/copy/, (route) => (/^.*\/__file|token|copy$/.test(route.request().url()) ? route.fulfill({ body: Buffer.from(copy.data, 'base64') }) : route.continue()));
     await p.goto('http://127.0.0.1:8765/index.html');
-    await p.setInputFiles('#fileInput', PDF);
-    await p.waitForFunction(() => window.planmarkMCP && document.querySelector('#fileName')?.textContent.includes('sample-plan'));
+    await p.waitForFunction(() => window.planmark && window.planmarkMCP);
+    if (at) await p.evaluate(async (to) => { await window.planmark.openBytes(new Uint8Array(await (await fetch('/samples/sample-plan.pdf')).arrayBuffer()), 'sample-plan.pdf', { path: to }); }, at);
+    else if (!copy && !plain) {
+      await p.setInputFiles('#fileInput', PDF);
+      await p.waitForFunction(() => document.querySelector('#fileName')?.textContent.includes('sample-plan'));
+    }
     await p.waitForTimeout(1500);
-    await p.evaluate(async () => { const h = window.planmarkWinHost; if (!(await h.postMessage({ cmd: 'idList' })).length) await h.postMessage({ cmd: 'idCreate', name: 'Test Engineer', email: 'pe@example.com' }); });
+    if (plain && await p.isVisible('#recoverDlg[open]')) await p.click('#recoverDlg button[value=later]');
+    await p.evaluate(async () => { const h = window.planmarkWinHost || { postMessage: async (m) => (await (await fetch('/__host', { method: 'POST', body: JSON.stringify(m) })).json()).result }; if (!(await h.postMessage({ cmd: 'idList' })).length) await h.postMessage({ cmd: 'idCreate', name: 'Test Engineer', email: 'pe@example.com' }); });
     const t = { p, said };
     const call = (name, args) => p.evaluate(async ([name, args]) => {
       const r = JSON.parse(await window.planmarkMCP.handle(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }), '1'));
@@ -54,17 +72,20 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
     }, i);
     t.edited = () => p.$eval('#fileName', (x) => /edited/.test(x.textContent));
     // Starts signing (or time stamping), and waits until the host is asked `hold`, which stays unanswered.
-    t.begin = async (how, hold) => {
+    t.sign = async (scope = null) => {
+      await p.evaluate(() => window.planmarkHost.command('sign'));
+      const box = await p.locator('#viewer').boundingBox();
+      await p.mouse.move(box.x + 400, box.y + 300); await p.mouse.down();
+      await p.mouse.move(box.x + 600, box.y + 360, { steps: 5 }); await p.mouse.up();
+      await p.waitForSelector('#signDlg[open]');
+      await p.selectOption('#sgTsa', 'none');
+      if (scope) await p.selectOption('#sgScope', scope);
+      await p.click('#sgOk');
+    };
+    t.begin = async (how, hold, scope = null) => {
       await p.evaluate((c) => { window.__hold = c; }, hold);
-      if (how === 'sign') {
-        await p.evaluate(() => window.planmarkHost.command('sign'));
-        const box = await p.locator('#viewer').boundingBox();
-        await p.mouse.move(box.x + 400, box.y + 300); await p.mouse.down();
-        await p.mouse.move(box.x + 600, box.y + 360, { steps: 5 }); await p.mouse.up();
-        await p.waitForSelector('#signDlg[open]');
-        await p.selectOption('#sgTsa', 'none');
-        await p.click('#sgOk');
-      } else {
+      if (how === 'sign') await t.sign(scope);
+      else {
         await p.evaluate(() => document.querySelector('#btnDocTs').click());
         await p.waitForSelector('#docTsDlg[open]');
         await p.selectOption('#dtTsa', 'custom');
@@ -129,13 +150,99 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
     await t.p.waitForTimeout(500);
     check(await t.marks() === 2 && await t.edited(), `${what}: the other one has the change, unsaved`);
     await t.p.evaluate(() => window.planmarkHost.command('save'));
+    await t.p.waitForFunction(() => window.__refused === 1);
+    await t.idle();
+    check(await t.p.evaluate(() => window.__saves.length) === 1 && await t.edited(), `${what}: saving that one over the signed one is refused`);
+    await t.p.waitForFunction(() => window.__copy?.meta.notOver);
+    const copy = await t.p.evaluate(() => window.__copy);
+    check(copy.meta.path === null && copy.meta.notOver === '/tmp/signed.pdf', `${what}: its recovery copy says so too`, JSON.stringify(copy.meta));
+    await t.p.evaluate(() => { window.__pick = '/tmp/later.pdf'; window.planmarkHost.command('save'); });
     await t.p.waitForFunction(() => window.__saves.length === 2);
-    check((await t.p.evaluate(() => window.__asked))[1] === null, `${what}: saving that one asks where, and doesn't go over the signed one`);
+    await t.idle();
+    check((await t.p.evaluate(() => window.__asked))[1] === null && (await t.saved(1)).marks === 2 && !(await t.edited()), `${what}: and under a name of its own it's saved`);
+    // Recovered after a crash, it still doesn't go over the signed one.
+    const again = await start({ copy });
+    await again.p.click('#recoverDlg button[value="ok"]');
+    await again.p.waitForFunction(() => window.planmark.state.notOver);
+    await again.p.waitForTimeout(1500);
+    await again.p.evaluate(() => window.planmarkHost.command('save'));
+    await again.p.waitForFunction(() => window.__refused === 1);
+    check(await again.p.evaluate(() => window.__saves.length) === 0, `${what}: nor once it's recovered`);
   };
-  const cases = { keys: () => keys('sign'), 'keys-stamp': () => keys('stamp'), change: () => change('sign'), 'change-stamp': () => change('stamp'), late: () => late('sign'), 'late-stamp': () => late('stamp') };
+  // Another PDF open beside it is none of its business: nothing about that one changes, and nothing's said.
+  const other = async (how, every = false) => {
+    const [what, hold] = [every ? 'signing every open PDF' : names[how][0], names[how][1]];
+    const t = await start({ path: '/tmp/signed.pdf' });
+    const beside = async () => { // (looked at in front)
+      await t.p.locator('#tabbar .tab', { hasText: 'Other.pdf' }).click();
+      await t.p.waitForTimeout(400);
+      return t.p.evaluate(() => {
+        const d = window.planmark.state;
+        return { name: d.fileName, path: d.fileHandle?.path, stamp: d.fileStamp, over: d.overwriteStamp, dirty: d.dirty, seq: d.editSeq, sigs: d.sigs.length, notOver: d.notOver, signed: !!d.diskBytes };
+      });
+    };
+    await t.p.evaluate(async () => {
+      const b = window.planmark.state.baseBytes.slice();
+      await window.planmark.openBytes(b, 'Other.pdf', { path: '/tmp/other.pdf' });
+      window.planmark.state.fileStamp = { mtime: 5, size: 6 };
+    });
+    await t.p.waitForTimeout(500);
+    const was = await beside();
+    await t.p.locator('#tabbar .tab').first().click();
+    await t.p.waitForTimeout(400);
+    await t.box(100); await t.box(200);
+    const said = t.said.length;
+    await t.begin(how, hold, every ? 'tabs' : null);
+    await t.go();
+    await t.p.waitForFunction((n) => window.__saves.length === n, every ? 2 : 1);
+    await t.idle(); await t.p.waitForTimeout(1500);
+    const tabs = await t.tabs();
+    if (!every) check(JSON.stringify(await beside()) === JSON.stringify(was), `${what}: another open PDF stays as it was`, JSON.stringify(await beside()));
+    check(tabs.length === 2 && !tabs.some((x) => x.includes('●')) && !t.said.slice(said).some((x) => /change was made/.test(x)), `${what}: two tabs, nothing unsaved, and no word of a change`, `${tabs.join(' | ')}; ${t.said.slice(said).join(' ')}`);
+  };
+  // The host of a live session: a change comes in from someone while the signed PDF is written. The real files.
+  const live = async () => {
+    const dir = fs.mkdtempSync(path.join(__dirname, '.tmp-sign-'));
+    try {
+      const file = path.join(dir, 'Plan.pdf');
+      fs.copyFileSync(PDF, file);
+      const t = await start({ plain: true });
+      await t.p.evaluate(async ([url, full]) => { await window.planmark.openBytes(new Uint8Array(await (await fetch(url)).arrayBuffer()), 'Plan.pdf', { path: full }); }, [`/tests/${path.basename(dir)}/Plan.pdf`, file]);
+      await t.p.waitForTimeout(800);
+      await t.p.evaluate(() => { window.planmarkHost.command('liveSession'); });
+      await t.p.fill('#lvName', 'Alex'); await t.p.click('#liveStartDlg button[value=ok]');
+      await t.p.waitForFunction(() => window.planmark.state.live?.host);
+      await t.p.waitForTimeout(500);
+      await t.p.evaluate(() => document.querySelector('#liveDlg')?.close?.());
+      let go = null;
+      await t.p.route('**/__host', async (route) => {
+        const m = route.request().postDataJSON();
+        if (m.cmd === 'save' && !go) await new Promise((ok) => { go = ok; });
+        return route.continue();
+      });
+      await t.sign();
+      while (!go) await t.p.waitForTimeout(50);
+      await t.box(200);
+      go();
+      await t.p.waitForFunction(() => document.querySelectorAll('#tabbar .tab').length === 2);
+      await t.idle(); await t.p.waitForTimeout(1000);
+      const signed = fs.readFileSync(file);
+      check(signed.includes('/ByteRange'), 'live session: the signed PDF is written');
+      await t.p.locator('#tabbar .tab').first().click();
+      await t.p.waitForTimeout(500);
+      check(await t.marks() === 1 && await t.p.evaluate(() => !!window.planmark.state.live && window.planmark.state.dirty), 'live session: the change is in the other tab, still in the session');
+      await t.p.evaluate(() => { window.showSaveFilePicker = undefined; window.planmarkHost.command('save'); });
+      await t.p.waitForTimeout(1500);
+      if (await t.p.isVisible('#conflictDlg[open]')) await t.p.click('#conflictDlg button[value="overwrite"]');
+      await t.p.waitForTimeout(1500);
+      check(fs.readFileSync(file).equals(signed), 'live session: the host\'s next save leaves the signed PDF as it is');
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  };
+  const cases = { keys: () => keys('sign'), 'keys-stamp': () => keys('stamp'), change: () => change('sign'), 'change-stamp': () => change('stamp'), late: () => late('sign'), 'late-stamp': () => late('stamp'),
+    other: () => other('sign'), 'other-stamp': () => other('stamp'), every: () => other('sign', true), live };
   const only = process.argv.slice(2);
   const list = Object.entries(cases).filter(([k]) => !only.length || only.includes(k));
-  await Promise.all([0, 1, 2].map(async () => { for (let c; (c = list.shift());) try { await c[1](); } catch (e) { failed++; console.log(`FAIL ${c[0]}: ${e.message}`); } }));
+  await Promise.all([0, 1, 2, 3].map(async () => { for (let c; (c = list.shift());) try { await c[1](); } catch (e) { failed++; console.log(`FAIL ${c[0]}: ${e.message}`); } }));
   await b.close();
   console.log(failed ? `${failed} failed` : 'All passed.');
   process.exit(failed ? 1 : 0);

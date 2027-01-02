@@ -1084,6 +1084,7 @@ async function openBytesNow(bytes, name, handle, opts = {}) {
     computeSigLock();
     // (not noted, as in a copy an older version made: it may have anything)
     state.notAllowed = (opts.recovered || opts.edited) && state.sigLock?.p < 3 ? opts.recovered?.notAllowed || opts.notAllowed || ['contents'] : [];
+    state.notOver = opts.recovered?.notOver || null; // (the signed PDF this one was left behind by: see saveSignedAndReopen)
     renderSigs(); // (also with none: the panel may be open)
     syncPins();
     state.itemsAtOpen = JSON.stringify(state.items);
@@ -36343,9 +36344,14 @@ async function applyDrawingsHeld(rows, opts, letGo) {
   let saved = false;
   const undoAll = async () => {
     const stuck = [];
-    // (payLoss: the markups carried onto a new sheet go again, pay items on them too. expect: only over what
-    // was written here: one someone changed since is left alone, and named.)
-    for (const path of written.splice(0)) try { await writePath(path, docs.get(path).was, { payLoss: true, expect: docs.get(path).written }); } catch (e) { console.error(e); stuck.push(baseName(path)); }
+    // (payLoss: the markups carried onto a new sheet go again, pay items on them too. Only over exactly what
+    // was written here: one someone changed since, or that can't be looked at, is left alone, and named.)
+    for (const path of written.splice(0)) try {
+      const d = docs.get(path);
+      const expect = await diskStamp(path); // (before it's read)
+      if (!expect || await sha256Hex((await readPath(path)).bytes) !== d.written) throw new Error('It isn\'t the file that was written here.');
+      await writePath(path, d.was, { payLoss: true, expect });
+    } catch (e) { console.error(e); stuck.push(baseName(path)); }
     const b = JSON.parse(before);
     set0.sheets = b.sheets;
     for (const k of ['categories', 'view', 'planChanges']) if (b[k]) set0[k] = b[k]; else delete set0[k];
@@ -36525,9 +36531,9 @@ async function applyDrawingsHeld(rows, opts, letGo) {
     const outs = [];
     for (const path of touched) outs.push([path, await setPdfBytes(docs.get(path))]);
     for (const [path, out] of outs) {
-      const r = await writeSetPdf(path, docs.get(path), out);
+      docs.get(path).written = await sha256Hex(out);
+      await writeSetPdf(path, docs.get(path), out);
       written.push(path);
-      docs.get(path).written = r?.mtime ? { mtime: r.mtime, size: r.size } : await diskStamp(path);
     }
     const planned = planNow?.finish(planTo);
     if (!(await saveSetNow(set0))) { // (someone else changed the set, and you opened theirs instead)
@@ -37882,7 +37888,7 @@ const DOC_KEYS = [
   'currentPage', 'dirty', 'layers', 'layersAtOpen', 'layerKeys', 'activeLayer', 'ocConfig', 'removedLayers', 'renamedLayers', 'layerStates', 'layerStateCur', 'layerStatesTouched',
   'bookmarks', 'pageLabels', 'outlineDirty', 'labelsDirty', 'columns', 'formValues', 'foreign', 'fsel',
   'crypt', 'fileStamp', 'editSeq', 'autoSeq', 'lastEditAt', 'diskSeen', 'saveDir', 'sigs', 'diskBytes', 'asOpened', 'viewMode', 'fit',
-  'native', 'ocDefault', 'taking', 'sigLock', 'itemsAtOpen', 'listsAtOpen', 'notAllowed', 'idsGiven', 'idsSaved', 'hadRepeats', 'planAtOpen', 'pinsAtOpen', 'live', 'liveRemote', 'liveLeft', 'project', 'listView', 'stitch', 'takeEdits', 'looks',
+  'native', 'ocDefault', 'taking', 'sigLock', 'itemsAtOpen', 'listsAtOpen', 'notAllowed', 'notOver', 'idsGiven', 'idsSaved', 'hadRepeats', 'planAtOpen', 'pinsAtOpen', 'live', 'liveRemote', 'liveLeft', 'project', 'listView', 'stitch', 'takeEdits', 'looks',
   'planChanges', // (its plan changes: see planchange.js)
   'pinLog', // (its RFIs, submittals and change orders, when it isn't a set's: see pins.js)
   // Each PDF's own pay items, estimate and assemblies (2026-12-14: they weren't parked, so with two PDFs
@@ -37902,7 +37908,7 @@ const blankDoc = () => ({
   layers: [], layersAtOpen: null, layerKeys: null, activeLayer: '', ocConfig: null, removedLayers: [], renamedLayers: [], layerStates: [], layerStateCur: '', layerStatesTouched: false,
   bookmarks: [], pageLabels: null, outlineDirty: false, labelsDirty: false, columns: [], formValues: {}, foreign: [], fsel: null,
   crypt: null, fileStamp: null, editSeq: 0, autoSeq: 0, lastEditAt: 0, diskSeen: null, saveDir: null, sigs: [], diskBytes: null, asOpened: null,
-  viewMode: openViewMode(), fit: null, native: null, ocDefault: null, taking: [], sigLock: null, itemsAtOpen: undefined, listsAtOpen: null, notAllowed: [], idsGiven: null, idsSaved: false, hadRepeats: false, planAtOpen: undefined, pinsAtOpen: undefined, takeEdits: null, looks: null,
+  viewMode: openViewMode(), fit: null, native: null, ocDefault: null, taking: [], sigLock: null, itemsAtOpen: undefined, listsAtOpen: null, notAllowed: [], notOver: null, idsGiven: null, idsSaved: false, hadRepeats: false, planAtOpen: undefined, pinsAtOpen: undefined, takeEdits: null, looks: null,
   payItems: [], payItemsDirty: false, estimate: null, estimateDirty: false, assemblies: [], planChanges: null, pinLog: null,
   multi: null, csel: null, textSel: null, overwriteStamp: null,
   saveAsName: '', saveAsFor: null,
@@ -38411,6 +38417,7 @@ async function sendTab(s, where) {
   if (hasStrayEditor(s)) { $('#hint').textContent = WORDS_WAITING; return false; } // (its words couldn't go in yet: it stays here)
   const d = s === active ? state : s;
   const path = d.fileHandle?.path || null;
+  if (d.notOver && !path) { $('#hint').textContent = `“${d.fileName}” isn't saved yet. Save it first, then move it.`; return false; } // (the other window wouldn't know which signed PDF it mustn't replace)
   const msg = { cmd: 'moveTab', name: d.fileName, path, ...where };
   if (docLocked()) return false;
   docJobStart('Moving…');
@@ -42081,6 +42088,7 @@ async function makeRecoveryCopy(s, latest) {
     const meta = { name: now.fileName, path: now.fileHandle?.path || null, stamp: now.fileStamp || null, savedAt: at };
     const doc = captureDoc(now);
     meta.notAllowed = beyondForm(doc);
+    if (now.notOver) meta.notOver = now.notOver;
     const bytes = await fileBytes(doc, pace, undefined, { breaks: true });
     while (wanted() && !autosaveMoment() && Date.now() < latest) await sleep(250);
     if (!wanted()) return;
@@ -43150,17 +43158,18 @@ async function saveSignedAndReopen(signed, path, release, seq, reopen = true) {
     markDirty(false, true);
   }
   signing++; // (still no edits, until its tab is closed)
-  let d;
+  let late = false; // changed while it was being written
   try {
     release();
     while (docJobs) await whenDocIdle(); // (never left open as it was before: its next save would take the signature out)
-    d = docOf(tab);
-    if (d.editSeq === seq) closeTab(tab);
+    late = docOf(tab).editSeq !== seq; // (looked at before it's closed: another tab is in front after that)
+    if (!late) closeTab(tab);
   } finally { signing--; }
-  if (d.editSeq !== seq) { // changed while it was being written: it stays open, and its next save asks where (never over the signed one)
-    d.dirty = true;
-    if (!d.live) Object.assign(d, { fileHandle: null, fileStamp: null, overwriteStamp: null, diskSeen: null });
+  if (late) { // it stays open, in a live session too, as a copy to be saved somewhere else: never over the signed one
+    const d = docOf(tab);
+    Object.assign(d, { dirty: true, fileHandle: null, fileStamp: null, overwriteStamp: null, diskSeen: null, notOver: r.path, editSeq: d.editSeq + 1 });
     if (tab === active) markDirty(true, true); else renderTabs();
+    if (!autosaving && !autosaveOff && store.get('recoveryPause', AUTOSAVE_PAUSE)) makeRecoveryCopy(tab, 0); // (the one there may still say it's the signed file)
     alert(`“${r.name}” was saved with its signature or time stamp. A change was made while it was being written, so it isn't in the signed PDF. The PDF with that change stays open in its own tab, not saved.`);
   }
   // Held again at once, before any open that's waiting (this same file from Finder, say) gets its turn:
@@ -43378,6 +43387,7 @@ async function save(saveAs = false) {
   try { return await saveFront(saveAs, copyOfSet()); } finally { docJobEnd(); }
 }
 async function saveFront(saveAs, set) {
+  if (state.notOver && !state.fileHandle && !saveAs) return saveFront(true, set); // (left behind by a signed PDF: it's saved as a file of its own)
   if (state.project?.old && !saveAs) return saveFront(true, set); // (an earlier version: changes to it are a copy of your own)
   if (state.project && !saveAs) {
     $('#hint').textContent = state.project.working ? 'Your checked-out copy goes into the project when you Check in (Projects panel). (Save As keeps a copy of your own.)'
@@ -43403,6 +43413,7 @@ async function saveFront(saveAs, set) {
     if (!confirm(`This PDF is ${sigLockText(lk)}.\n\nThe copy will still hold the signature, but readers will show it as changed after signing. Save the copy anyway?`)) return false;
     original = state.fileHandle;
   }
+  if (state.notOver && saveAs) original = { path: state.notOver }; // (and not over the signed one)
   if (!payDataSaveOk(saveAs)) return false;
   const pendingRedactions = state.items.filter((it) => it.type === 'redact').length;
   if (pendingRedactions && !confirm(`${pendingRedactions === 1 ? '1 redaction is' : `${pendingRedactions} redactions are`} marked but not applied, so the content under them is still in the file.\n\nOK: save anyway (the marks are kept, to apply later). Cancel: go back (then press Apply… at the top).`)) return false;

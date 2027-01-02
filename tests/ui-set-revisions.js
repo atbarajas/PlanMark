@@ -283,20 +283,32 @@ const same = (a, b, what) => { const ok = JSON.stringify(a) === JSON.stringify(b
         same(/couldn't|Couldn't/.test(t.said.at(-1)), true, `${what}: and it's said`);
       }
       // The same while a change that failed is put back: what was written here is, but not what someone changed since.
-      const t = await open('meanwhile-back');
+      for (const how of ['later', 'at once', 'no stamp']) {
+      const t = await open(`meanwhile-back-${how.replace(' ', '-')}`);
       await t.add(r('C-101', 0));
       let first = null, saves = 0, theirs = null;
-      await t.page.route('**/__host', (route) => {
+      const change = () => { theirs = Buffer.concat([fs.readFileSync(first), Buffer.from('% theirs\n')]); fs.writeFileSync(first, theirs); };
+      await t.page.route('**/__host', async (route) => {
         const m = route.request().postDataJSON();
-        if (isPdf(m)) first ||= m.path;
-        if (m.cmd !== 'save' || ++saves !== 3) return route.continue();
-        theirs = Buffer.concat([fs.readFileSync(first), Buffer.from('% theirs\n')]);
-        fs.writeFileSync(first, theirs);
+        if (how === 'no stamp' && m.cmd === 'fileInfo' && first && m.path === first) return route.fulfill({ json: { result: null } });
+        if (m.cmd !== 'save') return route.continue();
+        saves++;
+        if (isPdf(m) && !first) { // (the first PDF written: changed right after, and the answer may come without its stamp, as the apps' can)
+          first = m.path;
+          if (how === 'later') return route.continue();
+          await route.fetch();
+          change();
+          return route.fulfill({ json: { result: { path: m.path, name: path.basename(m.path) } } });
+        }
+        if (saves !== 3) return route.continue();
+        if (how === 'later') change();
         return route.fulfill({ json: { error: 'The disk is full.' } });
       });
       await t.add(r('C-101', 1, 2));
-      same(fs.readFileSync(first).equals(theirs), true, 'putting back: a sheet someone changed since stays as it is');
-      same(t.said.at(-1).includes(`couldn't be put back: ${path.basename(first)}`), true, 'and it\'s named');
+      const what = { later: 'changed later', 'at once': 'changed right after it was written', 'no stamp': 'that can\'t be checked' }[how];
+      same(fs.readFileSync(first).equals(theirs), true, `putting back: a sheet ${what} stays as it is`);
+      same(t.said.at(-1).includes(`couldn't be put back: ${path.basename(first)}`), true, `a sheet ${what}: it's named`);
+      }
     },
   };
   try {
