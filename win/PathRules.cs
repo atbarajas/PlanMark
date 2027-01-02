@@ -1,4 +1,6 @@
+using System.IO.Enumeration;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace PlanMark;
 
@@ -16,12 +18,15 @@ namespace PlanMark;
 //    before anything touches the path (Windows would sign in to any server named);
 //  • a file or folder the user picked (Open and Save dialogs, Explorer, dropped files, Open Recent,
 //    folder pickers) is always fine, and so is anything in a folder they picked; a folder to list must
-//    be one they picked (folders picked are remembered, as a batch job's or the Search folder is).
+//    be one they picked (folders picked are remembered, as a batch job's or the Search folder is);
+//  • a picked file with a recovery copy is remembered with the copy: when that's reopened after a restart,
+//    the app asks, and the user's yes picks it again.
 static class PathRules
 {
     static readonly HashSet<string> picked = new(StringComparer.OrdinalIgnoreCase);
     static readonly HashSet<string> pickedFolders = new(StringComparer.OrdinalIgnoreCase);
     static readonly HashSet<string> shares = new(StringComparer.OrdinalIgnoreCase); // \\server\share the user picked on
+    static readonly Dictionary<string, string> realPlace = new(StringComparer.OrdinalIgnoreCase); // a picked file's real place, by the path as picked
     static readonly object gate = new();
     static readonly List<string> recentFolders = new(); // picked folders, newest first (as saved)
     static bool loaded;
@@ -97,6 +102,68 @@ static class PathRules
     {
         if (!p.StartsWith(@"\\")) return true;
         lock (gate) { Load(); return ShareOf(p) is string sh && shares.Contains(sh); }
+    }
+
+    // The folder a Save or folder window starts in, as the page asks; null if it isn't there, or isn't one to
+    // look in (the same rule for network paths as everywhere).
+    public static string StartFolder(string dir)
+    {
+        var f = Form(dir);
+        try { return f != null && ShareOk(f) && Real(f) != null && Directory.Exists(f) ? f : null; } catch { return null; }
+    }
+
+    // The PDFs in a folder (from Allowed), and in the folders in it if asked. A folder in it that's a link is gone into
+    // only if everything on its way may be looked at: the same rule for network paths as everywhere.
+    public static IEnumerable<(string Path, long Size)> Pdfs(string root, bool deep)
+    {
+        var opts = new EnumerationOptions { RecurseSubdirectories = deep, IgnoreInaccessible = true, AttributesToSkip = FileAttributes.Hidden | FileAttributes.System };
+        return new FileSystemEnumerable<(string, long)>(root, (ref FileSystemEntry f) => (f.ToSpecifiedFullPath(), f.Length), opts)
+        {
+            ShouldIncludePredicate = (ref FileSystemEntry f) => !f.IsDirectory && FileSystemName.MatchesSimpleExpression("*.pdf", f.FileName),
+            ShouldRecursePredicate = (ref FileSystemEntry f) => (f.Attributes & FileAttributes.ReparsePoint) == 0 || MayEnter(f.ToFullPath()),
+        };
+    }
+
+    static bool MayEnter(string dir) { try { return Real(dir) != null; } catch { return false; } } // (OneDrive's folders aren't links: see Real)
+
+    // Whether a file the user picked is the one named, which mustn't be replaced: also by another way to it (a short
+    // name, a link, a mapped drive, the same folder shared under two names) or written another way. Not a question of
+    // what may be opened: a name the other rules refuse can still be that file. On a share nothing was picked on only
+    // the names are compared, so another name there can't be told from it: then no file that's there is replaced. Nor
+    // is it for a name that can't be understood, or a place that can't be looked at.
+    public enum Same { No, Yes, Unsure }
+
+    public static Same SameFile(string pick, string named)
+    {
+        if (string.IsNullOrEmpty(named) || !File.Exists(pick)) return Same.No;
+        try
+        {
+            string a = Plain(pick), b = Plain(named);
+            if (a == null || b == null) return Same.Unsure;
+            if (string.Equals(a, b, StringComparison.OrdinalIgnoreCase)) return Same.Yes;
+            if (!ShareOk(b)) return Same.Unsure;
+            string ra = Real(a), rb = Real(b);
+            if (ra == null || rb == null) return Same.Unsure; // (a link to somewhere that isn't looked at)
+            if (string.Equals(ra, rb, StringComparison.OrdinalIgnoreCase)) return Same.Yes;
+            var far = ra.StartsWith(@"\\") || rb.StartsWith(@"\\");
+            if (!File.Exists(rb)) return far && !Directory.Exists(Path.GetDirectoryName(rb)) ? Same.Unsure : Same.No; // (moved or deleted, or a server that's gone)
+            // By the number the disk gave the file. (The disk's own number can differ for a folder shared twice.)
+            if (Native.FileNumber(ra) is not var (da, na) || Native.FileNumber(rb) is not var (db, nb) || na == 0 || nb == 0)
+                return string.Equals(Path.GetFileName(ra), Path.GetFileName(rb), StringComparison.OrdinalIgnoreCase) ? Same.Unsure : Same.No;
+            return na != nb ? Same.No : da == db ? Same.Yes : far ? Same.Unsure : Same.No;
+        }
+        catch { return Same.Unsure; }
+    }
+
+    // A path written the plain way, to compare with another (nothing on disk is touched): "." and ".." worked out,
+    // and \\?\ and \\?\UNC\ taken off. Null if it isn't a whole path to a file.
+    static string Plain(string path)
+    {
+        var p = path.Replace('/', '\\');
+        if (p.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase)) p = @"\\" + p[8..];
+        else if (p.StartsWith(@"\\?\")) p = p[4..];
+        if (!Path.IsPathFullyQualified(p) || p.StartsWith(@"\\.\") || p.StartsWith(@"\\?\") || p[2..].Contains(':')) return null;
+        return Path.GetFullPath(p);
     }
 
     // The real place of a full path: each folder on the way that is a link (symbolic link or junction) is
@@ -211,7 +278,7 @@ static class PathRules
             // junction) and its real place: either one passes as the user's choice.
             var forms = new[] { Path.TrimEndingDirectorySeparator(asked), real }.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             foreach (var f in forms) picked.Add(f);
-            if (!folder) return;
+            if (!folder) { realPlace[forms[0]] = real; return; }
             foreach (var f in forms)
             {
                 pickedFolders.Add(f);
@@ -222,6 +289,75 @@ static class PathRules
             if (recentFolders.Count > 50) recentFolders.RemoveRange(50, recentFolders.Count - 50);
             try { Directory.CreateDirectory(Paths.Roaming); File.WriteAllText(FoldersFile, JsonSerializer.Serialize(recentFolders)); } catch { }
         }
+    }
+
+    // A recovery copy's note of what the user picked, for after a restart: the file it's of is theirs to
+    // save then too (see AllowAgain, and FileSafety: PickedSeal). Only for a file picked since the start, or on a
+    // share something was picked on. From what's remembered: nothing on disk or the network is touched, so a
+    // server that's gone can't hold up the copy. Null if there's nothing to note.
+    public static JsonObject PickedNote(string path)
+    {
+        var f = Form(path);
+        if (f == null) return null;
+        var files = new List<string>();
+        var on = new List<string>();
+        lock (gate)
+        {
+            Load();
+            if (picked.Contains(f)) files.Add(f);
+            if (files.Count > 0 && realPlace.TryGetValue(f, out var real) && !files.Contains(real, StringComparer.OrdinalIgnoreCase)) files.Add(real);
+            foreach (var x in files.Append(f))
+                if (ShareOf(x) is string sh && shares.Contains(sh) && !on.Contains(sh, StringComparer.OrdinalIgnoreCase)) on.Add(sh);
+        }
+        if (files.Count == 0 && on.Count == 0) return null;
+        return new JsonObject
+        {
+            ["files"] = new JsonArray(files.Select(x => (JsonNode)x).ToArray()),
+            ["shares"] = new JsonArray(on.Select(x => (JsonNode)x).ToArray()),
+        };
+    }
+
+    // Whether a yes to that note would allow anything that isn't allowed now. From what's remembered and the paths
+    // themselves: nothing on disk or the network is touched, so a server that's gone can't hold up reopening a copy.
+    public static bool Forgotten(string path, JsonObject note)
+    {
+        var f = Form(path);
+        if (f == null || !Fits(f, note, out var files, out var on)) return false;
+        // (a drive letter Windows has for a share, the user's own: Real allows that share by itself)
+        var mapped = f[1] == ':' && new DriveInfo(f[..2]).DriveType == DriveType.Network;
+        // (...but not the folder there, if it's one PlanMark stays out of: its real place is judged too, as Allowed does)
+        return files.Append(f).Any(x => !Judge(x, true, false)) || (!mapped && files.Append(f).Concat(on).Any(x => !ShareOk(x)));
+    }
+
+    // The network shares a note names (see PickedNote).
+    public static IEnumerable<string> SharesIn(JsonObject note) => note["shares"] is JsonArray ss ? ss.Select(x => (string)x) : Array.Empty<string>();
+
+    // The copy is reopened after a restart and the user said yes: what its note says was picked is picked again. All of it must
+    // fit the copy's own path (that file, its real place, and the shares of those two), or none of it counts.
+    // (Nothing is touched here either: a path is judged by its real place when it's used, as always.)
+    public static bool AllowAgain(string path, JsonObject note)
+    {
+        var f = Form(path);
+        if (f == null || !Fits(f, note, out var files, out var on)) return false;
+        lock (gate)
+        {
+            Load();
+            foreach (var x in files) picked.Add(x);
+            if (files.Count > 0) realPlace[files[0]] = files[^1];
+            foreach (var sh in on) shares.Add(sh);
+        }
+        return true;
+    }
+
+    static bool Fits(string f, JsonObject note, out List<string> files, out List<string> on)
+    {
+        files = on = null;
+        if (note["files"] is not JsonArray fs || note["shares"] is not JsonArray ss || fs.Count > 2) return false;
+        files = fs.Select(x => Form((string)x)).ToList();
+        on = ss.Select(x => (string)x).ToList();
+        if (files.Contains(null) || (files.Count > 0 && !string.Equals(files[0], f, StringComparison.OrdinalIgnoreCase))) return false;
+        var fits = files.Append(f).Select(ShareOf).Where(x => x != null).ToList();
+        return on.All(x => x != null && fits.Contains(x, StringComparer.OrdinalIgnoreCase));
     }
 
     static bool Under(string f, string dir)

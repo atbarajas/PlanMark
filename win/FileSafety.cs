@@ -156,11 +156,17 @@ sealed class FileSafety
         if (id.Length == 0) return Task.CompletedTask;
         recoveryIds.Add(id); // (now: quitting while it's being written still deletes it)
         meta["pid"] = Environment.ProcessId; // whose copy it is: another PlanMark that's still running isn't "crashed"
-        var json = Encoding.UTF8.GetBytes(meta.ToJsonString());
+        // What the user picked, kept for after a restart. Only the app says so: the page's own word isn't taken.
+        meta = (JsonObject)meta.DeepClone();
+        meta.Remove("picked");
+        var file = meta["path"] is JsonValue at && at.TryGetValue<string>(out var p) ? p : null;
+        var note = PathRules.PickedNote(file)?.ToJsonString();
         return Queue(() =>
         {
             byte[] data;
             try { data = Convert.FromBase64String(base64); } catch { throw new HostError("No data"); }
+            if (note != null && PickedSeal(id, file, note, data) is string seal) meta["picked"] = new JsonObject { ["note"] = note, ["seal"] = seal };
+            var json = Encoding.UTF8.GetBytes(meta.ToJsonString());
             Directory.CreateDirectory(Recovery);
             string pdf = Path.Combine(Recovery, id + ".pdf"), info = Path.Combine(Recovery, id + ".json");
             // A document's first copy: what it is goes first, so a stop between the two can't leave a PDF
@@ -168,12 +174,199 @@ sealed class FileSafety
             if (!File.Exists(info)) AtomicWrite(info, json);
             AtomicWrite(pdf, data);
             AtomicWrite(info, json);
+            lock (refused) refused.Remove(id); // (the copy says itself by now where it belongs)
         });
+    }
+
+    // The note of what was picked counts only as the app wrote it, and only for the copy it was written with: its
+    // id, its file and the PDF itself go into the seal, made with a key that stays in PlanMark's own folder. Null
+    // without a key: then there's no note, and the file is picked again by hand.
+    static string PickedSeal(string id, string path, string note, byte[] pdf)
+    {
+        if (SealKey() is not byte[] key) return null;
+        var what = JsonSerializer.Serialize(new[] { id, path, note, Convert.ToHexString(SHA256.HashData(pdf)) });
+        return Convert.ToHexString(HMACSHA256.HashData(key, Encoding.UTF8.GetBytes(what)));
+    }
+
+    // Made once and never over one that's there: another PlanMark starting at the same time may have made it, and
+    // sealed a copy with it already. Only one at a time looks, so a broken key is put right only once too.
+    static byte[] SealKey()
+    {
+        // (Windows can refuse a file for a moment while another PlanMark, or a virus scanner, has it: tried again)
+        for (var i = 0; ; i++)
+        {
+            try { return ReadOrMakeKey(Path.Combine(Paths.Local, "recovery-key")); }
+            catch (Exception e) when (i < 8 && (e is IOException or UnauthorizedAccessException)) { Thread.Sleep(25 << Math.Min(i, 4)); }
+            catch { return null; }
+        }
+    }
+
+    static byte[] ReadOrMakeKey(string file)
+    {
+        byte[] Read()
+        {
+            try
+            {
+                using var f = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                using var m = new MemoryStream();
+                f.CopyTo(m);
+                return m.ToArray();
+            }
+            catch (FileNotFoundException) { return null; }
+            catch (DirectoryNotFoundException) { return null; }
+        }
+        if (Read() is { Length: 32 } key) return key;
+        using var one = new Mutex(false, @"Local\PlanMark recovery key");
+        try { if (!one.WaitOne(10000)) return null; } catch (AbandonedMutexException) { } // (that one stopped: it's ours now)
+        try
+        {
+            var there = Read();
+            if (there is { Length: 32 }) return there;
+            Directory.CreateDirectory(Paths.Local);
+            if (there != null) File.Delete(file);
+            AtomicWrite(file, RandomNumberGenerator.GetBytes(32), over: false); // (refused if it was made meanwhile, under another sign-in to Windows: read the next time round)
+            return Read() is { Length: 32 } made ? made : null;
+        }
+        finally { one.ReleaseMutex(); }
+    }
+
+    // What's noted beside a copy, and the app's own note of what was picked. A name that's in it twice doesn't hide
+    // the copy (the last one counts), except for the app's own note: then there is none.
+    JsonObject Sidecar(string id, out JsonObject picked)
+    {
+        picked = null;
+        using var doc = JsonDocument.Parse(File.ReadAllText(Path.Combine(Recovery, id + ".json")));
+        if (doc.RootElement.ValueKind != JsonValueKind.Object) return null;
+        var meta = new JsonObject();
+        var notes = new List<string>();
+        foreach (var x in doc.RootElement.EnumerateObject())
+            if (x.Name == "picked") notes.Add(x.Value.GetRawText());
+            else meta[x.Name] = JsonNode.Parse(x.Value.GetRawText());
+        if (notes.Count == 1) picked = JsonNode.Parse(notes[0]) as JsonObject;
+        return meta;
+    }
+
+    readonly HashSet<string> asked = new(); // (each copy is asked about once)
+    readonly HashSet<string> refused = new(); // those the answer was no for, until a newer copy is written
+    Task<List<string>> reopening = Task.FromResult(new List<string>());
+
+    // Recovery copies are about to be opened again. Where a file couldn't be saved back to its place by itself (on a
+    // network share, until something is picked there), the user is asked, and their yes counts as picking it again.
+    // ask: puts the question itself, in a window of the app: that the page says so isn't enough. It gets the files'
+    // paths and the network shares a yes opens, all of them, so a long list is asked about in parts: a yes counts
+    // only for what was shown. Anything wrong with a copy's note and it isn't asked about; it opens all the same.
+    // Gives back the ids of those the answer was no for, also when it was given before: the page can have stopped
+    // and started again since, or while the question was up (then this waits for the answer).
+    public Task<List<string>> Reopen(IEnumerable<string> ids, Func<Ask, bool> ask) => reopening = ReopenAfter(reopening, ids.ToList(), ask);
+
+    async Task<List<string>> ReopenAfter(Task before, List<string> ids, Func<Ask, bool> ask)
+    {
+        await Task.Yield(); // (so one that comes while this one asks does wait for it)
+        try { await before; } catch { }
+        var all = ids.Select(SafeId).Where(x => x.Length > 0).Distinct().ToList();
+        var mine = all.Where(asked.Add).ToList();
+        // (asked before, and no answer came or it couldn't be written: asked again, also if its share is open by now)
+        var looked = await Task.Run(() => mine.Select(id => (Id: id, Again: Unanswered(id), Note: Noted(id, Unanswered(id)))).ToList());
+        await Refuse(looked.Where(x => x.Again != null && x.Note.Path == null).Select(x => (x.Id, x.Again)).ToList()); // (and if that can't be: no)
+        var found = looked.Where(x => x.Note.Path != null).ToList();
+        // Noted with each copy before the question: whatever stops from here on, it's never taken for a yes. One that
+        // can't be noted isn't asked about: it's a PDF of its own this time.
+        var noted = await Rewrite(found.Select(x => (x.Id, x.Note.Path)), (meta, _) => meta["asking"] = true, keep: true);
+        lock (refused) foreach (var x in found.Where(x => !noted.Contains(x.Id))) refused.Add(x.Id);
+        found = found.Where(x => noted.Contains(x.Id)).ToList();
+        var parts = found.Chunk(AskAtOnce).ToList();
+        for (var i = 0; i < parts.Count; i++)
+        {
+            static List<string> Each(IEnumerable<string> x) => x.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            var q = new Ask(Each(parts[i].Select(x => x.Note.Path)), Each(parts[i].SelectMany(x => PathRules.SharesIn(x.Note.Note))), i + 1, parts.Count);
+            var yes = false;
+            try { yes = ask(q); } catch (Exception e) { Log.Write($"Recovery question: {e.GetType().Name}"); } // (not answered: no)
+            if (yes)
+            {
+                foreach (var x in parts[i]) PathRules.AllowAgain(x.Note.Path, x.Note.Note);
+                await Rewrite(parts[i].Select(x => (x.Id, x.Note.Path)), (meta, _) => meta.Remove("asking"), keep: true);
+            }
+            else await Refuse(parts[i].Select(x => (x.Id, x.Note.Path)).ToList());
+        }
+        lock (refused) return all.Where(refused.Contains).ToList();
+    }
+
+    // No: from now on the copy is a PDF of its own, which mustn't replace the file it came from. Written with the
+    // copy before anything else happens, so the answer stays, whatever stops next. If it can't be written, it's
+    // kept in mind for this run, and the next start asks again ("asking" is still there then).
+    async Task Refuse(List<(string Id, string Path)> those)
+    {
+        if (those.Count == 0) return;
+        lock (refused) foreach (var x in those) refused.Add(x.Id);
+        await Rewrite(those, (meta, path) =>
+        {
+            // (and not the ones it already mustn't replace, as in src/main.js: notOverAlso)
+            var before = new[] { meta["notOver"] }.Concat(meta["notOverToo"] as JsonArray ?? new JsonArray()).Select(x => x is JsonValue v && v.TryGetValue<string>(out var s) ? s : null)
+                .Where(x => !string.IsNullOrEmpty(x) && !string.Equals(x, path, StringComparison.OrdinalIgnoreCase)).ToList();
+            meta["notOver"] = path;
+            meta.Remove("notOverToo");
+            if (before.Count > 0) meta["notOverToo"] = new JsonArray(before.Select(x => (JsonNode)x).ToArray());
+            meta["path"] = null;
+            meta["stamp"] = null;
+            meta.Remove("asking");
+        }, keep: false);
+    }
+
+    // Changes what's noted with these copies, if they're still of those files. keep: with the app's own note of what
+    // was picked. Gives back the ids of those it was written for.
+    async Task<HashSet<string>> Rewrite(IEnumerable<(string Id, string Path)> those, Action<JsonObject, string> change, bool keep)
+    {
+        var done = new HashSet<string>();
+        var list = those.ToList();
+        await Queue(() =>
+        {
+            foreach (var (id, path) in list)
+                for (var i = 0; ; i++)
+                    try
+                    {
+                        var meta = Sidecar(id, out var picked);
+                        if (meta == null || (string)meta["path"] != path) break;
+                        change(meta, path);
+                        if (keep && picked != null) meta["picked"] = picked;
+                        AtomicWrite(Path.Combine(Recovery, id + ".json"), Encoding.UTF8.GetBytes(meta.ToJsonString()));
+                        done.Add(id);
+                        break;
+                    }
+                    // (Windows can refuse a file for a moment while something else has it: tried again)
+                    catch (Exception e) when (i < 4 && (e is IOException or UnauthorizedAccessException)) { Thread.Sleep(25 << i); }
+                    catch (Exception e) { Log.Write($"Recovery answer: {e.GetType().Name}"); break; }
+        });
+        return done;
+    }
+
+    // The file of a copy that was asked about without an answer that could be written; else null.
+    string Unanswered(string id)
+    {
+        try { return Sidecar(id, out _) is JsonObject meta && meta["asking"] != null ? (string)meta["path"] : null; } catch { return null; }
+    }
+
+    public const int AskAtOnce = 6; // (as many as fit on a small screen, also with long paths)
+    public record Ask(List<string> Files, List<string> Shares, int Part, int Parts);
+
+    (string Path, JsonObject Note) Noted(string id, string again)
+    {
+        try
+        {
+            var meta = Sidecar(id, out var picked);
+            if (meta == null || picked == null) return default;
+            string path = (string)meta["path"], note = (string)picked["note"], seal = (string)picked["seal"];
+            if (path == null || note == null || seal == null) return default;
+            if (PickedSeal(id, path, note, File.ReadAllBytes(Path.Combine(Recovery, id + ".pdf"))) is not string right) return default;
+            if (!CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(right), Encoding.UTF8.GetBytes(seal))) return default;
+            var was = (JsonObject)JsonNode.Parse(note);
+            return again != null || PathRules.Forgotten(path, was) ? (path, was) : default;
+        }
+        catch (Exception e) { Log.Write($"Recovery note: {e.GetType().Name}"); return default; }
     }
 
     // Written whole to a temporary file of its own and flushed to the disk, then renamed into place:
     // a power cut can't leave a half-written copy in place of a good one.
-    public static void AtomicWrite(string path, byte[] data)
+    public static void AtomicWrite(string path, byte[] data, bool over = true)
     {
         var tmp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
@@ -183,7 +376,7 @@ sealed class FileSafety
                 f.Write(data, 0, data.Length);
                 f.Flush(true);
             }
-            File.Move(tmp, path, true);
+            File.Move(tmp, path, over);
         }
         catch { try { File.Delete(tmp); } catch { } throw; }
     }
@@ -194,6 +387,7 @@ sealed class FileSafety
         recoveryIds.Remove(id);
         Queue(() =>
         {
+            lock (refused) refused.Remove(id);
             try { File.Delete(Path.Combine(Recovery, id + ".pdf")); } catch { }
             try { File.Delete(Path.Combine(Recovery, id + ".json")); } catch { }
         });
@@ -235,11 +429,12 @@ sealed class FileSafety
             var pdf = Path.Combine(Recovery, id + ".pdf");
             try
             {
-                if (File.Exists(pdf) && JsonNode.Parse(File.ReadAllText(j)) is JsonObject meta)
+                if (File.Exists(pdf) && Sidecar(id, out _) is JsonObject meta) // (without the app's own note: see Reopen)
                 {
                     // A copy belonging to a PlanMark that's still running (not this one) isn't offered.
                     var pid = (int?)meta["pid"] ?? 0;
                     if (pid != 0 && pid != Environment.ProcessId && Alive(pid)) continue;
+                    meta.Remove("asking"); // (the app's own, see Reopen)
                     list.Add(new(id, pdf, meta));
                 }
             }
