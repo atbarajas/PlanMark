@@ -1,7 +1,7 @@
 // The Sessions panel (owner, 2027-01-01): a session people come and go in until a date, with a record of what
 // everyone did, in a side panel that's easy to get back. Three browsers stand in for three people, two folders
 // for two computers' copies of the shared one, and a small copier for OneDrive.
-// Run with `python3 serve.py` going, then: node tests/ui-sessions-panel.js [panel | away | replace | past]
+// Run with `python3 serve.py` going, then: node tests/ui-sessions-panel.js [panel | away | replace | past | saveas | been]
 // (one part alone, so they can run side by side). SHOT=<folder> also keeps pictures. Exits 1 on a failure.
 const { chromium } = require('playwright');
 const fs = require('fs');
@@ -224,6 +224,72 @@ function sync() { // the newer file wins, both ways
       check(await until(async () => !(await live('A')) && info().ended, 30000), 'the host finishes it');
       await start('C');
       check(await has('C', 'late'), 'and the late change is in the saved PDF');
+    }
+    // The form doesn't cover PlanMark: the PDF can become another file while it's open.
+    if (!PART || PART === 'saveas') {
+      for (const when of ['form', 'write']) {
+        await fresh('A');
+        const B2 = path.join(DIR.A, 'Other.pdf');
+        fs.copyFileSync(path.join(DIR.A, 'Plan.pdf'), B2);
+        const saveAs = () => page.A.evaluate((to) => { window.planmark.state.fileHandle = { path: to }; Object.assign(window.planmark.state, { fileName: 'Other.pdf', fileStamp: null, overwriteStamp: null, diskSeen: null }); }, B2);
+        await cmd('A', 'liveSession');
+        await page.A.fill('#ssYou', 'Alex');
+        if (when === 'form') await saveAs();
+        const during = await page.A.evaluate(async (write) => {
+          document.querySelector('#ssFormOk').click();
+          await new Promise((r) => setTimeout(r, 0));
+          return write && { saved: await window.planmark.save(), hint: document.querySelector('#hint').textContent };
+        }, when === 'write');
+        if (when === 'form') {
+          check(await until(() => /wasn't started: the PDF was saved as another file/.test(said.A.join())), 'saved as another file with the form open: it isn\'t started, and says so', said.A.join(' | '));
+          await wait(1000);
+          check(!(await live('A')) && !walk(DIR.A).some((f) => /planmark-session/.test(f)), 'and nothing is written for either file', walk(DIR.A).join());
+        } else {
+          check(await until(() => live('A')), 'it starts', said.A.join(' | '));
+          check(during.saved === false && /One moment: starting the live session/.test(during.hint), 'a save (or Save As) can\'t get in while it\'s being started', JSON.stringify(during));
+          // Saved as another file once it's on: still that session.
+          const id = info().id;
+          await saveAs();
+          await page.A.click('#ssEndsPill'); await page.A.fill('#ssName', 'Renamed'); await page.A.click('#ssFormOk');
+          check(await until(() => info().name === 'Renamed') && !fs.existsSync(`${B2}.planmark-session`), 'saved as another file later: it stays with its own folder');
+          await page.A.click('#lvFinish');
+          check(await until(() => info().ended && info().id === id, 30000), 'and is finished there', said.A.join(' | '));
+        }
+      }
+    }
+
+    // Who has been in it can come back after the date, whatever their list shows.
+    if (!PART || PART === 'been') {
+      await fresh('A', 'B', 'C');
+      await begin();
+      const past = async () => { const was = { ...info(), ends: new Date(Date.now() - 60000).toISOString() }; fs.writeFileSync(path.join(DIR.A, INFO), JSON.stringify(was)); await page.A.evaluate((ends) => { window.planmark.state.live.info.ends = ends; }, was.ends); await until(() => info('B').ends === was.ends); };
+      await join('B', 'Riley');
+      await page.B.click('#lvLeave');
+      await until(async () => !(await live('B')));
+      await add('B', 'late');
+      await page.B.click('#ssHome [data-s="drop"]');
+      await past();
+      check(await page.B.evaluate(() => JSON.parse(localStorage.getItem('planmark.liveKnown')).length) === 0, 'taken off the list with Remove');
+      check(await join('B', 'Riley') && await until(() => has('A', 'late')), 'they still get back in after the date, with their changes', said.B.join(' | '));
+      await page.B.click('#lvLeave');
+      await until(async () => !(await live('B')));
+      // 45 newer sessions, and PlanMark opened again.
+      await page.B.evaluate(() => localStorage.setItem('planmark.liveKnown', JSON.stringify(Array.from({ length: 45 }, (_, n) => ({ id: `other-${n}`, root: '/nowhere', name: `Other ${n}`, file: 'x.pdf', host: 'Kim', over: 1 })))));
+      await start('B', await page.B.context().storageState());
+      check(await join('B', 'Riley'), 'nor do 40 newer ones, or opening PlanMark again, shut them out', said.B.join(' | '));
+      await page.B.click('#lvLeave');
+      await until(async () => !(await live('B')));
+      // A visit from before PlanMark noted them: only its journal tells.
+      await page.B.evaluate(() => { for (const k of ['liveKnown', 'liveBeen', 'livePending', 'liveAt']) localStorage.removeItem(`planmark.${k}`); });
+      await start('B', await page.B.context().storageState());
+      check(await join('B', 'Riley'), 'a visit with an older PlanMark counts too', said.B.join(' | '));
+      await add('C', 'c0'); // (marking up the PDF outside isn't having been in it)
+      await cmd('C', 'panel:projects');
+      if (!(await page.C.locator('#ssHome').isVisible())) await cmd('C', 'panel:projects');
+      await page.C.click('#ssRefresh');
+      await until(async () => /Past its end date/.test(await text('C', '#ssHome')));
+      await page.C.click('#ssHome [data-s="enter"]');
+      check(await until(() => /nobody new can come in/.test(said.C.join())) && !(await live('C')), 'someone really new is still kept out', said.C.join(' | '));
     }
   } catch (err) { check(false, 'runs to the end', err.stack); } finally {
     clearInterval(syncing);

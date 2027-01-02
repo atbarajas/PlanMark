@@ -3,7 +3,7 @@
 // request without an answer, refuse it, or do it and lose the answer. Two browsers stand in for two
 // computers. Real computers, sign-ins and networks are tried by hand.
 // Run with `python3 serve.py` going, then: node tests/ui-live-onedrive.js. Exits 1 on a failure.
-// (one part alone, so parts can run side by side: node tests/ui-live-onedrive.js changes | hosthung | guesthung | offline | lost | force | vanish | carryon | switch | outage | endlater | former | newhost | unsentpic | unsentline | displaced | displacedback | invited | sheets | slowdown | slowend | cancelend | slowfinish1 | slowfinish2 | leftlong | gaveup | gaveupslow | lateend1 | lateend2 | savedcopy)
+// (one part alone, so parts can run side by side: node tests/ui-live-onedrive.js changes | hosthung | guesthung | offline | lost | force | vanish | carryon | switch | outage | endlater | former | newhost | unsentpic | unsentline | displaced | displacedback | invited | sheets | slowdown | slowend | cancelend | slowfinish1 | slowfinish2 | leftlong | gaveup | gaveupslow | lateend1 | lateend2 | savedcopy | editend | editleave | editlost)
 const { chromium } = require('playwright');
 const fs = require('fs');
 const path = require('path');
@@ -748,6 +748,62 @@ const until = async (fn, ms = 15000) => { for (const t = Date.now(); Date.now() 
         check(await until(() => said.A.some((t) => /took over hosting/.test(t)), 20000), 'and the host is told', said.A.at(-1));
       });
     }
+
+    // ---- the session's name or end date changed, and OneDrive slow with that write ----
+    const rename = async (to) => { await page.A.click('#ssEndsPill'); await page.A.fill('#ssName', to); await page.A.click('#ssFormOk'); };
+    const main = async () => (await infos()).find((x) => x.committed) || (await infos()).sort((x, y) => (y.hostClients?.length || 0) - (x.hostClients?.length || 0))[0];
+    const slowEdit = (to) => ({ who: 'A', method: 'PUT', path: ROOTINFO, body: new RegExp(`"name": "${to}"`), how: 'hang' });
+    await part('editend', async () => {
+      giveUp = 26000;
+      await add('A', 'h1'); await add('B', 'g1'); await until(async () => (await both('h1')) && (await both('g1')));
+      const slow = slowEdit('Renamed');
+      faults = [slow];
+      await rename('Renamed');
+      check(await until(() => slow.hit > 0), 'the new name is on its way, and slow');
+      await end();
+      const early = await until(ended, 12000);
+      check(!early, 'finishing waits for it');
+      faults = [];
+      check(await until(async () => !(await live('A')) && !(await live('B')), 60000), 'then it ends for both', said.A.join(' | '));
+      await wait(6000);
+      const now = await main();
+      check(now.ended && now.committed && now.name === 'Renamed', 'and stays ended, with the new name', JSON.stringify([now.name, now.ended, now.committed]));
+      check(same(await saved(), ['h1', 'g1']), 'the saved PDF has both markups');
+    });
+    await part('editleave', async () => {
+      giveUp = 26000;
+      const first = (await main()).hostClient;
+      const slow = slowEdit('Renamed');
+      faults = [slow];
+      await rename('Renamed');
+      await until(() => slow.hit > 0);
+      await rename('Renamed twice'); // (a second one, right behind it)
+      await page.A.click('#lvLeave');
+      check(await until(async () => !(await live('A'))), 'the host leaves with a new name still on its way');
+      await page.A.click('#ssHome [data-s="enter"]');
+      await wait(4000);
+      check((await main()).hostClient === first, 'going back in waits for both');
+      faults = [];
+      check(await until(() => live('A')), 'then the host is back in', said.A.join(' | '));
+      await wait(500);
+      const now = await main();
+      check(now.hostClients.length === 2 && now.hostClient !== first && now.name === 'Renamed twice', 'as its host, with the last name given', JSON.stringify([now.name, now.hostClients]));
+      await add('A', 'h2'); await add('B', 'g2');
+      check(await until(async () => (await both('h2')) && (await both('g2'))), 'changes go both ways');
+      await endsWell(['h2', 'g2']);
+    });
+    await part('editlost', async () => {
+      faults = [{ ...slowEdit('Renamed'), how: 'lost', then: [] }];
+      await rename('Renamed');
+      check(await until(async () => await text('A', '#ssTitle') === 'Renamed') && !said.A.length, 'written, the answer lost: it counts', said.A.join(' | '));
+      faults = [{ ...slowEdit('Other'), how: 'offline' }];
+      await rename('Other');
+      check(await until(() => said.A.some((t) => /session is as it was/.test(t))) && await text('A', '#ssTitle') === 'Renamed', 'not written: said, and as it was');
+      faults = [];
+      await leave('i.name = "Other"'); // (that one comes through after all)
+      check(await until(async () => (await infos()).every((x) => x.name === 'Renamed'), 20000), 'coming through late, it\'s put right');
+      await endsWell([]);
+    });
 
     // ---- another document in front while it's ending: the guest's, and the host's ----
     await part('switch', async () => {

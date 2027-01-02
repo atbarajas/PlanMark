@@ -24381,6 +24381,8 @@ function rememberHosted(path, r) {
 }
 // Where a tab's session files are: its OneDrive session, else the folder next to its PDF.
 function liveRootOf(tab = active) {
+  const L = get(tab, 'live');
+  if (L) return L.root; // (in one: that session's, whatever file the PDF has been saved as since)
   const remote = get(tab, 'liveRemote')?.root;
   if (remote) return remote;
   const path = get(tab, 'fileHandle')?.path;
@@ -24405,10 +24407,22 @@ async function liveInfo(root, extra = {}) {
   } catch { return null; }
 }
 
+// Everything this computer writes in a session.json goes one after another, each waiting until the one before
+// it is through: a slow one (a new end date, say) can't come in after a later one and undo it (the session's
+// end). job: what reads it and writes it, in its turn. Never one inside another.
+const liveInfoTurns = new Map(); // folder → the last one waiting, or under way
+function liveInfoTurn(root, job) {
+  const mine = (liveInfoTurns.get(root) || Promise.resolve()).then(job);
+  const over = mine.catch(() => {}).then(() => { if (liveInfoTurns.get(root) === over) liveInfoTurns.delete(root); });
+  liveInfoTurns.set(root, over);
+  return mine;
+}
+
 // Changes session.json: make(what it says now) gives what to write (null: nothing). One that Microsoft refuses
 // isn't sent again as it is: someone else may have written there meanwhile, so it's read again first.
+// then: done with what was written, before anything else is written there.
 // Returns { info: what it said, wrote, err: why it isn't written, or isn't known to be }.
-async function liveChangeInfo(root, make) {
+const liveChangeInfo = (root, make, then = () => {}) => liveInfoTurn(root, async () => {
   const from = Date.now();
   for (;;) {
     const info = await liveInfo(root, { patience: LIVE_SOON });
@@ -24416,13 +24430,14 @@ async function liveChangeInfo(root, make) {
     if (!next) return { info, wrote: false };
     try {
       await liveIO('write', `${root}/session.json`, { text: `${JSON.stringify(next, null, 2)}\n`, patience: LIVE_SOON, tries: 1 });
+      then(next);
       return { info, wrote: true };
     } catch (err) {
       if (![429, 503].includes(err?.status) || err.code === 'slowedDown' || Date.now() - from > LIVE_SOON) return { info, wrote: false, err };
       if (!slowedDown()) await new Promise((r) => setTimeout(r, 1000));
     }
   }
-}
+});
 
 // A journal read from an offset, in pieces the app hands back (each ends at a line end): the text and
 // the exact byte offset reached.
@@ -24964,6 +24979,7 @@ async function msStatusAsked(what) {
 // the one the session was asked for: a save can end as a copy somewhere else (the file had changed on disk).
 async function liveSavedFirst(path) {
   const tab = active;
+  if (!liveStill(tab, path)) return false;
   if (state.idsGiven && !state.idsSaved) {
     if (!(await allowed('annotate'))) return false;
     if (state.sigLock?.p < 3) {
@@ -24972,8 +24988,13 @@ async function liveSavedFirst(path) {
     }
   } else if (!state.dirty) return true;
   if (!(await save())) return false;
-  if (active === tab && state.fileHandle?.path === path) return true;
-  alert('The live session wasn\'t started: the PDF was saved as another file, or another document is in front now. Bring the PDF you want to the front and start the session again.');
+  return liveStill(tab, path);
+}
+// Is it still that PDF in front, the same file, and in no session? (The form to start one leaves the rest of
+// PlanMark usable: Save As makes it another file, whose session would be in another folder.)
+function liveStill(tab, path) {
+  if (active === tab && state.fileHandle?.path === path && !state.live) return true;
+  if (active !== tab || !state.live) alert('The live session wasn\'t started: the PDF was saved as another file, or another document is in front now. Bring the PDF you want to the front and start the session again.');
   return false;
 }
 
@@ -24990,11 +25011,14 @@ async function startLive() {
   if (!st) return;
   if (st.signedIn) return startLiveRemote();
   if (!state.pdf || !path) { alert('Save the PDF in the shared folder (OneDrive) first: a live session works on a file everyone opens from there. (Or sign in to Microsoft in Preferences › Account, to start one in OneDrive and invite people by link.)'); return; }
+  const tab = active;
+  if (!liveStill(tab, path)) return;
   const root = sessionDir(path);
   if (hostedRemote(path)) rememberHosted(path, null); // (this one is in the shared folder)
   // Someone else's session already on (two people starting at once, or one started since this PDF
   // was opened): join it instead of replacing it.
   const on = await liveInfo(root);
+  if (!liveStill(tab, path)) return;
   if (on && !on.ended && !hostingOf(on.id)?.end) {
     // (one can be open for days with its host away: it's never replaced without asking)
     const mine = myLiveClients.has(on.hostClient);
@@ -25009,18 +25033,22 @@ async function startLive() {
   const ask = await askSession(`Everyone who opens “${state.fileName}” from the shared folder is asked to join.`);
   if (!ask) return;
   if (!(await liveSavedFirst(path))) return;
-  const prints = await livePrints();
-  const again = await liveInfo(root); // (someone may have started one while this was being filled in)
-  if (again && !again.ended && again.id !== on?.id && !myLiveClients.has(again.hostClient)) { alert(`${again.host} has just started a live session on this PDF. Join theirs instead (the bar at the top).`); checkLiveOnOpen(); return; }
-  if (again && !again.ended && !myLiveClients.has(again.hostClient) && await liveHostActive(root, again)) { alert(`${again.host} has just started a live session on this PDF. Join theirs instead (the bar at the top).`); checkLiveOnOpen(); return; }
-  for (const [k, r] of Object.entries(hostingAll())) if (r?.root === root) { hostingSet(k, null); await liveFinishing.get(k); } // (an earlier one of mine, its end maybe still being written: not over this one)
+  // (from here until it's written the PDF stays in front, and can't be saved as another file)
   const client = newClientId();
-  const id = `${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}-${client}`;
-  const info = { id, file: state.fileName, ...ask, host: liveName(), hostClient: client, hostClients: [client], started: nowIso(), ended: false, ids: 1, ...liveSheets(), drawing: await printOf(prints) };
-  try { await liveIO('write', `${root}/session.json`, { text: `${JSON.stringify(info, null, 2)}\n` }); } catch (err) { alert(`Couldn't start the session: ${err.message || err}`); return; }
-  // (a copy in the session's own folder: its record knows its hosts after a later session replaces session.json)
-  liveIO('write', `${root}/${id}/session.json`, { text: `${JSON.stringify(info, null, 2)}\n` }).catch(() => {});
-  livePrintsWrite(`${root}/${id}`, prints);
+  let info = null;
+  docJobStart('Starting the live session…');
+  try {
+    const prints = await livePrints();
+    const again = await liveInfo(root); // (someone may have started one while this was being filled in)
+    if (again && !again.ended && !myLiveClients.has(again.hostClient) && (again.id !== on?.id || await liveHostActive(root, again))) { alert(`${again.host} has just started a live session on this PDF. Join theirs instead (the bar at the top).`); checkLiveOnOpen(); return; }
+    for (const [k, r] of Object.entries(hostingAll())) if (r?.root === root) { hostingSet(k, null); await liveFinishing.get(k); } // (an earlier one of mine, its end maybe still being written: not over this one)
+    const id = `${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}-${client}`;
+    info = { id, file: state.fileName, ...ask, host: liveName(), hostClient: client, hostClients: [client], started: nowIso(), ended: false, ids: 1, ...liveSheets(), drawing: await printOf(prints) };
+    try { await liveInfoTurn(root, () => liveIO('write', `${root}/session.json`, { text: `${JSON.stringify(info, null, 2)}\n` })); } catch (err) { alert(`Couldn't start the session: ${err.message || err}`); return; }
+    // (a copy in the session's own folder: its record knows its hosts after a later session replaces session.json)
+    liveIO('write', `${root}/${id}/session.json`, { text: `${JSON.stringify(info, null, 2)}\n` }).catch(() => {});
+    livePrintsWrite(`${root}/${id}`, prints);
+  } finally { docJobEnd(); }
   await joinLive(info, true, client);
 }
 
@@ -25059,17 +25087,19 @@ async function startLiveRemote() {
   if (!path) { alert('Save the PDF first: as the host you save everyone\'s changes into it.'); return; }
   const was = hostedRemote(path);
   if (was) {
+    const tab = active;
     const on = await liveInfo(was.root).catch(() => null);
+    if (!liveStill(tab, path)) return;
     if (on && !on.ended && !hostingOf(on.id)?.end) { state.liveRemote = { root: was.root, link: was.link }; joinLive(on, true); return; } // carry on
   }
   const ask = await askSession(`A copy of “${state.fileName}” goes to a new folder in your OneDrive, shared with a link you send the others (Teams, email…).`);
   if (!ask) return;
   if (!(await liveSavedFirst(path))) return;
+  docJobStart('Starting the live session…'); // (the PDF stays in front, and the same file, until it's started)
   const prints = await livePrints();
   const client = newClientId();
   const id = `${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}-${client}`;
   const info = { id, file: state.fileName, ...ask, pdf: LIVE_PDF, host: liveName(), hostClient: client, hostClients: [client], started: nowIso(), ended: false, ids: 1, remote: true, ...liveSheets(), drawing: await printOf(prints) };
-  docJobStart('Starting the live session…');
   let root;
   let link = '';
   try {
@@ -25165,7 +25195,8 @@ async function openSessionAt({ root = null, info = null, link = '', url = '' }) 
     }
     if (!info) throw new Error('That link isn\'t to a PlanMark live session.');
     if (info.ended) throw new Error(`${info.host}'s live session has ended.`);
-    if (liveShut(info)) throw new Error(liveShutText(info));
+    const shut = await liveShut(root, info);
+    if (shut) throw new Error(shut);
     // (not one whose pages were changed since: the session's own PDF opens beside it, and gets what was
     // changed in that one before)
     const same = sessions.filter((s) => get(s, 'liveRemote')?.root === root);
@@ -25240,7 +25271,11 @@ async function joinLive(info, host = false, client = newClientId()) {
   } else if (!host && !info.project) info = (await liveInfo(root)) || info; // (its host now, or the session that replaced it)
   if (active !== tab || state.live) return;
   if (!host && !info.project && info.ended) { alert(`${info.host}'s live session on this PDF has ended. Reload the PDF to see everyone's changes.`); return; }
-  if (!host && !info.project && liveShut(info)) { alert(liveShutText(info)); return; }
+  if (!host && !info.project) {
+    const shut = await liveShut(root, info);
+    if (active !== tab || state.live) return;
+    if (shut) { alert(shut); return; }
+  }
   // A PDF that came with the same markup id twice, in a session an older PlanMark started: there a change to
   // one of them lands on the other, or comes in as one more. (ids: this version saved the PDF with an id for
   // each before it started. Also where this copy has them already: the older one may have opened it before that.)
@@ -25282,7 +25317,7 @@ async function joinLive(info, host = false, client = newClientId()) {
   rememberMyClient(client);
   const dir = `${root}/${info.id}`;
   const L = {
-    info, host, dir, client, file: `${dir}/${journalName(liveName(), client)}`, seq: 0, clock: new Clock(), revs: new Map(), via: new Map(), there: new Set(), offsets: new Map(),
+    info, host, root, dir, client, file: `${dir}/${journalName(liveName(), client)}`, seq: 0, clock: new Clock(), revs: new Map(), via: new Map(), there: new Set(), offsets: new Map(),
     known: new Map(), people: new Map(), chat: [], log: [], logHere: new Map(), news: new Set(), lastHere: 0, joined: Date.now(), outbox: [], seen: new Set(), queue: [], fails: 0, trouble: {}, waitSince: 0, readAt: 0, claims: [], gone: new Set(),
     madeOn, leaveOut, // (visits whose kept changes don't go: see liveLeaveOut)
     mine: [], // my markup changes: [line number, markup id] (which of them the host had, when it ends)
@@ -25323,22 +25358,25 @@ async function joinLive(info, host = false, client = newClientId()) {
     // A host carrying on (back after closing PlanMark): this visit's id becomes the session's host,
     // in session.json, or it doesn't carry on (the others would go on following the old id).
     // (looked at once more, right before it's written: it may have ended, or have another host, since)
-    const may = await liveMayCarryOn(root, info);
-    if (active !== tab) return;
-    if (may.why) { refused(may); return; }
-    const { ending, ...at } = may.info; // (an ending I never finished: it's going on)
-    info = at;
-    L.info = { ...info, hostClient: client, hostClients: [...new Set([...(Array.isArray(info.hostClients) ? info.hostClients : [info.hostClient]), client])], host: liveName() };
-    liveIO('write', `${dir}/session.json`, { text: `${JSON.stringify(L.info, null, 2)}\n` }).catch(() => {});
     // (no switching documents or closing this one while it's written: once session.json names this
     // visit as the host, this tab must carry on as the host)
-    docJobStart('Carrying on the live session…');
     let failed = null;
     let now = null;
-    try {
-      await liveIO('write', `${root}/session.json`, { text: `${JSON.stringify(L.info, null, 2)}\n` }).catch((err) => { failed = err; });
-      now = await liveInfo(root); // (written after all, only the answer lost? Or someone else at the same moment?)
-    } finally { docJobEnd(); }
+    const no = await liveInfoTurn(root, async () => {
+      const may = await liveMayCarryOn(root, info);
+      if (active !== tab || may.why) return may;
+      const { ending, ...at } = may.info; // (an ending I never finished: it's going on)
+      info = at;
+      L.info = { ...info, hostClient: client, hostClients: [...new Set([...(Array.isArray(info.hostClients) ? info.hostClients : [info.hostClient]), client])], host: liveName() };
+      liveIO('write', `${dir}/session.json`, { text: `${JSON.stringify(L.info, null, 2)}\n` }).catch(() => {});
+      docJobStart('Carrying on the live session…');
+      try {
+        await liveIO('write', `${root}/session.json`, { text: `${JSON.stringify(L.info, null, 2)}\n` }).catch((err) => { failed = err; });
+        now = await liveInfo(root); // (written after all, only the answer lost? Or someone else at the same moment?)
+      } finally { docJobEnd(); }
+      return null;
+    });
+    if (no) { refused(no); return; } // (says nothing if another document is in front)
     if (now && (now.id !== info.id || now.hostClient !== client) && !failed) { refused({ why: `${now.host} is hosting this live session now, so you can't carry on hosting it. You can join it from the bar at the top.` }); return; }
     if (failed && now?.hostClient !== client) {
       alert(`Couldn't carry on hosting: the shared folder can't be written just now (${failed.message || failed}). Check OneDrive is running, then try again.`);
@@ -25353,7 +25391,7 @@ async function joinLive(info, host = false, client = newClientId()) {
   if (T) liveAtSet(state.fileHandle?.path, info.id, root, L.clock.last);
   L.lastHere = Date.now();
   L.toldPast = false;
-  if (!info.project) liveKnow(tab, L.info, { over: 0 });
+  if (!info.project) { liveKnow(tab, L.info, { over: 0 }); liveBeenIn(info.id); }
   liveStartTimer();
   $('#liveBar').hidden = true;
   renderCats();
@@ -25650,7 +25688,8 @@ async function livePoll(tab, L, catchUp = false, force = false) {
       } else if (info && info.id === L.info.id) {
         if (L.host && info.hostClient !== L.client) { liveDisplaced(tab, L, info); return true; }
         // (an ending I called off, or whose write came through late: it's going on)
-        if (L.host && !L.ending && (info.ending || info.ended)) liveStillOn(L, liveRootOf(tab));
+        // (or an older name or end date has come back, or a change to them came through though it seemed not to)
+        if (L.host && !L.ending && (info.ending || info.ended || ((info.name !== L.info.name || info.ends !== L.info.ends) && !liveInfoTurns.has(L.root)))) liveStillOn(L, L.root);
         if (!L.host) {
           liveNewHost(L, info);
           if (info.name !== L.info.name || info.ends !== L.info.ends) { L.info = { ...L.info, name: info.name, ends: info.ends }; liveKnow(tab, L.info); } // (the host changed them)
@@ -25677,8 +25716,10 @@ async function livePoll(tab, L, catchUp = false, force = false) {
 // The host puts session.json right: the session is going on, with this host. One write at a time; ending it
 // waits for this one (it mustn't come through after the end).
 function liveStillOn(L, root) {
-  L.puttingRight ||= liveIO('write', `${root}/session.json`, { text: `${JSON.stringify(L.info, null, 2)}\n`, patience: LIVE_SOON, tries: 1 })
-    .catch(() => { L.doubt = true; }).finally(() => { L.puttingRight = null; });
+  L.puttingRight ||= liveInfoTurn(root, async () => {
+    if (L.ending || !liveTabOf(L)) return; // (by its turn it's ending, or this is out of it)
+    await liveIO('write', `${root}/session.json`, { text: `${JSON.stringify(L.info, null, 2)}\n`, patience: LIVE_SOON, tries: 1 });
+  }).catch(() => { L.doubt = true; }).finally(() => { L.puttingRight = null; });
 }
 
 // The host learns someone else is hosting now: out of it, and told what hasn't got there.
@@ -26298,7 +26339,10 @@ async function checkLiveOnOpen() {
 // Into the session on the PDF in front.
 async function liveEnter(info) {
   if (myLiveClients.has(String(info.hostClient))) { await joinLive(info, true); return; }
-  if (liveShut(info)) { alert(liveShutText(info)); return; }
+  const tab = active;
+  const shut = await liveShut(liveRootOf(tab), info);
+  if (active !== tab || state.live) return;
+  if (shut) { alert(shut); return; }
   if (!(await askLiveName('Join the live session', `${info.host} started it on “${state.fileName}”. Your markups go to everyone as you make them; the host saves the PDF. Page changes wait until it ends.`))) return;
   await joinLive(info, false);
 }
@@ -26367,10 +26411,24 @@ function liveKnow(tab, info, more = {}) {
   };
   store.set('liveKnown', [k, ...liveKnown().filter((x) => x.id !== info.id)].slice(0, 40));
 }
+// The sessions this computer has gone into: { [session id]: when last }. Apart from the list above, which is
+// only what's shown (Remove takes one off it, and it has the newest 40). Kept for two years.
+function liveBeenIn(id) {
+  const all = { ...store.get('liveBeen', {}), [id]: Date.now() };
+  for (const k of Object.keys(all)) if (!(Date.now() - all[k] < 730 * 86400000)) delete all[k];
+  store.set('liveBeen', all);
+}
 // Past its end date a session takes nobody new. Someone who has been in it still gets in, until the host
-// finishes it: they may have changes it doesn't have yet.
-const liveShut = (info) => sessionPast(info) && !myLiveClients.has(info.hostClient) && !liveKnown().some((k) => k.id === info.id);
-const liveShutText = (info) => `“${sessionTitle(info)}” was open until ${recWhen(sessionEnds(info))}, so nobody new can come in. Ask ${info.host} to give it more time, or for the saved PDF once it's finished.`;
+// finishes it: they may have changes it doesn't have yet. Returns why it can't be entered (null: it can).
+async function liveShut(root, info) {
+  if (!sessionPast(info) || myLiveClients.has(info.hostClient) || Object.hasOwn(store.get('liveBeen', {}), info.id)) return null;
+  // (been in with an older PlanMark, which didn't note it: what that visit still had to send, or its journal)
+  if (Object.keys(pendingAll()[info.id] || {}).some((c) => myLiveClients.has(c))) return null;
+  let files;
+  try { files = await liveIO('list', `${root}/${info.id}`); } catch { return `“${sessionTitle(info)}” is past its end date, and PlanMark couldn't check just now whether you've been in it. Check your connection, then try again.`; }
+  if ((files || []).some((f) => !f.dir && myLiveClients.has(journalClient(f.name)))) return null;
+  return `“${sessionTitle(info)}” was open until ${recWhen(sessionEnds(info))}, so nobody new can come in. Ask ${info.host} to give it more time, or for the saved PDF once it's finished.`;
+}
 
 // How those still open are doing: who's in, and whether anyone has been in since. Looked at when the panel
 // opens, and with Refresh.
@@ -26485,7 +26543,7 @@ function ssChipsShow() {
 function askSession(text, now = null) {
   ssAsked?.done(null);
   return new Promise((resolve) => {
-    ssAsked = { tab: active, done: (r) => { ssAsked = null; resolve(r); renderLive(); } };
+    ssAsked = { tab: active, start: !now, done: (r) => { ssAsked = null; resolve(r); renderLive(); } };
     $('#ssFormTitle').textContent = now ? 'Change the session' : 'Start a session';
     $('#ssFormText').textContent = text;
     $('#ssFormOk').textContent = now ? 'Change' : 'Start';
@@ -26526,14 +26584,24 @@ async function changeLive() {
   if (!L?.host || L.ending || L.info.project) return;
   const ask = await askSession('Everyone in it sees the change.', L.info);
   if (!ask || get(tab, 'live') !== L || L.ending) return;
-  const to = (x) => { const { name, ends, ...rest } = x; return { ...rest, ...ask }; };
-  await L.puttingRight;
-  const { wrote, err } = await liveChangeInfo(liveRootOf(tab), (now) => (now.id === L.info.id && now.hostClient === L.client && !now.ended ? to(now) : null));
+  const to = (x) => { const { name, ends, ending, ...rest } = x; return { ...rest, ...ask }; }; // (ending: one that was called off)
+  const root = L.root;
+  // (in its turn: by then it can be ending, or another visit's. Left for now, it still counts)
+  const mine = (now) => now.id === L.info.id && now.hostClient === L.client && !now.ended && !L.ending;
+  const r = await liveChangeInfo(root, (now) => (mine(now) ? to(now) : null), () => { L.info = to(L.info); });
+  let { wrote } = r;
+  if (r.err) {
+    L.doubt = true; // (it may still come through, even after the session's end: see liveFinishEnding)
+    const is = await liveInfo(root, { patience: LIVE_SOON }); // (written after all, only the answer lost?)
+    wrote = !!is && mine(is) && is.name === ask.name && is.ends === ask.ends;
+    if (wrote) L.info = to(L.info);
+  }
+  if (wrote) {
+    liveIO('write', `${L.dir}/session.json`, { text: `${JSON.stringify(L.info, null, 2)}\n` }).catch(() => {}); // (its record's copy)
+    liveKnow(get(tab, 'live') === L ? tab : null, L.info);
+  }
   if (get(tab, 'live') !== L) return;
-  if (!wrote) { if (err) alert('The change couldn\'t be written to the shared folder just now, so the session is as it was. Try again in a moment.'); return; }
-  L.info = to(L.info);
-  liveIO('write', `${L.dir}/session.json`, { text: `${JSON.stringify(L.info, null, 2)}\n` }).catch(() => {}); // (its record's copy)
-  liveKnow(tab, L.info);
+  if (!wrote && !L.ending) alert('The change couldn\'t be written to the shared folder just now, so the session is as it was. Try again in a moment.');
   renderLive();
 }
 $('#ssEndsPill').onclick = () => changeLive();
@@ -26557,7 +26625,7 @@ function liveRecordNow(L) {
 function renderLive() {
   const L = state.live;
   if (liveNoticeOf && liveNoticeOf !== L) liveNotice(liveNoticeOf, null); // (another tab's, or over)
-  if (ssAsked && ssAsked.tab !== active) { ssAsked.done(null); return; } // (it was about the document that was in front)
+  if (ssAsked && (ssAsked.tab !== active || (ssAsked.start && L))) { ssAsked.done(null); return; } // (it was about the document that was in front, or that's in a session now)
   const shown = sessionsShown();
   if (L && shown && !ssAsked) L.news.clear();
   renderBadge();
