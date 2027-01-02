@@ -2,7 +2,7 @@
 // saved where the host says. Like ui-live-onedrive.js: PlanMark's own request code, against a OneDrive in memory that
 // can be told to fail, with two browsers for two computers.
 // Run with `python3 serve.py` going, then: node tests/ui-session-files.js. Exits 1 on a failure.
-// (one part alone, so parts can run side by side: node tests/ui-session-files.js files | changed | stopped | later | loadfail | addmore | leave | folder | password | past | lateguest | detached | namesake | taken | sametime | partway | many)
+// (one part alone, so parts can run side by side: node tests/ui-session-files.js files | changed | stopped | later | loadfail | addmore | leave | folder | password | past | lateguest | detached | namesake | taken | sametime | partway | many | endwhile | onlyhere)
 const { chromium } = require('playwright');
 const fs = require('fs');
 const path = require('path');
@@ -112,6 +112,19 @@ const until = async (fn, ms = 15000) => { for (const t = Date.now(); Date.now() 
     await p.goto(`${ORIGIN}/index.html`);
     await p.waitForFunction(() => window.planmark);
     const r = await p.evaluate(async (url) => { await window.planmark.openBytes(new Uint8Array(await (await fetch(url, { cache: 'no-store' })).arrayBuffer()), 'Saved.pdf'); return window.planmark.state.items.map((x) => x.id); }, `/${path.relative(ROOT, f)}`);
+    await c.close();
+    return r;
+  };
+  // The PDF in front, as saved and opened afresh: its markups (or what look says).
+  const saved = async (k, look = () => window.planmark.state.items.map((x) => x.id)) => {
+    const f = at(`copy-${k}.pdf`);
+    await page[k].evaluate(async (url) => { const u = await window.planmark.buildPdf(); let t = ''; for (let i = 0; i < u.length; i += 8190) t += btoa(String.fromCharCode(...u.subarray(i, i + 8190))); await fetch('/__host', { method: 'POST', body: JSON.stringify({ cmd: 'save', path: url, data: t }) }); }, f);
+    const c = await b.newContext();
+    const p = await c.newPage();
+    await p.goto(`${ORIGIN}/index.html`);
+    await p.waitForFunction(() => window.planmark);
+    await p.evaluate(async (url) => { await window.planmark.openBytes(new Uint8Array(await (await fetch(url, { cache: 'no-store' })).arrayBuffer()), 'Saved.pdf'); }, `/${path.relative(ROOT, f)}`);
+    const r = await p.evaluate(look);
     await c.close();
     return r;
   };
@@ -373,6 +386,7 @@ const until = async (fn, ms = 15000) => { for (const t = Date.now(); Date.now() 
     // Past its end date: nobody new, but someone who's been in it gets into its other files too.
     async past() {
       await begin();
+      await page.A.close(); // (its tab would put its own end date back in session.json)
       await drive.evaluate(() => { const old = new Date(Date.now() - 60000).toISOString(); for (const x of window.fg.items.values()) if (['session.json', 'session-files.json'].includes(x.name)) { const i = JSON.parse(new TextDecoder().decode(x.bytes)); i.ends = old; x.bytes = new TextEncoder().encode(JSON.stringify(i)); } });
       check(await go('B', 'Traffic.pdf'), 'someone who\'s been in it opens another of its files');
       await start('B');
@@ -427,6 +441,63 @@ const until = async (fn, ms = 15000) => { for (const t = Date.now(); Date.now() 
       const other = (await front('A')) === 'C-101.pdf' ? ['Traffic.pdf', 'a2'] : ['C-101.pdf', 'a1'];
       await page.A.click('#lvLeave');
       check(await until(async () => (await front('A')) === other[0] && !(await live('A'))) && await has('A', other[1]) === 1 && await page.A.evaluate(() => window.planmark.state.dirty), 'leaving again keeps the first one open, still unsaved');
+    },
+    // The host finishes the file while the guest's last line is still on its way: what they add after that is kept.
+    async endwhile() {
+      await begin();
+      await add('B', 'b1');
+      await until(() => has('A', 'b1'));
+      faults = [{ who: 'B', method: 'PUT', path: /\.jsonl/, body: /"k":"leave"/, how: 'late' }];
+      await panel('B');
+      await page.B.click('#lvLeave');
+      check(await until(() => faults[0].hit), 'the guest leaves: it\'s written, but no answer yet');
+      await finish();
+      await page.A.locator('#ssSaveDlg[open]').waitFor({ timeout: 90000 });
+      check(await until(async () => !(await live('B')), 30000) && (await front('B')) === 'C-101.pdf', 'the host finishes it, and the guest\'s copy is out of the session');
+      await add('B', 'after', { rect: [300, 300, 400, 400] });
+      faults = [];
+      await until(async () => /left “60% review” for now/.test(await text('B', '#hint')));
+      check((await front('B')) === 'C-101.pdf' && await has('B', 'after') === 1 && await page.B.evaluate(() => window.planmark.state.dirty), 'then the answer comes: the copy stays open, with the new markup', await text('B', '#hint'));
+      check((await saved('B')).includes('after'), 'and a saved copy of it has it');
+    },
+    // A guest's changes that a session doesn't pass on: leaving keeps the file open.
+    async onlyhere() {
+      const stays = async (what) => {
+        await panel('B');
+        await page.B.click('#lvLeave');
+        await until(async () => /left “60% review” for now/.test(await text('B', '#hint')));
+        check((await front('B')) === 'C-101.pdf' && !(await live('B')) && await page.B.evaluate(() => window.planmark.state.dirty), `${what}: it stays open, unsaved`, await text('B', '#hint'));
+      };
+      await begin();
+      await page.B.evaluate(async () => {
+        const c = document.createElement('canvas'); c.width = c.height = 40; c.getContext('2d').fillRect(0, 0, 40, 40);
+        const png = new Uint8Array(await (await new Promise((ok) => c.toBlob(ok))).arrayBuffer());
+        const bytes = new Uint8Array((60 << 20) + 1000); // (more than a session takes)
+        bytes.set(png);
+        (await import('/src/stamps.js')).addAsset({ id: 'huge', kind: 'png', name: 'Big stamp', bytes });
+      });
+      await add('B', 'pic', { type: 'stamp', kind: 'png', asset: 'huge', name: 'Big stamp', rect: [300, 300, 400, 400] });
+      check(await until(() => said.B.some((m) => /too big to send/.test(m))) && await until(() => has('A', 'pic')), 'a picture too big to send');
+      await stays('with that');
+      check((await saved('B', async () => { const { getAsset } = await import('/src/stamps.js'); return [window.planmark.state.items.some((x) => x.id === 'pic' && getAsset(x.asset)?.bytes?.length > 0)]; }))[0], 'and a saved copy of it has the picture');
+      await begin();
+      await page.B.evaluate(() => window.planmarkHost.command('security'));
+      await page.B.locator('#securityDlg[open]').waitFor();
+      await page.B.check('#secOpenOn');
+      await page.B.fill('#secOpenPw', 'Mine 1');
+      await page.B.fill('#secOpenPw2', 'Mine 1');
+      await page.B.click('#securityDlg button[value=ok]');
+      await until(() => said.B.some((m) => /^Done\. The new security/.test(m)));
+      await add('B', 'b1');
+      await until(() => has('A', 'b1'));
+      await stays('with a password of their own');
+      await begin();
+      await add('B', 'b1');
+      await until(() => has('A', 'b1'));
+      await page.B.keyboard.press('Control+z');
+      await until(async () => !(await has('A', 'b1')));
+      await page.B.click('#lvLeave');
+      check(await until(() => page.B.evaluate(() => window.planmark.state.pdf == null)), 'with only markups, also undone ones, it closes');
     },
     // A PDF that isn't opened after all (its password canceled) is never taken for another one of that name.
     async namesake() {

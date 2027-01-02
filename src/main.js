@@ -794,6 +794,7 @@ function normalizeItem(it) {
 // (plan: state.planChanges as it is, and pins, the PDF's own pin list: it's never changed in place, so it needs no copy)
 const snapOf = (state, tab) => ({ plan: state.planChanges, pins: state.pinLog, n: tab ? historyOf(tab).n : 0, items: JSON.stringify(state.items), bytes: state.baseBytes, nav: JSON.stringify([state.bookmarks, state.pageLabels, state.outlineDirty, state.labelsDirty, state.columns, state.formValues, state.stitch || null, state.project?.pageMap || null]) });
 const snap = () => snapOf(state, active);
+const onlyMarks = (a, b) => a.bytes === b.bytes && a.nav === b.nav && a.plan === b.plan && a.pins === b.pins;
 function begin() { if (!pending) { pending = snap(); if (mcpActive) aiQtyBefore = aiQuantities(); } }
 // Each count point is a markup of its own: a count holding several points (an older file, another
 // app's) is split on opening, with the same totals (checked; a difference is logged). Not an undo
@@ -850,7 +851,7 @@ function commit() {
     undoStack.push(pending);
     if (undoStack.length > 100) undoStack.shift();
     redoStack = [];
-    markDirty();
+    markDirty(true, false, { marks: onlyMarks(now, pending) });
   }
   pending = null;
   if (state.live) liveFlush(); else liveOutFlush();
@@ -916,7 +917,7 @@ async function restore(from, to) {
   renderBookmarks();
   updatePageNav();
   renderThumbs();
-  markDirty();
+  markDirty(true, false, { marks: onlyMarks(s, to[to.length - 1]) });
   renderAll();
   seqTilesSoon(); // (also when the last numbered one was undone: back to the start)
   if (state.live) liveFlush(); else liveOutFlush();
@@ -932,8 +933,10 @@ const undo = () => { if (undoing) return afterUndoing(undo); if (midPageChange()
 const redo = () => { if (undoing) return afterUndoing(redo); if (midPageChange()) return undefined; finishEdit(); return restore(redoStack, undoStack); };
 
 // `refresh` just redraws the title and tabs (switching documents); otherwise d=true is an edit.
-function markDirty(d = true, refresh = false) {
-  if (d && !refresh) { state.editSeq = (state.editSeq || 0) + 1; state.lastEditAt = Date.now(); takePrune(); xlChanged(); }
+// marks: only markups changed (or what others did came in), which a live session passes on by itself. Anything else
+// counts in onlyHere: it's in this tab, and nowhere else until it's saved (see setAllKept).
+function markDirty(d = true, refresh = false, { marks = false } = {}) {
+  if (d && !refresh) { state.editSeq = (state.editSeq || 0) + 1; if (!marks) state.onlyHere = (state.onlyHere || 0) + 1; state.lastEditAt = Date.now(); takePrune(); xlChanged(); }
   if (state.project && !state.project.working && !state.project.old) d = false; // (a project drawing: its markups go to the project as they're made; nothing to save)
   state.dirty = d;
   $('#fileName').textContent = state.fileName ? `${state.fileName}${d ? ' — edited' : ''}${state.readOnly ? ' (read-only)' : ''}` : '';
@@ -24932,7 +24935,7 @@ function liveFetchPictures(tab, L, list) {
       const news = got.some((id) => L.picWant.get(id));
       for (const id of got) { L.picWant.delete(id); L.picKnown.add(id); }
       if (!sessions.includes(tab)) return;
-      if (tab === active) { if (news) markDirty(); renderAll(); renderLive(); } else if (news) liveTabChanged(tab);
+      if (tab === active) { if (news) markDirty(true, false, { marks: true }); renderAll(); renderLive(); } else if (news) liveTabChanged(tab);
     } finally { L.picFetching = null; }
   })();
   return L.picFetching;
@@ -25925,7 +25928,7 @@ function liveApply(L, ops, catchUp) {
   const shown = taken.filter((t) => (t.op.k === 'put' ? JSON.stringify(t.before) !== JSON.stringify(t.op.item) : t.before));
   if (!shown.length) return;
   if (!catchUp) for (const t of shown) liveNewsAdd(L, opId(t.op));
-  markDirty();
+  markDirty(true, false, { marks: true });
   renderAll();
 }
 
@@ -26335,6 +26338,8 @@ function liveFinishAll() { // (every few seconds at first, then every minute; on
 if (Object.values(hostingAll()).some((r) => r?.end)) liveFinishAll(); // (ended last time, and closed before it was written)
 
 // Leaving for now: the session stays on, for the host too, who comes back to it from the same computer.
+// Returns { L, seq } if this is what took the tab out of the session (seq: its editSeq right then). Nothing if it
+// stayed, or if it was out already: the host can finish the session while the last line is being sent.
 async function leaveLive() {
   const L = state.live;
   if (!L) return;
@@ -26345,10 +26350,13 @@ async function leaveLive() {
     if (get(tab, 'live') !== L) return;
   }
   await liveSend(L, [{ k: 'leave' }]);
-  if (get(tab, 'live') === L) liveStopTab(tab); // (lines still waiting keep being written)
+  if (get(tab, 'live') !== L) return;
+  liveStopTab(tab); // (lines still waiting keep being written)
+  const seq = get(tab, 'editSeq');
   const left = L.host ? `You left for now. “${sessionTitle(L.info)}” stays on${sessionEnds(L.info) ? `, ${sessionPast(L.info) ? 'past its end date' : endsText(L.info).replace('Ends', 'until')}` : ''}. Go back in from the Sessions panel; only you can finish it.`
     : 'You left the live session. Your changes are in it; the host saves them into the PDF.';
   $('#hint').textContent = liveUnsent(L) ? 'You left the live session. Some of your last changes are still waiting to be written to the shared folder: keep PlanMark open a moment.' + (isRemote(L.dir) && slowText() ? ` ${slowText()}` : '') : left;
+  return { L, seq };
 }
 
 // The host finishes it: for everyone, with the PDF saved.
@@ -27609,10 +27617,11 @@ function setRender(L) {
 $('#lvFiles').onclick = (e) => { const fid = e.target.closest('[data-fid]')?.dataset.fid; const set = setOf(); if (fid && set && set.fid !== fid) setOpenFile(set.root, fid, set.link); };
 $('#lvAddFiles').onclick = () => setAddFiles();
 
-// Whether everything in a tab that has just left its session is kept there, with nothing changed since (seq: its
-// editSeq right then). A guest's markups are in the session; anything else they changed is only here.
-const setAllKept = (L, seq) => !liveUnsent(L) && state.editSeq === seq && (L.host ? !state.dirty
-  : !L.madeOn && !L.queue.length && !listsChanged().length && !planChanged() && state.pinsAtOpen === state.pinLog && !Object.keys(state.formValues || {}).length);
+// Whether everything in the tab in front, which has just left its session, is kept there, with nothing changed since
+// (seq: its editSeq right then). For the host that's its save. A guest's markups are in the session, with their
+// pictures (not one that's too big to send); anything else they changed is only here. Not sure: no.
+const setAllKept = (L, seq) => !liveUnsent(L) && !L.over && state.editSeq === seq && (!state.dirty || (!L.host && !L.madeOn && !L.queue.length && !state.onlyHere
+  && state.items.flatMap(picturesOf).every((id) => !hasPicture(id) || (L.picKnown.has(id) && !L.picTooBig.has(id)))));
 // Leaving for now: every file of it that's in the session here. Each one's tab closes as it's left, if everything in
 // it is kept in the session. One that had left it before (finished by the host, or left without its save) stays
 // open: what's been done in it since isn't in the session.
@@ -27628,18 +27637,16 @@ async function leaveSet() {
     if (active !== s) return;
     finishEdit(); // (words being typed go to the session too)
     await whenDocIdle();
-    const L = get(s, 'live');
-    if (active !== s || !L) return;
-    await leaveLive();
+    if (active !== s || !get(s, 'live')) return;
+    const left = await leaveLive();
     if (get(s, 'live')) return; // (stayed: what couldn't be saved is in front)
-    const seq = s === active ? state.editSeq : null;
-    if (s === active && setAllKept(L, seq)) closeTab(s, { safe: () => setAllKept(L, seq) });
+    if (left && s === active) closeTab(s, { safe: () => setAllKept(left.L, left.seq) });
     if (sessions.includes(s)) kept++;
   }
   if (state.pdf) markDirty(state.dirty, true);
   setKnow(set, { last: Date.now() });
   renderLive();
-  $('#hint').textContent = `You left “${name}” for now. Go back in from the Sessions panel${host ? '; only you can finish it' : ''}.${kept ? ` ${plural(kept, 'file')} ${kept === 1 ? 'is' : 'are'} still open, with something that isn't in the session${kept === 1 && liveLeftovers.size ? ' yet' : ''}.` : ''}`;
+  $('#hint').textContent = `You left “${name}” for now. Go back in from the Sessions panel${host ? '; only you can finish it' : ''}.${kept ? ` ${plural(kept, 'file')} ${kept === 1 ? 'is' : 'are'} still open, as ${kept === 1 ? 'it has' : 'they have'} something that may not be in the session. Save a copy (File › Save As) to keep it.` : ''}`;
 }
 
 // The host finishes it: each file in turn, as a session on one PDF is finished (everyone's last changes, saved, ended).
@@ -31983,6 +31990,7 @@ onViewers('input', (e) => {
   if (!typedNew(e.target) || !state.pages.some((p) => p.formEl?.contains(e.target))) return;
   if (!state.dirty) { markDirty(); return; }
   state.editSeq = (state.editSeq || 0) + 1; // (a save under way doesn't have this yet)
+  state.onlyHere = (state.onlyHere || 0) + 1;
   state.lastEditAt = Date.now();
 });
 onViewers('focusout', (e) => keepTyped(e.target)); // (typed back to what it was: no 'change' then)
@@ -39394,7 +39402,7 @@ const DOC_KEYS = [
   'calloutFlow', 'countFlow', 'calibrating', 'cutoutFor', 'cloudFor', 'compare', 'align', 'flatCounts', 'textEdit',
   'currentPage', 'dirty', 'layers', 'layersAtOpen', 'layerKeys', 'activeLayer', 'ocConfig', 'removedLayers', 'renamedLayers', 'layerStates', 'layerStateCur', 'layerStatesTouched',
   'bookmarks', 'pageLabels', 'outlineDirty', 'labelsDirty', 'columns', 'formValues', 'foreign', 'fsel',
-  'crypt', 'fileStamp', 'editSeq', 'autoSeq', 'lastEditAt', 'diskSeen', 'saveDir', 'sigs', 'diskBytes', 'asOpened', 'viewMode', 'fit',
+  'crypt', 'fileStamp', 'editSeq', 'onlyHere', 'autoSeq', 'lastEditAt', 'diskSeen', 'saveDir', 'sigs', 'diskBytes', 'asOpened', 'viewMode', 'fit',
   'native', 'ocDefault', 'taking', 'sigLock', 'itemsAtOpen', 'listsAtOpen', 'notAllowed', 'notOver', 'notOverToo', 'idsGiven', 'idsSaved', 'hadRepeats', 'planAtOpen', 'pinsAtOpen', 'live', 'liveRemote', 'liveLeft', 'project', 'listView', 'stitch', 'takeEdits', 'looks',
   'planChanges', // (its plan changes: see planchange.js)
   'pinLog', // (its RFIs, submittals and change orders, when it isn't a set's: see pins.js)
@@ -39414,7 +39422,7 @@ const blankDoc = () => ({
   align: null, flatCounts: {}, textEdit: null, currentPage: 0, dirty: false,
   layers: [], layersAtOpen: null, layerKeys: null, activeLayer: '', ocConfig: null, removedLayers: [], renamedLayers: [], layerStates: [], layerStateCur: '', layerStatesTouched: false,
   bookmarks: [], pageLabels: null, outlineDirty: false, labelsDirty: false, columns: [], formValues: {}, foreign: [], fsel: null,
-  crypt: null, fileStamp: null, editSeq: 0, autoSeq: 0, lastEditAt: 0, diskSeen: null, saveDir: null, sigs: [], diskBytes: null, asOpened: null,
+  crypt: null, fileStamp: null, editSeq: 0, onlyHere: 0, autoSeq: 0, lastEditAt: 0, diskSeen: null, saveDir: null, sigs: [], diskBytes: null, asOpened: null,
   viewMode: openViewMode(), fit: null, native: null, ocDefault: null, taking: [], sigLock: null, itemsAtOpen: undefined, listsAtOpen: null, notAllowed: [], notOver: null, notOverToo: [], idsGiven: null, idsSaved: false, hadRepeats: false, planAtOpen: undefined, pinsAtOpen: undefined, takeEdits: null, looks: null,
   payItems: [], payItemsDirty: false, estimate: null, estimateDirty: false, assemblies: [], planChanges: null, pinLog: null,
   multi: null, csel: null, textSel: null, overwriteStamp: null,
@@ -43772,6 +43780,7 @@ async function openVersions() {
 function savedClean(seq, bytes, asWere = bytes?.idsAsWere) {
   if (!asWere) state.idsSaved = true;
   const clean = state.editSeq === seq;
+  if (clean) state.onlyHere = 0;
   liveOutSaved(active, bytes, clean);
   xlPdfSaved(xlPdfPath(), seq);
   discardRecovery(active, seq); // (what the copy has is in the file now)
