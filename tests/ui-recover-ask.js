@@ -25,7 +25,7 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
       window.__disk = disk;
       window.planmarkWinHost = {
         postMessage: async (m) => {
-          if (m.cmd === 'recoveryList') return ['one', 'two'].map((id) => ({ id, token: id, name: `${id}.pdf`, path: `\\\\server\\jobs\\${id}.pdf`, savedAt: Date.now(), stamp: { mtime: 1, size: 1 }, ...(before && id === 'two' ? { path: null, stamp: null, notOver: '\\\\server\\jobs\\two.pdf' } : {}), ...(first && id === 'two' ? { notOver: first } : {}) }));
+          if (m.cmd === 'recoveryList') return ['one', 'two'].map((id) => ({ id, token: id, name: `${id}.pdf`, path: `\\\\server\\jobs\\${id}.pdf`, savedAt: Date.now(), stamp: { mtime: 1, size: 1 }, ...(before && id === 'two' ? { path: null, stamp: null, notOver: '\\\\server\\jobs\\two.pdf' } : {}), ...(first && id === 'two' ? typeof first === 'string' ? { notOver: first } : first : {}) }));
           if (m.cmd === 'fileInfo') return window.__disk === 'unknown' ? undefined : window.__disk; // (null: as Windows answers for a place that isn't allowed, or a file that's gone)
           if (m.cmd === 'recoverySave') { (window.__copies ||= []).push(m.meta); return true; }
           if (m.cmd === 'save') { window.__saves.push(m.path ? 'there' : 'picked'); window.__keep = m.keep; window.__keepToo = m.keepToo; if (window.__same) throw new Error('“two.pdf” is the signed PDF itself, so the copy wasn\'t saved over it. Give the copy another name.'); return { name: 'copy.pdf', path: 'C:\\jobs\\copy.pdf' }; }
@@ -110,6 +110,12 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
   m2 = await copyOf(t2, 'two.pdf');
   check(m2.path === null && m2.notOver === B && m2.notOverToo?.join() === A, '...its next recovery copy keeps both', JSON.stringify(m2));
   await t2.p.context().close();
+  // What's noted is damaged: the answers count all the same, and what can be read of it.
+  for (const [what, first, want] of [['not a list', { notOver: A, notOverToo: { a: 1 } }, `${B} + ${A}`], ['things that aren\'t paths', { notOver: 5, notOverToo: [null, 7, A, {}] }, `${B} + ${A}`]]) {
+    t2 = await reopen({ no: ['one', 'two'], first });
+    check(await save(t2, 0) === 'picked' && await kept2(t2) === want, `${what} where PDFs are noted: a no counts`, await kept2(t2));
+    await t2.p.context().close();
+  }
   // ...or a yes: Save goes there, and Save As replaces neither.
   t2 = await reopen({ first: A });
   check(await save(t2, 0) === 'there', 'a yes after an earlier no: Save goes there');

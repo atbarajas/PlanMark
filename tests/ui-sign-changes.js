@@ -34,11 +34,11 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
           if (m.cmd === 'save') {
             const to = m.path || window.__pick;
             // (as both apps do: the signed PDF this is a copy of isn't replaced by it)
-            if (!m.path && m.keep === to) { window.__refused++; throw new Error(`“${to}” is the signed PDF itself, so the copy wasn't saved over it. Give the copy another name.`); }
+            if (!m.path && [m.keep, ...(m.keepToo || [])].includes(to)) { window.__refused++; throw new Error(`“${to}” is the signed PDF itself, so the copy wasn't saved over it. Give the copy another name.`); }
             window.__saves.push(m.data); window.__asked.push(m.path || null); window.__expect = m.expect;
             return { name: to.split('/').pop(), path: to };
           }
-          if (m.cmd === 'fileInfo' && stamp) return stamp;
+          if (m.cmd === 'fileInfo' && stamp) return window.__stamp || stamp;
           if (m.cmd === 'fileToken' && disk) return { token: 'disk', name: 'signed.pdf' };
           if (m.cmd === 'recoveryDelete') window.__deleted++;
           if (m.cmd === 'recoverySave') window.__copy = m;
@@ -239,6 +239,19 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
       await again.p.waitForFunction(() => window.__saves.length === 1);
       await again.idle();
       check(!(await again.edited()), `${what}: and as another file it's saved`);
+      await again.p.context().close();
+    }
+    // Signed while the PDF is being made, between the two looks at the file: not replaced, whatever is picked.
+    for (const moved of [false, true]) {
+      const again = await start({ copy: { ...copy, moved }, disk, stamp: copy.meta.stamp });
+      if (moved) await again.p.evaluate((st) => window.planmarkHost.open({ name: 'sample-plan.pdf', path: '/tmp/signed.pdf', token: 'copy', dirty: true, stamp: st }), copy.meta.stamp);
+      else await again.p.click('#recoverDlg button[value="ok"]');
+      await again.p.waitForFunction(() => window.planmark.state.dirty);
+      await again.p.waitForTimeout(1500);
+      await again.p.evaluate((there) => { window.__tamperSave = (bytes) => { window.__stamp = there; return bytes; }; window.planmark.save(false); }, there);
+      await again.p.waitForFunction(() => window.__refused || window.__saves.length);
+      await again.idle();
+      check(await again.p.evaluate(() => window.__refused === 1 && !window.__saves.length) && await again.marks() === 2 && await again.edited() && again.said.some((x) => /was signed after/.test(x)), `${what}, ${moved ? 'moved here' : 'recovered'}, signed while it's being saved: not replaced, and the changes are there`, again.said.at(-1));
       await again.p.context().close();
     }
     // One that isn't signed is saved over as usual, also when the copy doesn't say which version it's from.

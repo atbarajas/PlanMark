@@ -42605,6 +42605,7 @@ async function offerRecovery() {
   let list;
   try { list = await setHost({ cmd: 'recoveryList' }); } catch { return; }
   if (!list?.length) return;
+  for (const r of list) Object.assign(r, notOverNoted(r));
   $('#recoverList').innerHTML = list.map((r) => `<li><b>${esc(r.name || 'Untitled.pdf')}</b>, last changed ${esc(fmtWhen(r.savedAt))}${r.path ? `<br><span class="muted small">${esc(r.path)}</span>` : ''}</li>`).join('');
   const v = await showDialog($('#recoverDlg'));
   if (v === 'delete') {
@@ -43628,7 +43629,7 @@ async function saveSignedAndReopen(signed, path, release, seq, reopen = true) {
   busy('Saving…');
   const data = await toBase64(signed);
   if (state.editSeq !== seq) throw new Error('The PDF was changed meanwhile, so nothing was saved. Those changes are still here: try again.');
-  const keep = !path && notOverThis()[0];
+  const keep = !path && notOverThis().length;
   const r = await setHost({ cmd: 'save', data, name: keep ? copyName() : state.fileName, path, dir: docDir(), ...(expect ? { expect } : {}), ...(keep ? keepMsg() : {}) });
   if (!r) return false;
   const page = state.currentPage;
@@ -43864,14 +43865,22 @@ async function downloadImages(bytes, fmt, base, labels, sizes) {
 // follows reads the document in front).
 // The files a save under another name mustn't replace: the signed PDF this one was left behind by, those before it, and
 // the one a PDF brought back with its changes came from (someone can sign that while the Save window is open).
-const notOverThis = () => {
-  const all = [state.notOver, ...state.notOverToo, active.brought && state.fileHandle?.path].filter(Boolean);
+const notOverThis = (also = null) => { // (also: one more that's known while it's saved)
+  const all = [state.notOver, ...state.notOverToo, active.brought && state.fileHandle?.path, also].filter(Boolean);
   return all.filter((p, i) => all.findIndex((q) => pathKey(q) === pathKey(p)) === i);
 };
 // One more of them, for a document or what's noted with its recovery copy: the ones it had stay.
-const notOverAlso = (d, path) => ({ notOver: path, notOverToo: [d.notOver, ...(d.notOverToo || [])].filter((p) => p && pathKey(p) !== pathKey(path)) });
+const notOverAlso = (d, path) => ({ notOver: path, notOverToo: [d.notOver, ...d.notOverToo].filter((p) => p && pathKey(p) !== pathKey(path)) });
 // (what the app is told about them: keep is the newest)
-const keepMsg = ([keep, ...keepToo] = notOverThis()) => ({ keep, ...(keepToo.length ? { keepToo } : {}) });
+const keepMsg = (also = null) => {
+  const [keep, ...keepToo] = notOverThis(also);
+  return keep ? { keep, ...(keepToo.length ? { keepToo } : {}) } : {};
+};
+// (as noted with a recovery copy, which may be damaged: only what's really a path)
+const notOverNoted = (r) => {
+  const [notOver = null, ...notOverToo] = [r.notOver, ...(Array.isArray(r.notOverToo) ? r.notOverToo : [])].filter((p) => p && typeof p === 'string');
+  return { notOver, notOverToo };
+};
 const copyName = () => state.fileName.replace(/(\.pdf)?$/i, ' - copy.pdf');
 async function save(saveAs = false) {
   if (!state.pdf || docLocked()) return false;
@@ -43911,7 +43920,7 @@ async function saveFront(saveAs, set, asked = saveAs) {
     const now = await diskStamp(source);
     if (!now || await signedSince(source, now)) Object.assign(state, notOverAlso(state, source));
   }
-  if (saveAs && notOverThis().length) original = { path: notOverThis()[0] };
+  if (saveAs && !original && notOverThis().length) original = { path: notOverThis()[0] };
   if (!payDataSaveOk(saveAs)) return false;
   const pendingRedactions = state.items.filter((it) => it.type === 'redact').length;
   if (pendingRedactions && !confirm(`${pendingRedactions === 1 ? '1 redaction is' : `${pendingRedactions} redactions are`} marked but not applied, so the content under them is still in the file.\n\nOK: save anyway (the marks are kept, to apply later). Cancel: go back (then press Apply… at the top).`)) return false;
@@ -43952,7 +43961,7 @@ async function saveFront(saveAs, set, asked = saveAs) {
       // The version on disk it may replace: the host checks the file is still that one at the moment
       // it writes (a sync can land in between), and refuses if not.
       const expect = !saveAs && onDisk ? (state.overwriteStamp || state.fileStamp || null) : null;
-      const r = await setHost({ cmd: 'save', data: await toBase64(bytes), name: saveAs ? suggest : state.fileName, path: saveAs ? null : state.fileHandle?.path || null, dir: state.fileHandle?.path?.replace(/[\\/][^\\/]*$/, '') || state.saveDir, ...(expect ? { expect } : {}), ...(saveAs && original?.path ? notOverThis().length ? keepMsg() : { keep: original.path } : {}) });
+      const r = await setHost({ cmd: 'save', data: await toBase64(bytes), name: saveAs ? suggest : state.fileName, path: saveAs ? null : state.fileHandle?.path || null, dir: state.fileHandle?.path?.replace(/[\\/][^\\/]*$/, '') || state.saveDir, ...(expect ? { expect } : {}), ...(saveAs ? keepMsg(original?.path) : {}) }); // (looked at now: the file can have been signed while this was made)
       if (!r) return false;
       // The host of a live session: that stays on its own PDF, which everyone is waiting for, so this is only a copy.
       if (saveAs && hosted && pathKey(r.path) !== pathKey(hosted)) {
