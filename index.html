@@ -114,6 +114,11 @@
           <form id="ssForm" hidden>
             <h3 id="ssFormTitle"></h3>
             <p id="ssFormText" class="muted small"></p>
+            <div id="ssHow">
+              <div class="sshow"><label><input type="radio" name="ssHow" value="open" checked> <b>On the PDF I have open</b><span id="ssHowOpen" class="muted small"></span></label></div>
+              <div class="sshow"><label><input type="radio" name="ssHow" value="load"> <b>Load files into the session</b><span class="muted small">One or more PDFs from anywhere. Copies go into the session, in your OneDrive, and you share it with a link. Your own PDFs stay as they are until you finish it.</span></label>
+                <div id="ssLoad" hidden><ul id="ssLoadList" class="lvfiles"></ul><div class="btns"><button type="button" id="ssLoadPick" class="small">Add files…</button><button type="button" id="ssLoadOpen" class="small" title="The PDFs you have open, as they were last saved">Add open PDFs</button></div></div></div>
+            </div>
             <label>Session name <input id="ssCalled" maxlength="120" autocomplete="off"></label>
             <label id="ssYouRow">Your name <input id="ssYou" placeholder="e.g. Riley" autocomplete="off"></label>
             <label>Ends <input id="ssEnds" type="datetime-local"></label>
@@ -125,6 +130,7 @@
             <div class="sshead"><b id="ssTitle"></b><button type="button" id="ssEndsPill" class="sspill"></button></div>
             <p id="lvState" class="muted small"></p>
             <div class="btns"><button type="button" id="lvInvitePeople" class="small" hidden>Invite…</button><button type="button" id="lvInvite" class="small" hidden>Copy invite link</button></div>
+            <div id="lvFilesBox" hidden><div class="sshead"><h4>Files</h4><button type="button" id="lvAddFiles" class="small" hidden>Add files…</button></div><ul id="lvFiles" class="lvfiles"></ul></div>
             <h4>People</h4>
             <ul id="lvWho" class="lvwho"></ul>
             <div class="sshead"><h4>Record</h4><span class="sschips" id="ssFilter"><button type="button" data-f="all">All</button><button type="button" data-f="markups">Markups</button><button type="button" data-f="chat">Chat</button><button type="button" data-f="people">People</button></span></div>
@@ -2580,6 +2586,20 @@
       <div id="lvjList" class="lvjlist"></div>
       <label class="field">Or paste a link someone sent <input id="lvjLink" placeholder="https://…sharepoint.com/…" autocomplete="off" spellcheck="false"></label>
       <menu><span class="spacer"></span><button value="cancel" formnovalidate>Cancel</button><button value="link" class="primary">Join from link</button></menu>
+    </form>
+  </dialog>
+
+  <dialog id="ssSaveDlg">
+    <form method="dialog">
+      <h3>Save the session's PDFs</h3>
+      <p id="ssSaveText"></p>
+      <ul id="ssSaveList" class="lvfiles"></ul>
+      <fieldset class="radios"><legend>Save</legend>
+        <label><input type="radio" name="ssSaveTo" value="over" checked> Over the PDFs they were loaded from</label>
+        <label><input type="radio" name="ssSaveTo" value="folder"> In a folder I choose</label>
+      </fieldset>
+      <p class="hint">A PDF that has changed since it was loaded isn't written over: the finished one goes next to it. Not now: they stay in the session, and you can save them from the Sessions panel later.</p>
+      <menu><span class="spacer"></span><button value="cancel" formnovalidate>Not now</button><button value="ok" class="primary">Save</button></menu>
     </form>
   </dialog>
 

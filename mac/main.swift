@@ -1459,7 +1459,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
                     try? fm.removeItem(at: tmp)
                     return reply(nil, no)
                 }
-                if old != nil { _ = try fm.replaceItemAt(url, withItemAt: tmp) } else { try fm.moveItem(at: tmp, to: url) }
+                if FileSafety.absent(expect) {
+                    // A new file, never over one: the disk itself refuses if the name was taken just now. (A drive
+                    // that can't do that by renaming: written under a name that must be new.)
+                    if renamex_np(tmp.path, url.path, UInt32(RENAME_EXCL)) != 0 {
+                        let why = errno
+                        if why == EEXIST { try? fm.removeItem(at: tmp); return reply(nil, FileSafety.taken(url)) }
+                        guard why == ENOTSUP || why == EINVAL else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(why)) }
+                        try data.write(to: url, options: .withoutOverwriting)
+                        try? fm.removeItem(at: tmp)
+                    }
+                } else if old != nil { _ = try fm.replaceItemAt(url, withItemAt: tmp) } else { try fm.moveItem(at: tmp, to: url) }
             } catch {
                 try? h.close()
                 try? fm.removeItem(at: tmp)
@@ -2378,7 +2388,13 @@ final class FileSafety {
     }
     // Why the file can't be written over, if it isn't the version the page expects to replace any more
     // (nil: it is, or the page didn't say which).
+    // expect: { mtime, size }, with sha256: also what's in it. Or { absent: true }: a new file, never over one.
     static func changed(_ url: URL, since expect: Any?) -> String? {
+        if absent(expect) { return (try? FileManager.default.attributesOfItem(atPath: url.path)) == nil ? nil : taken(url) }
+        if let want = (expect as? [String: Any])?["sha256"] as? String {
+            let has = (try? Data(contentsOf: url)).map { SHA256.hash(data: $0).map { String(format: "%02x", $0) }.joined() }
+            if has != want.lowercased() { return "“\(url.lastPathComponent)” was changed on disk just now (by a coworker or OneDrive), so nothing was written. Save again to choose what to do." }
+        }
         guard let ex = expect as? [String: Any], let mt = (ex["mtime"] as? NSNumber)?.doubleValue, let sz = (ex["size"] as? NSNumber)?.doubleValue,
               let now = stamp(url), let nm = (now["mtime"] as? NSNumber)?.doubleValue, let ns = (now["size"] as? NSNumber)?.doubleValue,
               abs(nm - mt) > 1 || ns != sz else { return nil }
@@ -2386,6 +2402,8 @@ final class FileSafety {
         if url.pathExtension.lowercased() == "xlsx" { return what + "." } // (a linked workbook: the page reads it again first)
         return what + " (by a coworker or OneDrive), so nothing was written. Save again to choose what to do."
     }
+    static func absent(_ expect: Any?) -> Bool { (expect as? [String: Any])?["absent"] as? Bool == true }
+    static func taken(_ url: URL) -> String { "There's a file called “\(url.lastPathComponent)” there already, so nothing was written." }
     private func modDate(_ url: URL) -> Date? { (try? fm.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date }
 
     func noteWritten(_ url: URL) { written[url.path] = modDate(url) }

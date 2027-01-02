@@ -31,14 +31,73 @@ sealed class FileSafety
 
     // Refuses to write over a file that isn't the version the page expects to replace any more (nothing to
     // compare if the page didn't say which).
+    // expect: { mtime, size }, with sha256: also what's in it. Or { absent: true }: a new file, never over one.
     public static void CheckUnchanged(string path, JsonNode expect)
     {
+        if (Absent(expect))
+        {
+            if (File.Exists(path) || Directory.Exists(path)) throw Taken(path);
+            return;
+        }
+        if (expect is JsonObject x && (string)x["sha256"] is string sha && !string.Equals(Sha256(path), sha, StringComparison.OrdinalIgnoreCase))
+            throw new HostError($"\"{Path.GetFileName(path)}\" was changed on disk just now (by a coworker or OneDrive), so nothing was written. Save again to choose what to do.");
         if (expect is not JsonObject ex || Stamp(path) is not Dictionary<string, object> now) return;
         var mt = (double?)ex["mtime"]; var sz = (double?)ex["size"];
         if (mt == null || sz == null || (Math.Abs(Convert.ToDouble(now["mtime"]) - mt.Value) <= 1 && Convert.ToDouble(now["size"]) == sz.Value)) return;
         var what = $"\"{Path.GetFileName(path)}\" was changed on disk just now";
         if (string.Equals(Path.GetExtension(path), ".xlsx", StringComparison.OrdinalIgnoreCase)) throw new HostError(what + "."); // (a linked workbook: the page reads it again first)
         throw new HostError(what + " (by a coworker or OneDrive), so nothing was written. Save again to choose what to do.");
+    }
+
+    static bool Absent(JsonNode expect) => expect is JsonObject x && x["absent"] is JsonValue v && v.TryGetValue<bool>(out var yes) && yes;
+    static HostError Taken(string path) => new($"There's a file called \"{Path.GetFileName(path)}\" there already, so nothing was written.");
+    // (null: it's gone, or can't be read)
+    static string Sha256(string path)
+    {
+        try
+        {
+            using var f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            return Convert.ToHexString(SHA256.HashData(f));
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
+    }
+
+    // Puts a file that's whole on the disk (tmp, in the same folder) in its place, if what's there is still what
+    // the page expects. If not, or if it fails, tmp goes and what's there stays.
+    public static void SwapIn(string tmp, string path, JsonNode expect)
+    {
+        try
+        {
+            CheckUnchanged(path, expect);
+            if (Absent(expect))
+            {
+                // (Windows itself refuses if the name was taken just now)
+                try { File.Move(tmp, path, false); }
+                catch (IOException) when (File.Exists(path)) { throw Taken(path); }
+            }
+            else if (File.Exists(path))
+            {
+                try { File.Replace(tmp, path, null, true); }
+                catch (IOException)
+                {
+                    // Replace can fail after taking the old file away: then the new one simply goes in.
+                    if (!File.Exists(path)) File.Move(tmp, path);
+                    else // e.g. a network drive without Replace
+                    {
+                        CheckUnchanged(path, expect); // (or it was being changed just then)
+                        File.Copy(tmp, path, true);
+                        File.Delete(tmp);
+                    }
+                }
+            }
+            else File.Move(tmp, path);
+        }
+        catch
+        {
+            // The temporary copy is the only one left if the file itself is gone: it stays.
+            if (File.Exists(path)) { try { File.Delete(tmp); } catch { } }
+            throw;
+        }
     }
 
     static DateTime? ModDate(string path) { try { return File.Exists(path) ? File.GetLastWriteTimeUtc(path) : null; } catch { return null; } }
