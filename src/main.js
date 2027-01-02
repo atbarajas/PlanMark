@@ -25358,9 +25358,18 @@ async function joinLive(info, host = false, client = newClientId()) {
   let ended = false;
   try {
     ended = await livePoll(tab, L, true);
-    // (session.json can have come back from before the end: the copy in the session's own folder has the end too)
-    if (!ended && !host && !info.project) {
-      try { const at = JSON.parse((await liveIO('read', `${dir}/session.json`))?.text || 'null'); ended = !!at && at.id === info.id && !!at.ended && !!at.committed; } catch { L.readOk = false; }
+    // (session.json can have come back from before the end: the copy in the session's own folder has the end too.
+    // A folder, or a file in it, that isn't there reads as empty: so either that copy or the host's journal must
+    // really have been read. They can still be on their way, so they're looked for again a few times.)
+    for (let k = 0; !ended && !host && !info.project && active === tab; k++) {
+      let copy = null;
+      try { copy = JSON.parse((await liveIO('read', `${dir}/session.json`))?.text || 'null'); } catch { L.readOk = false; }
+      if (copy?.id !== info.id) copy = null;
+      ended = !!copy?.ended && !!copy.committed;
+      if (ended || !L.readOk || copy || L.seen.has(`${info.hostClient}:1`)) break;
+      if (k === 4) { L.readOk = false; break; }
+      await new Promise((r) => setTimeout(r, 1500));
+      if (active === tab) ended = await livePoll(tab, L, true);
     }
   } finally { busy(null); }
   if (ended && carryOn && myLiveClients.has(L.ended.c)) { // (I had ended it, and session.json doesn't say so yet)

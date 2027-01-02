@@ -3,7 +3,7 @@
 // request without an answer, refuse it, or do it and lose the answer. Two browsers stand in for two
 // computers. Real computers, sign-ins and networks are tried by hand.
 // Run with `python3 serve.py` going, then: node tests/ui-live-onedrive.js. Exits 1 on a failure.
-// (one part alone, so parts can run side by side: node tests/ui-live-onedrive.js changes | hosthung | guesthung | offline | lost | force | vanish | carryon | switch | outage | endlater | former | newhost | unsentpic | unsentline | displaced | displacedback | invited | sheets | slowdown | slowend | cancelend | slowfinish1 | slowfinish2 | leftlong | gaveup | gaveupslow | lateend1 | lateend2 | savedcopy | editend | editleave | editlost | edittwice | editafter)
+// (one part alone, so parts can run side by side: node tests/ui-live-onedrive.js changes | hosthung | guesthung | offline | lost | force | vanish | carryon | switch | outage | endlater | former | newhost | unsentpic | unsentline | displaced | displacedback | invited | sheets | slowdown | slowend | cancelend | slowfinish1 | slowfinish2 | leftlong | gaveup | gaveupslow | lateend1 | lateend2 | savedcopy | editend | editleave | editlost | edittwice | editafter | nofolder)
 const { chromium } = require('playwright');
 const fs = require('fs');
 const path = require('path');
@@ -857,11 +857,37 @@ const until = async (fn, ms = 15000) => { for (const t = Date.now(); Date.now() 
       await tries(/has ended/, 'nor when the journals can\'t be read');
       faults = [{ who: 'B', method: 'GET', path: new RegExp(first.id), how: 403 }];
       await tries(/couldn't read all of Alex's live session/, 'nor when nothing in its folder can: try again later');
+      faults = [{ who: 'B', method: 'GET', path: new RegExp(first.id), how: 404 }];
+      await tries(/couldn't read all of Alex's live session/, 'nor when its folder isn\'t there');
       faults = [];
       await start('A', { fresh: false });
       check(await until(async () => (await main()).ended, 20000), 'the host\'s PlanMark ends it again');
       const now = await main();
       check(now.committed && now.hostClients.length === 2 && now.hostClient !== first.hostClient && !said.A.length, 'with its last host, and without a word', JSON.stringify([now.hostClients, said.A]));
+    });
+
+    // ---- the session's folder can't be found, though session.json says it's on ----
+    await part('nofolder', async () => {
+      const { id } = await main();
+      await page.B.click('#lvLeave'); await until(async () => !(await live('B')));
+      await wait(1000);
+      await add('B', 'kept');
+      seen.length = 0; said.B.length = 0;
+      faults = [{ who: 'B', path: new RegExp(id), how: 404 }];
+      const enter = async () => { await cmd('B', 'liveJoinLink'); await page.B.click('#lvjList [data-i="0"]', { timeout: 15000 }); await name('B', 'Riley'); };
+      await enter();
+      check(await until(() => said.B.some((t) => /couldn't read all of Alex's live session/.test(t)), 30000) && !(await live('B')), 'a guest isn\'t let in, and told to try again', said.B.join(' | '));
+      check(!seen.some(([who, m, p]) => who === 'B' && m === 'PUT' && p.includes(id)) && await has('B', 'kept') === 1, 'nothing is sent, and their change is still in their PDF');
+      faults = []; said.B.length = 0;
+      await enter();
+      check(await until(() => live('B')) && await until(() => both('kept')), 'there again: they get in, and it\'s sent', said.B.join(' | '));
+      await page.B.click('#lvLeave'); await until(async () => !(await live('B')));
+      // Only the copy is missing (one that was never written, say): the host's journal is enough.
+      faults = [{ who: 'B', method: 'GET', path: new RegExp(`${id}/session`), how: 404 }];
+      await enter();
+      check(await until(() => live('B')), 'with only session.json\'s copy missing they get in too', said.B.join(' | '));
+      faults = [];
+      await endsWell(['kept']);
     });
 
     // ---- another document in front while it's ending: the guest's, and the host's ----
