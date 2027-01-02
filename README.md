@@ -2562,6 +2562,8 @@ through a folder you already share (a OneDrive or SharePoint folder synced to ea
   ones, or read the **Record** of any. **Join a session…** is for one you were invited to.
 - **Saving:** only the host saves the PDF (so two people never save over each other); the others'
   changes reach it through the session. A guest's Save says so; Save As still makes their own copy.
+  The host's Save As makes a copy too, and the host stays on the session's PDF: that's the one the others
+  are waiting for, so the session can't be finished until it's saved.
 - **Page changes** (rotating, adding or removing pages, editing the drawing itself) wait until the
   session ends, so everyone keeps the same pages.
 - **Finish:** the host's **Finish session…** saves the PDF with everyone's changes and closes the session for

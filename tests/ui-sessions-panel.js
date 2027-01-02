@@ -1,7 +1,7 @@
 // The Sessions panel (owner, 2027-01-01): a session people come and go in until a date, with a record of what
 // everyone did, in a side panel that's easy to get back. Three browsers stand in for three people, two folders
 // for two computers' copies of the shared one, and a small copier for OneDrive.
-// Run with `python3 serve.py` going, then: node tests/ui-sessions-panel.js [panel | away | replace | past | saveas | been]
+// Run with `python3 serve.py` going, then: node tests/ui-sessions-panel.js [panel | away | replace | past | saveas | hostcopy | been]
 // (one part alone, so they can run side by side). SHOT=<folder> also keeps pictures. Exits 1 on a failure.
 const { chromium } = require('playwright');
 const fs = require('fs');
@@ -39,6 +39,7 @@ function sync() { // the newer file wins, both ways
   const page = {};
   const said = {};
   let decline = null; // a question to answer Cancel to
+  const copyTo = {}; // (on: see start)
   const start = async (k, storageState) => {
     await page[k]?.context().close();
     const c = await b.newContext({ viewport: { width: 1400, height: 900 }, ...(process.env.SHOT ? { deviceScaleFactor: 2 } : {}), ...(storageState ? { storageState } : {}) });
@@ -46,6 +47,18 @@ function sync() { // the newer file wins, both ways
     said[k] = [];
     p.on('pageerror', (e) => check(false, `no page errors (${k})`, e.message));
     p.on('dialog', async (d) => { said[k].push(d.message()); if (decline?.test(d.message())) await d.dismiss(); else await d.accept(); });
+    // (the app, signed out, for what a browser doesn't do: a Save window, which picks copyTo's file)
+    await c.exposeFunction('__copyTo', () => copyTo[k]);
+    if (copyTo.on) await c.addInitScript(() => {
+      window.webkit = { messageHandlers: { host: { postMessage: async (m) => {
+        if (m.cmd === 'msStatus') return { signedIn: false };
+        if (m.cmd === 'recents' || m.cmd === 'recoveryList') return [];
+        if (!['fileToken', 'save', 'fileInfo', 'saveFile', 'sessionIO'].includes(m.cmd)) return undefined;
+        const r = await (await fetch('/__host', { method: 'POST', body: JSON.stringify(m.cmd === 'save' && !m.path ? { ...m, path: await window.__copyTo() } : m) })).json();
+        if (r.error) throw new Error(r.error);
+        return r.result;
+      } } } };
+    });
     await p.goto(URL);
     await p.waitForFunction(() => window.planmark && window.planmarkHost);
     await wait(500);
@@ -76,6 +89,13 @@ function sync() { // the newer file wins, both ways
     await page[k].fill('#lvName', name);
     await page[k].click('#liveStartDlg button[value=ok]');
     return until(() => live(k));
+  };
+  const saveAs = async (k, file) => {
+    copyTo[k] = file;
+    await cmd(k, 'saveAs');
+    await page[k].selectOption('#saFormat', 'pdf');
+    await page[k].click('#saOk');
+    await until(() => fs.existsSync(file)); await wait(600);
   };
   const shot = async (k, name) => { if (process.env.SHOT) await page[k].screenshot({ path: path.join(process.env.SHOT, `${name}.png`) }); };
   const fresh = async (...who) => {
@@ -227,37 +247,65 @@ function sync() { // the newer file wins, both ways
     }
     // The form doesn't cover PlanMark: the PDF can become another file while it's open.
     if (!PART || PART === 'saveas') {
-      for (const when of ['form', 'write']) {
-        await fresh('A');
-        const B2 = path.join(DIR.A, 'Other.pdf');
-        fs.copyFileSync(path.join(DIR.A, 'Plan.pdf'), B2);
-        const saveAs = () => page.A.evaluate((to) => { window.planmark.state.fileHandle = { path: to }; Object.assign(window.planmark.state, { fileName: 'Other.pdf', fileStamp: null, overwriteStamp: null, diskSeen: null }); }, B2);
-        await cmd('A', 'liveSession');
-        await page.A.fill('#ssYou', 'Alex');
-        if (when === 'form') await saveAs();
-        const during = await page.A.evaluate(async (write) => {
-          document.querySelector('#ssFormOk').click();
-          await new Promise((r) => setTimeout(r, 0));
-          return write && { saved: await window.planmark.save(), hint: document.querySelector('#hint').textContent };
-        }, when === 'write');
-        if (when === 'form') {
-          check(await until(() => /wasn't started: the PDF was saved as another file/.test(said.A.join())), 'saved as another file with the form open: it isn\'t started, and says so', said.A.join(' | '));
-          await wait(1000);
-          check(!(await live('A')) && !walk(DIR.A).some((f) => /planmark-session/.test(f)), 'and nothing is written for either file', walk(DIR.A).join());
-        } else {
-          check(await until(() => live('A')), 'it starts', said.A.join(' | '));
-          check(during.saved === false && /One moment: starting the live session/.test(during.hint), 'a save (or Save As) can\'t get in while it\'s being started', JSON.stringify(during));
-          // Saved as another file once it's on: still that session.
-          const id = info().id;
-          await saveAs();
-          await page.A.click('#ssEndsPill'); await page.A.fill('#ssName', 'Renamed'); await page.A.click('#ssFormOk');
-          check(await until(() => info().name === 'Renamed') && !fs.existsSync(`${B2}.planmark-session`), 'saved as another file later: it stays with its own folder');
-          await page.A.click('#lvFinish');
-          check(await until(() => info().ended && info().id === id, 30000), 'and is finished there', said.A.join(' | '));
-        }
-      }
+      copyTo.on = true;
+      const B2 = path.join(DIR.A, 'Other.pdf');
+      await fresh('A');
+      await cmd('A', 'liveSession');
+      await page.A.fill('#ssYou', 'Alex');
+      await saveAs('A', B2);
+      check(await page.A.evaluate(() => window.planmark.state.fileName) === 'Other.pdf', 'saved as another file with the form open');
+      await page.A.click('#ssFormOk');
+      check(await until(() => /wasn't started: the PDF was saved as another file/.test(said.A.join())), 'it isn\'t started, and says so', said.A.join(' | '));
+      await wait(1000);
+      check(!(await live('A')) && !walk(DIR.A).some((f) => /planmark-session/.test(f)), 'and nothing is written for either file', walk(DIR.A).join());
+      await fresh('A');
+      await cmd('A', 'liveSession');
+      await page.A.fill('#ssYou', 'Alex');
+      const during = await page.A.evaluate(async () => {
+        document.querySelector('#ssFormOk').click();
+        await new Promise((r) => setTimeout(r, 0));
+        return { saved: await window.planmark.save(), hint: document.querySelector('#hint').textContent };
+      });
+      check(during.saved === false && /One moment: starting the live session/.test(during.hint), 'a save (or Save As) can\'t get in while it\'s being started', JSON.stringify(during));
+      check(await until(() => live('A')), 'it starts', said.A.join(' | '));
+    }
+    // The host's Save As in a session is a copy: the session, and everyone in it, stays with its own PDF.
+    if (!PART || PART === 'hostcopy') {
+      copyTo.on = true;
+      const B2 = path.join(DIR.A, 'Other.pdf');
+      const sha = (f) => require('crypto').createHash('sha256').update(fs.readFileSync(f)).digest('hex');
+      const PLAN = path.join(DIR.A, 'Plan.pdf');
+      await fresh('A', 'B');
+      await begin();
+      await join('B', 'Riley');
+      await add('A', 'a1');
+      const first = sha(PLAN);
+      await saveAs('A', B2);
+      check(fs.existsSync(B2) && sha(PLAN) === first, 'the host saves a copy under another name');
+      check(await page.A.evaluate(() => [window.planmark.state.fileName, window.planmark.state.dirty].join()) === 'Plan.pdf,true' && /Saved a copy as “Other.pdf”/.test(await text('A', '#hint')), 'and stays on the session\'s PDF, which still has changes to save', await text('A', '#hint'));
+      await add('B', 'b1');
+      await until(() => has('A', 'b1'));
+      // The file changed on disk, and the host picks a copy rather than saving over it.
+      fs.appendFileSync(PLAN, '\n'); await wait(600);
+      said.A.length = 0;
+      copyTo.A = B2;
+      await page.A.click('#lvFinish');
+      await page.A.locator('#conflictDlg[open]').waitFor();
+      await page.A.click('#conflictDlg button[value=copy]');
+      check(await until(() => /isn't saved/.test(said.A.join())), 'a copy instead of saving over it: said that the session\'s PDF isn\'t saved', said.A.join(' | '));
+      await wait(1000);
+      check(await live('A') && await live('B') && !info().ended && !info().ending, 'and the session isn\'t finished');
+      await page.A.click('#lvFinish');
+      await page.A.locator('#conflictDlg[open]').waitFor();
+      await page.A.click('#conflictDlg button[value=overwrite]');
+      check(await until(async () => !(await live('A')) && info().ended, 30000), 'saved over it: finished', said.A.join(' | '));
+      check(info().stamp?.sha256 === sha(PLAN), 'what the others wait for is the session\'s own PDF');
+      check(await until(() => /Their saved PDF has your changes/.test(said.B.join()), 30000), 'the guest is told it\'s here', said.B.join(' | '));
+      await start('B');
+      check(await has('B', 'a1') && await has('B', 'b1'), 'and it has everyone\'s markups');
     }
 
+    copyTo.on = false;
     // Who has been in it can come back after the date, whatever their list shows.
     if (!PART || PART === 'been') {
       await fresh('A', 'B', 'C');

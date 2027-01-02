@@ -3,7 +3,7 @@
 // request without an answer, refuse it, or do it and lose the answer. Two browsers stand in for two
 // computers. Real computers, sign-ins and networks are tried by hand.
 // Run with `python3 serve.py` going, then: node tests/ui-live-onedrive.js. Exits 1 on a failure.
-// (one part alone, so parts can run side by side: node tests/ui-live-onedrive.js changes | hosthung | guesthung | offline | lost | force | vanish | carryon | switch | outage | endlater | former | newhost | unsentpic | unsentline | displaced | displacedback | invited | sheets | slowdown | slowend | cancelend | slowfinish1 | slowfinish2 | leftlong | gaveup | gaveupslow | lateend1 | lateend2 | savedcopy | editend | editleave | editlost)
+// (one part alone, so parts can run side by side: node tests/ui-live-onedrive.js changes | hosthung | guesthung | offline | lost | force | vanish | carryon | switch | outage | endlater | former | newhost | unsentpic | unsentline | displaced | displacedback | invited | sheets | slowdown | slowend | cancelend | slowfinish1 | slowfinish2 | leftlong | gaveup | gaveupslow | lateend1 | lateend2 | savedcopy | editend | editleave | editlost | edittwice | editafter)
 const { chromium } = require('playwright');
 const fs = require('fs');
 const path = require('path');
@@ -26,14 +26,14 @@ const until = async (fn, ms = 15000) => { for (const t = Date.now(); Date.now() 
   const said = { A: [], B: [] };
   let decline = null; // a question to answer Cancel to
   // What goes wrong, newest first: { who, method, path, how }. how: 'hang' (no answer, until the app gives
-  // up or it's put right), 'offline', a status, or 'lost' (done, but its answer never comes). then: what goes wrong from there on.
+  // up or it's put right), 'offline', a status, 'lost' (done, but its answer never comes) or 'late' (done, its answer held till it's put right). times: only that many. then: what goes wrong from there on.
   let faults = [];
   const seen = []; // [who, method, path]
   const offline = () => { throw new Error("Couldn't reach Microsoft: The Internet connection appears to be offline."); };
   let giveUp = 6000; // (the app's own limit, 30 s for a session's files, made shorter here)
   const handle = async (who, m) => {
     seen.push([who, m.method, m.path]);
-    const f = faults.find((x) => (!x.who || x.who === who) && (!x.method || x.method === m.method) && (!x.path || x.path.test(m.path)) && (!x.body || x.body.test(Buffer.from(m.body || '', 'base64').toString())));
+    const f = faults.find((x) => (!x.times || (x.hit || 0) < x.times) && (!x.who || x.who === who) && (!x.method || x.method === m.method) && (!x.path || x.path.test(m.path)) && (!x.body || x.body.test(Buffer.from(m.body || '', 'base64').toString())));
     if (f) {
       f.hit = (f.hit || 0) + 1;
       if (f.how === 'offline') offline();
@@ -52,6 +52,7 @@ const until = async (fn, ms = 15000) => { for (const t = Date.now(); Date.now() 
         return { status: 200, body: b64(raw ? out : new TextEncoder().encode(JSON.stringify(out))) };
       } catch (e) { return { status: e.status || 500, body: b64(new TextEncoder().encode(JSON.stringify({ error: { code: e.code, message: e.message } }))) }; }
     }, m);
+    if (f?.how === 'late') while (faults.includes(f)) await wait(50);
     if (f?.then) faults = f.then;
     if (f?.how === 'lost') throw new Error("Couldn't reach Microsoft: The network connection was lost.");
     return r;
@@ -803,6 +804,45 @@ const until = async (fn, ms = 15000) => { for (const t = Date.now(); Date.now() 
       await leave('i.name = "Other"'); // (that one comes through after all)
       check(await until(async () => (await infos()).every((x) => x.name === 'Renamed'), 20000), 'coming through late, it\'s put right');
       await endsWell([]);
+    });
+
+    await part('edittwice', async () => {
+      const look = { who: 'A', method: 'GET', path: ROOTINFO, how: 'late', times: 1 };
+      faults = [{ ...slowEdit('Renamed'), how: 'lost', then: [look] }];
+      await rename('Renamed');
+      check(await until(() => look.hit > 0), 'the answer is lost, and looking whether it got there is slow');
+      await page.A.click('#ssEndsPill'); await page.A.fill('#ssName', 'Second'); await page.A.click('#ssEndChips [data-days=""]'); await page.A.click('#ssFormOk');
+      await wait(3000); // (time for the second to be written, were it not to wait)
+      faults = [];
+      check(await until(async () => (await infos()).every((x) => x.name === 'Second' && !x.ends)), 'a second change goes in after it');
+      await wait(17000); // (two more looks by the host)
+      check((await infos()).every((x) => x.name === 'Second' && !x.ends) && await text('A', '#ssTitle') === 'Second' && await text('B', '#ssTitle') === 'Second', 'and stays, for both', JSON.stringify((await infos()).map((x) => [x.name, x.ends])));
+      await endsWell([]);
+      check((await main()).name === 'Second', 'also once it has ended');
+    });
+    await part('editafter', async () => {
+      const first = await main();
+      faults = [slowEdit('Renamed')];
+      await rename('Renamed');
+      check(await until(() => said.A.some((t) => /session is as it was/.test(t)), 30000), 'a new name gets no answer: said');
+      faults = [];
+      await page.A.click('#lvLeave'); await until(async () => !(await live('A')));
+      await page.A.click('#ssHome [data-s="enter"]');
+      check(await until(() => live('A')), 'the host leaves and comes back');
+      await add('A', 'h1'); await until(() => both('h1'));
+      await endsWell(['h1']);
+      await wait(25000);
+      // Only now that write comes through: as it was before, open, and with the host's earlier visit.
+      const stale = async () => { await leave(`for (const k of Object.keys(i)) delete i[k]; Object.assign(i, ${JSON.stringify({ ...first, name: 'Renamed' })})`); check(!(await ended()), 'that write comes through long after the end'); };
+      await stale();
+      await cmd('B', 'liveJoinLink');
+      await page.B.click('#lvjList [data-i="0"]', { timeout: 15000 });
+      await name('B', 'Riley');
+      check(await until(() => said.B.some((t) => /has ended/.test(t))) && !(await live('B')), 'nobody gets into it', said.B.at(-1));
+      await start('A', { fresh: false });
+      check(await until(ended, 20000), 'the host\'s PlanMark ends it again');
+      const now = await main();
+      check(now.committed && now.hostClients.length === 2 && now.hostClient !== first.hostClient && !said.A.length, 'with its last host, and without a word', JSON.stringify([now.hostClients, said.A]));
     });
 
     // ---- another document in front while it's ending: the guest's, and the host's ----
