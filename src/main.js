@@ -24424,7 +24424,8 @@ function liveInfoTurn(root, job) {
 // Changes session.json: make(what it says now) gives what to write (null: nothing). One that Microsoft refuses
 // isn't sent again as it is: someone else may have written there meanwhile, so it's read again first.
 // then: done once it's written, before anything else is written there. check: whether what's there is what was
-// to be written, for a write with no answer (looked at in the same turn: a later change can't come in between).
+// to be written, for a write with no answer (looked at in the same turn: a later change can't come in between;
+// then(false): an earlier write of the same can have done that, and this one still be on its way).
 // Returns { info: what it said, wrote, err: why it isn't written, or isn't known to be }.
 const liveChangeInfo = (root, make, then = () => {}, check = null) => liveInfoTurn(root, async () => {
   const from = Date.now();
@@ -24434,13 +24435,13 @@ const liveChangeInfo = (root, make, then = () => {}, check = null) => liveInfoTu
     if (!next) return { info, wrote: false };
     try {
       await liveIO('write', `${root}/session.json`, { text: `${JSON.stringify(next, null, 2)}\n`, patience: LIVE_SOON, tries: 1 });
-      then();
+      then(true);
       return { info, wrote: true };
     } catch (err) {
       if (![429, 503].includes(err?.status) || err.code === 'slowedDown' || Date.now() - from > LIVE_SOON) {
         const is = check && await liveInfo(root, { patience: LIVE_SOON });
         if (!is || !check(is)) return { info, wrote: false, err };
-        then();
+        then(false);
         return { info, wrote: true };
       }
       if (!slowedDown()) await new Promise((r) => setTimeout(r, 1000));
@@ -25355,13 +25356,21 @@ async function joinLive(info, host = false, client = newClientId()) {
   }
   busy('Joining the live session…');
   let ended = false;
-  try { ended = await livePoll(tab, L, true); } finally { busy(null); }
+  try {
+    ended = await livePoll(tab, L, true);
+    // (session.json can have come back from before the end: the copy in the session's own folder has the end too)
+    if (!ended && !host && !info.project) {
+      try { const at = JSON.parse((await liveIO('read', `${dir}/session.json`))?.text || 'null'); ended = !!at && at.id === info.id && !!at.ended && !!at.committed; } catch { L.readOk = false; }
+    }
+  } finally { busy(null); }
   if (ended && carryOn && myLiveClients.has(L.ended.c)) { // (I had ended it, and session.json doesn't say so yet)
     hostingSet(info.id, { root, level: isRemote(root) ? levelOf(root) : 0, clients: [L.ended.c], ...hostingOf(info.id), end: { ...liveEndOf(L.ended), at: Date.now() } });
     liveFinishAll();
   }
   if (ended) { $('#liveBar').hidden = true; if (liveKnown().some((k) => k.id === info.id)) liveKnow(tab, info, { over: Date.now() }); alert(`${info.host}'s live session on this PDF has ended. Reload the PDF to see everyone's changes.`); return; }
   if (active !== tab) return; // another document came to the front meanwhile: join from it again
+  // (not everything could be read: it may have ended, with its PDF saved already)
+  if (!host && !info.project && !L.readOk) { alert(`PlanMark couldn't read all of ${info.host}'s live session just now, so you're not in it yet. Nothing is lost: what you changed stays in this PDF.\n\nCheck your connection (or that OneDrive is running), then try again.`); return; }
   for (const [id, json] of [...L.known]) baseline.set(id, json); // (what came in while catching up)
   for (const id of L.gone) baseline.delete(id);
   const resend = T && liveResend(L, T);
@@ -25597,7 +25606,7 @@ async function livePoll(tab, L, catchUp = false, force = false) {
       if (f.size < from) { from = 0; L.offsets.set(path, 0); } // shrunk (an older copy came back): read again; lines seen before are skipped
       if (f.size <= from) continue;
       let r;
-      try { r = await liveRead(path, from, force); } catch { readFailed = true; continue; }
+      try { r = await liveRead(path, from, force || catchUp); } catch { readFailed = true; continue; }
       if (!r.eof) readFailed = true; // (more left than one read takes: not everything is in yet)
       if (catchUp ? tab !== active : (tab !== liveTabOf(L) || get(tab, 'live') !== L)) return false; // left, closed or (joining) switched away meanwhile
       L.offsets.set(path, r.next);
@@ -26236,23 +26245,24 @@ const liveEndOf = (x) => ({ c: x.c, u: x.u, stamp: x.stamp, got: x.got, noPictur
 // Something written earlier that got no answer (doubt) can come through after it and open it again: so then it's
 // looked at again now and then for a month, and whenever its PDF is opened here. What came through can also name
 // an earlier visit of mine as the host (clients): what the session was at its end is kept for that (info).
+// Its copy in the session's own folder gets the end as well (kept), for whoever joins meanwhile (see joinLive).
 const liveFinishing = new Map(); // session id → the try under way
 function liveFinishEnding(id) {
   if (liveFinishing.has(id)) return liveFinishing.get(id);
   const job = (async () => {
     const rec = hostingOf(id);
     if (!rec?.end) return true;
-    const { at, doubt, sure, ...end } = rec.end;
+    const { at, doubt, sure, kept: had, ...end } = rec.end;
     if (Date.now() - at > 30 * 86400000) { hostingSet(id, null); return true; } // (its folder is long gone)
     if (isRemote(rec.root) && rec.level) setRootLevel(rec.root, rec.level);
     const { c, u, ...what } = end;
     const mine = (x) => x.id === id && (x.hostClient === end.c || (Array.isArray(rec.clients) && rec.clients.includes(x.hostClient)));
     const done = (x) => !!(x.ended && x.committed);
-    const { info, wrote, err } = await liveChangeInfo(rec.root, (now) => {
-      if (!mine(now) || done(now) || !hostingOf(id)) return null;
+    const over = (now) => {
       const { ending, ...rest } = rec.info?.id === id ? rec.info : now;
       return { ...rest, ended: true, committed: true, endedAt: new Date(at).toISOString(), ...what };
-    });
+    };
+    const { info, wrote, err } = await liveChangeInfo(rec.root, (now) => (!mine(now) || done(now) || !hostingOf(id) ? null : over(now)));
     if (!info) return false;
     if (!mine(info)) {
       if (hostingOf(id)?.end) hostingSet(id, null);
@@ -26265,7 +26275,11 @@ function liveFinishEnding(id) {
     if (err) { again(false); return false; }
     if (done(info) || wrote) {
       if (!sure) liveForget(id);
-      if (!doubt) hostingSet(id, null); else if (!sure || wrote) again(done(info));
+      const dir = `${rec.root}/${id}`;
+      const kept = !!had || await liveInfoTurn(dir, () => liveIO('write', `${dir}/session.json`, { text: `${JSON.stringify(over(info), null, 2)}\n`, patience: LIVE_SOON, tries: 1 })).then(() => true, () => false);
+      if (!hostingOf(id)) return true;
+      if (!doubt && kept) hostingSet(id, null);
+      else if (!sure || wrote || kept !== !!had) hostingSet(id, { ...rec, end: { ...rec.end, sure: done(info), kept } });
     }
     return true;
   })().catch(() => false).finally(() => liveFinishing.delete(id));
@@ -26281,7 +26295,7 @@ function liveFinishAll() { // (every few seconds at first, then every minute; on
     await Promise.all(Object.entries(hostingAll()).filter(([, r]) => r?.end).map(([id]) => liveFinishEnding(id)));
     const left = Object.values(hostingAll()).filter((r) => r?.end);
     if (!left.length) return;
-    liveFinishWait = Math.min(left.every((r) => r.end.sure) ? 600000 : 60000, liveFinishWait * 1.5);
+    liveFinishWait = Math.min(left.every((r) => r.end.sure && r.end.kept) ? 600000 : 60000, liveFinishWait * 1.5);
     clearTimeout(liveFinishTimer);
     liveFinishTimer = setTimeout(round, liveFinishWait);
   };
@@ -26621,19 +26635,22 @@ async function changeLive() {
   // (in its turn: by then it can be ending, or another visit's. Left for now, it still counts)
   const mine = (now) => now.id === L.info.id && now.hostClient === L.client && !now.ended && !L.ending;
   let was = false;
+  let same = false;
   const { wrote, err } = await liveChangeInfo(root, (now) => {
     if (!mine(now)) return null;
+    same = now.name === ask.name && now.ends === ask.ends && L.info.name === ask.name && L.info.ends === ask.ends;
+    if (same) return null; // (nothing to write)
     was ||= !!hostingOf(L.info.id)?.unsure;
     liveUnsure(L.info.id, true);
     return to(now);
-  }, () => { L.info = to(L.info); if (!was) liveUnsure(L.info.id, false); }, (is) => mine(is) && is.name === ask.name && is.ends === ask.ends);
+  }, (sure) => { L.info = to(L.info); if (sure && !was) liveUnsure(L.info.id, false); }, (is) => mine(is) && is.name === ask.name && is.ends === ask.ends);
   if (err) L.doubt = true; // (it may still come through, even after the session's end)
   if (wrote) {
     liveRecordCopy(L);
     liveKnow(get(tab, 'live') === L ? tab : null, L.info);
   }
   if (get(tab, 'live') !== L) return;
-  if (!wrote && !L.ending) alert('The change couldn\'t be written to the shared folder just now, so the session is as it was. Try again in a moment.');
+  if (!wrote && !same && !L.ending) alert('The change couldn\'t be written to the shared folder just now, so the session is as it was. Try again in a moment.');
   renderLive();
 }
 $('#ssEndsPill').onclick = () => changeLive();

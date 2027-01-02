@@ -752,7 +752,8 @@ const until = async (fn, ms = 15000) => { for (const t = Date.now(); Date.now() 
 
     // ---- the session's name or end date changed, and OneDrive slow with that write ----
     const rename = async (to) => { await page.A.click('#ssEndsPill'); await page.A.fill('#ssName', to); await page.A.click('#ssFormOk'); };
-    const main = async () => (await infos()).find((x) => x.committed) || (await infos()).sort((x, y) => (y.hostClients?.length || 0) - (x.hostClients?.length || 0))[0];
+    // (the one everyone reads, not its copy in the session's own folder)
+    const main = () => drive.evaluate(() => { const all = [...window.fg.items.values()]; return JSON.parse(new TextDecoder().decode(all.find((x) => x.name === 'session.json' && all.some((y) => y.parent === x.parent && y.name === 'drawing.pdf')).bytes)); });
     const slowEdit = (to) => ({ who: 'A', method: 'PUT', path: ROOTINFO, body: new RegExp(`"name": "${to}"`), how: 'hang' });
     await part('editend', async () => {
       giveUp = 26000;
@@ -797,15 +798,24 @@ const until = async (fn, ms = 15000) => { for (const t = Date.now(); Date.now() 
       faults = [{ ...slowEdit('Renamed'), how: 'lost', then: [] }];
       await rename('Renamed');
       check(await until(async () => await text('A', '#ssTitle') === 'Renamed') && !said.A.length, 'written, the answer lost: it counts', said.A.join(' | '));
+      const unsure = () => page.A.evaluate(() => Object.values(JSON.parse(localStorage.getItem('planmark.liveHosting'))).some((r) => r.unsure));
+      check(await unsure(), 'but that one got no answer is remembered (another of the same can have done it)');
       faults = [{ ...slowEdit('Other'), how: 'offline' }];
       await rename('Other');
       check(await until(() => said.A.some((t) => /session is as it was/.test(t))) && await text('A', '#ssTitle') === 'Renamed', 'not written: said, and as it was');
       faults = [];
       await leave('i.name = "Other"'); // (that one comes through after all)
       check(await until(async () => (await infos()).every((x) => x.name === 'Renamed'), 20000), 'coming through late, it\'s put right');
+      // The same again: nothing is written.
+      const no = slowEdit('Renamed');
+      faults = [no];
+      said.A.length = 0;
+      await rename('Renamed');
+      await wait(3000);
+      check(!no.hit && !said.A.length, 'changed to what it is already: nothing is written', said.A.join(' | '));
+      faults = [];
       await endsWell([]);
     });
-
     await part('edittwice', async () => {
       const look = { who: 'A', method: 'GET', path: ROOTINFO, how: 'late', times: 1 };
       faults = [{ ...slowEdit('Renamed'), how: 'lost', then: [look] }];
@@ -833,14 +843,23 @@ const until = async (fn, ms = 15000) => { for (const t = Date.now(); Date.now() 
       await endsWell(['h1']);
       await wait(25000);
       // Only now that write comes through: as it was before, open, and with the host's earlier visit.
-      const stale = async () => { await leave(`for (const k of Object.keys(i)) delete i[k]; Object.assign(i, ${JSON.stringify({ ...first, name: 'Renamed' })})`); check(!(await ended()), 'that write comes through long after the end'); };
+      const stale = async () => { await leave(`for (const k of Object.keys(i)) delete i[k]; Object.assign(i, ${JSON.stringify({ ...first, name: 'Renamed' })})`); check(!(await main()).ended, 'that write comes through long after the end'); };
       await stale();
-      await cmd('B', 'liveJoinLink');
-      await page.B.click('#lvjList [data-i="0"]', { timeout: 15000 });
-      await name('B', 'Riley');
-      check(await until(() => said.B.some((t) => /has ended/.test(t))) && !(await live('B')), 'nobody gets into it', said.B.at(-1));
+      const tries = async (words, what) => {
+        said.B.length = 0;
+        await cmd('B', 'liveJoinLink');
+        await page.B.click('#lvjList [data-i="0"]', { timeout: 15000 });
+        await name('B', 'Riley');
+        check(await until(() => said.B.some((t) => words.test(t))) && !(await live('B')), what, said.B.at(-1));
+      };
+      await tries(/has ended/, 'nobody gets into it');
+      faults = [{ who: 'B', method: 'GET', path: /\.jsonl:/, how: 403 }];
+      await tries(/has ended/, 'nor when the journals can\'t be read');
+      faults = [{ who: 'B', method: 'GET', path: new RegExp(first.id), how: 403 }];
+      await tries(/couldn't read all of Alex's live session/, 'nor when nothing in its folder can: try again later');
+      faults = [];
       await start('A', { fresh: false });
-      check(await until(ended, 20000), 'the host\'s PlanMark ends it again');
+      check(await until(async () => (await main()).ended, 20000), 'the host\'s PlanMark ends it again');
       const now = await main();
       check(now.committed && now.hostClients.length === 2 && now.hostClient !== first.hostClient && !said.A.length, 'with its last host, and without a word', JSON.stringify([now.hostClients, said.A]));
     });
