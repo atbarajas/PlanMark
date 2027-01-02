@@ -99,6 +99,25 @@ static class PathRules
         lock (gate) { Load(); return ShareOf(p) is string sh && shares.Contains(sh); }
     }
 
+    // The folder a Save or folder window starts in, as the page asks; null if it isn't there, or isn't one to
+    // look in (the same rule for network paths as everywhere).
+    public static string StartFolder(string dir)
+    {
+        var f = Form(dir);
+        try { return f != null && ShareOk(f) && Real(f) != null && Directory.Exists(f) ? f : null; } catch { return null; }
+    }
+
+    // Whether a file the user picked is the one the page names, also by another way to it (a short name, a link, a
+    // mapped drive). One the page may not name is compared by its name only.
+    public static bool SameFile(string pick, string named)
+    {
+        var f = Form(named);
+        if (f == null) return false;
+        if (string.Equals(Form(pick), f, StringComparison.OrdinalIgnoreCase)) return File.Exists(pick);
+        try { return ShareOk(f) && string.Equals(Real(pick) ?? Form(pick), Real(f) ?? f, StringComparison.OrdinalIgnoreCase) && File.Exists(pick); }
+        catch { return false; }
+    }
+
     // The real place of a full path: each folder on the way that is a link (symbolic link or junction) is
     // followed, then the rest added back. (OneDrive's cloud-only files aren't links: kept as they are.)
     // Null if a link on the way leads to a network share the user didn't pick (it isn't followed there)
@@ -222,25 +241,6 @@ static class PathRules
             if (recentFolders.Count > 50) recentFolders.RemoveRange(50, recentFolders.Count - 50);
             try { Directory.CreateDirectory(Paths.Roaming); File.WriteAllText(FoldersFile, JsonSerializer.Serialize(recentFolders)); } catch { }
         }
-    }
-
-    // The folder a Save or folder window starts in, as the page asks; null if it isn't there, or isn't one to
-    // look in (the same rule for network paths as everywhere).
-    public static string StartFolder(string dir)
-    {
-        var f = Form(dir);
-        try { return f != null && ShareOk(f) && Real(f) != null && Directory.Exists(f) ? f : null; } catch { return null; }
-    }
-
-    // Whether a file the user picked is the one the page names, also by another way to it (a short name, a link, a
-    // mapped drive). One the page may not name is compared by its name only.
-    public static bool SameFile(string pick, string named)
-    {
-        var f = Form(named);
-        if (f == null) return false;
-        if (string.Equals(Form(pick), f, StringComparison.OrdinalIgnoreCase)) return File.Exists(pick);
-        try { return ShareOk(f) && string.Equals(Real(pick) ?? Form(pick), Real(f) ?? f, StringComparison.OrdinalIgnoreCase) && File.Exists(pick); }
-        catch { return false; }
     }
 
     static bool Under(string f, string dir)
