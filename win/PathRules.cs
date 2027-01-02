@@ -1,5 +1,6 @@
 using System.IO.Enumeration;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace PlanMark;
 
@@ -17,12 +18,15 @@ namespace PlanMark;
 //    before anything touches the path (Windows would sign in to any server named);
 //  • a file or folder the user picked (Open and Save dialogs, Explorer, dropped files, Open Recent,
 //    folder pickers) is always fine, and so is anything in a folder they picked; a folder to list must
-//    be one they picked (folders picked are remembered, as a batch job's or the Search folder is).
+//    be one they picked (folders picked are remembered, as a batch job's or the Search folder is);
+//  • a picked file with a recovery copy is remembered with the copy: when that's reopened after a restart,
+//    the app asks, and the user's yes picks it again.
 static class PathRules
 {
     static readonly HashSet<string> picked = new(StringComparer.OrdinalIgnoreCase);
     static readonly HashSet<string> pickedFolders = new(StringComparer.OrdinalIgnoreCase);
     static readonly HashSet<string> shares = new(StringComparer.OrdinalIgnoreCase); // \\server\share the user picked on
+    static readonly Dictionary<string, string> realPlace = new(StringComparer.OrdinalIgnoreCase); // a picked file's real place, by the path as picked
     static readonly object gate = new();
     static readonly List<string> recentFolders = new(); // picked folders, newest first (as saved)
     static bool loaded;
@@ -274,7 +278,7 @@ static class PathRules
             // junction) and its real place: either one passes as the user's choice.
             var forms = new[] { Path.TrimEndingDirectorySeparator(asked), real }.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             foreach (var f in forms) picked.Add(f);
-            if (!folder) return;
+            if (!folder) { realPlace[forms[0]] = real; return; }
             foreach (var f in forms)
             {
                 pickedFolders.Add(f);
@@ -285,6 +289,75 @@ static class PathRules
             if (recentFolders.Count > 50) recentFolders.RemoveRange(50, recentFolders.Count - 50);
             try { Directory.CreateDirectory(Paths.Roaming); File.WriteAllText(FoldersFile, JsonSerializer.Serialize(recentFolders)); } catch { }
         }
+    }
+
+    // A recovery copy's note of what the user picked, for after a restart: the file it's of is theirs to
+    // save then too (see AllowAgain, and FileSafety: PickedSeal). Only for a file picked since the start, or on a
+    // share something was picked on. From what's remembered: nothing on disk or the network is touched, so a
+    // server that's gone can't hold up the copy. Null if there's nothing to note.
+    public static JsonObject PickedNote(string path)
+    {
+        var f = Form(path);
+        if (f == null) return null;
+        var files = new List<string>();
+        var on = new List<string>();
+        lock (gate)
+        {
+            Load();
+            if (picked.Contains(f)) files.Add(f);
+            if (files.Count > 0 && realPlace.TryGetValue(f, out var real) && !files.Contains(real, StringComparer.OrdinalIgnoreCase)) files.Add(real);
+            foreach (var x in files.Append(f))
+                if (ShareOf(x) is string sh && shares.Contains(sh) && !on.Contains(sh, StringComparer.OrdinalIgnoreCase)) on.Add(sh);
+        }
+        if (files.Count == 0 && on.Count == 0) return null;
+        return new JsonObject
+        {
+            ["files"] = new JsonArray(files.Select(x => (JsonNode)x).ToArray()),
+            ["shares"] = new JsonArray(on.Select(x => (JsonNode)x).ToArray()),
+        };
+    }
+
+    // Whether a yes to that note would allow anything that isn't allowed now. From what's remembered and the paths
+    // themselves: nothing on disk or the network is touched, so a server that's gone can't hold up reopening a copy.
+    public static bool Forgotten(string path, JsonObject note)
+    {
+        var f = Form(path);
+        if (f == null || !Fits(f, note, out var files, out var on)) return false;
+        // (a drive letter Windows has for a share, the user's own: Real allows that share by itself)
+        var mapped = f[1] == ':' && new DriveInfo(f[..2]).DriveType == DriveType.Network;
+        // (...but not the folder there, if it's one PlanMark stays out of: its real place is judged too, as Allowed does)
+        return files.Append(f).Any(x => !Judge(x, true, false)) || (!mapped && files.Append(f).Concat(on).Any(x => !ShareOk(x)));
+    }
+
+    // The network shares a note names (see PickedNote).
+    public static IEnumerable<string> SharesIn(JsonObject note) => note["shares"] is JsonArray ss ? ss.Select(x => (string)x) : Array.Empty<string>();
+
+    // The copy is reopened after a restart and the user said yes: what its note says was picked is picked again. All of it must
+    // fit the copy's own path (that file, its real place, and the shares of those two), or none of it counts.
+    // (Nothing is touched here either: a path is judged by its real place when it's used, as always.)
+    public static bool AllowAgain(string path, JsonObject note)
+    {
+        var f = Form(path);
+        if (f == null || !Fits(f, note, out var files, out var on)) return false;
+        lock (gate)
+        {
+            Load();
+            foreach (var x in files) picked.Add(x);
+            if (files.Count > 0) realPlace[files[0]] = files[^1];
+            foreach (var sh in on) shares.Add(sh);
+        }
+        return true;
+    }
+
+    static bool Fits(string f, JsonObject note, out List<string> files, out List<string> on)
+    {
+        files = on = null;
+        if (note["files"] is not JsonArray fs || note["shares"] is not JsonArray ss || fs.Count > 2) return false;
+        files = fs.Select(x => Form((string)x)).ToList();
+        on = ss.Select(x => (string)x).ToList();
+        if (files.Contains(null) || (files.Count > 0 && !string.Equals(files[0], f, StringComparison.OrdinalIgnoreCase))) return false;
+        var fits = files.Append(f).Select(ShareOf).Where(x => x != null).ToList();
+        return on.All(x => x != null && fits.Contains(x, StringComparer.OrdinalIgnoreCase));
     }
 
     static bool Under(string f, string dir)

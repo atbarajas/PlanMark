@@ -58,7 +58,7 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
     await A.waitForTimeout(300);
     A.moved = async (m) => {
       await serve(B, 'moved', m.data);
-      const f = { name: m.name, path: m.path, token: 'moved', dirty: m.dirty, stamp: m.stamp, notAllowed: m.notAllowed };
+      const f = { name: m.name, path: m.path, token: 'moved', dirty: m.dirty, stamp: m.stamp, notAllowed: m.notAllowed, notOver: m.notOver };
       B.during = B.evaluate((f) => window.planmarkHost.open(f), f).catch(() => false);
       return await B.during === true ? 'moved' : 'stayed';
     };
@@ -129,6 +129,19 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
       B.full = false;
       await move(A);
       check(!(await A.tabs()).open && A.copies.size === 0 && (await B.tabs()).items === 'mine' && B.copies.size === 1, 'once there\'s room: it goes, with its copy', JSON.stringify([A.log, B.log]));
+      await done(A, B);
+    })(),
+    (async () => {
+      const [A, B] = await two('');
+      await A.evaluate(() => Object.assign(window.planmark.state, { notOver: '/tmp/Second.pdf', notOverToo: ['/tmp/First.pdf'] })); // (as after its recovery: see ui-recover-ask.js)
+      await move(A);
+      const meta = [...B.copies.values()][0]?.meta;
+      check(meta?.notOver === '/tmp/Second.pdf' && meta.notOverToo?.join() === '/tmp/First.pdf', 'the PDFs it mustn\'t replace go with it, in its recovery copy there', JSON.stringify(meta));
+      await B.keyboard.press('Control+Shift+s');
+      await B.waitForTimeout(400);
+      await B.evaluate(() => [...document.querySelectorAll('dialog[open] button')].find((x) => /^Save/.test(x.textContent))?.click());
+      await B.waitForTimeout(1500);
+      check(B.saved?.path === null && [B.saved.keep, ...(B.saved.keepToo || [])].includes('/tmp/Second.pdf') && B.saved.keepToo?.includes('/tmp/First.pdf'), '...and Save As there replaces neither', JSON.stringify([B.saved?.keep, B.saved?.keepToo]));
       await done(A, B);
     })(),
   ]);

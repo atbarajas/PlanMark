@@ -111,6 +111,7 @@ static class Commands
                 if (b["dirty"] != null) f["dirty"] = B(b, "dirty");
                 if (b["stamp"] is JsonObject st) f["stamp"] = st.DeepClone();
                 if (b["notAllowed"] is JsonArray no) f["notAllowed"] = no.DeepClone(); // (what its signature doesn't allow)
+                if (b["notOver"] is JsonArray off) f["notOver"] = off.DeepClone(); // (the files it mustn't be saved over)
                 if (target != null)
                 {
                     // Answered once it's open there, or couldn't be: until then the page keeps it.
@@ -158,11 +159,12 @@ static class Commands
                 if (to == null) return null;
                 // keep: the signed PDF this is a copy of, which mustn't be replaced by it (also picked by another
                 // way to the same file: a short name, a link, a mapped drive).
-                var same = PathRules.SameFile(to, S(b, "keep"));
-                if (same == PathRules.Same.Unsure)
-                    throw new HostError($"PlanMark can't tell if “{Path.GetFileName(to)}” is the PDF this copy was made from, so it wasn't replaced. Give the copy another name.");
-                if (same == PathRules.Same.Yes)
+                // keepToo: others it came from before that one.
+                var same = new[] { S(b, "keep") }.Concat((b["keepToo"] as JsonArray ?? new JsonArray()).Select(x => (string)x)).Select(x => PathRules.SameFile(to, x)).ToList();
+                if (same.Contains(PathRules.Same.Yes))
                     throw new HostError($"“{Path.GetFileName(to)}” is the signed PDF itself, so the copy wasn't saved over it. Give the copy another name.");
+                if (same.Contains(PathRules.Same.Unsure))
+                    throw new HostError($"PlanMark can't tell if “{Path.GetFileName(to)}” is the PDF this copy was made from, so it wasn't replaced. Give the copy another name.");
                 app.Recents.Add(to);
                 return Write(app, data, to);
             }
@@ -405,6 +407,30 @@ static class Commands
             case "recoveryDelete":
                 app.Files.DeleteRecovery(S(b, "id", ""));
                 return true;
+
+            case "recoveryReopen": // before recovery copies are opened again (Windows only: the Mac has no rule for network shares)
+            {
+                await Task.Yield(); // (the question is asked after the page's message has been taken in)
+                var ids = (b["ids"] as JsonArray ?? new JsonArray()).Select(x => x is JsonValue v && v.TryGetValue<string>(out var s) ? s : "");
+                var no = await app.Files.Reopen(ids, q =>
+                {
+                    // Asked here, by the app, not by the page. Everything a yes allows is named.
+                    var one = q.Files.Count == 1;
+                    var yes = new TaskDialogButton("Save Back There");
+                    var ask = new TaskDialogPage
+                    {
+                        Caption = q.Parts > 1 ? $"PlanMark ({q.Part} of {q.Parts})" : "PlanMark", SizeToContent = true,
+                        Heading = one ? "Save the recovered PDF back where it was?" : "Save the recovered PDFs back where they were?",
+                        Text = $"PlanMark stopped while {(one ? "this PDF was" : "these PDFs were")} open:\n\n{string.Join("\n", q.Files)}\n\n"
+                            + (q.Shares.Count == 0 ? $"Save Back There lets PlanMark save {(one ? "it" : "them")} there again."
+                                : $"Save Back There lets PlanMark open and save PDFs in {(q.Shares.Count == 1 ? "this network folder" : "these network folders")} again, until you close PlanMark:\n\n{string.Join("\n", q.Shares)}")
+                            + $"\n\nNothing is saved until you choose Save. With Not There the recovered PDF{(one ? " opens" : "s open")} too, and Save asks where to put {(one ? "it" : "them")}.",
+                        Buttons = { yes, new TaskDialogButton("Not There") }, DefaultButton = yes, AllowCancel = true, // (Esc: not there)
+                    };
+                    return TaskDialog.ShowDialog(doc, ask) == yes;
+                });
+                return new JsonArray(no.Select(x => (JsonNode)x).ToArray());
+            }
 
             case "recoveryList":
                 return new JsonArray(app.Files.RecoveryList().Select(r =>
