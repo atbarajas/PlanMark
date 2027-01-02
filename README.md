@@ -2579,8 +2579,9 @@ through a folder you already share (a OneDrive or SharePoint folder synced to ea
 - **Changes that didn't get there in time** (you were offline, or had PlanMark closed, when the host
   finished): PlanMark keeps them on your computer for two months. Open the saved PDF and a bar at the top says
   how many are missing: **Add** puts them in as one step of Undo, and Save keeps them; **Not now** asks again
-  the next time; **Leave out…** drops them. If someone changed the same markup later, theirs stays. For a
-  session in OneDrive, get the saved PDF from the host, open it, and choose **Add to this PDF** on the session
+  the next time; **Leave out…** drops them. If someone changed the same markup later in the
+  session, theirs stays. If a markup may have been moved, changed or deleted in the PDF since, PlanMark asks
+  before it puts yours in its place. For a session in OneDrive, get the saved PDF from the host, open it, and choose **Add to this PDF** on the session
   in the Sessions panel.
 - **If the end can't be written** (the host is offline), the host is asked: stay in the session, and
   nobody has been told it ended; or end it anyway, and PlanMark keeps trying to tell the others, the next

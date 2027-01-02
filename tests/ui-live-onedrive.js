@@ -3,7 +3,7 @@
 // request without an answer, refuse it, or do it and lose the answer. Two browsers stand in for two
 // computers. Real computers, sign-ins and networks are tried by hand.
 // Run with `python3 serve.py` going, then: node tests/ui-live-onedrive.js. Exits 1 on a failure.
-// (one part alone, so parts can run side by side: node tests/ui-live-onedrive.js changes | hosthung | guesthung | offline | lost | force | vanish | carryon | switch | outage | endlater | former | newhost | unsentpic | unsentline | displaced | displacedback | invited | sheets | slowdown | slowend | cancelend | slowfinish1 | slowfinish2 | leftlong | gaveup | gaveupslow | lateend1 | lateend2 | savedcopy | editend | editleave | editlost | edittwice | editafter | nofolder | leftcloud | leftpic)
+// (one part alone, so parts can run side by side: node tests/ui-live-onedrive.js changes | hosthung | guesthung | offline | lost | force | vanish | carryon | switch | outage | endlater | former | newhost | unsentpic | unsentline | displaced | displacedback | invited | sheets | slowdown | slowend | cancelend | slowfinish1 | slowfinish2 | leftlong | gaveup | gaveupslow | lateend1 | lateend2 | savedcopy | editend | editleave | editlost | edittwice | editafter | nofolder | leftcloud | leftpic | lefttry)
 const { chromium } = require('playwright');
 const fs = require('fs');
 const path = require('path');
@@ -888,6 +888,26 @@ const until = async (fn, ms = 15000) => { for (const t = Date.now(); Date.now() 
       await cmd('B', 'save');
       await until(() => page.B.evaluate(() => !window.planmark.state.dirty));
       check(same(await saved(), ['g1', 'g2']) && !/didn't get there/.test(await text('B', '#ssHome')), 'saved, and no longer kept', await text('B', '#ssHome'));
+    });
+    await part('lefttry', async () => {
+      faults = [{ who: 'B', method: 'PUT', path: JOURNAL, how: 'offline' }];
+      await add('B', 'g1');
+      await wait(1000);
+      await page.B.goto('about:blank');
+      await endNow();
+      check(await until(async () => !(await live('A')) && await ended(), 60000), 'the host finishes it without them');
+      faults = [{ who: 'B', method: 'GET', path: JOURNAL, how: 503 }];
+      await start('B', { fresh: false });
+      await sessionsPanel('B');
+      check(await until(async () => /Can't tell yet whether everything of yours got there/.test(await text('B', '#ssHome')), 60000), 'the record can\'t be read: said', await text('B', '#ssHome'));
+      faults = [];
+      await page.B.click('#ssHome [data-s="again"]');
+      check(await until(async () => /One of your changes didn't get there in time/.test(await text('B', '#ssHome'))), 'looked at again: it\'s found', await text('B', '#ssHome'));
+      await open('B', PDF);
+      await page.B.click('#ssHome [data-s="left"]');
+      await until(() => page.B.locator('#liveLeft').isVisible());
+      await page.B.click('#lvLeftAdd');
+      check(await has('B', 'g1') === 1, 'and can be put in');
     });
     await part('leftpic', async () => { // (the change got there, its picture never did)
       faults = [{ who: 'B', method: 'PUT', path: /\/pic-/, how: 'offline' }];
