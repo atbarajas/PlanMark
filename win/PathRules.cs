@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace PlanMark;
 
@@ -16,12 +17,14 @@ namespace PlanMark;
 //    before anything touches the path (Windows would sign in to any server named);
 //  • a file or folder the user picked (Open and Save dialogs, Explorer, dropped files, Open Recent,
 //    folder pickers) is always fine, and so is anything in a folder they picked; a folder to list must
-//    be one they picked (folders picked are remembered, as a batch job's or the Search folder is).
+//    be one they picked (folders picked are remembered, as a batch job's or the Search folder is);
+//  • a file with a recovery copy is remembered with the copy, so it can be saved after a restart.
 static class PathRules
 {
     static readonly HashSet<string> picked = new(StringComparer.OrdinalIgnoreCase);
     static readonly HashSet<string> pickedFolders = new(StringComparer.OrdinalIgnoreCase);
     static readonly HashSet<string> shares = new(StringComparer.OrdinalIgnoreCase); // \\server\share the user picked on
+    static readonly Dictionary<string, string> realPlace = new(StringComparer.OrdinalIgnoreCase); // a picked file's real place, by the path as picked
     static readonly object gate = new();
     static readonly List<string> recentFolders = new(); // picked folders, newest first (as saved)
     static bool loaded;
@@ -211,7 +214,7 @@ static class PathRules
             // junction) and its real place: either one passes as the user's choice.
             var forms = new[] { Path.TrimEndingDirectorySeparator(asked), real }.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             foreach (var f in forms) picked.Add(f);
-            if (!folder) return;
+            if (!folder) { realPlace[forms[0]] = real; return; }
             foreach (var f in forms)
             {
                 pickedFolders.Add(f);
@@ -221,6 +224,48 @@ static class PathRules
             }
             if (recentFolders.Count > 50) recentFolders.RemoveRange(50, recentFolders.Count - 50);
             try { Directory.CreateDirectory(Paths.Roaming); File.WriteAllText(FoldersFile, JsonSerializer.Serialize(recentFolders)); } catch { }
+        }
+    }
+
+    // A recovery copy's note of what the user picked, for after a restart: the file it's of is theirs to
+    // save then too (see AllowAgain). The app writes it, never the page, and only for a file picked since the
+    // start, or on a share something was picked on. From what's remembered: nothing on disk or the network is
+    // touched, so a server that's gone can't hold up the copy. Null if there's nothing to note.
+    public static JsonObject PickedNote(string path)
+    {
+        var f = Form(path);
+        if (f == null) return null;
+        var files = new List<string>();
+        var on = new List<string>();
+        lock (gate)
+        {
+            Load();
+            if (picked.Contains(f)) files.Add(f);
+            if (files.Count > 0 && realPlace.TryGetValue(f, out var real) && !files.Contains(real, StringComparer.OrdinalIgnoreCase)) files.Add(real);
+            foreach (var x in files.Append(f))
+                if (ShareOf(x) is string sh && shares.Contains(sh) && !on.Contains(sh, StringComparer.OrdinalIgnoreCase)) on.Add(sh);
+        }
+        if (files.Count == 0 && on.Count == 0) return null;
+        return new JsonObject
+        {
+            ["files"] = new JsonArray(files.Select(x => (JsonNode)x).ToArray()),
+            ["shares"] = new JsonArray(on.Select(x => (JsonNode)x).ToArray()),
+        };
+    }
+
+    // The copy is offered after a restart: what its note says was picked counts as picked again. (Nothing is
+    // touched here either: each path is judged by its real place when it's used, as always.)
+    public static void AllowAgain(JsonObject note)
+    {
+        static List<string> Strings(JsonNode n) => n is JsonArray a ? a.Select(x => x is JsonValue v && v.TryGetValue<string>(out var t) ? t : null).Where(x => x != null).ToList() : new();
+        var files = Strings(note?["files"]).Select(Form).Where(f => f != null).ToList();
+        var on = Strings(note?["shares"]).Where(x => string.Equals(ShareOf(x), x, StringComparison.OrdinalIgnoreCase)).ToList();
+        lock (gate)
+        {
+            Load();
+            foreach (var f in files) picked.Add(f);
+            if (files.Count > 0) realPlace[files[0]] = files[^1];
+            foreach (var sh in on) shares.Add(sh);
         }
     }
 

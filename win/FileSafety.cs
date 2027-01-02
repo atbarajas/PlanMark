@@ -156,6 +156,9 @@ sealed class FileSafety
         if (id.Length == 0) return Task.CompletedTask;
         recoveryIds.Add(id); // (now: quitting while it's being written still deletes it)
         meta["pid"] = Environment.ProcessId; // whose copy it is: another PlanMark that's still running isn't "crashed"
+        // What the user picked, kept for after a restart. Only the app says so: the page's own word isn't taken.
+        meta.Remove("picked");
+        if (meta["path"] is JsonValue at && at.TryGetValue<string>(out var file) && PathRules.PickedNote(file) is JsonObject note) meta["picked"] = note;
         var json = Encoding.UTF8.GetBytes(meta.ToJsonString());
         return Queue(() =>
         {
@@ -240,6 +243,8 @@ sealed class FileSafety
                     // A copy belonging to a PlanMark that's still running (not this one) isn't offered.
                     var pid = (int?)meta["pid"] ?? 0;
                     if (pid != 0 && pid != Environment.ProcessId && Alive(pid)) continue;
+                    PathRules.AllowAgain(meta["picked"] as JsonObject); // (its file can be saved again, also on a network share)
+                    meta.Remove("picked");
                     list.Add(new(id, pdf, meta));
                 }
             }
