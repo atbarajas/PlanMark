@@ -384,6 +384,57 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
     check(await t.saves() === n + 1 && /don't allow filling in its form/.test(await t.p.locator('#pwDlg').innerText()) && await t.p.locator('#pwDlg[open]').count() === 1, 'only page changes allowed: with a field filled in, saving asks for the permissions password', JSON.stringify(t.said));
     await t.p.close();
   }
+  // Words still being typed in a form field (the cursor is in it): saving takes them along, and closing asks.
+  {
+    const t = await start('certify2');
+    const field = t.p.locator('.formlayer input[title="Inspector"]').first();
+    const at = () => t.p.evaluate(() => ({ dirty: window.planmark.state.dirty, typing: document.activeElement?.title === 'Inspector', tabs: document.querySelectorAll('#tabbar [data-sid]').length }));
+    const command = (name) => t.p.evaluate((name) => window.planmarkHost.command(name), name); // (a choice from the app's menu: the cursor stays in the field)
+    await field.click();
+    await t.p.keyboard.type('Typed');
+    let now = await at();
+    check(now.dirty && now.typing, 'typing in a form field: the PDF counts as changed at once', JSON.stringify(now));
+    await command('save');
+    await t.p.waitForTimeout(1500);
+    now = await at();
+    check((await t.look(await t.last())).filled === 'Typed' && !now.dirty && now.typing, 'saved while typing: the words are in the file, and the field keeps the cursor', JSON.stringify([now, t.said]));
+    await t.p.keyboard.type(' more');
+    await command('save');
+    await t.p.waitForTimeout(1500);
+    check((await t.look(await t.last())).filled === 'Typed more', 'typed on and saved again: all of it is in the file');
+    await t.p.evaluate(() => document.activeElement.blur());
+    await t.p.waitForTimeout(300);
+    now = await at();
+    check(!now.dirty, 'leaving the field afterwards changes nothing more', JSON.stringify(now));
+    // Typed back to what the field said at first: there's no 'change' to go by then.
+    await field.click();
+    await t.p.keyboard.press('End');
+    await t.p.keyboard.type('!');
+    await command('save');
+    await t.p.waitForTimeout(1500);
+    await t.p.keyboard.press('Backspace');
+    await t.p.evaluate(() => document.activeElement.blur());
+    await t.p.waitForTimeout(300);
+    check((await at()).dirty, 'typed back after a save: counts as changed');
+    await t.save();
+    check((await t.look(await t.last())).filled === 'Typed more', 'typed back after a save, and saved: the file says so too');
+    // A recovery copy made meanwhile has the words as well.
+    await field.click();
+    await t.p.keyboard.type('Kept ');
+    await t.p.evaluate(() => { window.__copy = null; });
+    await t.p.waitForFunction(() => window.__copy, null, { timeout: 30000 }).catch(() => {});
+    const copy = await t.p.evaluate(() => window.__copy?.data);
+    now = await at();
+    check(!!copy && /Kept/.test((await t.look(Buffer.from(copy, 'base64'))).filled) && now.typing, 'a recovery copy made while typing has the words, and the field keeps the cursor', JSON.stringify([!!copy, now]));
+    // Closing the tab asks, as for any change; kept open, nothing typed is lost.
+    await t.p.keyboard.type('again ');
+    await t.p.evaluate(() => { window.__asks = []; window.confirm = (s) => { window.__asks.push(s); return false; }; });
+    await command('closeTab');
+    await t.p.waitForTimeout(500);
+    const asks = await t.p.evaluate(() => window.__asks);
+    check(asks.length === 1 && /unsaved changes/.test(asks[0]) && /again/.test(await field.inputValue()), 'closing the tab while typing asks first', JSON.stringify([asks, await at()]));
+    await t.p.close();
+  }
   await b.close();
   console.log(failed ? `${failed} failed` : 'all passed');
   process.exit(failed ? 1 : 0);

@@ -16392,6 +16392,7 @@ function trimRunsEnd(runs) {
 }
 
 function finishEdit() {
+  keepTyped(); // (a form field being typed in)
   if (!state.editing) { $('#tfmt').hidden = true; putAwayStrayEditors(); return; }
   // Another document's note (split view: the other side's refit or page sync runs with that document
   // in front for a moment): it's finished in its own document, not looked for in this one.
@@ -30432,6 +30433,13 @@ function renderFormLayer(pv) {
 
 function setFormValue(pv, key, el) {
   begin();
+  putFormValue(pv, key, el);
+  commit();
+  for (const p of state.pages) { p.formKey = ''; renderFormLayer(p); }
+  renderTable();
+}
+function putFormValue(pv, key, el) {
+  if (isTypingField(el)) typedKept.set(el, el.value);
   if (key.startsWith('w:')) {
     const w = pv.widgets[+key.slice(2)];
     if (w.kind === 'checkbox') state.formValues[w.name] = el.checked ? w.on : '';
@@ -30446,10 +30454,29 @@ function setFormValue(pv, key, el) {
     } else if (it.ftype === 'checkbox') { if (el.checked) it.value = true; else delete it.value; }
     else if (el.value) it.value = el.value; else delete it.value;
   }
-  commit();
-  for (const p of state.pages) { p.formKey = ''; renderFormLayer(p); }
-  renderTable();
 }
+
+// What's being typed in a form field goes into the document when the field is left ('change'). Saving, signing,
+// printing, closing or a recovery copy doesn't wait for that: it goes in first (see finishEdit), and the field
+// keeps the cursor. Until then the document counts as changed, so closing or quitting asks.
+const typedKept = new WeakMap(); // field → what it said when its words last went in
+const isTypingField = (el) => !!el?.matches?.('.formlayer textarea[data-key], .formlayer input[data-key]:not([type=checkbox]):not([type=radio])');
+const typedNew = (el) => isTypingField(el) && el.value !== (typedKept.get(el) ?? el.defaultValue);
+function keepTyped(el = document.activeElement) {
+  if (!typedNew(el)) return;
+  const pv = state.pages.find((p) => p.formEl?.contains(el)); // (only this document's own fields)
+  if (!pv) return;
+  if (!pending) { setFormValue(pv, el.dataset.key, el); return; }
+  putFormValue(pv, el.dataset.key, el); // (another edit's step is open: the words are part of it)
+  markDirty();
+}
+onViewers('input', (e) => {
+  if (!typedNew(e.target) || !state.pages.some((p) => p.formEl?.contains(e.target))) return;
+  if (!state.dirty) { markDirty(); return; }
+  state.editSeq = (state.editSeq || 0) + 1; // (a save under way doesn't have this yet)
+  state.lastEditAt = Date.now();
+});
+onViewers('focusout', (e) => keepTyped(e.target)); // (typed back to what it was: no 'change' then)
 
 // Signed, or not open for signing: locked, or already signed by hand (ink in the page, not a digital signature).
 const sigSigned = (name) => !!state.sigs?.some((g) => g.name === name && (g.signed || g.locked || g.inked));
@@ -37959,6 +37986,7 @@ function settleView() {
 }
 // Ends anything in progress (typing, drawing, aligning) before leaving a document.
 function quiesce() {
+  if (document.activeElement?.closest('.formlayer')) document.activeElement.blur(); // (its words go into this document, not the next one)
   settleView();
   endFlows();
   clearTextSel();
@@ -42022,6 +42050,7 @@ async function makeRecoveryCopy(s, latest) {
     for (const until = Date.now() + COPY.gap; midStroke() && Date.now() < until;) await sleep(50);
     await takeJob; // (other apps' markups being taken out of the PDF just now)
     if (!wanted() || jobUnderWay(s)) return; // (the next round looks again)
+    if (s === active && !pending) keepTyped();
     const now = docOf(s);
     const seq = now.editSeq;
     const at = Date.now();
@@ -43298,6 +43327,7 @@ async function saveFront(saveAs, set) {
       : 'Project drawings save themselves: your markups go to the project as you make them. (Save As keeps a copy of your own.)';
     return false;
   }
+  keepTyped(); // (before what the save changes is looked at)
   if (state.live && !state.live.host && !saveAs) { $('#hint').textContent = `In a live session ${state.live.info.host} saves the PDF: your changes are already in the session. (Save As makes your own copy.)`; return false; }
   // What the save changes: markups need the author's leave to annotate; a form filled in, only to fill forms; its
   // pages by themselves, only to change those.
