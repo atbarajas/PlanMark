@@ -384,6 +384,25 @@ static class PathRules
         return Judge(f, write, folder) && (string.Equals(f, form, StringComparison.OrdinalIgnoreCase) || Judge(form, write, folder) || SameMapped(form, f)) ? form : null;
     }
 
+    // Why there's nothing to say about a file the page names (fileInfo's null): "refused", it may not be looked at
+    // (a share nothing was picked on since PlanMark started, say); else what Look says.
+    public static string Why(string path)
+    {
+        if (Allowed(path) is string p) return Look(p);
+        if (Form(path) is string form && ShareOk(form)) try { Real(form); } catch { return "unreachable"; } // (it couldn't be told where it leads)
+        return "refused";
+    }
+
+    // "there"; "missing", for sure: the disk or share answers, and the file isn't on it; or "unreachable" (a server or
+    // drive that's off, or a folder Windows doesn't let this user look in). Only for a path that's allowed.
+    public static string Look(string path)
+    {
+        try { File.GetAttributes(path); return "there"; }
+        catch (FileNotFoundException) { return "missing"; }
+        catch (DirectoryNotFoundException) { return Directory.Exists(Path.GetPathRoot(path)) ? "missing" : "unreachable"; }
+        catch { return "unreachable"; }
+    }
+
     // (the temporary folder by its real name: Windows often gives it with short names, ALICE~1)
     static string movedDir;
     static string MovedDir => movedDir ??= (Real(Path.Combine(Path.GetTempPath(), "PlanMark Moved")) ?? Path.Combine(Path.GetTempPath(), "PlanMark Moved"));

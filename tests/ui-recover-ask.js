@@ -17,7 +17,8 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
     p.on('pageerror', (e) => { console.log('page error:', e.message); failed++; });
     const read = [];
     const said = [];
-    p.on('dialog', (d) => { said.push(d.message()); return d.accept(); });
+    const t = { no: false };
+    p.on('dialog', (d) => { said.push(d.message()); return t.no ? d.dismiss() : d.accept(); });
     await p.addInitScript(([win, fails, no, disk, before, first]) => {
       if (win) window.PLANMARK_WIN = true;
       window.__asked = [];
@@ -27,6 +28,7 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
         postMessage: async (m) => {
           if (m.cmd === 'recoveryList') return ['one', 'two'].map((id) => ({ id, token: id, name: `${id}.pdf`, path: `\\\\server\\jobs\\${id}.pdf`, savedAt: Date.now(), stamp: { mtime: 1, size: 1 }, ...(before && id === 'two' ? { path: null, stamp: null, notOver: '\\\\server\\jobs\\two.pdf' } : {}), ...(first && id === 'two' ? typeof first === 'string' ? { notOver: first } : first : {}) }));
           if (m.cmd === 'fileInfo') return window.__disk === 'unknown' ? undefined : window.__disk; // (null: as Windows answers for a place that isn't allowed, or a file that's gone)
+          if (m.cmd === 'fileWhy') return window.__why;
           if (m.cmd === 'recoverySave') { (window.__copies ||= []).push(m.meta); return true; }
           if (m.cmd === 'save') { window.__saves.push(m.path ? 'there' : 'picked'); window.__keep = m.keep; window.__keepToo = m.keepToo; if (window.__same) throw new Error('“two.pdf” is the signed PDF itself, so the copy wasn\'t saved over it. Give the copy another name.'); return { name: 'copy.pdf', path: 'C:\\jobs\\copy.pdf' }; }
           if (m.cmd !== 'recoveryReopen') return undefined;
@@ -40,7 +42,7 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
     await p.route('**/__file/*', (route) => { read.push(route.request().url().split('/').pop()); return route.fulfill({ body: PDF }); });
     await p.goto('http://127.0.0.1:8765/index.html');
     await p.waitForSelector('#recoverDlg[open]');
-    return { p, read, said, asked: () => p.evaluate(() => window.__asked.join(' | ')), tabs: () => p.$$eval('#tabbar .tab', (l) => l.map((x) => x.textContent.trim()).filter((x) => /one|two/.test(x)).length) };
+    return Object.assign(t, { p, read, said, asked: () => p.evaluate(() => window.__asked.join(' | ')), tabs: () => p.$$eval('#tabbar .tab', (l) => l.map((x) => x.textContent.trim()).filter((x) => /one|two/.test(x)).length) });
   }
   const opened = (t) => t.p.waitForFunction(() => /Recovered/.test(document.querySelector('#hint').textContent));
 
@@ -80,6 +82,18 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
       await t.p.click('#tabbar .tab:has-text("one")');
       await t.p.waitForTimeout(500);
       check(await save(t, 1) === 'there' && t.said.some((x) => /no longer where/.test(x)), 'one that\'s really gone is still said to be');
+      // Out of reach isn't gone: it's said as it is, and Save doesn't write there.
+      for (const [why, words] of [['unreachable', /can't reach “copy.pdf” just now/], ['there', /can't reach “copy.pdf” just now/], ['refused', /its folder has to be chosen again/]]) {
+        t.said.length = 0;
+        await t.p.evaluate((w) => { window.__why = w; window.__saves = []; }, why);
+        check(await save(t, 0) === 'picked' && t.said.length === 1 && words.test(t.said[0]) && !/no longer where/.test(t.said[0]), `${why}: said as it is, and saved as another file`, t.said.join(' | '));
+      }
+      t.said.length = 0;
+      t.no = true;
+      await t.p.evaluate(() => { window.__why = 'unreachable'; window.__saves = []; });
+      await t.p.keyboard.press('Control+s');
+      await t.p.waitForTimeout(1000);
+      check(t.said.length === 1 && await t.p.evaluate(() => !window.__saves.length), 'unreachable, and Cancel: nothing is saved', t.said.join(' | '));
     }
     await t.p.context().close();
   }

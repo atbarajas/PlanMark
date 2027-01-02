@@ -42365,6 +42365,11 @@ async function diskStamp(path) {
   if (!path) return undefined;
   try { return await setHost({ cmd: 'fileInfo', path }); } catch { return undefined; }
 }
+// Why diskStamp says null: 'missing' (gone for sure), 'unreachable' (its server or drive is off, or the folder can't be
+// looked in), 'refused' (Windows: a network folder nothing was picked in since PlanMark started) or 'there' (by now).
+async function diskWhy(path) {
+  try { return await setHost({ cmd: 'fileWhy', path }) || 'missing'; } catch { return 'missing'; }
+}
 const sameStamp = (a, b) => !a || !b || (a.mtime === b.mtime && a.size === b.size);
 const fmtWhen = (ms) => new Date(ms).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 
@@ -42397,6 +42402,11 @@ async function checkDiskBeforeSave(path) {
   if (now === undefined) return 'save';
   if (active.brought && now && !state.fileStamp) state.overwriteStamp = now; // (looked at just now, and not signed: only that version is replaced)
   if (now === null) {
+    const why = await diskWhy(path);
+    if (why !== 'missing') {
+      return confirm(`${why === 'refused' ? `PlanMark can't save “${baseName(path)}” back where it was: after a restart, its folder has to be chosen again first.`
+        : `PlanMark can't reach “${baseName(path)}” just now. Its network folder or drive may be off, or you may not be allowed in there.`} Your changes are still open here.\n\nOK: save them as another file. Cancel: don't save${why === 'refused' ? '' : ' (try again later)'}.`) ? 'copy' : 'cancel';
+    }
     return confirm(`“${baseName(path)}” is no longer where it was opened from (it may have been moved, renamed or deleted, for example by OneDrive).\n\nOK: save it there again. Cancel: don't save.`) ? 'save' : 'cancel';
   }
   if (sameStamp(state.fileStamp, now)) return 'save';

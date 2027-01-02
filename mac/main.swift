@@ -937,6 +937,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
             if u.pathExtension.lowercased() == "xlsx" { st["excelOpen"] = FileAccess.excelHasOpen(u) }
             replyHandler(st, nil)
 
+        case "fileWhy": // fileInfo had nothing to say: "missing", "unreachable", "refused" (or "there", by now)
+            guard let u = FileAccess.allowed(body["path"] as? String ?? "") else { return replyHandler("refused", nil) }
+            replyHandler(FileSafety.look(u), nil)
+
         case "sessionIO": // live sessions: list, read, append or write files in a "<file>.planmark-session" folder
             let path = body["path"] as? String ?? ""
             // The path's real place (no "..", symlinks followed) must be in a "<file>.planmark-session"
@@ -2376,11 +2380,24 @@ final class FileSafety {
         guard let a = try? FileManager.default.attributesOfItem(atPath: url.path), let d = a[.modificationDate] as? Date else { return nil }
         return ["mtime": (d.timeIntervalSince1970 * 1000).rounded(), "size": (a[.size] as? NSNumber)?.intValue ?? 0]
     }
+    /// "there"; "missing", for sure: its disk answers, and the file isn't on it; or "unreachable" (a server or drive
+    /// that's off, or a folder this user may not look in).
+    static func look(_ url: URL) -> String {
+        do { _ = try FileManager.default.attributesOfItem(atPath: url.path); return "there" } catch let e as CocoaError where e.code == .fileReadNoSuchFile || e.code == .fileNoSuchFile {
+            // (a disk or server that was let go takes its folder in /Volumes with it)
+            let parts = url.pathComponents
+            return parts.count > 2 && parts[1] == "Volumes" && !FileManager.default.fileExists(atPath: "/Volumes/\(parts[2])") ? "unreachable" : "missing"
+        } catch { return "unreachable" }
+    }
+
     // Why the file can't be written over, if it isn't the version the page expects to replace any more
-    // (nil: it is, or the page didn't say which).
+    // (nil: it is, or the page didn't say which), or can't be looked at just now. One that's gone for sure is written anew.
     static func changed(_ url: URL, since expect: Any?) -> String? {
-        guard let ex = expect as? [String: Any], let mt = (ex["mtime"] as? NSNumber)?.doubleValue, let sz = (ex["size"] as? NSNumber)?.doubleValue,
-              let now = stamp(url), let nm = (now["mtime"] as? NSNumber)?.doubleValue, let ns = (now["size"] as? NSNumber)?.doubleValue,
+        guard let ex = expect as? [String: Any], let mt = (ex["mtime"] as? NSNumber)?.doubleValue, let sz = (ex["size"] as? NSNumber)?.doubleValue else { return nil }
+        guard let now = stamp(url) else {
+            return look(url) == "missing" ? nil : "PlanMark can't check “\(url.lastPathComponent)” just now, so nothing was written: its folder or drive may be out of reach. Save again in a moment, or use Save As."
+        }
+        guard let nm = (now["mtime"] as? NSNumber)?.doubleValue, let ns = (now["size"] as? NSNumber)?.doubleValue,
               abs(nm - mt) > 1 || ns != sz else { return nil }
         let what = "“\(url.lastPathComponent)” was changed on disk just now"
         if url.pathExtension.lowercased() == "xlsx" { return what + "." } // (a linked workbook: the page reads it again first)

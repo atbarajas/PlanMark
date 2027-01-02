@@ -30,12 +30,18 @@ sealed class FileSafety
     }
 
     // Refuses to write over a file that isn't the version the page expects to replace any more (nothing to
-    // compare if the page didn't say which).
+    // compare if the page didn't say which), or that can't be looked at just now. One that's gone for sure is written anew.
     public static void CheckUnchanged(string path, JsonNode expect)
     {
-        if (expect is not JsonObject ex || Stamp(path) is not Dictionary<string, object> now) return;
+        if (expect is not JsonObject ex) return;
         var mt = (double?)ex["mtime"]; var sz = (double?)ex["size"];
-        if (mt == null || sz == null || (Math.Abs(Convert.ToDouble(now["mtime"]) - mt.Value) <= 1 && Convert.ToDouble(now["size"]) == sz.Value)) return;
+        if (mt == null || sz == null) return;
+        if (Stamp(path) is not Dictionary<string, object> now)
+        {
+            if (PathRules.Look(path) == "missing") return;
+            throw new HostError($"PlanMark can't check \"{Path.GetFileName(path)}\" just now, so nothing was written: its folder or drive may be out of reach. Save again in a moment, or use Save As.");
+        }
+        if (Math.Abs(Convert.ToDouble(now["mtime"]) - mt.Value) <= 1 && Convert.ToDouble(now["size"]) == sz.Value) return;
         var what = $"\"{Path.GetFileName(path)}\" was changed on disk just now";
         if (string.Equals(Path.GetExtension(path), ".xlsx", StringComparison.OrdinalIgnoreCase)) throw new HostError(what + "."); // (a linked workbook: the page reads it again first)
         throw new HostError(what + " (by a coworker or OneDrive), so nothing was written. Save again to choose what to do.");

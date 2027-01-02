@@ -175,6 +175,8 @@ def host_command(msg):
     if cmd == 'fileInfo':
         p = inside(msg['path'])
         return stamp(p) if os.path.isfile(p) else None
+    if cmd == 'fileWhy':  # (fileInfo had nothing to say)
+        return 'there' if os.path.isfile(inside(msg['path'])) else 'missing'
     if cmd == 'recoverySave':
         os.makedirs(RECOVERY, exist_ok=True)
         rid = ''.join(c for c in msg['id'] if c.isalnum() or c in '-_')

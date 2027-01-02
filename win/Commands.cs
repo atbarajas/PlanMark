@@ -259,6 +259,9 @@ static class Commands
                 return J(st);
             }
 
+            case "fileWhy": // fileInfo had nothing to say: "missing", "unreachable", "refused" (or "there", by now)
+                return PathRules.Why(S(b, "path", ""));
+
             case "sessionIO": // live sessions: list, read, append or write files in a "<file>.planmark-session" folder
             {
                 var op = S(b, "op", "");
@@ -636,9 +639,10 @@ static class Commands
                 f.Write(data, 0, data.Length);
                 f.Flush(true); // on the disk before it replaces the old file
             }
+            try { FileSafety.CheckUnchanged(path, expect); }
+            catch { try { File.Delete(tmp); } catch { } throw; } // (the file itself wasn't touched)
             try
             {
-                FileSafety.CheckUnchanged(path, expect);
                 if (File.Exists(path))
                 {
                     try { File.Replace(tmp, path, null, true); }
