@@ -382,6 +382,7 @@ final class DocWindow {
     var ready = false
     var dirty = false
     var opens: [[String: Any]] = [] // documents to open once the page is ready (a tab dragged out)
+    var moves: [String: (Bool) -> Void] = [:] // tabs on their way here: told whether this window opened them
     var checks: [String: Bool] = [:] // menu commands shown with a check mark (Sync Split View, …)
     var wheelPad: Bool? // what this page was last told about the scrolling device (nil: not told yet)
     init(window: NSWindow, web: WKWebView) {
@@ -566,9 +567,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
     // Opens a document handed over from another window (a dragged tab) in window `d`.
     private func deliver(_ f: [String: Any], to d: DocWindow) {
         guard d.ready else { d.opens.append(f); return }
-        d.web.callAsyncJavaScript("await planmarkHost.open(f)", arguments: ["f": f], in: nil, in: .page) { _ in
-            if let t = f["temp"] as? String { try? FileManager.default.removeItem(atPath: t) }
+        d.web.callAsyncJavaScript("return await planmarkHost.open(f)", arguments: ["f": f], in: nil, in: .page) { [weak self] r in
+            self?.handedOver(f, to: d, opened: (try? r.get()) as? Bool ?? false)
         }
+    }
+
+    // The window it came from keeps the document until it hears that it's open here.
+    private func handedOver(_ f: [String: Any], to d: DocWindow, opened: Bool) {
+        if let t = f["temp"] as? String { try? FileManager.default.removeItem(atPath: t) }
+        if let id = f["move"] as? String, let done = d.moves.removeValue(forKey: id) { done(opened) }
     }
 
     // The PlanMark window (other than `from`) under a screen point given with a top-left origin, as
@@ -594,6 +601,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
     private func closeDoc(_ d: DocWindow) {
         docs.removeAll { $0 === d }
         if lastKey === d { lastKey = docs.first }
+        // (tabs moved here that it hadn't opened yet stay where they came from)
+        d.opens.forEach { handedOver($0, to: d, opened: false) }
+        d.opens = []
+        let moves = d.moves.values
+        d.moves = [:]
+        moves.forEach { $0(false) }
         d.web.configuration.userContentController.removeAllScriptMessageHandlers()
         d.window.close()
     }
@@ -726,15 +739,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
             }
             if let d = body["dirty"] as? Bool { f["dirty"] = d }
             if let st = body["stamp"] as? [String: Any] { f["stamp"] = st }
+            if let no = body["notAllowed"] as? [String] { f["notAllowed"] = no } // (what its signature doesn't allow)
+            // Answered once it's open there, or couldn't be: until then the page keeps it.
+            let move = UUID().uuidString
+            f["move"] = move
             if let target {
+                target.moves[move] = { replyHandler($0 ? "moved" : "stayed", nil) }
                 deliver(f, to: target)
                 target.window.makeKeyAndOrderFront(nil)
-                replyHandler("moved", nil)
             } else {
                 var point: NSPoint?
                 if let x = body["x"] as? Double, let y = body["y"] as? Double { point = NSPoint(x: x, y: y) }
-                makeDoc(at: point).opens.append(f)
-                replyHandler("new", nil)
+                let new = makeDoc(at: point)
+                new.moves[move] = { replyHandler($0 ? "new" : "stayed", nil) }
+                new.opens.append(f)
             }
 
         case "menuTools": // the Tools menu's submenus (Markup, Measure, Content…), built by the page from its toolbar
@@ -782,6 +800,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
             } else {
                 askWhereToSave(name: body["name"] as? String ?? "Untitled.pdf", type: .pdf, in: body["dir"] as? String) { url in
                     guard let url else { return replyHandler(nil, nil) }
+                    // keep: the signed PDF this is a copy of, which mustn't be replaced by it (also picked by
+                    // another way to the same file: a link, or other capitals).
+                    if let keep = body["keep"] as? String, !keep.isEmpty, FileSafety.sameFile(url, URL(fileURLWithPath: keep)) {
+                        return replyHandler(nil, "“\(url.lastPathComponent)” is the signed PDF itself, so the copy wasn't saved over it. Give the copy another name.")
+                    }
                     noteRecent(url)
                     self.write(data, to: url, replyHandler)
                 }
@@ -2335,6 +2358,15 @@ final class FileSafety {
 
     init() {
         root = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("PlanMark", isDirectory: true)
+    }
+
+    /// Whether two paths are one file on the disk, also through a link or in other capitals.
+    static func sameFile(_ a: URL, _ b: URL) -> Bool {
+        let (x, y) = (FileAccess.canon(a), FileAccess.canon(b))
+        if x.path == y.path { return true }
+        guard let i = try? x.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier,
+              let j = try? y.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier else { return false }
+        return i.isEqual(j)
     }
 
     static func stamp(_ url: URL) -> [String: Any]? {

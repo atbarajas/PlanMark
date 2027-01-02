@@ -6201,6 +6201,34 @@ test('certified for form fill-in only: filling the form writes no markup or lege
   ok(N);
 });
 
+test('certified for form fill-in only: filling the form adds no lists of PlanMark\'s, and changed ones are refused', async () => {
+  const { N, file, read, deep, build } = await olderVolumes('certify2');
+  const was = await read(file);
+  const cat = (r) => r.doc.catalog.entries().filter(([k]) => k !== N('AcroForm')).map(([k, v]) => `${k} ${v}`).sort();
+  const fill = { formValues: { Inspector: 'Filled in' } };
+  const msg = async (...a) => { try { await appendChanges(...a); return 'written'; } catch (e) { return e.message; } };
+  // Comes along by itself (how the Markups List is sorted, a set's pay items in Bluebeam's column, columns used in other PDFs): left out.
+  const quiet = { ...fill, listView: { sort: { key: 'type', dir: 1 } }, payColumn: ['1', '2'], columns: [{ id: 'c', name: 'Crew', type: 'text' }] };
+  const r = await read(await appendChanges(file, await build(file, quiet), '', { markups: false, lists: false }));
+  eq(filledIn(r), 'Filled in');
+  eq(cat(r), cat(was), 'nothing but the form');
+  eq(deep(r), deep(was), 'and the markups as they were');
+  eq(await appendChanges(file, await build(file, { ...quiet, formValues: undefined }), '', { markups: false, lists: false }) === file, true, 'only sorted: nothing to write');
+  // Work in them: refused, also when it isn't said. A copy agreed to and a recovery copy have it.
+  const changes = { PMPayItems: { payItems: [{ no: '1', desc: 'Pipe', unit: 'LF', price: 10, qty: 5 }] }, PMEstimate: { estimate: { period: '2026-12' } }, PMColumns: { columns: quiet.columns },
+    Outlines: { outline: [{ title: 'Plan', page: 0, children: [] }] }, PageLabels: { pageLabels: ['C-1'] } };
+  for (const [key, change] of Object.entries(changes)) {
+    const built = await build(file, { ...fill, ...change });
+    for (const how of [{ markups: false }, { markups: false, lists: true }]) ok(/only form fill-in and signing/.test(await msg(file, built, '', how)), `${key} ${JSON.stringify(how)}`);
+    const copy = await read(await appendChanges(file, built, '', { markups: false, lists: true, breaks: true }));
+    ok(copy.doc.catalog.has(N(key)) && filledIn(copy) === 'Filled in', `${key}: in a copy`);
+    eq(deep(copy), deep(was), `${key}: its markups as they were`);
+  }
+  // Where markups are allowed, they're saved as always.
+  const open = await olderVolumes('certify3');
+  ok((await open.read(await appendChanges(open.file, await open.build(open.file, { ...fill, ...changes.PMPayItems }), '', { markups: false }))).doc.catalog.has(N('PMPayItems')), 'markups allowed');
+});
+
 test('certified for form fill-in only: signing one of its empty fields, and time stamping, leave the markups alone', async () => {
   const { N, read, deep, build } = await olderVolumes(null);
   // (a PDF with an empty signature field, then certified)
