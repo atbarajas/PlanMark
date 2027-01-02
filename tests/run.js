@@ -16073,6 +16073,8 @@ test('messages in Windows are PlanMark\'s own windows, not headed with the page\
   ok(/cw\.ScriptDialogOpening \+= OnScriptDialog;/.test(doc), 'PlanMark shows them instead');
   for (const kind of ['Alert', 'Confirm', 'Prompt']) ok(new RegExp(`case CoreWebView2ScriptDialogKind\\.${kind}:`).test(doc), `${kind} is answered`);
   ok(doc.indexOf('AreDefaultScriptDialogsEnabled = false') < doc.indexOf('cw.Navigate('), 'before the page loads');
+  ok(/def\.Complete\(\);\s*if \(IsHandleCreated\) BeginInvoke\(TypeInPage\);/.test(doc), 'the page gets the keyboard back once it has its answer');
+  ok(/AllowCancel = true/.test(ui.slice(ui.indexOf('static bool Show('), ui.indexOf('static bool Scrolling('))), 'Esc closes one');
   const ask = ui.slice(ui.indexOf('static class Ask'));
   ok(!/Caption = (?!"PlanMark")/.test(ask) && /Caption = "PlanMark"/.test(ask), 'each headed PlanMark');
 });

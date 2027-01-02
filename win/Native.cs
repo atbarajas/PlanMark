@@ -7,6 +7,9 @@ namespace PlanMark;
 // Small pieces of Windows reached directly.
 static class Native
 {
+    [DllImport("user32.dll")]
+    public static extern IntPtr SetFocus(IntPtr window);
+
     // The final name Windows has for a folder: links followed and short names (PROGRA~1) spelled out,
     // as "C:\\…" or "\\\\server\\share\\…"; null if it can't be had.
     [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]

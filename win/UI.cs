@@ -105,7 +105,7 @@ static class Ask
     {
         if (message.Length > 2500 || message.Count(c => c == '\n') > 24) return Scrolling(owner, message, buttons.Length > 1);
         var (h, r) = Split(message);
-        var page = new TaskDialogPage { Caption = "PlanMark", Heading = h, Text = r };
+        var page = new TaskDialogPage { Caption = "PlanMark", Heading = h, Text = r, AllowCancel = true }; // (Esc and the X close it, also with only an OK)
         foreach (var b in buttons) page.Buttons.Add(b);
         return TaskDialog.ShowDialog(owner, page) == TaskDialogButton.OK;
     }

@@ -287,8 +287,20 @@ sealed class DocForm : Form
                         break;
                 }
             }
-            finally { def.Complete(); }
+            finally
+            {
+                def.Complete();
+                if (IsHandleCreated) BeginInvoke(TypeInPage);
+            }
         });
+    }
+
+    // When a message closes, Windows gives the page the keyboard back while the page still waits for its answer, and its
+    // typing boxes then take no typing. So the keyboard is taken and given once more, now that the page goes on: the
+    // window hands it to the page (its ActiveControl). Not when another window, or the page's next message, is in front.
+    void TypeInPage()
+    {
+        if (!IsDisposed && ActiveForm == this) Native.SetFocus(Handle);
     }
 
     // ---------- window ----------
