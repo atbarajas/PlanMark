@@ -1,7 +1,7 @@
 // The Sessions panel (owner, 2027-01-01): a session people come and go in until a date, with a record of what
 // everyone did, in a side panel that's easy to get back. Three browsers stand in for three people, two folders
 // for two computers' copies of the shared one, and a small copier for OneDrive.
-// Run with `python3 serve.py` going, then: node tests/ui-sessions-panel.js [panel | away | replace | past | saveas | hostcopy | been | late | unsent | lateask | replaced | undone | since | stagger]
+// Run with `python3 serve.py` going, then: node tests/ui-sessions-panel.js [panel | away | replace | past | saveas | hostcopy | been | late | unsent | lateask | replaced | undone | since | stagger | latepic | sheets | writing]
 // (one part alone, so they can run side by side). SHOT=<folder> also keeps pictures. Exits 1 on a failure.
 const { chromium } = require('playwright');
 const fs = require('fs');
@@ -436,7 +436,7 @@ function sync() { // the newer file wins, both ways
       check(await barSays('B', /one of your changes/), 'and offers it from there');
       await shot('B', 'late-panel');
       await page.B.click('#lvLeftAdd');
-      check(await has('B', 'b1') && await savePdf('B') && !/didn't get there/.test(await text('B', '#ssHome')), 'added and saved: it\'s gone from the panel');
+      check(await has('B', 'b1') && await savePdf('B') && await until(async () => !/didn't get there|Can't tell/.test(await text('B', '#ssHome'))), 'added and saved: it\'s gone from the panel');
     }
 
     if (!PART || PART === 'replaced') { // (finished, and a new session started, before I was back)
@@ -554,6 +554,91 @@ function sync() { // the newer file wins, both ways
       check(await barSays('B', /before one of your changes got there/), 'the end of the earlier one is here: it\'s offered', await text('B', '#lvLeftText'));
       await page.B.click('#lvLeftAdd');
       check(await has('B', 'b1'), 'and put in');
+    }
+
+    if (!PART || PART === 'latepic') { // (the markup goes in first, its picture only turns up later)
+      await fresh('A', 'B');
+      await begin();
+      await join('B', 'Riley');
+      await lateFrom(() => page.B.evaluate(async () => {
+        const c = document.createElement('canvas'); c.width = c.height = 40; c.getContext('2d').fillRect(0, 0, 20, 20);
+        const bytes = new Uint8Array(await (await new Promise((done) => c.toBlob(done))).arrayBuffer());
+        (await import('/src/stamps.js')).addAsset({ id: 'picbp', kind: 'png', name: 'bp', bytes });
+        window.planmark.addItemForTest({ id: 'bp', type: 'stamp', kind: 'png', asset: 'picbp', name: 'bp', page: 0, rect: [300, 300, 400, 400], opacity: 1, color: '#000000' });
+      }));
+      const pic = (k) => page[k].evaluate(async () => !!(await import('/src/stamps.js')).getAsset('picbp')?.bytes?.length);
+      const file = walk(DIR.B).find((f) => /pic-/.test(path.basename(f)));
+      const bytes = fs.readFileSync(file);
+      await caughtUp();
+      held = true; await wait(400);
+      fs.rmSync(file);
+      await again('B');
+      await barSays('B', /one of your changes/);
+      await page.B.click('#lvLeftAdd');
+      check(await has('B', 'bp') && !(await pic('B')) && await savePdf('B'), 'put in and saved, its picture not there yet');
+      fs.writeFileSync(file, bytes);
+      await again('B');
+      check(await barSays('B', /before a picture of yours got there/) && await page.B.locator('#lvLeftAdd').isVisible(), 'the picture is here now: it\'s offered', await text('B', '#lvLeftText'));
+      await page.B.click('#lvLeftAdd');
+      check(await page.B.evaluate(() => window.planmark.state.dirty) && await savePdf('B'), 'put in, there\'s something to save, and it\'s saved');
+      fs.rmSync(file);
+      await again('B'); await wait(2000);
+      check(await pic('B') && !(await bar('B').isVisible()), 'the saved PDF has the picture itself, and nothing more is offered');
+    }
+
+    if (!PART || PART === 'sheets') { // (its page was moved in the PDF after the session)
+      await fresh('A', 'B');
+      await add('A', 'm1');
+      await savePdf('A'); await samePdf(); await again('B');
+      await begin();
+      await join('B', 'Riley');
+      await change('A', 'm1', { color: '#123456' });
+      await until(async () => await color('B', 'm1') === '#123456');
+      await lateFrom(() => move('B', 'm1', [300, 100, 400, 200]));
+      await page.A.evaluate(() => document.querySelector('#btnBlank').click());
+      await page.A.selectOption('#ipWhere', 'before');
+      await page.A.click('#insDlg button[value=ok]');
+      check(await until(() => page.A.evaluate(() => window.planmark.state.pages.length === 2 && window.planmark.state.items.find((x) => x.id === 'm1').page === 1)) && await savePdf('A'), 'after finishing it, the host puts a page in front');
+      await caughtUp();
+      decline = /may have been changed or deleted in this PDF/;
+      await again('B');
+      await barSays('B', /one of your changes/);
+      await page.B.click('#lvLeftAdd');
+      check(said.B.some((t) => /Rectangle on page 1: on page 2 here/.test(t)), 'a markup that\'s on another page now is asked about', said.B.join(' | '));
+      check(await page.B.evaluate(() => window.planmark.state.items.filter((x) => x.id === 'm1').map((x) => [x.page, x.rect[0]].join()).join(' ')) === '1,100', 'and stays there, as it was');
+      decline = null;
+    }
+
+    if (!PART || PART === 'writing') { // (still being written to the record while that's being read)
+      await fresh('A', 'B');
+      await begin();
+      await join('B', 'Aaron'); // (whose journal is read before the host's)
+      await add('B', 'b0'); await add('A', 'a0');
+      await until(async () => await has('A', 'b0') && await has('B', 'a0'));
+      let shut = true; let slow = null; let release;
+      const mineIs = new Set();
+      await page.B.route('**/__host', async (route) => {
+        const m = JSON.parse(route.request().postData() || '{}');
+        if (m.cmd !== 'sessionIO') return route.continue();
+        if (m.op === 'append') { mineIs.add(path.basename(m.path)); if (shut) return route.fulfill({ status: 200, contentType: 'application/json', body: '{"error":"The folder can\'t be written."}' }); }
+        if (slow && m.op === 'read' && /\.jsonl$/.test(m.path) && !mineIs.has(path.basename(m.path))) { slow.hit = true; await slow.till; }
+        return route.continue();
+      });
+      await add('B', 'b1');
+      await wait(1000);
+      await page.B.click('#lvLeave');
+      await until(async () => !(await live('B')));
+      await finish();
+      await samePdf();
+      await until(() => info('B').ended);
+      // Opened again without closing PlanMark: my own journal is read, the host's is slow, and b1 gets written meanwhile.
+      slow = { till: new Promise((done) => { release = done; }) };
+      await page.B.evaluate(async ([url, full]) => { await window.planmark.openBytes(new Uint8Array(await (await fetch(url, { cache: 'no-store' })).arrayBuffer()), 'Plan.pdf', { path: full }, { keepBoth: true }); }, [`/${path.relative(ROOT, DIR.B)}/Plan.pdf`, path.join(DIR.B, 'Plan.pdf')]);
+      check(await until(() => slow.hit), 'the record is being read');
+      shut = false;
+      check(await until(() => walk(DIR.B).some((f) => /\.jsonl$/.test(f) && /"b1"/.test(fs.readFileSync(f, 'utf8'))), 20000) && await until(() => page.B.evaluate(() => !(localStorage.getItem('planmark.livePending') || '').includes('b1'))), 'the change gets written meanwhile');
+      release(); slow = null;
+      check(await barSays('B', /before one of your changes got there/), 'it\'s offered all the same', await text('B', '#lvLeftText'));
     }
 
     if (!PART || PART === 'been') {

@@ -1067,6 +1067,7 @@ async function openBytesNow(bytes, name, handle, opts = {}) {
     setTool('select');
     markDirty(false);
     renderAll();
+    filePictures.set(active, new Set((res.assets || []).map((a) => a.id)));
     liveOutOpened(active, asOnDisk); // (from here on it can be changed)
     renderTabs();
     lap('shown');
@@ -24785,6 +24786,7 @@ function liveOutFlush(tab = active) {
 // (saved: with nothing changed here while it was being written)
 function liveOutSaved(tab = active, bytes = null, saved = false) {
   if (get(tab, 'project')) return;
+  if (saved) filePictures.set(tab, new Set((get(tab, 'items') || []).flatMap(picturesOf).filter(hasPicture)));
   if (saved) liveLeftSaved(tab);
   const L = get(tab, 'live');
   const path = get(tab, 'fileHandle')?.path;
@@ -26404,6 +26406,9 @@ async function liveLeftFind(root, id, known = null) {
   if ((info && myLiveClients.has(info.hostClient)) || Date.now() - at > LEFT_DAYS * 86400000) { liveSettle(id); return null; }
   const young = !(Date.now() - at > 86400000); // (what's missing can still be on its way)
   if (!finished && young) return undefined;
+  // (looked at before the journals and again after: what's still being written can move from one to the other meanwhile)
+  const waits = () => [...Object.entries(pendingAll()[id] || {}), ...[...liveLeftovers].filter((x) => x.info.id === id).map((x) => [x.client, { ...livePendingOf(x), ...(x.madeOn ? { drawing: x.madeOn } : {}) }])];
+  const waiting = waits();
   const ops = [];
   const read = new Map(); // client → its last line here
   let files;
@@ -26423,8 +26428,11 @@ async function liveLeftFind(root, id, known = null) {
   if (!read.size || (got && Object.entries(got).some(([c, s]) => s > (read.get(c) || 0)))) whole = false;
   if (!whole && young) return undefined;
   const sure = whole && !!got;
+  waiting.push(...waits());
+  const now = liveOverOf(id);
+  if (now?.done) return null;
   // (the host doesn't say: mine count as not there, and the PDF shows which are)
-  const had = (o) => (got ? Object.hasOwn(got, o.c) && o.s <= got[o.c] : !myLiveClients.has(o.c) && !livePendingOwn(id, o.c));
+  const had = (o) => (got ? Object.hasOwn(got, o.c) && o.s <= got[o.c] : !myLiveClients.has(o.c) && !waiting.some(([c]) => c === o.c));
   const change = (o) => o.k === 'put' || o.k === 'del';
   const last = new Map();
   const mine = new Map();
@@ -26437,22 +26445,23 @@ async function liveLeftFind(root, id, known = null) {
     if (o.k === 'put' && myLiveClients.has(o.c)) for (const p of picturesOf(o.item)) if (lacked.has(p)) pics.add(p);
   }
   const drawn = new Set();
-  for (const x of Object.values(pendingAll()[id] || {})) {
+  for (const [, x] of waiting) {
     for (const o of x?.ops || []) if (validLine(o) && change(o) && !(got && had(o))) { keep(o); drawn.add(x.drawing ?? info?.drawing); }
     if (!Array.isArray(info?.noPictures)) for (const p of x?.pics || []) pics.add(p); // (not said: any that waited)
   }
   const wins = (o) => !last.has(opId(o)) || later(revOf(o), revOf(last.get(opId(o))));
-  const left = [...mine.values()].filter((o) => wins(o) && over?.taken?.[opId(o)] !== revOf(o).join('|'));
+  const left = [...mine.values()].filter((o) => wins(o) && now?.taken?.[opId(o)] !== revOf(o).join('|'));
   // (a markup that's in a saved PDF by now, its picture not)
   for (const o of mine.values()) if (o.k === 'put' && wins(o) && !left.includes(o)) for (const p of picturesOf(o.item)) pics.add(p);
-  for (const p of over?.seen || []) pics.delete(p);
+  for (const p of now?.seen || []) pics.delete(p);
   if (left.length && !drawn.size) drawn.add(info?.drawing);
   if (!left.length && !pics.size) { if (!sure) return undefined; liveSettle(id); return null; }
   liveOverSet(id, { root, n: got ? left.length : 0, pics: got ? pics.size : 0 });
   return { id, root, dir, info, files, ops: left, pics: [...pics], drawn: [...drawn].filter(Boolean), sure, last };
 }
-const livePendingOwn = (id, c) => Object.hasOwn(pendingAll()[id] || {}, c);
 
+// The same markup, on the same page and layer. (sameMarkup, for merging, leaves those out.)
+const sameInPlace = (a, b) => a.page === b.page && !(a.layerKey && b.layerKey && a.layerKey !== b.layerKey) && sameMarkup(a, b);
 // What of those the PDF in front lacks: { put: ones that can go in, ask: ones whose markup may have been
 // changed or deleted in this PDF since the session, so only if that's wanted, unfit: how many it can't take (a
 // page it doesn't have), pics: its markups' pictures that never got there }.
@@ -26466,10 +26475,10 @@ function liveLeftNow(F) {
   for (const o of F.ops) {
     const id = opId(o);
     const it = at.get(id);
-    if (o.k === 'del' ? !it : it && sameMarkup(it, o.item)) continue;
+    if (o.k === 'del' ? !it : it && sameInPlace(it, o.item)) continue;
     const op = structuredClone(o);
     if (o.k === 'put' && !liveItemOk(op.item)) { unfit++; continue; }
-    const as = (was) => (was ? !!it && sameMarkup(it, was) : !it);
+    const as = (was) => (was ? !!it && sameInPlace(it, was) : !it);
     const end = F.last.get(id);
     const untouched = F.sure && (F.exact ? as(F.exact.get(id))
       : end ? as(end.k === 'put' ? end.item : null)
@@ -26477,7 +26486,7 @@ function liveLeftNow(F) {
     (untouched ? put : ask).push(op);
   }
   const used = new Set(state.items.flatMap(picturesOf));
-  return { put, ask, unfit, pics: F.pics.filter((p) => used.has(p) && (F.info?.noPictures?.includes?.(p) || !hasPicture(p))) };
+  return { put, ask, unfit, pics: F.pics.filter((p) => used.has(p) && !filePictures.get(active)?.has(p)) };
 }
 
 // Is the file in front the PDF the host saved at the end ('exact': just that), or a later one (true)?
@@ -26493,6 +26502,9 @@ async function liveLeftArrived(tab, F) {
   return !Number.isFinite(stamp?.mtime) || disk.mtime >= stamp.mtime || (typeof stamp.sha256 !== 'string' && disk.size === stamp.size);
 }
 
+// The pictures that are in a tab's file, as it was opened or last saved. (One that's come in since, or is open
+// in another tab, is known to PlanMark, but not in this file.)
+const filePictures = new WeakMap();
 const liveLeft = new WeakMap(); // tab → what's offered there (see liveLeftFind), with text, added, hidden…
 const liveLeftBusy = new WeakSet();
 const changesText = (n) => (n === 1 ? 'one of your changes' : `${n} of your changes`);
@@ -26564,8 +26576,9 @@ async function liveLeftAdd(tab) {
   if (ask.length) {
     const here = new Set(state.items.map((it) => it.id));
     const say = (o) => {
-      const it = o.k === 'put' ? o.item : state.items.find((x) => x.id === o.id);
-      return `• ${TYPE_NAMES[it.type] || 'Markup'} on page ${it.page + 1}: ${o.k === 'del' ? 'you deleted it, and it\'s still here' : here.has(it.id) ? 'different here' : 'not here (it may have been deleted)'}`;
+      const as = state.items.find((x) => x.id === opId(o));
+      const it = o.k === 'put' ? o.item : as;
+      return `• ${TYPE_NAMES[it.type] || 'Markup'} on page ${it.page + 1}: ${o.k === 'del' ? 'you deleted it, and it\'s still here' : here.has(it.id) ? (as.page === it.page ? 'different here' : `on page ${as.page + 1} here`) : 'not here (it may have been deleted)'}`;
     };
     const one = ask.length === 1;
     if (confirm(`${one ? 'One of your changes is' : `${ask.length} of your changes are`} to ${one ? 'a markup' : 'markups'} that may have been changed or deleted in this PDF since the session:\n\n${ask.slice(0, 8).map(say).join('\n')}${ask.length > 8 ? `\n• and ${ask.length - 8} more` : ''}\n\nOK: use your version of ${one ? 'it' : 'these'}.\nCancel: leave ${one ? 'it' : 'these'} as ${one ? 'it is' : 'they are'} in this PDF. Your version stays kept, and is offered again the next time.`)) put.push(...ask);
@@ -26604,14 +26617,16 @@ function liveLeftSaved(tab) {
   const still = tab === active && undoStack.includes(F.step); // (not undone: whatever was done to them since, too)
   const was = liveOverOf(F.id);
   const taken = { ...was?.taken };
-  for (const { id, rev, as } of F.put) if (still || (as ? items.has(id) && sameMarkup(items.get(id), as) : !items.has(id))) taken[id] = rev;
+  for (const { id, rev, as } of F.put) if (still || (as ? items.has(id) && sameInPlace(items.get(id), as) : !items.has(id))) taken[id] = rev;
   const used = new Set([...items.values()].flatMap(picturesOf));
   const mine = new Set([...F.pics, ...F.ops.filter((o) => o.k === 'put' && taken[opId(o)] === revOf(o).join('|')).flatMap((o) => picturesOf(o.item))]);
   const seen = [...new Set([...(was?.seen || []), ...[...mine].filter((p) => used.has(p) && hasPicture(p))])];
   const left = F.ops.filter((o) => taken[opId(o)] !== revOf(o).join('|')).length;
   const pics = [...mine].filter((p) => !seen.includes(p)).length;
-  if (F.sure && !left && !pics) { liveSettle(F.id); return; }
   liveOverSet(F.id, { taken, seen, ...(F.info?.got ? { n: left, pics } : {}) });
+  // (settled only if that's everything, looked at afresh: more of mine can have turned up since it was offered)
+  if (!left && !pics) liveLeftNote(F.root, F.id, F.info);
+  renderLive();
 }
 // A session in the panel's list that's over: what of mine it didn't get (for its card). Looked at again each time
 // until that's certain.
