@@ -24,6 +24,7 @@ import {
 import '../vendor/fontkit.umd.min.js'; // self-contained build; defines self.fontkit
 import { WIN_ANSI_EXTRA, MAC_ROMAN_HIGH, glyphNameText, decodeStream } from './textedit.js';
 import { dropUnreachable } from './pdfio.js';
+import { wholeXref } from './xref.js';
 
 const { fontkit } = self;
 const N = (s) => PDFName.of(s);
@@ -570,7 +571,7 @@ export async function toPdfA(bytes, { title, author, subject, keywords, creator 
   delete ctx.trailerInfo.Encrypt;
 
   dropUnreachable(doc); // (the old XMP and anything else replaced above)
-  const out = await doc.save({ useObjectStreams: false, updateFieldAppearances: false });
+  const out = wholeXref(await doc.save({ useObjectStreams: false, updateFieldAppearances: false }));
   return { bytes: out, notes: [...notes] };
 }
 

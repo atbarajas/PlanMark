@@ -2823,6 +2823,7 @@ wording you can change).
 - `src/redact.js`: true redaction, and the rewriting of a page's content it shares with Snapshot and Erase Content; `src/textcheck.js`: checks that redacting moved no other text and left nothing under a box, and finds words at a box's edge
 - `src/pages.js`: rotate, reorder, insert and delete pages
 - `src/crypt.js`: password-protected PDFs (decrypt on open, encrypt again on save)
+- `src/xref.js`: the list of objects at the end of password-protected PDFs and PDF/A copies, in one piece (Acrobat calls a certified PDF invalid when it has gaps)
 - `src/btx.js`: Bluebeam Revu tool sets (.btx) and line style sets (.blx), read into the Library and line types
 - `src/imagepdf.js`: opening PNG, JPEG and TIFF images as PDFs; `src/tiff.js`: reading TIFFs (pages,
   compressions) into PDF pages

@@ -6,6 +6,7 @@
 import * as pdfjsLib from '../vendor/pdf.min.mjs';
 import { applyOutsideEdits, collapseSymbols, ownIds, keptLookShown, backgroundFromAppearance, importPdf, exportPdf, editForeign, listForeign, takeForeign, measureScaleOf, combinePdfs, contentLayerNames, readState, readLayerProps, withLayerStates, statusState, isoDate as pdfDateIso, upgradeItem, flattenItems, unflattenPages, countFlattened, flattenForm, printPdf, contentUses, parentTreeWork, payDataIn, matchLayers } from '../src/pdfio.js';
 import { md5, rc4, aesCbc, decryptPdf, encryptPdf, protectPdf, checkOwnerPassword, newSecurity, permissionBits, permissionChoices } from '../src/crypt.js';
+import { wholeXref } from '../src/xref.js';
 import { calOfItems, pasteGeometry, realPasteAt, pasteMap } from '../src/pastecal.js';
 import { withRotations, paperUnit, realLength } from '../src/measure.js';
 import { stripAlong, traceAs, traceKind, placeLabels } from '../src/reuse.js';
@@ -7657,6 +7658,62 @@ test('a locked signature field (as Acrobat Fill & Sign leaves it) is reported as
   eq((await readSignatures(await doc.save())).map((g) => [g.name, g.locked]), [['Open', false], ['Read-only', true], ['Locked box', true]]);
 });
 section('Setting passwords and permissions');
+
+// The sections of a PDF's list of objects, and what's wrong with it: each number must be at its object or free.
+function xrefOf(bytes) {
+  const s = raw(bytes), at = +/startxref\s+(\d+)\s+%%EOF\s*$/.exec(s)[1];
+  const sections = [], rows = new Map(), wrong = [];
+  let pos = at + 5;
+  for (let m; (m = /^(\d+) (\d+)\n/.exec(s.slice(pos, pos + 40)));) {
+    sections.push([+m[1], +m[2]]);
+    pos += m[0].length;
+    for (let i = 0; i < +m[2]; i++, pos += 20) rows.set(+m[1] + i, s.slice(pos, pos + 20));
+  }
+  for (const [n, row] of rows) {
+    const m = /^(\d{10}) (\d{5}) ([nf]) \n$/.exec(row);
+    if (!m || (m[3] === 'n' && !s.startsWith(`${n} ${+m[2]} obj`, +m[1]))) wrong.push(n);
+  }
+  const free = [];
+  for (let n = 0; ;) { n = +rows.get(n).slice(0, 10); if (!n || free.includes(n)) break; free.push(n); }
+  eq(free, [...rows].filter(([n, row]) => n && row[17] === 'f').map(([n]) => n), 'the free numbers are chained');
+  return { sections, wrong, free, size: +/\/Size (\d+)/.exec(s.slice(pos))[1] };
+}
+// A PDF with two gaps in its object numbers, as after deleting something.
+async function gappyPdf() {
+  const doc = await PDFDocument.load(await fetchBytes('../samples/sample-plan.pdf'), { updateMetadata: false });
+  const refs = Array.from({ length: 6 }, (_, i) => doc.context.register(doc.context.obj({ PMTest: i })));
+  for (const i of [0, 2, 3]) doc.context.delete(refs[i]);
+  return { bytes: await doc.save({ useObjectStreams: false }), gone: [0, 2, 3].map((i) => refs[i].objectNumber) };
+}
+
+test('a file with gaps in its object numbers gets one list of them (Acrobat calls it invalid once certified otherwise)', async () => {
+  const { bytes, gone } = await gappyPdf();
+  eq(xrefOf(bytes).sections.length, 3, 'pdf-lib starts a new section after each gap');
+  const out = wholeXref(bytes), x = xrefOf(out);
+  eq(x.sections, [[0, x.size]], 'one section, from 0 on');
+  eq(x.free, gone, 'the gone numbers are free');
+  eq(x.wrong, [], 'every other number is where its object is');
+  const at = raw(out).lastIndexOf('xref\n0 ');
+  eq(raw(out.slice(0, at)), raw(bytes.slice(0, at)), 'nothing before the list moved');
+  eq(joined(await pdfText(out)), joined(await pdfText(bytes)), 'it reads the same');
+  ok(wholeXref(out) === out, 'one in one piece already is left alone');
+  const streams = await (await PDFDocument.load(bytes)).save();
+  ok(wholeXref(streams) === streams, 'and so is one that keeps its objects in streams');
+  const signed = await signFile(bytes);
+  ok(wholeXref(signed) === signed, 'and a signed one');
+});
+
+test('a password-protected PDF with gaps in its object numbers is written with one list, and can be certified', async () => {
+  const { bytes } = await gappyPdf();
+  const enc = await encryptPdf(bytes, await newSecurity({ ownerPassword: 'Owner 2' }));
+  const x = xrefOf(enc);
+  eq(x.sections, [[0, x.size]], 'one section');
+  eq(x.wrong, [], 'every number is right');
+  eq(joined(await pdfText(enc)), joined(await pdfText(bytes)), 'it opens and reads the same');
+  const signed = await signFile(enc, { lock: 'certify2', password: 'Owner 2' });
+  const [g] = await checks(signed, 'Owner 2');
+  ok(g.ok && g.coversWhole, 'certified, and the signature covers all of it');
+});
 
 test('permission choices become the right bits (as Acrobat and Revu write them) and read back', async () => {
   const bit = (P, n) => !!(P & (1 << (n - 1)));
@@ -15604,7 +15661,10 @@ test('review fixes: Adobe standard encoding, ligatures, named actions, inherited
   eq(String(fm2Res.lookup(r.N('Font')).lookup(r.N('F1')).get(r.N('BaseFont'))), '/Cousine-Regular', 'it gets its own page\'s font, not page 1\'s');
   ok(fm2Res.lookup(r.N('ColorSpace'))?.has(r.N('DefaultCMYK')), 'and its page\'s printer-color profile with it');
   ok(txt.replace(/[|\s]/g, '').includes('PagetwoforminCourier'), `its text still shows (${txt.split('\n')[1]})`);
-  const own = await pdfaParts((await toPdfA(await fetchBytes('fixtures/pdfa-hard2.pdf'))).bytes); // (its own title kept)
+  const hard = (await toPdfA(await fetchBytes('fixtures/pdfa-hard2.pdf'))).bytes, list = xrefOf(hard);
+  eq(list.sections, [[0, list.size]], 'one list of its objects, without gaps (Acrobat calls it invalid once certified otherwise)');
+  eq(list.wrong, [], 'every number is right');
+  const own = await pdfaParts(hard); // (its own title kept)
   eq(own.info.lookup(own.N('Title')).decodeText(), 'Line one\nline two', 'a title\'s \\r is a \\n, as in the XMP');
   ok(own.xmp.includes('Line one\nline two'), 'the same in the XMP');
   eq(standInFor('AMGDT', 4), null, 'no stand-in for a CAD symbol font');
