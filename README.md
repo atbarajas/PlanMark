@@ -2743,7 +2743,8 @@ panel under **From other apps**.
   - If PlanMark quits unexpectedly (a crash, a power cut, a forced restart), the next launch offers
     to **reopen** the copies. They open as edited documents, still tied to their files: save to keep
     the changes. In Windows, PlanMark first asks if a PDF from a network folder may be saved back there.
-    If not, Save asks where to put it. **Not now** asks again next time; **Delete the copies** throws them away.
+    If not, Save asks where to put it. If that folder can't be reached when you save, PlanMark says so and
+    offers to save another file. **Not now** asks again next time; **Delete the copies** throws them away.
     One that can't be reopened (its password isn't entered, say) is named, and its copy is kept and
     offered again next time.
   - Quitting with **Don't Save** deletes the copies too.
@@ -2761,6 +2762,8 @@ panel under **From other apps**.
   - Coming back to PlanMark also checks. A bar at the top offers **Reload** (their version) or
     **Keep mine**.
   - If the file was moved or deleted, Save asks before writing it there again.
+  - If PlanMark can't check the file (its network folder is off, say, or its date couldn't be read when it was
+    opened), it says so and doesn't replace it unasked. A copy saved instead never goes over the file itself.
 - **Every save is checked:** the new PDF is opened again before anything is written over your file.
   If it doesn't open, or a page is missing, nothing is written and you get a message (your changes
   stay open, and the recovery copy is kept).

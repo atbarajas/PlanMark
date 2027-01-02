@@ -38,7 +38,9 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
             window.__saves.push(m.data); window.__asked.push(m.path || null); window.__expect = m.expect;
             return { name: to.split('/').pop(), path: to };
           }
-          if (m.cmd === 'fileInfo' && stamp) return window.__stamp || stamp;
+          if (m.cmd === 'fileInfo' && window.__away) return null;
+          if (m.cmd === 'fileWhy' && window.__away) return 'unreachable';
+          if (m.cmd === 'fileInfo' && stamp) return window.__stamps?.[m.path] || window.__stamp || stamp;
           if (m.cmd === 'fileToken' && disk) return { token: 'disk', name: 'signed.pdf' };
           if (m.cmd === 'recoveryDelete') window.__deleted++;
           if (m.cmd === 'recoverySave') window.__copy = m;
@@ -254,19 +256,34 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
       check(await again.p.evaluate(() => window.__refused === 1 && !window.__saves.length) && await again.marks() === 2 && await again.edited() && again.said.some((x) => /was signed after/.test(x)), `${what}, ${moved ? 'moved here' : 'recovered'}, signed while it's being saved: not replaced, and the changes are there`, again.said.at(-1));
       await again.p.context().close();
     }
-    // One that isn't signed is saved over as usual, also when the copy doesn't say which version it's from.
-    const plain = await start({ copy: unknown, disk: fs.readFileSync(PDF).toString('base64'), stamp: there });
-    await plain.p.click('#recoverDlg button[value="ok"]');
+    // One that isn't signed, and the copy doesn't say which version it's from: a coworker can have saved it since, so it's asked.
+    for (const moved of [false, true]) {
+    const plain = await start({ copy: { ...unknown, moved }, disk: fs.readFileSync(PDF).toString('base64'), stamp: there });
+    if (moved) await plain.p.evaluate(() => window.planmarkHost.open({ name: 'sample-plan.pdf', path: '/tmp/signed.pdf', token: 'copy', dirty: true }));
+    else await plain.p.click('#recoverDlg button[value="ok"]');
     await plain.p.waitForFunction(() => window.planmark.state.dirty);
     await plain.p.waitForTimeout(1500);
-    await plain.p.evaluate(() => window.planmarkHost.command('save'));
-    await plain.p.waitForFunction(() => window.__saves.length);
-    check(await plain.p.evaluate(() => window.__asked[0] === '/tmp/signed.pdf' && window.__expect.mtime === 9000), `${what}: recovered over a file that isn't signed, it's saved there, only over the version looked at`);
+    const answer = async (v) => {
+      await plain.p.evaluate(() => window.planmarkHost.command('save'));
+      await plain.p.waitForSelector('#conflictDlg[open]');
+      const said = await plain.p.textContent('#cfText');
+      await plain.p.click(`#conflictDlg button[value="${v}"]`);
+      await plain.idle(); await plain.p.waitForTimeout(500);
+      return said;
+    };
+    const how = `${what}, ${moved ? 'moved here' : 'recovered'} over a file that isn't signed, its version not known`;
+    check(/couldn't check/.test(await answer('cancel')) && await plain.p.evaluate(() => !window.__saves.length && !window.__refused) && await plain.edited(), `${how}: asked, and Cancel leaves both as they are`);
+    await answer('copy');
+    check(await plain.p.evaluate(() => !window.__saves.length && window.__refused === 1) && await plain.edited(), `${how}: a copy doesn't replace it`);
+    await answer('overwrite');
+    check(await plain.p.evaluate(() => window.__asked[0] === '/tmp/signed.pdf' && window.__expect.mtime === 9000), `${how}: Replace saves it there, only over the version looked at`);
+    await plain.p.context().close();
+    }
   };
   // Another PDF open beside it is none of its business: nothing about that one changes, and nothing's said.
   const other = async (how, every = false) => {
     const [what, hold] = [every ? 'signing every open PDF' : names[how][0], names[how][1]];
-    const t = await start({ path: '/tmp/signed.pdf' });
+    const t = await start({ path: '/tmp/signed.pdf', stamp: { mtime: 1, size: fs.statSync(PDF).size } });
     const beside = async () => { // (looked at in front)
       await t.p.locator('#tabbar .tab', { hasText: 'Other.pdf' }).click();
       await t.p.waitForTimeout(400);
@@ -277,6 +294,7 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
     };
     await t.p.evaluate(async () => {
       const b = window.planmark.state.baseBytes.slice();
+      window.__stamps = { '/tmp/other.pdf': { mtime: 5, size: 6 } };
       await window.planmark.openBytes(b, 'Other.pdf', { path: '/tmp/other.pdf' });
       window.planmark.state.fileStamp = { mtime: 5, size: 6 };
     });
@@ -293,6 +311,16 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
     const tabs = await t.tabs();
     if (!every) check(JSON.stringify(await beside()) === JSON.stringify(was), `${what}: another open PDF stays as it was`, JSON.stringify(await beside()));
     check(tabs.length === 2 && !tabs.some((x) => x.includes('●')) && !t.said.slice(said).some((x) => /change was made/.test(x)), `${what}: two tabs, nothing unsaved, and no word of a change`, `${tabs.join(' | ')}; ${t.said.slice(said).join(' ')}`);
+  };
+  // Its folder is out of reach when it's signed: it's saved as another file, and never over that one, also if that's
+  // picked (by then it can be back, with a coworker's version in it).
+  const away = async () => {
+    const t = await start({ path: '/tmp/signed.pdf', stamp: { mtime: 1, size: fs.statSync(PDF).size } });
+    await t.p.evaluate(() => { window.__away = true; });
+    await t.sign();
+    await t.p.waitForFunction(() => window.__refused || window.__saves.length);
+    await t.idle(); await t.p.waitForTimeout(500);
+    check(await t.p.evaluate(() => window.__refused === 1 && !window.__saves.length) && t.said.some((x) => /can't reach “signed.pdf”/.test(x)) && t.said.some((x) => /is the file these changes came from/.test(x)), 'out of reach while signing: not saved over the file itself', t.said.join(' | '));
   };
   // The host of a live session: a change comes in from someone while the signed PDF is written. The real files.
   const live = async () => {
@@ -332,7 +360,7 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   };
   const cases = { keys: () => keys('sign'), 'keys-stamp': () => keys('stamp'), change: () => change('sign'), 'change-stamp': () => change('stamp'), late: () => late('sign'), 'late-stamp': () => late('stamp'),
-    other: () => other('sign'), 'other-stamp': () => other('stamp'), every: () => other('sign', true), live, crash: () => crash('sign'), 'crash-stamp': () => crash('stamp') };
+    other: () => other('sign'), 'other-stamp': () => other('stamp'), every: () => other('sign', true), away, live, crash: () => crash('sign'), 'crash-stamp': () => crash('stamp') };
   const only = process.argv.slice(2);
   const list = Object.entries(cases).filter(([k]) => !only.length || only.includes(k));
   await Promise.all([0, 1, 2, 3].map(async () => { for (let c; (c = list.shift());) try { await c[1](); } catch (e) { failed++; console.log(`FAIL ${c[0]}: ${e.message} ${e.stack.split("\n").filter((l) => l.includes("ui-sign-changes")).join(" ")}`); } }));

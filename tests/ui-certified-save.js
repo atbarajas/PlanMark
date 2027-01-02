@@ -241,7 +241,7 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
         if (m.cmd === 'recoveryList') return copy ? [copy] : [];
         if (m.cmd === 'fileInfo') return { mtime: 1000, size: 10 };
         if (m.cmd === 'moveTab') window.__moved = m;
-        if (m.cmd === 'save') { window.__asked = { ...m, data: null }; window.__saves.push(m.data); return { name: m.name, path: m.path || '/tmp/copy.pdf' }; }
+        if (m.cmd === 'save') { window.__asked = { ...m, data: null }; window.__saves.push(m.data); return { name: m.name, path: m.path || '/tmp/copy.pdf', mtime: 1000, size: 10 }; } // (with its version, as both apps say it)
         return undefined;
       } };
     }, copy);

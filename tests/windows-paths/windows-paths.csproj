@@ -15,7 +15,7 @@
     <Nullable>disable</Nullable>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../../win/PathRules.cs;../../win/Native.cs" />
+    <Compile Include="../../win/PathRules.cs;../../win/Native.cs;../../win/FileSafety.cs" />
   </ItemGroup>
   <Import Project="Sdk.targets" Sdk="Microsoft.NET.Sdk" />
 </Project>

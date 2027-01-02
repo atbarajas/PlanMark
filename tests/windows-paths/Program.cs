@@ -13,7 +13,9 @@ using System.Runtime.InteropServices;
 namespace PlanMark
 {
     // (the app's own: win/Program.cs, win/DocForm.cs)
-    static class Paths { public static readonly string Roaming = Path.Combine(Path.GetTempPath(), "PlanMark windows-paths " + Guid.NewGuid().ToString("N")); }
+    static class Paths { public static readonly string Roaming = Path.Combine(Path.GetTempPath(), "PlanMark windows-paths " + Guid.NewGuid().ToString("N")), Local = Roaming; }
+    static class Log { public static void Write(string what) { } }
+    static class AppHost { public static readonly string[] OpenTypes = { "pdf" }; }
     sealed class HostError : Exception { public HostError(string m) : base(m) { } }
 
     static class Test
@@ -63,7 +65,7 @@ namespace PlanMark
                 foreach (var odd in new[] { "plan.pdf", @"C:plan.pdf", @"\\.\C:\plan.pdf", @"\\?\GLOBALROOT\x", here + "::$DATA" })
                     Check($"a name that isn't a whole plain path ({odd.Replace(local, "…")}): no file that's there is replaced", Unsure(here, odd) && PathRules.SameFile(Path.Combine(local, "new.pdf"), odd) == PathRules.Same.No);
                 Check("another file, or none", !Same(here, other) && !Same(here, null) && !Same(here, ""));
-                Check("a new file isn't one that's there", !Same(Path.Combine(local, "new.pdf"), Path.Combine(local, "new.pdf")));
+                Check("a file that isn't there just now is still the one by that name, also written another way", Same(Path.Combine(local, "new.pdf"), Path.Combine(local, "new.pdf")) && Same(Path.Combine(local, "new.pdf"), local + @"\gone\..\NEW.pdf") && !Same(Path.Combine(local, "new.pdf"), Path.Combine(local, "newer.pdf")));
                 Check("a file on a share nothing was picked on isn't looked at: another could be it, so it isn't replaced, a new one is fine", Unsure(here, there) && PathRules.SameFile(Path.Combine(local, "new.pdf"), there) == PathRules.Same.No);
                 Check("...but by its own name it's still known", Same(there, there));
 
@@ -92,9 +94,47 @@ namespace PlanMark
                     Check("a link to a share nothing was picked on: not gone into", !Found(true).Contains("shared"));
                 }
 
+                // Why there's nothing to say about a file: gone for sure, out of reach, or not to be looked at.
+                Check("a file that's there, one that's gone, and one whose folder is gone", PathRules.Look(here) == "there" && PathRules.Look(Path.Combine(local, "gone.pdf")) == "missing" && PathRules.Look(Path.Combine(local, "gone", "plan.pdf")) == "missing");
+                Check("one on a drive that isn't there can't be reached", PathRules.Look(@"Q:\jobs\plan.pdf") == "unreachable" || Directory.Exists(@"Q:\"));
+                Check("a share nothing was picked on is refused, and a server there never looked for", PathRules.Why(there) == "refused" && AtOnce(() => PathRules.Why(@"\\192.0.2.2\jobs\plan.pdf") == "refused"));
+                // (the version as the page sends it)
+                static System.Text.Json.Nodes.JsonNode Version(long mtime, long size) => System.Text.Json.Nodes.JsonNode.Parse($"{{\"mtime\":{mtime},\"size\":{size}}}");
+                static bool Written(string f, System.Text.Json.Nodes.JsonNode expect) { try { FileSafety.CheckUnchanged(f, expect); return true; } catch (HostError) { return false; } }
+                var was = Version(new DateTimeOffset(File.GetLastWriteTimeUtc(here)).ToUnixTimeMilliseconds(), new FileInfo(here).Length);
+                Check("a save may replace the version it's from, and write one that's gone anew", Written(here, was) && Written(Path.Combine(local, "gone.pdf"), was) && Written(here, null));
+                Check("...not another version, nor one that can't be looked at", !Written(here, Version(1, 1)) && (Directory.Exists(@"Q:\") || !Written(@"Q:\jobs\plan.pdf", was)));
+
+                // A version that turns up (a sync, a coworker) between the last look and the swap isn't replaced.
+                string late = Path.Combine(local, "late.pdf"), tmp = late + ".tmp";
+                bool Swapped(System.Text.Json.Nodes.JsonNode expect, Action then)
+                {
+                    File.WriteAllText(tmp, "mine");
+                    try { FileSafety.SwapIn(tmp, late, expect, then); return true; } catch (HostError) { return false; }
+                }
+                var nothing = System.Text.Json.Nodes.JsonNode.Parse("{\"absent\":true}");
+                foreach (var (what, expect) in new[] { ("gone since it was opened", was), ("gone, and its version not known", nothing) })
+                {
+                    File.Delete(late);
+                    Check($"{what}: made anew", Swapped(expect, null) && File.ReadAllText(late) == "mine" && !File.Exists(tmp));
+                    File.Delete(late);
+                    Check("...not over one that comes back at the last moment", !Swapped(expect, () => File.WriteAllText(late, "theirs")) && File.ReadAllText(late) == "theirs" && !File.Exists(tmp));
+                }
+                // A copy, where a Save window picked: only over what was there then.
+                File.Delete(late);
+                var none = FileSafety.AsNow(late);
+                Check("a copy to a new name is made, not over a file that turns up there", Swapped(none, null) && !Swapped(none, null) && File.ReadAllText(late) == "mine" && !File.Exists(tmp));
+                Check("a copy over a file that was there", Swapped(FileSafety.AsNow(late), null));
+                var then = FileSafety.AsNow(late);
+                File.WriteAllText(late, "theirs");
+                Check("...not once that changed", !Swapped(then, null) && File.ReadAllText(late) == "theirs");
+                Check("...nor over one that's back before that", !Swapped(nothing, null) && File.ReadAllText(late) == "theirs" && !File.Exists(tmp));
+                Check("the version it's from is replaced", Swapped(Version(new DateTimeOffset(File.GetLastWriteTimeUtc(late)).ToUnixTimeMilliseconds(), 6), null) && File.ReadAllText(late) == "mine" && !File.Exists(tmp));
+
                 drive = "ZYXWVUTSRQPONM".Select(c => c + ":").First(d => !Directory.Exists(d + @"\") && !DriveInfo.GetDrives().Any(x => x.Name.StartsWith(d)));
                 Subst(drive, local);
                 Check("the same file by another drive letter, both ways", Same(drive + @"\plan.pdf", here) && Same(here, drive + @"\plan.pdf"));
+                Check("...also while it isn't there", Same(drive + @"\new.pdf", Path.Combine(local, "new.pdf")) && Same(Path.Combine(local, "new.pdf"), drive + @"\new.pdf") && PathRules.SameFile(drive + @"\newer.pdf", Path.Combine(local, "new.pdf")) == PathRules.Same.No);
 
                 var twin = Path.Combine(local, "twin.pdf");
                 if (CreateHardLinkW(twin, here, IntPtr.Zero)) Check("the same file under two names", Same(twin, here) && !Same(twin, other));
@@ -114,6 +154,9 @@ namespace PlanMark
                 if (alias != null) Check("...both picked on: still not, and another file there can be", PathRules.SameFile(Path.Combine(alias, "plan.pdf"), there) != PathRules.Same.No && PathRules.SameFile(Path.Combine(alias, "beside.pdf"), there) == PathRules.Same.No);
                 Check("once a file on the share was picked: the window starts there", PathRules.StartFolder(share) == share);
                 if (links) Check("...and a link to it is gone into", Found(true).Contains(@"shared\plan.pdf"));
+                Check("...and a file that's gone from it is missing", PathRules.Why(there) == "there" && PathRules.Why(Path.Combine(share, "gone.pdf")) == "missing");
+                var off = Path.GetPathRoot(there) + @" gone\plan.pdf"; // (the share beside it, which isn't there)
+                Check("...while a share that doesn't answer can't be reached", PathRules.Look(off) == "unreachable" && !Written(off, was));
                 Check("...and its files are compared", Same(there, there) && PathRules.SameFile(beside, there) == PathRules.Same.No);
                 Check("...one that was moved away since is no reason to refuse another", PathRules.SameFile(beside, Path.Combine(share, "gone.pdf")) == PathRules.Same.No);
             }
