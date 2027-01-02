@@ -232,18 +232,28 @@ sealed class FileSafety
 
     // Recovery copies are about to be opened again. Where a file couldn't be saved back to its place by itself (on a
     // network share, until something is picked there), the user is asked, and their yes counts as picking it again.
-    // ask: gets those files' paths and puts the question itself, in a window of the app: that the page says so isn't
-    // enough. Anything wrong with a copy's note and it isn't asked about; it opens all the same. Gives back the ids of
-    // those the answer was no for.
-    public async Task<List<string>> Reopen(IEnumerable<string> ids, Func<List<string>, bool> ask)
+    // ask: puts the question itself, in a window of the app: that the page says so isn't enough. It gets the files'
+    // paths and the network shares a yes opens, all of them, so a long list is asked about in parts: a yes counts
+    // only for what was shown. Anything wrong with a copy's note and it isn't asked about; it opens all the same.
+    // Gives back the ids of those the answer was no for.
+    public async Task<List<string>> Reopen(IEnumerable<string> ids, Func<Ask, bool> ask)
     {
         var mine = ids.Select(SafeId).Where(x => x.Length > 0).Distinct().Where(asked.Add).ToList();
         var found = await Task.Run(() => mine.Select(id => (Id: id, Note: Noted(id))).Where(x => x.Note.Path != null).ToList());
-        if (found.Count == 0) return new();
-        if (!ask(found.Select(x => x.Note.Path).Distinct(StringComparer.OrdinalIgnoreCase).ToList())) return found.Select(x => x.Id).ToList();
-        foreach (var x in found) PathRules.AllowAgain(x.Note.Path, x.Note.Note);
-        return new();
+        var no = new List<string>();
+        var parts = found.Chunk(AskAtOnce).ToList();
+        for (var i = 0; i < parts.Count; i++)
+        {
+            static List<string> Each(IEnumerable<string> x) => x.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            var q = new Ask(Each(parts[i].Select(x => x.Note.Path)), Each(parts[i].SelectMany(x => PathRules.SharesIn(x.Note.Note))), i + 1, parts.Count);
+            if (ask(q)) foreach (var x in parts[i]) PathRules.AllowAgain(x.Note.Path, x.Note.Note);
+            else no.AddRange(parts[i].Select(x => x.Id));
+        }
+        return no;
     }
+
+    public const int AskAtOnce = 6; // (as many as fit on a small screen, also with long paths)
+    public record Ask(List<string> Files, List<string> Shares, int Part, int Parts);
 
     (string Path, JsonObject Note) Noted(string id)
     {
@@ -252,10 +262,11 @@ sealed class FileSafety
             var meta = Sidecar(id, out var picked);
             if (meta == null || picked == null) return default;
             string path = (string)meta["path"], note = (string)picked["note"], seal = (string)picked["seal"];
-            if (path == null || note == null || seal == null || PathRules.Allowed(path, write: true) != null) return default;
+            if (path == null || note == null || seal == null) return default;
             if (PickedSeal(id, path, note, File.ReadAllBytes(Path.Combine(Recovery, id + ".pdf"))) is not string right) return default;
             if (!CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(right), Encoding.UTF8.GetBytes(seal))) return default;
-            return (path, (JsonObject)JsonNode.Parse(note));
+            var was = (JsonObject)JsonNode.Parse(note);
+            return PathRules.Forgotten(path, was) ? (path, was) : default;
         }
         catch (Exception e) { Log.Write($"Recovery note: {e.GetType().Name}"); return default; }
     }

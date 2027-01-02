@@ -254,18 +254,27 @@ static class PathRules
         };
     }
 
+    // Whether a yes to that note would allow anything that isn't allowed now. From what's remembered and the paths
+    // themselves: nothing on disk or the network is touched, so a server that's gone can't hold up reopening a copy.
+    public static bool Forgotten(string path, JsonObject note)
+    {
+        var f = Form(path);
+        if (f == null || !Fits(f, note, out var files, out var on)) return false;
+        // (a drive letter Windows has for a share, the user's own: Real allows that share by itself)
+        var mapped = f[1] == ':' && new DriveInfo(f[..2]).DriveType == DriveType.Network;
+        return mapped ? !Judge(f, true, false) : files.Append(f).Any(x => !ShareOk(x) || !Judge(x, true, false)) || on.Any(x => !ShareOk(x));
+    }
+
+    // The network shares a note names (see PickedNote).
+    public static IEnumerable<string> SharesIn(JsonObject note) => note["shares"] is JsonArray ss ? ss.Select(x => (string)x) : Array.Empty<string>();
+
     // The copy is reopened after a restart and the user said yes: what its note says was picked is picked again. All of it must
     // fit the copy's own path (that file, its real place, and the shares of those two), or none of it counts.
     // (Nothing is touched here either: a path is judged by its real place when it's used, as always.)
     public static bool AllowAgain(string path, JsonObject note)
     {
         var f = Form(path);
-        if (f == null || note["files"] is not JsonArray fs || note["shares"] is not JsonArray ss || fs.Count > 2) return false;
-        var files = fs.Select(x => Form((string)x)).ToList();
-        var on = ss.Select(x => (string)x).ToList();
-        if (files.Contains(null) || (files.Count > 0 && !string.Equals(files[0], f, StringComparison.OrdinalIgnoreCase))) return false;
-        var fits = files.Append(f).Select(ShareOf).Where(x => x != null).ToList();
-        if (on.Any(x => x == null || !fits.Contains(x, StringComparer.OrdinalIgnoreCase))) return false;
+        if (f == null || !Fits(f, note, out var files, out var on)) return false;
         lock (gate)
         {
             Load();
@@ -274,6 +283,17 @@ static class PathRules
             foreach (var sh in on) shares.Add(sh);
         }
         return true;
+    }
+
+    static bool Fits(string f, JsonObject note, out List<string> files, out List<string> on)
+    {
+        files = on = null;
+        if (note["files"] is not JsonArray fs || note["shares"] is not JsonArray ss || fs.Count > 2) return false;
+        files = fs.Select(x => Form((string)x)).ToList();
+        on = ss.Select(x => (string)x).ToList();
+        if (files.Contains(null) || (files.Count > 0 && !string.Equals(files[0], f, StringComparison.OrdinalIgnoreCase))) return false;
+        var fits = files.Append(f).Select(ShareOf).Where(x => x != null).ToList();
+        return on.All(x => x != null && fits.Contains(x, StringComparer.OrdinalIgnoreCase));
     }
 
     static bool Under(string f, string dir)

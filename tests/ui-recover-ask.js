@@ -11,22 +11,24 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
 
 (async () => {
   const b = await chromium.launch();
-  async function start({ win = true, fails = false, no = [] } = {}) {
+  async function start({ win = true, fails = false, no = [], disk = null } = {}) {
     const p = await (await b.newContext({ viewport: { width: 1400, height: 900 } })).newPage();
     p.setDefaultTimeout(20000);
     p.on('pageerror', (e) => { console.log('page error:', e.message); failed++; });
     const read = [];
     const said = [];
     p.on('dialog', (d) => { said.push(d.message()); return d.accept(); });
-    await p.addInitScript(([win, fails, no]) => {
+    await p.addInitScript(([win, fails, no, disk]) => {
       if (win) window.PLANMARK_WIN = true;
       window.__asked = [];
       window.__saves = [];
+      window.__disk = disk;
       window.planmarkWinHost = {
         postMessage: async (m) => {
           if (m.cmd === 'recoveryList') return ['one', 'two'].map((id) => ({ id, token: id, name: `${id}.pdf`, path: `\\\\server\\jobs\\${id}.pdf`, savedAt: Date.now(), stamp: { mtime: 1, size: 1 } }));
-          if (m.cmd === 'fileInfo') return null; // (as Windows answers for a place that isn't allowed, or a file that's gone)
-          if (m.cmd === 'save') { window.__saves.push(m.path ? 'there' : 'picked'); return { name: 'copy.pdf', path: 'C:\\jobs\\copy.pdf' }; }
+          if (m.cmd === 'fileInfo') return window.__disk === 'unknown' ? undefined : window.__disk; // (null: as Windows answers for a place that isn't allowed, or a file that's gone)
+          if (m.cmd === 'recoverySave') { (window.__copies ||= []).push(m.meta); return true; }
+          if (m.cmd === 'save') { window.__saves.push(m.path ? 'there' : 'picked'); window.__keep = m.keep; if (window.__same) throw new Error('“two.pdf” is the signed PDF itself, so the copy wasn\'t saved over it. Give the copy another name.'); return { name: 'copy.pdf', path: 'C:\\jobs\\copy.pdf' }; }
           if (m.cmd !== 'recoveryReopen') return undefined;
           window.__asked.push(m.ids.join());
           await new Promise((go) => { window.__answer = go; });
@@ -34,7 +36,7 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
           return no;
         },
       };
-    }, [win, fails, no]);
+    }, [win, fails, no, disk]);
     await p.route('**/__file/*', (route) => { read.push(route.request().url().split('/').pop()); return route.fulfill({ body: PDF }); });
     await p.goto('http://127.0.0.1:8765/index.html');
     await p.waitForSelector('#recoverDlg[open]');
@@ -54,21 +56,44 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
     check(t.read.join() === 'one,two' && await t.tabs() === 2, fails ? 'the question fails: both open all the same' : 'once it\'s answered, both open');
     await t.p.context().close();
   }
-  // The answer was no for one of them: Save asks where to, and doesn't say its file is gone.
-  const no = await start({ no: ['two'] });
-  await no.p.click('#recoverDlg button[value=ok]');
-  await no.p.waitForFunction(() => window.__answer);
-  await no.p.evaluate(() => window.__answer());
-  await opened(no);
-  await no.p.keyboard.press('Control+s');
-  await no.p.waitForFunction(() => window.__saves.length);
-  check(await no.p.evaluate(() => window.__saves.join()) === 'picked' && !no.said.some((x) => /no longer where/.test(x)), 'not there: Save opens Save As', no.said.join(' | '));
-  await no.p.click('#tabbar .tab:has-text("one")');
-  await no.p.waitForTimeout(500);
-  await no.p.keyboard.press('Control+s');
-  await no.p.waitForFunction(() => window.__saves.length > 1);
-  check(await no.p.evaluate(() => window.__saves[1]) === 'there' && no.said.some((x) => /no longer where/.test(x)), 'one that\'s really gone is still said to be');
-  await no.p.context().close();
+  // The answer was no for one of them: Save asks where to, whatever can be seen of its file by then (another PDF
+  // opened from that share makes it reachable again), and doesn't say that it's gone.
+  const save = async (t, n) => { await t.p.keyboard.press('Control+s'); await t.p.waitForFunction((k) => window.__saves.length > k, n); return t.p.evaluate((k) => window.__saves[k], n); };
+  for (const [disk, what] of [[null, 'not reachable'], [{ mtime: 1, size: 1 }, 'reachable again, unchanged'], [{ mtime: 2, size: 2 }, 'reachable again, changed'], ['unknown', 'can\'t be told']]) {
+    const t = await start({ no: ['two'] });
+    await t.p.click('#recoverDlg button[value=ok]');
+    await t.p.waitForFunction(() => window.__answer);
+    await t.p.evaluate(() => window.__answer());
+    await opened(t);
+    await t.p.evaluate((d) => { window.__disk = d; }, disk);
+    if (disk === null) { // (over the file itself is refused, and nothing is called signed that isn't; the changes stay)
+      await t.p.evaluate(() => { window.__same = true; });
+      await save(t, 0);
+      await t.p.waitForTimeout(300);
+      check(/“two.pdf” is the file these changes came from/.test(t.said.join()) && !/signed/.test(t.said.join()), 'not there: the copy doesn\'t replace its file, in plain words', t.said.join(' | '));
+      await t.p.evaluate(() => { window.__same = false; window.__saves = []; });
+      t.said.length = 0;
+    }
+    const where = await save(t, 0);
+    check(where === 'picked' && !t.said.length && await t.p.evaluate(() => window.__keep) === '\\\\server\\jobs\\two.pdf', `not there, its file ${what}: Save opens Save As`, t.said.join(' | '));
+    if (disk === null) {
+      await t.p.click('#tabbar .tab:has-text("one")');
+      await t.p.waitForTimeout(500);
+      check(await save(t, 1) === 'there' && t.said.some((x) => /no longer where/.test(x)), 'one that\'s really gone is still said to be');
+    }
+    await t.p.context().close();
+  }
+  // PlanMark stops again before it's saved: the next copy says so too.
+  const again = await start({ no: ['two'] });
+  await again.p.click('#recoverDlg button[value=ok]');
+  await again.p.waitForFunction(() => window.__answer);
+  await again.p.evaluate(() => window.__answer());
+  await opened(again);
+  await again.p.evaluate(async () => JSON.parse(await window.planmarkMCP.handle(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'create_markups', arguments: { markups: [{ type: 'rect', page: 1, rect: [100, 100, 140, 140] }] } } }), '1')));
+  await again.p.waitForFunction(() => window.__copies?.some((m) => m.name === 'two.pdf'), null, { timeout: 60000 });
+  const meta = await again.p.evaluate(() => window.__copies.find((m) => m.name === 'two.pdf'));
+  check(meta.path === null && meta.notOver === '\\\\server\\jobs\\two.pdf', 'its next recovery copy keeps the answer', JSON.stringify(meta));
+  await again.p.context().close();
   const later = await start();
   await later.p.click('#recoverDlg button[value=later]');
   await later.p.waitForTimeout(700);

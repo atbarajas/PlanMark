@@ -409,15 +409,19 @@ static class Commands
             {
                 await Task.Yield(); // (the question is asked after the page's message has been taken in)
                 var ids = (b["ids"] as JsonArray ?? new JsonArray()).Select(x => x is JsonValue v && v.TryGetValue<string>(out var s) ? s : "");
-                var no = await app.Files.Reopen(ids, paths =>
+                var no = await app.Files.Reopen(ids, q =>
                 {
-                    // Asked here, by the app, not by the page.
+                    // Asked here, by the app, not by the page. Everything a yes allows is named.
+                    var one = q.Files.Count == 1;
                     var yes = new TaskDialogButton("Save Back There");
                     var ask = new TaskDialogPage
                     {
-                        Caption = "PlanMark", Heading = paths.Count == 1 ? "Save the recovered PDF back where it was?" : "Save the recovered PDFs back where they were?",
-                        Text = $"PlanMark stopped while {(paths.Count == 1 ? "this PDF was" : "these PDFs were")} open:\n\n{string.Join("\n", paths.Take(8))}{(paths.Count > 8 ? $"\nand {paths.Count - 8} more" : "")}\n\n"
-                            + $"Save Back There lets PlanMark open and save in {(paths.Count == 1 ? "that place" : "those places")} again. Nothing is saved until you choose Save.\n\nWith Not There the recovered PDF{(paths.Count == 1 ? " opens" : "s open")} too, and you use Save As to keep the changes.",
+                        Caption = q.Parts > 1 ? $"PlanMark ({q.Part} of {q.Parts})" : "PlanMark", SizeToContent = true,
+                        Heading = one ? "Save the recovered PDF back where it was?" : "Save the recovered PDFs back where they were?",
+                        Text = $"PlanMark stopped while {(one ? "this PDF was" : "these PDFs were")} open:\n\n{string.Join("\n", q.Files)}\n\n"
+                            + (q.Shares.Count == 0 ? $"Save Back There lets PlanMark save {(one ? "it" : "them")} there again."
+                                : $"Save Back There lets PlanMark open and save PDFs in {(q.Shares.Count == 1 ? "this network folder" : "these network folders")} again, until you close PlanMark:\n\n{string.Join("\n", q.Shares)}")
+                            + $"\n\nNothing is saved until you choose Save. With Not There the recovered PDF{(one ? " opens" : "s open")} too, and Save asks where to put {(one ? "it" : "them")}.",
                         Buttons = { yes, new TaskDialogButton("Not There") }, DefaultButton = yes, AllowCancel = true, // (Esc: not there)
                     };
                     return TaskDialog.ShowDialog(doc, ask) == yes;

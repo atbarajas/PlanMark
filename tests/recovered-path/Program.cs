@@ -98,7 +98,7 @@ namespace PlanMark
                 var h8 = Home("asked");
                 Run(h8, "edit", pdf, "pick");
                 Check("the copy is read, and nobody was asked: still closed", Run(h8, "read", pdf) == "no, 1 offered");
-                Check("the question is up: still closed, and it names the file", Run(h8, "waiting", pdf) == $"no, asked about {pdf}");
+                Check("the question is up: still closed, and it names the file and the share", Run(h8, "waiting", pdf) == $"no, asked about {pdf} on {PathRules.ShareOf(pdf)}");
                 Check("the answer is no: still closed, and it isn't asked again", Run(h8, "no", pdf) == "no, asked 1, not one");
                 Check("...the next start asks again, and yes opens it", Run(h8, "recover", pdf) == "yes, 1 offered");
                 Check("a copy that isn't there isn't asked about", Run(h8, "wrong-ids", pdf) == "no, asked 0");
@@ -108,6 +108,18 @@ namespace PlanMark
                 File.WriteAllText(plain, "made up");
                 Run(h9, "edit", plain, "pick");
                 Check("a PDF in an ordinary folder isn't asked about", Run(h9, "no", plain) == "yes, asked 0");
+
+                // More than fit in one question: every one is shown, and a yes is only for those shown with it.
+                var h11 = Home("many");
+                var lots = Enumerable.Range(1, 15).Select(n => Path.Combine(hidden, $"lot{n:00}.pdf")).ToArray();
+                foreach (var f in lots) File.WriteAllText(f, "made up");
+                Run(h11, new[] { "edit-lots" }.Concat(lots).ToArray());
+                Check("fifteen copies: asked about in three parts, all named, and a yes only counts for its own part",
+                    Run(h11, new[] { "recover-lots" }.Concat(lots).ToArray()) == "6 6 3, 15 named, saved back 9: only those said yes to");
+
+                // A server that's gone (192.0.2.1 is kept free for examples), on a share picked on since the start, doesn't hold up the copies.
+                var h12 = Home("gone");
+                Check("a server that's gone doesn't hold up reopening", Run(h12, "gone", @"\\192.0.2.1\jobs\plan.pdf") == "at once");
 
                 // Several start at once, the first time: each one's copy counts after the restart.
                 ThreadPool.SetMinThreads(16, 16);
@@ -199,6 +211,29 @@ namespace PlanMark
             var files = new FileSafety();
             string MaySave() => PathRules.Allowed(pdf, write: true) != null && PathRules.Allowed(pdf) != null ? "yes" : "no";
             void Copy(JsonObject meta, string id = "one") => files.SaveRecovery(id, Convert.ToBase64String(Encoding.UTF8.GetBytes("made up")), meta).Wait();
+            if (what == "edit-lots")
+            {
+                foreach (var f in a) { PathRules.Pick(f); files.SaveRecovery(Path.GetFileNameWithoutExtension(f), "AAAA", new() { ["path"] = f }).Wait(); }
+                return 0;
+            }
+            if (what == "recover-lots")
+            {
+                var parts = new List<List<string>>();
+                var no = files.Reopen(files.RecoveryList().Select(r => r.Id), q => { parts.Add(q.Files); return q.Part != 2; }).Result;
+                var back = a.Where(f => PathRules.Allowed(f, write: true) != null).ToList();
+                var right = back.ToHashSet().SetEquals(parts[0].Concat(parts[2])) && no.Select(x => x + ".pdf").ToHashSet().SetEquals(parts[1].Select(Path.GetFileName));
+                Console.WriteLine($"{string.Join(" ", parts.Select(x => x.Count))}, {parts.SelectMany(x => x).Intersect(a).Count()} named, saved back {back.Count}: {(right ? "only those said yes to" : "others")}");
+                return 0;
+            }
+            if (what == "gone")
+            {
+                PathRules.AllowAgain(pdf, (JsonObject)JsonNode.Parse(new JsonObject { ["files"] = new JsonArray(pdf), ["shares"] = new JsonArray(PathRules.ShareOf(pdf)) }.ToJsonString()));
+                files.SaveRecovery("one", "AAAA", new() { ["path"] = pdf }).Wait();
+                var t = Stopwatch.StartNew();
+                files.Reopen(new[] { "one" }, _ => false).Wait();
+                Console.WriteLine(t.ElapsedMilliseconds < 1000 ? "at once" : $"{t.ElapsedMilliseconds} ms");
+                return 0;
+            }
             JsonObject Meta() => new() { ["name"] = "plan.pdf", ["path"] = pdf };
             if (what == "edit")
             {
@@ -235,7 +270,7 @@ namespace PlanMark
                 }
                 if (what == "waiting")
                 {
-                    files.Reopen(all, x => { Console.WriteLine($"{MaySave()}, asked about {string.Join(" and ", x)}"); return false; }).Wait();
+                    files.Reopen(all, q => { Console.WriteLine($"{MaySave()}, asked about {string.Join(" and ", q.Files)} on {string.Join(" and ", q.Shares)}"); return false; }).Wait();
                     return 0;
                 }
                 if (what is "no" or "wrong-ids")
