@@ -2532,32 +2532,47 @@ markups from coworkers' copies of the same PDF into the one you have open. Pick 
 
 Several people mark up the same PDF at the same time, each in PlanMark on their own computer,
 through a folder you already share (a OneDrive or SharePoint folder synced to each computer).
-- **Start:** open the PDF from the shared folder, then **Review › Live session**. Type your name.
-  You're the host.
+- **Start:** open the PDF from the shared folder, then **Review › Live session** (or **Start a session…**
+  in the Sessions panel). Give it a name, type yours, and pick when it ends: today, in a week or two, any
+  date and time, or no end date. You're the host.
+- **Come and go:** everyone can leave and come back until the host finishes it. So can the host:
+  **Leave for now** saves the PDF as it is so far and the session stays on, also with your computer off.
+  You go back in from the Sessions panel, on the same computer, and get what was done meanwhile. Other
+  people can join while the host is away.
+- **The end date** doesn't end it by itself, so nothing anyone did is lost: from then on nobody new can come
+  in, and everyone is told. Someone who was in it can still send changes they hadn't sent. The host
+  finishes it, or gives it more time (click the date in the panel; the name changes there too).
 - **Join:** anyone who opens that PDF from their copy of the folder sees *“Alex has a live session on
   this PDF” — Join*. Type your name.
 - Markups each person adds, changes or deletes reach the others within seconds (as fast as OneDrive
   syncs). Two people changing the same markup: the later change wins. Undo only undoes your own
   changes; it never takes back someone else's.
-- **If something's not getting through**, the Session panel and the hint line say what's wrong (sign in
+- **If something's not getting through**, the Sessions panel and the hint line say what's wrong (sign in
   again, no internet, OneDrive busy). Your changes are kept and sent once it works. Someone not heard
   from for a while is marked so in the list, and you're told if it's the host.
 - **Pictures** (picture and PDF stamps, Snapshots, field photos) go to everyone too, up to 60 MB each.
   A big one can come in a little after its markup: an empty frame shows until then. Everyone needs
   this version or later: an older PlanMark neither sends its pictures nor gets the others'.
-- **The Session panel** (Review › Session): who's in and which page they're on, a **chat**, and a
-  record of what each person did (click a line to go to that markup).
+- **The Sessions panel** (left side, one panel with Projects; **Review › Session** or ⌥C opens it too):
+  who's in and which page they're on, who was in before and when, and the **record**: everything everyone
+  did since the session started, day by day, with the chat in it. Show all of it, only markups, only chat,
+  or only who came and went (and for how long); click a line to go to that markup. Hide the panel and its
+  button shows how much is new.
+- **When you're not in one**, the panel lists the sessions this computer has been in: **Enter** the open
+  ones, or read the **Record** of any. **Join a session…** is for one you were invited to.
 - **Saving:** only the host saves the PDF (so two people never save over each other); the others'
   changes reach it through the session. A guest's Save says so; Save As still makes their own copy.
+  The host's Save As makes a copy too, and the host stays on the session's PDF: that's the one the others
+  are waiting for, so the session can't be finished until it's saved.
 - **Page changes** (rotating, adding or removing pages, editing the drawing itself) wait until the
   session ends, so everyone keeps the same pages.
-- **End:** the host's **End session** saves the PDF with everyone's changes and closes the session for
+- **Finish:** the host's **Finish session…** saves the PDF with everyone's changes and closes the session for
   all; the others are told, and their copy of the PDF updates as OneDrive syncs it. Before saving, it
   waits up to a minute for everyone's last changes to come in, and if someone's can't be confirmed it
   names them and asks. If a change still misses the saved PDF, the person who made it is told: it's
   still in their copy, to save (Save As) and bring in with **Merge markups**. While the host is ending
   it, the others' markups wait a moment (**Keep working** carries on anyway). A guest can
-  **Leave** at any time. If the host closes PlanMark mid-session, opening the PDF again offers
+  **Leave for now** at any time. If the host closes PlanMark mid-session, opening the PDF again offers
   *Carry on hosting* (unless it has ended, or someone else hosts it by then). Only on that computer: if
   it can't be used any more, join from another one to get everyone's changes, then save the PDF and
   start a new session.
@@ -2578,19 +2593,21 @@ through a folder you already share (a OneDrive or SharePoint folder synced to ea
   computer yet), PlanMark asks before joining. Changes you made and saved on such a copy
   don't go along later from the right one either, unless you say so when it asks. What you changed before that is sent when you join
   from the invitation, or once it's undone; what you change after it stays in your copy.
+- **Not like a server:** the record is kept as files in the shared folder, so anyone who can change that
+  folder can change it, and nobody in a session can be kept from saving or printing a copy.
 - **How it works:** a folder named after the PDF (`Plan.pdf.planmark-session`) sits next to it. Each
   person's PlanMark writes only its own small file in it, a line per change, and reads the others',
   so OneDrive never has two people writing one file (no conflict copies). Pictures are in files of
   their own there (`pic-….jsonl`). The folder stays after the
   session as its record; delete it whenever you like.
-- **Review › Session records** lists the live sessions on the open PDF (newest first: when, how long,
+- **Review › Session records** lists the live sessions on the open PDF (newest first: when, its name, how long,
   host, who took part, how many changes and messages). Pick one for its timeline: who did what, on
   which sheet, and the chat; show everything, changes only or chat only; click a change to go to that
   markup (if it's still there). **Save as PDF** makes a report of it to file with the project.
 
 ## Projects (a shared folder of drawings in OneDrive)
 
-The **Projects** panel (left side) needs your Microsoft work sign-in (Preferences › Account).
+The **Projects** tab of the Sessions panel (left side) needs your Microsoft work sign-in (Preferences › Account).
 
 - **New project…** makes a folder in your OneDrive (Apps › PlanMark › "<name> (PlanMark project)"). **Invite…** emails people in your company; **Copy link** gives a link they open with **Open from link…**. Projects you made or were invited to are listed (a new invitation can take a few minutes to show).
 - **Add PDFs…** (or **Add open PDF**) puts drawings in it. Open one and mark it up: everyone's markups (pictures included) go to everyone as they're made, without checking anything out, and there's nothing to save.

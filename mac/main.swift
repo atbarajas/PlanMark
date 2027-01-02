@@ -1938,7 +1938,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
                 cmd("Stitch", "panel:stitch"),
                 .separator(),
                 shown("Recent Files", "panel:recent", "⌥A"),
-                cmd("Projects", "panel:projects"),
+                cmd("Sessions and Projects", "panel:projects"),
             ]),
             group("Side Bar Buttons", [
                 cmd("Pages", "railBtn:pages"),
