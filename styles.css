@@ -1915,6 +1915,18 @@ body.maclayout:not(.maclabels) .rail > #tools.vertical .tl { display: none; }
 .sscard { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin: 6px 0; display: flex; flex-direction: column; gap: 3px; }
 .sscard .btns { margin: 4px 0 0; }
 .sscard > span { overflow-wrap: anywhere; }
+.sshow { display: block; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin: 0 0 6px; }
+.sshow.on { border-color: var(--accent); }
+#ssForm .sshow label { display: block; margin: 0; }
+#ssForm .sshow input { width: auto; margin: 0 4px 0 0; vertical-align: -1px; }
+.sshow b { font-size: 12.5px; color: var(--ink); }
+.sshow .small { display: block; margin: 3px 0 0; }
+.sshow .btns { margin: 6px 0 0; }
+.lvfiles { list-style: none; padding: 0; margin: 2px 0 4px; max-height: 150px; overflow-y: auto; }
+.lvfiles li { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 2px 0; overflow-wrap: anywhere; }
+.lvfiles li > .muted { flex: none; margin-left: auto; max-width: 55%; text-align: right; font-size: 11px; }
+.lvfiles li > button:not(.small) { border: 0; background: none; padding: 1px 0; text-align: left; white-space: normal; overflow-wrap: anywhere; color: var(--accent); }
+.lvfiles li.on > button { font-weight: 600; }
 .lvwho { list-style: none; padding: 0; margin: 0; max-height: 120px; overflow-y: auto; }
 .lvwho li { display: flex; align-items: center; gap: 6px; padding: 2px 0; }
 .lvwho li > .muted { margin-left: auto; text-align: right; font-size: 11px; }

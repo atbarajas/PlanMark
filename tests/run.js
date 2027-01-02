@@ -52,6 +52,7 @@ import { matchSlipSheet, slipOrder, slipRemap, olderThan, revOrder } from '../sr
 import { buildSnapIndex, bezierArc, SnapIndex, SNAP_CURVE } from '../src/snap.js';
 import * as cad from '../src/cad.js';
 import * as sess from '../src/session.js';
+import * as sfiles from '../src/sessionfiles.js';
 import { COPY, pickForCopy } from '../src/recovery.js';
 import { toPayUnit, payUnitKnown, payUnitKind, parseLength, ratioToInchesPerPt, scaleLabel, parseScaleLabel, SCALE_PRESETS } from '../src/units.js';
 import { carriedScale, scaleDoubt, doubtMatters, doubtLeft, scaleForPage, scaleItem, swapScale, stitchedScale, stitchMisfits, stitchedBox, scaleChanges } from '../src/pagescale.js';
@@ -11646,6 +11647,24 @@ test('a session\'s name and end date, as session.json has them (or an older Plan
   eq([sess.sessionTitle({ name: ' 60% review ', file: 'Plan.pdf' }), sess.sessionTitle({ file: 'Plan.pdf' }), sess.sessionTitle({ name: { a: 1 }, file: 'Plan.pdf' })], ['60% review', 'Plan.pdf', 'Plan.pdf']);
   eq(['2026-11-01T00:00:00Z', '2026-11-03T00:00:00Z', undefined, 'soon', 5].map((ends) => sess.sessionPast({ ends }, now)), [true, false, false, false, false]);
   eq(sess.sessionEnds({ ends: 'soon' }), null);
+});
+
+test('a session with files: its list, as another computer wrote it', () => {
+  const good = { v: 1, app: 'planmark', id: '2027-01-02T10-00-00-a1b2c3d4e5', name: '60% review', host: 'Alex', started: '2027-01-02T10:00:00Z', ends: '2027-01-15T17:00:00Z', files: [{ id: 'f-abcdef12', sid: '2027-01-02T10-00-01-a1b2c3d4e5', name: 'C-101.pdf', pages: 10 }] };
+  const sorted = (x) => Object.fromEntries(Object.entries(x).sort(([p], [q]) => (p < q ? -1 : 1)));
+  eq(sorted(sfiles.readFiles(JSON.stringify(good))), sorted(good));
+  const bad = sfiles.readFiles(JSON.stringify({ ...good, ends: 'soon', finished: 5, files: [...good.files, good.files[0], { id: '../x', sid: 'a', name: 'x' }, { id: 'f-abcdef13', sid: 'a/b', name: 'x' }, null, { id: 'f-abcdef14', sid: 'ok', name: 7, pages: -1 }] }));
+  eq([bad.ends, bad.finished, bad.files.map((f) => f.id), bad.files[1].name, bad.files[1].pages], [undefined, undefined, ['f-abcdef12', 'f-abcdef14'], 'Drawing.pdf', null], 'only ids that name a folder of its own, each once');
+  eq(['', '{', '[]', 'null', JSON.stringify({ ...good, app: 'x' }), JSON.stringify({ ...good, id: '../..' }), JSON.stringify({ ...good, files: 1 })].map(sfiles.readFiles), Array(7).fill(null));
+  eq(sfiles.readFiles(JSON.stringify({ ...good, v: 2 })), { newer: true });
+  eq(sfiles.readFiles(JSON.stringify({ ...good, files: Array.from({ length: 80 }, (_, i) => ({ id: `f-aaaa${String(i).padStart(4, '0')}`, sid: 'ok', name: 'a.pdf' })) })).files.length, sfiles.MAX_FILES);
+  ok(/^f-[a-z0-9]{8}$/.test(sfiles.newFileId()));
+});
+
+test('a session with files: names, and where a finished PDF goes when its own has changed', () => {
+  eq([sfiles.freeName('Plan.pdf', []), sfiles.freeName('plan.PDF', ['Plan.pdf']), sfiles.freeName('Plan.pdf', ['Plan.pdf', 'Plan (2).pdf']), sfiles.freeName('a/b:c.pdf', [])], ['Plan.pdf', 'plan (2).pdf', 'Plan (3).pdf', 'a b c.pdf']);
+  eq([sfiles.besidePath('/a/Plan.pdf'), sfiles.besidePath('C:\\a\\Plan.PDF', 3)], ['/a/Plan - from session.pdf', 'C:\\a\\Plan - from session (3).pdf']);
+  eq(sfiles.joinRecords([{ file: 'A', events: [{ t: 1 }, { t: 5 }] }, { file: 'B', events: [{ t: 3 }] }]), [{ t: 1, file: 'A' }, { t: 3, file: 'B' }, { t: 5, file: 'A' }]);
 });
 
 section('Excel files');
