@@ -125,10 +125,25 @@ def session_io(msg):
         return {'size': os.path.getsize(p)}
     raise ValueError('Unknown session operation')
 
-def check_unchanged(p, want):
-    if want and os.path.isfile(p):
+def look(p):  # as the apps say it: gone for sure, or only out of reach
+    try:
+        os.stat(p)
+        return 'there'
+    except (FileNotFoundError, NotADirectoryError):
+        return 'missing'
+    except OSError:
+        return 'unreachable'
+
+def check_unchanged(p, want):  # true: it's gone, and is only to be made anew
+    if want:
+        gone = want.get('gone') is True
+        at = look(p)
+        if at == 'missing':
+            return True
+        if at != 'there':
+            raise ValueError(f'PlanMark can\'t check “{os.path.basename(p)}” just now, so nothing was written.')
         now = stamp(p)
-        if abs(now['mtime'] - want['mtime']) > 1 or now['size'] != want['size']:
+        if gone or abs(now['mtime'] - want['mtime']) > 1 or now['size'] != want['size']:
             raise ValueError(f'“{os.path.basename(p)}” was changed on disk just now (by a coworker or OneDrive), so nothing was written. Save again to choose what to do.')
 
 def host_command(msg):
@@ -152,11 +167,19 @@ def host_command(msg):
         with open(tmp, 'wb') as f:
             f.write(base64.b64decode(msg['data']))
         try:
-            check_unchanged(p, msg.get('expect'))  # again, right before the swap: it can change while this is written
+            gone = check_unchanged(p, msg.get('expect'))  # again, right before the swap: it can change while this is written
         except ValueError:
             os.remove(tmp)
             raise
-        os.replace(tmp, p)
+        if gone:
+            try:
+                os.link(tmp, p)  # (never over one that came back just now)
+            except FileExistsError:
+                raise ValueError(f'“{os.path.basename(p)}” was changed on disk just now (by a coworker or OneDrive), so nothing was written. Save again to choose what to do.')
+            finally:
+                os.remove(tmp)
+        else:
+            os.replace(tmp, p)
         WRITTEN[p] = os.stat(p).st_mtime_ns
         return {'path': p, 'name': os.path.basename(p), **stamp(p)}
     if cmd == 'pickFolder':  # no folder panel in the browser: tests pass the path
@@ -176,7 +199,7 @@ def host_command(msg):
         p = inside(msg['path'])
         return stamp(p) if os.path.isfile(p) else None
     if cmd == 'fileWhy':  # (fileInfo had nothing to say)
-        return 'there' if os.path.isfile(inside(msg['path'])) else 'missing'
+        return look(inside(msg['path']))
     if cmd == 'recoverySave':
         os.makedirs(RECOVERY, exist_ok=True)
         rid = ''.join(c for c in msg['id'] if c.isalnum() or c in '-_')

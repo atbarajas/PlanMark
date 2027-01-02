@@ -28,7 +28,7 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
         postMessage: async (m) => {
           if (m.cmd === 'recoveryList') return ['one', 'two'].map((id) => ({ id, token: id, name: `${id}.pdf`, path: `\\\\server\\jobs\\${id}.pdf`, savedAt: Date.now(), stamp: { mtime: 1, size: 1 }, ...(before && id === 'two' ? { path: null, stamp: null, notOver: '\\\\server\\jobs\\two.pdf' } : {}), ...(first && id === 'two' ? typeof first === 'string' ? { notOver: first } : first : {}) }));
           if (m.cmd === 'fileInfo') return window.__disk === 'unknown' ? undefined : window.__disk; // (null: as Windows answers for a place that isn't allowed, or a file that's gone)
-          if (m.cmd === 'fileWhy') return window.__why;
+          if (m.cmd === 'fileWhy') return window.__why || 'missing';
           if (m.cmd === 'recoverySave') { (window.__copies ||= []).push(m.meta); return true; }
           if (m.cmd === 'save') { window.__saves.push(m.path ? 'there' : 'picked'); window.__keep = m.keep; window.__keepToo = m.keepToo; if (window.__same) throw new Error('“two.pdf” is the signed PDF itself, so the copy wasn\'t saved over it. Give the copy another name.'); return { name: 'copy.pdf', path: 'C:\\jobs\\copy.pdf' }; }
           if (m.cmd !== 'recoveryReopen') return undefined;
@@ -83,7 +83,7 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
       await t.p.waitForTimeout(500);
       check(await save(t, 1) === 'there' && t.said.some((x) => /no longer where/.test(x)), 'one that\'s really gone is still said to be');
       // Out of reach isn't gone: it's said as it is, and Save doesn't write there.
-      for (const [why, words] of [['unreachable', /can't reach “copy.pdf” just now/], ['there', /can't reach “copy.pdf” just now/], ['refused', /its folder has to be chosen again/]]) {
+      for (const [why, words] of [['unreachable', /can't reach “copy.pdf” just now/], ['there', /can't reach “copy.pdf” just now/], ['refused', /its folder has to be chosen again/], ['unknown', /can't reach “copy.pdf” just now/]]) {
         t.said.length = 0;
         await t.p.evaluate((w) => { window.__why = w; window.__saves = []; }, why);
         check(await save(t, 0) === 'picked' && t.said.length === 1 && words.test(t.said[0]) && !/no longer where/.test(t.said[0]), `${why}: said as it is, and saved as another file`, t.said.join(' | '));

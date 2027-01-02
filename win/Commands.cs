@@ -639,33 +639,7 @@ static class Commands
                 f.Write(data, 0, data.Length);
                 f.Flush(true); // on the disk before it replaces the old file
             }
-            try { FileSafety.CheckUnchanged(path, expect); }
-            catch { try { File.Delete(tmp); } catch { } throw; } // (the file itself wasn't touched)
-            try
-            {
-                if (File.Exists(path))
-                {
-                    try { File.Replace(tmp, path, null, true); }
-                    catch (IOException)
-                    {
-                        // Replace can fail after taking the old file away: then the new one simply goes in.
-                        if (!File.Exists(path)) File.Move(tmp, path);
-                        else // e.g. a network drive without Replace
-                        {
-                            FileSafety.CheckUnchanged(path, expect); // (or it was being changed just then)
-                            File.Copy(tmp, path, true);
-                            File.Delete(tmp);
-                        }
-                    }
-                }
-                else File.Move(tmp, path);
-            }
-            catch
-            {
-                // The temporary copy is the only one left if the file itself is gone: it stays.
-                if (File.Exists(path)) { try { File.Delete(tmp); } catch { } }
-                throw;
-            }
+            FileSafety.Swap(tmp, path, expect);
         }
         catch (UnauthorizedAccessException) { throw new HostError($"PlanMark isn't allowed to save \"{Path.GetFileName(path)}\" there. The file may be read-only."); }
         catch (IOException e) when (e.HResult == unchecked((int)0x80070020) || e.HResult == unchecked((int)0x80070021))

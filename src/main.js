@@ -42686,16 +42686,25 @@ async function checkBuilt(bytes, d = state) {
 // changed when you save, someone else (or OneDrive syncing their copy) changed the file, so
 // PlanMark asks before replacing their version. Coming back to PlanMark also checks.
 
-// { mtime, size }, null if the file is gone, undefined where file info isn't available.
+const isStamp = (s) => Number.isFinite(s?.mtime) && Number.isFinite(s?.size);
+// { mtime, size }, null if the app sees no file there (see diskWhy), undefined if it couldn't be asked.
 async function diskStamp(path) {
   if (!path) return undefined;
-  try { return await setHost({ cmd: 'fileInfo', path }); } catch { return undefined; }
+  try { const s = await setHost({ cmd: 'fileInfo', path }); return s === null || isStamp(s) ? s : undefined; } catch { return undefined; }
 }
 // Why diskStamp says null: 'missing' (gone for sure), 'unreachable' (its server or drive is off, or the folder can't be
-// looked in), 'refused' (Windows: a network folder nothing was picked in since PlanMark started) or 'there' (by now).
+// looked in), 'refused' (Windows: a network folder nothing was picked in since PlanMark started) or 'there' (by now). No answer isn't 'missing': then it's 'unknown'.
 async function diskWhy(path) {
-  try { return await setHost({ cmd: 'fileWhy', path }) || 'missing'; } catch { return 'missing'; }
+  try { return await setHost({ cmd: 'fileWhy', path }) || 'unknown'; } catch { return 'unknown'; }
 }
+// What a save over the file tells the app: the version it may replace, or { gone: true }, only if nothing is there. Null: it
+// isn't known, and nothing may be written there.
+const mayReplace = () => [state.overwriteStamp, state.fileStamp].find((s) => s?.gone || isStamp(s)) || null;
+const replaceMsg = () => {
+  const expect = mayReplace();
+  if (!expect) throw new Error('PlanMark couldn\'t check the file on disk, so nothing was written. Save again in a moment, or use Save As.');
+  return { expect };
+};
 const sameStamp = (a, b) => !a || !b || (a.mtime === b.mtime && a.size === b.size);
 const fmtWhen = (ms) => new Date(ms).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 
@@ -42716,28 +42725,31 @@ async function signedSince(path, now) {
   } catch { return 'unknown'; }
 }
 
-// 'save' | 'copy' | 'cancel'
+// 'save' (then mayReplace() says what) | 'copy' | 'cancel'
 async function checkDiskBeforeSave(path) {
-  const now = await diskStamp(path);
+  let now = await diskStamp(path);
+  const why = now ? 'there' : await diskWhy(path);
+  if (!now && why === 'there') now = await diskStamp(path); // (back by now)
   const since = await signedSince(path, now);
   if (since) {
     if (!state.live?.host) Object.assign(state, { fileHandle: null, fileStamp: null, overwriteStamp: null, ...notOverAlso(state, path) }); // (a live session's host stays on it: see saveFront)
     alert(`${since === 'signed' ? `“${baseName(path)}” was signed after these changes were made, so they can't be saved over it: that would take the signature out.` : `PlanMark can't check whether “${baseName(path)}” was signed after these changes were made, so they aren't saved over it.`}\n\nSave them as another file.`);
     return 'copy';
   }
-  if (now === undefined) return 'save';
   if (active.brought && now && !state.fileStamp) state.overwriteStamp = now; // (looked at just now, and not signed: only that version is replaced)
-  if (now === null) {
-    const why = await diskWhy(path);
+  if (!now) {
     if (why !== 'missing') {
       return confirm(`${why === 'refused' ? `PlanMark can't save “${baseName(path)}” back where it was: after a restart, its folder has to be chosen again first.`
         : `PlanMark can't reach “${baseName(path)}” just now. Its network folder or drive may be off, or you may not be allowed in there.`} Your changes are still open here.\n\nOK: save them as another file. Cancel: don't save${why === 'refused' ? '' : ' (try again later)'}.`) ? 'copy' : 'cancel';
     }
-    return confirm(`“${baseName(path)}” is no longer where it was opened from (it may have been moved, renamed or deleted, for example by OneDrive).\n\nOK: save it there again. Cancel: don't save.`) ? 'save' : 'cancel';
+    if (!confirm(`“${baseName(path)}” is no longer where it was opened from (it may have been moved, renamed or deleted, for example by OneDrive).\n\nOK: save it there again. Cancel: don't save.`)) return 'cancel';
+    if (!mayReplace()) state.overwriteStamp = { gone: true };
+    return 'save';
   }
-  if (sameStamp(state.fileStamp, now)) return 'save';
+  if (state.fileStamp && sameStamp(state.fileStamp, now)) return 'save';
   if (state.overwriteStamp && sameStamp(state.overwriteStamp, now)) return 'save'; // that version: already said to save over it
-  $('#cfText').textContent = `“${baseName(path)}” was changed on ${fmtWhen(now.mtime)}, after you opened it, by another app, a coworker or OneDrive syncing their copy.`;
+  $('#cfText').textContent = state.fileStamp ? `“${baseName(path)}” was changed on ${fmtWhen(now.mtime)}, after you opened it, by another app, a coworker or OneDrive syncing their copy.`
+    : `PlanMark couldn't check “${baseName(path)}” when it was opened or last saved, so it can't tell if someone changed it since. The file there now is from ${fmtWhen(now.mtime)}.`;
   const v = await showDialog($('#conflictDlg'));
   // That version is seen now: asked once, not again while saving. (The file's own stamp only changes
   // once the save has really been written, so a save that fails doesn't hide the change.)
@@ -43015,7 +43027,7 @@ async function openVersions() {
       if (active !== tab) return;
       const v = await checkDiskBeforeSave(path);
       if (v !== 'save' || active !== tab) return;
-      r2 = await setHost({ cmd: 'save', data: await toBase64(bytes), name: state.fileName, path, forceBackup: true, ...((state.overwriteStamp || state.fileStamp) ? { expect: state.overwriteStamp || state.fileStamp } : {}) });
+      r2 = await setHost({ cmd: 'save', data: await toBase64(bytes), name: state.fileName, path, forceBackup: true, ...replaceMsg() });
     } catch (err) { alert(`Couldn't restore that version.\n\n${err.message || err}`); return; } finally { docJobEnd(); }
     if (!r2) return;
     // The restored file opens first; the old tab closes only once the restored one is up.
@@ -43951,6 +43963,9 @@ async function signCore(tab, box, id, { set, reason, location, contact, lines, i
 // after the signature. Returns true when saved. `release`: lets the tabs go again, once it's written
 // (its tab can't be closed and opened again while they're held). `seq`: the changes that are in it. One made
 // since (someone else's, in a live session) isn't: then nothing is written, and it stays here.
+// (the app calls a file a copy mustn't replace "the signed PDF itself": not known to be signed here)
+const ITSELF = /“(.+)” is the signed PDF itself/;
+const notItself = (err) => { const own = !state.sigLock && ITSELF.exec(err.message || err); return own ? new Error(`“${own[1]}” is the file these changes came from, and the copy doesn't replace it. Give the copy another name.`) : err; };
 async function saveSignedAndReopen(signed, path, release, seq, reopen = true) {
   const tab = active;
   // Signing takes a while (the digital ID's question, a time stamp server): a coworker's save or a sync
@@ -43961,12 +43976,13 @@ async function saveSignedAndReopen(signed, path, release, seq, reopen = true) {
     if (v === 'cancel') return false;
     if (v === 'copy') path = null;
   }
-  const expect = path ? state.overwriteStamp || state.fileStamp || null : null;
+  const over = path ? replaceMsg() : {};
   busy('Saving…');
   const data = await toBase64(signed);
   if (state.editSeq !== seq) throw new Error('The PDF was changed meanwhile, so nothing was saved. Those changes are still here: try again.');
-  const keep = !path && notOverThis().length;
-  const r = await setHost({ cmd: 'save', data, name: keep ? copyName() : state.fileName, path, dir: docDir(), ...(expect ? { expect } : {}), ...(keep ? keepMsg() : {}) });
+  const from = path ? null : state.fileHandle?.path; // (it has a file, but couldn't be saved over it: a copy, and never over that one)
+  const keep = !path && notOverThis(from).length;
+  const r = await setHost({ cmd: 'save', data, name: keep ? copyName() : state.fileName, path, dir: docDir(), ...over, ...(keep ? keepMsg(from) : {}) }).catch((err) => { throw notItself(err); });
   if (!r) return false;
   const page = state.currentPage;
   const password = cryptPw(state.crypt); // (reopened with the same access: no asking again)
@@ -44256,6 +44272,7 @@ async function saveFront(saveAs, set, asked = saveAs) {
     const now = await diskStamp(source);
     if (!now || await signedSince(source, now)) Object.assign(state, notOverAlso(state, source));
   }
+  if (!asked && !original && state.fileHandle?.path) original = { path: state.fileHandle.path }; // (it couldn't be saved over, so a Save window can't either)
   if (saveAs && !original && notOverThis().length) original = { path: notOverThis()[0] };
   if (!payDataSaveOk(saveAs)) return false;
   const pendingRedactions = state.items.filter((it) => it.type === 'redact').length;
@@ -44277,7 +44294,7 @@ async function saveFront(saveAs, set, asked = saveAs) {
   const tab = active; // the document being saved: nothing may switch it away while this runs
   // (a redacted PDF is offered a name of its own; not once the redaction is undone or the pages change again)
   const redacted = saveAs && state.saveAsName && state.saveAsFor === state.baseBytes;
-  const suggest = redacted ? state.saveAsName : original ? copyName() : state.fileName;
+  const suggest = () => redacted ? state.saveAsName : original ? copyName() : state.fileName;
   busy('Saving…');
   try {
     const seq = state.editSeq;
@@ -44291,13 +44308,13 @@ async function saveFront(saveAs, set, asked = saveAs) {
     if (onDisk) {
       const v = await checkDiskBeforeSave(onDisk);
       if (v === 'cancel') return false;
-      if (v === 'copy') saveAs = true;
+      if (v === 'copy') { saveAs = true; original ||= { path: onDisk }; }
     }
     if (HOST || onDisk) {
       // The version on disk it may replace: the host checks the file is still that one at the moment
       // it writes (a sync can land in between), and refuses if not.
-      const expect = !saveAs && onDisk ? (state.overwriteStamp || state.fileStamp || null) : null;
-      const r = await setHost({ cmd: 'save', data: await toBase64(bytes), name: saveAs ? suggest : state.fileName, path: saveAs ? null : state.fileHandle?.path || null, dir: state.fileHandle?.path?.replace(/[\\/][^\\/]*$/, '') || state.saveDir, ...(expect ? { expect } : {}), ...(saveAs ? keepMsg(original?.path) : {}) }); // (looked at now: the file can have been signed while this was made)
+      const expect = !saveAs && onDisk ? replaceMsg() : {};
+      const r = await setHost({ cmd: 'save', data: await toBase64(bytes), name: saveAs ? suggest() : state.fileName, path: saveAs ? null : state.fileHandle?.path || null, dir: state.fileHandle?.path?.replace(/[\\/][^\\/]*$/, '') || state.saveDir, ...expect, ...(saveAs ? keepMsg(original?.path) : {}) }); // (looked at now: the file can have been signed while this was made)
       if (!r) return false;
       // The host of a live session: that stays on its own PDF, which everyone is waiting for, so this is only a copy.
       if (saveAs && hosted && pathKey(r.path) !== pathKey(hosted)) {
@@ -44338,7 +44355,7 @@ async function saveFront(saveAs, set, asked = saveAs) {
     let handle = saveAs ? null : state.fileHandle;
     if (!handle && window.showSaveFilePicker) {
       busy(null);
-      handle = await window.showSaveFilePicker({ suggestedName: suggest, types: PDF_TYPES });
+      handle = await window.showSaveFilePicker({ suggestedName: suggest(), types: PDF_TYPES });
       busy('Saving…');
     }
     if (handle && original?.isSameEntry && await original.isSameEntry(handle)) throw new Error(`“${state.fileName}” is the signed PDF itself, so the copy wasn't saved over it. Give the copy another name.`);
@@ -44353,7 +44370,7 @@ async function saveFront(saveAs, set, asked = saveAs) {
     } else {
       const a = document.createElement('a');
       a.href = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
-      a.download = suggest.replace(/(\.pdf)?$/i, '.pdf');
+      a.download = suggest().replace(/(\.pdf)?$/i, '.pdf');
       a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 10000);
       // (a download may be cancelled or renamed: the kept copy stays as it was)
@@ -44363,8 +44380,8 @@ async function saveFront(saveAs, set, asked = saveAs) {
     savedClean(seq, undefined, bytes.idsAsWere);
     return true;
   } catch (err) {
-    if (err.name !== 'AbortError') { console.error(err); const own = active.brought && /“(.+)” is the signed PDF itself/.exec(err.message); // (not known to be signed)
-      alert(`Couldn't save.\n\n${own ? state.notOver ? `“${own[1]}” is the file these changes came from, and the copy doesn't replace it. Give the copy another name.` : `“${state.fileName}” is the file these changes came from, so Save As doesn't replace it. Use Save for that, or give the copy another name.` : err.message || err}`); }
+    if (err.name !== 'AbortError') { console.error(err); const own = (active.brought || (!asked && !state.sigLock)) && ITSELF.exec(err.message); // (not known to be signed)
+      alert(`Couldn't save.\n\n${own ? state.notOver || !asked ? `“${own[1]}” is the file these changes came from, and the copy doesn't replace it. Give the copy another name.` : `“${state.fileName}” is the file these changes came from, so Save As doesn't replace it. Use Save for that, or give the copy another name.` : err.message || err}`); }
     return false;
   } finally {
     busy(null);

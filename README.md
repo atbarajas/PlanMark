@@ -2746,6 +2746,8 @@ panel under **From other apps**.
   - Coming back to PlanMark also checks. A bar at the top offers **Reload** (their version) or
     **Keep mine**.
   - If the file was moved or deleted, Save asks before writing it there again.
+  - If PlanMark can't check the file (its network folder is off, say, or its date couldn't be read when it was
+    opened), it says so and doesn't replace it unasked. A copy saved instead never goes over the file itself.
 - **Every save is checked:** the new PDF is opened again before anything is written over your file.
   If it doesn't open, or a page is missing, nothing is written and you get a message (your changes
   stay open, and the recovery copy is kept).

@@ -105,6 +105,24 @@ namespace PlanMark
                 Check("a save may replace the version it's from, and write one that's gone anew", Written(here, was) && Written(Path.Combine(local, "gone.pdf"), was) && Written(here, null));
                 Check("...not another version, nor one that can't be looked at", !Written(here, Version(1, 1)) && (Directory.Exists(@"Q:\") || !Written(@"Q:\jobs\plan.pdf", was)));
 
+                // A version that turns up (a sync, a coworker) between the last look and the swap isn't replaced.
+                string late = Path.Combine(local, "late.pdf"), tmp = late + ".tmp";
+                bool Swapped(System.Text.Json.Nodes.JsonNode expect, Action then)
+                {
+                    File.WriteAllText(tmp, "mine");
+                    try { FileSafety.Swap(tmp, late, expect, then); return true; } catch (HostError) { return false; }
+                }
+                var nothing = System.Text.Json.Nodes.JsonNode.Parse("{\"gone\":true}");
+                foreach (var (what, expect) in new[] { ("gone since it was opened", was), ("gone, and its version not known", nothing) })
+                {
+                    File.Delete(late);
+                    Check($"{what}: made anew", Swapped(expect, null) && File.ReadAllText(late) == "mine" && !File.Exists(tmp));
+                    File.Delete(late);
+                    Check("...not over one that comes back at the last moment", !Swapped(expect, () => File.WriteAllText(late, "theirs")) && File.ReadAllText(late) == "theirs" && !File.Exists(tmp));
+                }
+                Check("...nor over one that's back before that", !Swapped(nothing, null) && File.ReadAllText(late) == "theirs" && !File.Exists(tmp));
+                Check("the version it's from is replaced", Swapped(Version(new DateTimeOffset(File.GetLastWriteTimeUtc(late)).ToUnixTimeMilliseconds(), 6), null) && File.ReadAllText(late) == "mine" && !File.Exists(tmp));
+
                 drive = "ZYXWVUTSRQPONM".Select(c => c + ":").First(d => !Directory.Exists(d + @"\") && !DriveInfo.GetDrives().Any(x => x.Name.StartsWith(d)));
                 Subst(drive, local);
                 Check("the same file by another drive letter, both ways", Same(drive + @"\plan.pdf", here) && Same(here, drive + @"\plan.pdf"));

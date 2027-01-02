@@ -30,21 +30,71 @@ sealed class FileSafety
     }
 
     // Refuses to write over a file that isn't the version the page expects to replace any more (nothing to
-    // compare if the page didn't say which), or that can't be looked at just now. One that's gone for sure is written anew.
-    public static void CheckUnchanged(string path, JsonNode expect)
+    // compare if the page didn't say which), or that can't be looked at just now. True: it's gone for sure, and is
+    // only to be made anew, never over one that turns up. expect { gone: true }: there was none, and there must be none.
+    public static bool CheckUnchanged(string path, JsonNode expect)
     {
-        if (expect is not JsonObject ex) return;
+        if (expect is not JsonObject ex) return false;
         var mt = (double?)ex["mtime"]; var sz = (double?)ex["size"];
-        if (mt == null || sz == null) return;
+        var gone = ex["gone"] is JsonValue g && g.TryGetValue<bool>(out var yes) && yes;
+        if (!gone && (mt == null || sz == null)) return false;
         if (Stamp(path) is not Dictionary<string, object> now)
         {
-            if (PathRules.Look(path) == "missing") return;
+            if (PathRules.Look(path) == "missing") return true;
             throw new HostError($"PlanMark can't check \"{Path.GetFileName(path)}\" just now, so nothing was written: its folder or drive may be out of reach. Save again in a moment, or use Save As.");
         }
-        if (Math.Abs(Convert.ToDouble(now["mtime"]) - mt.Value) <= 1 && Convert.ToDouble(now["size"]) == sz.Value) return;
+        if (!gone && Math.Abs(Convert.ToDouble(now["mtime"]) - mt.Value) <= 1 && Convert.ToDouble(now["size"]) == sz.Value) return false;
+        throw Changed(path);
+    }
+
+    static HostError Changed(string path)
+    {
         var what = $"\"{Path.GetFileName(path)}\" was changed on disk just now";
-        if (string.Equals(Path.GetExtension(path), ".xlsx", StringComparison.OrdinalIgnoreCase)) throw new HostError(what + "."); // (a linked workbook: the page reads it again first)
-        throw new HostError(what + " (by a coworker or OneDrive), so nothing was written. Save again to choose what to do.");
+        if (string.Equals(Path.GetExtension(path), ".xlsx", StringComparison.OrdinalIgnoreCase)) return new HostError(what + "."); // (a linked workbook: the page reads it again first)
+        return new HostError(what + " (by a coworker or OneDrive), so nothing was written. Save again to choose what to do.");
+    }
+
+    // Puts a file that's whole on the disk (tmp, beside it) in place of the old one, looking once more at what it replaces.
+    // then: what happens between that look and the swap (tests).
+    public static void Swap(string tmp, string path, JsonNode expect, Action then = null)
+    {
+        bool gone;
+        try { gone = CheckUnchanged(path, expect); }
+        catch { try { File.Delete(tmp); } catch { } throw; } // (the file itself wasn't touched)
+        then?.Invoke();
+        try
+        {
+            if (gone) New(tmp, path);
+            else if (File.Exists(path))
+            {
+                try { File.Replace(tmp, path, null, true); }
+                catch (IOException)
+                {
+                    // Replace can fail after taking the old file away: then the new one simply goes in.
+                    if (!File.Exists(path)) File.Move(tmp, path);
+                    else if (CheckUnchanged(path, expect)) New(tmp, path); // (or it was being changed just then)
+                    else // e.g. a network drive without Replace
+                    {
+                        File.Copy(tmp, path, true);
+                        File.Delete(tmp);
+                    }
+                }
+            }
+            else File.Move(tmp, path);
+        }
+        catch
+        {
+            // The temporary copy is the only one left if the file itself is gone: it stays.
+            if (File.Exists(path)) { try { File.Delete(tmp); } catch { } }
+            throw;
+        }
+    }
+
+    // Only where there's no file (a move never replaces one): one that came back just now (a sync) stays as it is.
+    static void New(string tmp, string path)
+    {
+        try { File.Move(tmp, path); }
+        catch (IOException) when (File.Exists(path)) { throw Changed(path); }
     }
 
     static DateTime? ModDate(string path) { try { return File.Exists(path) ? File.GetLastWriteTimeUtc(path) : null; } catch { return null; } }

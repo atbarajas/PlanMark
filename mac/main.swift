@@ -1459,11 +1459,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
                 try h.write(contentsOf: data)
                 try h.synchronize()
                 try h.close()
-                if let no = FileSafety.changed(url, since: expect) {
+                let (no, gone) = FileSafety.check(url, since: expect)
+                if let no {
                     try? fm.removeItem(at: tmp)
                     return reply(nil, no)
                 }
-                if old != nil { _ = try fm.replaceItemAt(url, withItemAt: tmp) } else { try fm.moveItem(at: tmp, to: url) }
+                if gone {
+                    if let no = try FileSafety.putNew(tmp, at: url) {
+                        try? fm.removeItem(at: tmp)
+                        return reply(nil, no)
+                    }
+                } else if old != nil { _ = try fm.replaceItemAt(url, withItemAt: tmp) } else { try fm.moveItem(at: tmp, to: url) }
             } catch {
                 try? h.close()
                 try? fm.removeItem(at: tmp)
@@ -2391,17 +2397,35 @@ final class FileSafety {
     }
 
     // Why the file can't be written over, if it isn't the version the page expects to replace any more
-    // (nil: it is, or the page didn't say which), or can't be looked at just now. One that's gone for sure is written anew.
-    static func changed(_ url: URL, since expect: Any?) -> String? {
-        guard let ex = expect as? [String: Any], let mt = (ex["mtime"] as? NSNumber)?.doubleValue, let sz = (ex["size"] as? NSNumber)?.doubleValue else { return nil }
+    // (nil: it is, or the page didn't say which), or can't be looked at just now. gone: there's none for sure, and it's
+    // only to be made anew, never over one that turns up. expect { gone: true }: there was none, and there must be none.
+    static func changed(_ url: URL, since expect: Any?) -> String? { check(url, since: expect).no }
+    static func check(_ url: URL, since expect: Any?) -> (no: String?, gone: Bool) {
+        guard let ex = expect as? [String: Any] else { return (nil, false) }
+        let none = ex["gone"] as? Bool == true
+        let (mt, sz) = ((ex["mtime"] as? NSNumber)?.doubleValue, (ex["size"] as? NSNumber)?.doubleValue)
+        if !none, mt == nil || sz == nil { return (nil, false) }
         guard let now = stamp(url) else {
-            return look(url) == "missing" ? nil : "PlanMark can't check “\(url.lastPathComponent)” just now, so nothing was written: its folder or drive may be out of reach. Save again in a moment, or use Save As."
+            return look(url) == "missing" ? (nil, true) : ("PlanMark can't check “\(url.lastPathComponent)” just now, so nothing was written: its folder or drive may be out of reach. Save again in a moment, or use Save As.", false)
         }
-        guard let nm = (now["mtime"] as? NSNumber)?.doubleValue, let ns = (now["size"] as? NSNumber)?.doubleValue,
-              abs(nm - mt) > 1 || ns != sz else { return nil }
+        if !none, let mt, let sz, let nm = (now["mtime"] as? NSNumber)?.doubleValue, let ns = (now["size"] as? NSNumber)?.doubleValue,
+           abs(nm - mt) <= 1, ns == sz { return (nil, false) }
+        return (changedText(url), false)
+    }
+    private static func changedText(_ url: URL) -> String {
         let what = "“\(url.lastPathComponent)” was changed on disk just now"
         if url.pathExtension.lowercased() == "xlsx" { return what + "." } // (a linked workbook: the page reads it again first)
         return what + " (by a coworker or OneDrive), so nothing was written. Save again to choose what to do."
+    }
+    /// Only where there's no file: one that came back just now (a sync) stays as it is, and then this says so.
+    static func putNew(_ tmp: URL, at url: URL) throws -> String? {
+        if renamex_np(tmp.path, url.path, UInt32(RENAME_EXCL)) == 0 { return nil }
+        if errno == EEXIST { return changedText(url) }
+        // (a server or disk that can't do that: a move, which doesn't replace a file either)
+        do { try FileManager.default.moveItem(at: tmp, to: url); return nil } catch {
+            if FileManager.default.fileExists(atPath: url.path) { return changedText(url) }
+            throw error
+        }
     }
     private func modDate(_ url: URL) -> Date? { (try? fm.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date }
 
