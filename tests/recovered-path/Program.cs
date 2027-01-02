@@ -125,7 +125,7 @@ namespace PlanMark
                 Check("a second no, for the PDF it was saved as: that one mustn't be replaced, nor those before it", Run(h25, "both", pdf) == pdf + @" | C:\first.pdf C:\older.pdf");
                 var h26 = Home("same-no");
                 Run(h26, "edit", pdf, "pick", "over", pdf.ToUpperInvariant());
-                Check("...the same one twice is noted once", Run(h26, "both", pdf) == pdf + " | ");
+                Check("...the same one twice is noted once", Run(h26, "both", pdf) == pdf + " |");
                 var h13 = Home("stopped");
                 Run(h13, "edit", pdf, "pick");
                 Check("the page stops right after a no, and starts again: the answer is still no", Run(h13, "page-stops", pdf) == "asked 1, not one, and in the copy");
