@@ -1073,6 +1073,7 @@ async function openBytesNow(bytes, name, handle, opts = {}) {
     busy(null); // the drawing is up: what's left (checking for signatures) needn't hold it
     if (handle?.path && !handle.createWritable) state.fileStamp = stamp || await diskStamp(handle.path);
     session.fromRecovery = !!opts.recovered;
+    session.brought = !!(opts.recovered || opts.edited); // (its changes are from before: see signedSince)
     if (opts.recovered) { // (a recovery copy: it has unsaved changes from the start, and keeps its place in the recovery folder)
       if (opts.recovered.stamp) state.fileStamp = opts.recovered.stamp; // compare with the file as it was when you opened it
       session.recoverId = opts.recovered.id;
@@ -41919,10 +41920,28 @@ async function diskStamp(path) {
 const sameStamp = (a, b) => !a || !b || (a.mtime === b.mtime && a.size === b.size);
 const fmtWhen = (ms) => new Date(ms).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 
+// Whether the file was signed since a PDF brought back with its changes (recovered, or moved from another window) was
+// read from it: PlanMark can have stopped right after signing it, with a recovery copy from before. Saving over
+// it would take the signature out. (Can't be read: taken for signed.)
+async function signedSince(path, now) {
+  if (!active.brought || (state.fileStamp && sameStamp(state.fileStamp, now))) return false;
+  try {
+    const there = (await readPath(path)).bytes;
+    if (!(await hasSignature(there))) return false;
+    const mine = state.diskBytes;
+    return !mine || mine.length < there.length || there.some((b, i) => b !== mine[i]);
+  } catch { return true; }
+}
+
 // 'save' | 'copy' | 'cancel'
 async function checkDiskBeforeSave(path) {
   const now = await diskStamp(path);
   if (now === undefined) return 'save';
+  if (now && await signedSince(path, now)) {
+    Object.assign(state, { fileHandle: null, fileStamp: null, overwriteStamp: null, notOver: path });
+    alert(`“${baseName(path)}” was signed or changed after these changes were made, so they can't be saved over it: that would take the signature out.\n\nSave them as another file.`);
+    return 'copy';
+  }
   if (now === null) {
     return confirm(`“${baseName(path)}” is no longer where it was opened from (it may have been moved, renamed or deleted, for example by OneDrive).\n\nOK: save it there again. Cancel: don't save.`) ? 'save' : 'cancel';
   }
@@ -42088,11 +42107,12 @@ async function makeRecoveryCopy(s, latest) {
     const meta = { name: now.fileName, path: now.fileHandle?.path || null, stamp: now.fileStamp || null, savedAt: at };
     const doc = captureDoc(now);
     meta.notAllowed = beyondForm(doc);
-    if (now.notOver) meta.notOver = now.notOver;
     const bytes = await fileBytes(doc, pace, undefined, { breaks: true });
     while (wanted() && !autosaveMoment() && Date.now() < latest) await sleep(250);
     if (!wanted()) return;
     const data = await toBase64(bytes);
+    const { notOver, fileHandle, fileStamp } = docOf(s); // (as it is now: the file can have been signed while this was made)
+    if (notOver) Object.assign(meta, { path: fileHandle?.path || null, stamp: fileStamp || null, notOver });
     if (doc.sigLock?.p < 3) meta.notAllowedIn = await sha256Hex(bytes); // (which PDF that's said of: see offerRecovery)
     if (!wanted()) return;
     await setHost({ cmd: 'recoverySave', id: recoverId(s), data, meta });
@@ -43148,7 +43168,8 @@ async function saveSignedAndReopen(signed, path, release, seq, reopen = true) {
   busy('Saving…');
   const data = await toBase64(signed);
   if (state.editSeq !== seq) throw new Error('The PDF was changed meanwhile, so nothing was saved. Those changes are still here: try again.');
-  const r = await setHost({ cmd: 'save', data, name: state.fileName, path, dir: docDir(), ...(expect ? { expect } : {}) });
+  const keep = !path && state.notOver; // (one left behind by a signed PDF, signed itself now: not over that one either)
+  const r = await setHost({ cmd: 'save', data, name: keep ? copyName() : state.fileName, path, dir: docDir(), ...(expect ? { expect } : {}), ...(keep ? { keep } : {}) });
   if (!r) return false;
   const page = state.currentPage;
   const password = cryptPw(state.crypt); // (reopened with the same access: no asking again)
@@ -43381,6 +43402,7 @@ async function downloadImages(bytes, fmt, base, labels, sizes) {
 // The document in front when it's asked for is the one saved: no other can come to the front from here
 // until it's done or given up (the questions and the check of the file on disk take a moment, and what
 // follows reads the document in front).
+const copyName = () => state.fileName.replace(/(\.pdf)?$/i, ' - copy.pdf');
 async function save(saveAs = false) {
   if (!state.pdf || docLocked()) return false;
   docJobStart('Saving…');
@@ -43433,7 +43455,7 @@ async function saveFront(saveAs, set) {
   const tab = active; // the document being saved: nothing may switch it away while this runs
   // (a redacted PDF is offered a name of its own; not once the redaction is undone or the pages change again)
   const redacted = saveAs && state.saveAsName && state.saveAsFor === state.baseBytes;
-  const suggest = redacted ? state.saveAsName : original ? state.fileName.replace(/(\.pdf)?$/i, ' - copy.pdf') : state.fileName;
+  const suggest = redacted ? state.saveAsName : original ? copyName() : state.fileName;
   busy('Saving…');
   try {
     const seq = state.editSeq;
@@ -43453,7 +43475,7 @@ async function saveFront(saveAs, set) {
       // The version on disk it may replace: the host checks the file is still that one at the moment
       // it writes (a sync can land in between), and refuses if not.
       const expect = !saveAs && onDisk ? (state.overwriteStamp || state.fileStamp || null) : null;
-      const r = await setHost({ cmd: 'save', data: await toBase64(bytes), name: saveAs ? suggest : state.fileName, path: saveAs ? null : state.fileHandle?.path || null, dir: state.fileHandle?.path?.replace(/[\\/][^\\/]*$/, '') || state.saveDir, ...(expect ? { expect } : {}), ...(original?.path ? { keep: original.path } : {}) });
+      const r = await setHost({ cmd: 'save', data: await toBase64(bytes), name: saveAs ? suggest : state.fileName, path: saveAs ? null : state.fileHandle?.path || null, dir: state.fileHandle?.path?.replace(/[\\/][^\\/]*$/, '') || state.saveDir, ...(expect ? { expect } : {}), ...(original?.path || (saveAs && state.notOver) ? { keep: state.notOver || original.path } : {}) });
       if (!r) return false;
       const stamp = r.mtime ? { mtime: r.mtime, size: r.size } : await diskStamp(r.path);
       if (active !== tab) {

@@ -14,13 +14,14 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
 (async () => {
   const b = await chromium.launch();
   // (path: where the PDF is on disk; copy: a recovery copy to find; plain: no app stood in for, serve.py's own files)
-  async function start({ path: at = null, copy = null, plain = false } = {}) {
+  // disk: what's in the file by now, when a copy is found
+  async function start({ path: at = null, copy = null, disk = null, stamp = null, plain = false } = {}) {
     const p = await (await b.newContext({ viewport: { width: 1400, height: 900 } })).newPage();
     p.setDefaultTimeout(20000);
     const said = [];
     p.on('pageerror', (e) => { console.log('page error:', e.message); failed++; });
     p.on('dialog', async (d) => { said.push(d.message()); await d.accept(); });
-    await p.addInitScript(([copy, plain]) => {
+    await p.addInitScript(([copy, plain, disk, stamp]) => {
       localStorage.setItem('planmark.styleBar', JSON.stringify('top'));
       Object.assign(window, { __saves: [], __asked: [], __deleted: 0, __refused: 0, __pick: '/tmp/signed.pdf', __copy: null, __hold: null, __held: null });
       if (plain) return;
@@ -37,14 +38,16 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
             window.__saves.push(m.data); window.__asked.push(m.path || null);
             return { name: to.split('/').pop(), path: to };
           }
+          if (m.cmd === 'fileInfo' && stamp) return stamp;
+          if (m.cmd === 'fileToken' && disk) return { token: 'disk', name: 'signed.pdf' };
           if (m.cmd === 'recoveryDelete') window.__deleted++;
           if (m.cmd === 'recoverySave') window.__copy = m;
           if (m.cmd === 'recoveryList') return window.__copies || [];
           return undefined;
         },
       };
-    }, [copy, plain]);
-    if (copy) await p.route(/copy/, (route) => (/^.*\/__file|token|copy$/.test(route.request().url()) ? route.fulfill({ body: Buffer.from(copy.data, 'base64') }) : route.continue()));
+    }, [copy, plain, disk, stamp]);
+    for (const [token, data] of [['copy', copy?.data], ['disk', disk]]) if (data) await p.route(`**/__file/${token}`, (route) => route.fulfill({ body: Buffer.from(data, 'base64') }));
     await p.goto('http://127.0.0.1:8765/index.html');
     await p.waitForFunction(() => window.planmark && window.planmarkMCP);
     if (at) await p.evaluate(async (to) => { await window.planmark.openBytes(new Uint8Array(await (await fetch('/samples/sample-plan.pdf')).arrayBuffer()), 'sample-plan.pdf', { path: to }); }, at);
@@ -153,6 +156,13 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
     await t.p.waitForFunction(() => window.__refused === 1);
     await t.idle();
     check(await t.p.evaluate(() => window.__saves.length) === 1 && await t.edited(), `${what}: saving that one over the signed one is refused`);
+    for (const [k, again] of [['sign', 'signing'], ['stamp', 'time stamping']]) {
+      await t.begin(k, 'save');
+      await t.go();
+      await t.p.waitForFunction((n) => window.__refused === n, k === 'sign' ? 2 : 3);
+      await t.idle();
+      check(await t.p.evaluate(() => window.__saves.length) === 1 && await t.marks() === 2 && await t.edited(), `${what}: and so is ${again} that one over it`);
+    }
     await t.p.waitForFunction(() => window.__copy?.meta.notOver);
     const copy = await t.p.evaluate(() => window.__copy);
     check(copy.meta.path === null && copy.meta.notOver === '/tmp/signed.pdf', `${what}: its recovery copy says so too`, JSON.stringify(copy.meta));
@@ -168,6 +178,33 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
     await again.p.evaluate(() => window.planmarkHost.command('save'));
     await again.p.waitForFunction(() => window.__refused === 1);
     check(await again.p.evaluate(() => window.__saves.length) === 0, `${what}: nor once it's recovered`);
+  };
+  // PlanMark stops right after the signed PDF is written, with a recovery copy from before that: it still says it's that
+  // file, and nothing about a signature. Its changes come back, but never go over the signed one.
+  const crash = async (how) => {
+    const [what] = names[how];
+    const t = await start({ path: '/tmp/signed.pdf', stamp: { mtime: 1000, size: 10 } });
+    await t.p.evaluate(async () => { const { COPY } = await import('/src/recovery.js'); COPY.latest = 1000; COPY.gap = 100; localStorage.setItem('planmark.recoveryPause', '500'); window.planmark.state.fileStamp = { mtime: 1000, size: 10 }; });
+    await t.box(100);
+    await t.begin(how, 'save');
+    await t.p.evaluate(() => { window.__copy = null; });
+    await t.box(200);
+    await t.p.waitForFunction(() => window.__copy);
+    const copy = await t.p.evaluate(() => window.__copy);
+    await t.go();
+    await t.p.waitForFunction(() => window.__saves.length === 1);
+    const disk = await t.p.evaluate(() => window.__saves[0]);
+    check(copy.meta.path === '/tmp/signed.pdf' && !copy.meta.notOver, `${what}: a recovery copy from before the signed PDF was there`, JSON.stringify(copy.meta));
+    for (const way of ['save', 'sign', 'stamp']) {
+      const again = await start({ copy, disk, stamp: { mtime: 9000, size: 99 } });
+      await again.p.click('#recoverDlg button[value="ok"]');
+      await again.p.waitForFunction(() => window.planmark.state.dirty);
+      await again.p.waitForTimeout(1500);
+      if (way === 'save') await again.p.evaluate(() => window.planmarkHost.command('save'));
+      else { await again.begin(way, 'save'); await again.go(); }
+      await again.p.waitForFunction(() => window.__refused === 1 || document.querySelector('#conflictDlg[open]') || window.__saves.length);
+      check(await again.p.evaluate(() => window.__refused === 1 && !window.__saves.length) && await again.marks() === 2 && /was signed/.test(again.said.join()), `${what}, recovered from that copy: ${{ save: 'saving', sign: 'signing', stamp: 'time stamping' }[way]} doesn't go over the signed one, and the changes are there`, again.said.at(-1));
+    }
   };
   // Another PDF open beside it is none of its business: nothing about that one changes, and nothing's said.
   const other = async (how, every = false) => {
@@ -239,10 +276,10 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   };
   const cases = { keys: () => keys('sign'), 'keys-stamp': () => keys('stamp'), change: () => change('sign'), 'change-stamp': () => change('stamp'), late: () => late('sign'), 'late-stamp': () => late('stamp'),
-    other: () => other('sign'), 'other-stamp': () => other('stamp'), every: () => other('sign', true), live };
+    other: () => other('sign'), 'other-stamp': () => other('stamp'), every: () => other('sign', true), live, crash: () => crash('sign'), 'crash-stamp': () => crash('stamp') };
   const only = process.argv.slice(2);
   const list = Object.entries(cases).filter(([k]) => !only.length || only.includes(k));
-  await Promise.all([0, 1, 2, 3].map(async () => { for (let c; (c = list.shift());) try { await c[1](); } catch (e) { failed++; console.log(`FAIL ${c[0]}: ${e.message}`); } }));
+  await Promise.all([0, 1, 2, 3].map(async () => { for (let c; (c = list.shift());) try { await c[1](); } catch (e) { failed++; console.log(`FAIL ${c[0]}: ${e.message} ${e.stack.split("\n").filter((l) => l.includes("ui-sign-changes")).join(" ")}`); } }));
   await b.close();
   console.log(failed ? `${failed} failed` : 'All passed.');
   process.exit(failed ? 1 : 0);
