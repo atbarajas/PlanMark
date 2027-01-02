@@ -18741,6 +18741,13 @@ test('plan change PDF: a long one runs onto more pages, with every item on it', 
   ok(d.getPageCount() > 8, d.getPageCount());
 });
 
+test('the page: no two things have the same id (one would be read and filled in for the other)', async () => {
+  const page = new DOMParser().parseFromString(await (await fetch('../index.html', { cache: 'no-store' })).text(), 'text/html');
+  const ids = [...page.querySelectorAll('[id]')].map((el) => el.id);
+  ok(ids.length > 500, `only ${ids.length} found`);
+  eq([...new Set(ids.filter((id, k) => ids.indexOf(id) !== k))], []);
+});
+
 await initFonts(); // text metrics for text boxes and labels
 
 const out = document.getElementById('out');

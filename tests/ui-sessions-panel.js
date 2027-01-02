@@ -1,7 +1,7 @@
 // The Sessions panel (owner, 2027-01-01): a session people come and go in until a date, with a record of what
 // everyone did, in a side panel that's easy to get back. Three browsers stand in for three people, two folders
 // for two computers' copies of the shared one, and a small copier for OneDrive.
-// Run with `python3 serve.py` going, then: node tests/ui-sessions-panel.js [panel | away | replace | past | saveas | hostcopy | been | late | unsent | lateask | replaced | undone | since | stagger | latepic | sheets | writing]
+// Run with `python3 serve.py` going, then: node tests/ui-sessions-panel.js [panel | away | replace | past | saveas | hostcopy | been | late | unsent | lateask | replaced | undone | since | stagger | latepic | sheets | writing | savingpic]
 // (one part alone, so they can run side by side). SHOT=<folder> also keeps pictures. Exits 1 on a failure.
 const { chromium } = require('playwright');
 const fs = require('fs');
@@ -74,11 +74,12 @@ function sync() { // the newer file wins, both ways
   const info = (k = 'A') => JSON.parse(fs.readFileSync(path.join(DIR[k], INFO), 'utf8'));
   const begin = async (name = '60% review') => {
     await cmd('A', 'liveSession');
-    await page.A.fill('#ssName', name);
+    await page.A.fill('#ssCalled', name);
     await page.A.fill('#ssYou', 'Alex');
     await page.A.click('#ssEndChips [data-days="7"]');
     await page.A.click('#ssFormOk');
     check(await until(() => live('A')), 'the session starts from the form in the panel', said.A.join(' | '));
+    check(info().name === name, 'with the name typed', info().name);
     await until(() => fs.existsSync(path.join(DIR.B, INFO)));
   };
   const join = async (k, name) => {
@@ -169,7 +170,7 @@ function sync() { // the newer file wins, both ways
       await shot('A', 'in');
       // The host gives it more time.
       await A.click('#ssEndsPill');
-      await A.fill('#ssName', '90% review');
+      await A.fill('#ssCalled', '90% review');
       await A.click('#ssEndChips [data-days=""]');
       await A.click('#ssFormOk');
       check(await until(() => info().name === '90% review' && !info().ends), 'the host changes the name and end date', JSON.stringify(info()));
@@ -192,7 +193,7 @@ function sync() { // the newer file wins, both ways
       await page.A.click('#lvLeave');
       check(await until(async () => !(await live('A'))) && !info().ended, 'the host leaves for now: the session stays on');
       check(/stays on, until [A-Z]/.test(await text('A', '#hint')), 'and is told until when', await text('A', '#hint'));
-      check(await page.A.locator('#ssHome [data-s="enter"]').isVisible() && /60% review/.test(await text('A', '#ssHome')), 'and is in the host\'s list, to go back into');
+      check(await page.A.locator('#ssHome [data-s="enter"]').isVisible() && /60% review/.test(await text('A', '#ssHome')), 'and is in the host\'s list, to go back into', await text('A', '#ssHome'));
       check(await until(async () => /Alex \(host\)\s+left/.test(await text('B', '#lvWho'))), 'the others see the host has left', await text('B', '#lvWho'));
       await add('B', 'b1');
       check(await join('C', 'Sam') && await until(() => has('C', 'b1')), 'someone new enters while the host is away, and gets everything');
@@ -584,6 +585,48 @@ function sync() { // the newer file wins, both ways
       fs.rmSync(file);
       await again('B'); await wait(2000);
       check(await pic('B') && !(await bar('B').isVisible()), 'the saved PDF has the picture itself, and nothing more is offered');
+    }
+
+    if (!PART || PART === 'savingpic') { // (its picture turns up while the PDF is being saved without it)
+      await fresh('A', 'B');
+      await begin();
+      await join('B', 'Riley');
+      await lateFrom(() => page.B.evaluate(async () => {
+        const c = document.createElement('canvas'); c.width = c.height = 40; c.getContext('2d').fillRect(0, 0, 20, 20);
+        const bytes = new Uint8Array(await (await new Promise((done) => c.toBlob(done))).arrayBuffer());
+        (await import('/src/stamps.js')).addAsset({ id: 'picbp', kind: 'png', name: 'bp', bytes });
+        window.planmark.addItemForTest({ id: 'bp', type: 'stamp', kind: 'png', asset: 'picbp', name: 'bp', page: 0, rect: [300, 300, 400, 400], opacity: 1, color: '#000000' });
+      }));
+      const pic = (k) => page[k].evaluate(async () => !!(await import('/src/stamps.js')).getAsset('picbp')?.bytes?.length);
+      const file = walk(DIR.B).find((f) => /pic-/.test(path.basename(f)));
+      const bytes = fs.readFileSync(file);
+      await caughtUp();
+      held = true; await wait(400);
+      fs.rmSync(file);
+      await again('B');
+      await barSays('B', /one of your changes/);
+      await page.B.click('#lvLeftAdd');
+      check(await has('B', 'bp') && !(await pic('B')), 'put in, its picture not there yet');
+      let go; let writing = false; const wait4 = new Promise((done) => { go = done; });
+      await page.B.route('**/__host', async (route) => {
+        if (JSON.parse(route.request().postData() || '{}').cmd === 'save') { writing = true; await wait4; }
+        return route.continue();
+      });
+      await cmd('B', 'save');
+      check(await until(() => writing), 'being written');
+      // (as another open PDF would bring it in)
+      await page.B.evaluate(async () => { (await import('/src/stamps.js')).addAsset({ id: 'picbp', kind: 'png', name: 'bp', bytes: new Uint8Array([137, 80, 78, 71]) }); });
+      go();
+      check(await until(() => page.B.evaluate(() => !window.planmark.state.dirty)), 'saved');
+      await wait(1500);
+      fs.writeFileSync(file, bytes);
+      await again('B');
+      check(await barSays('B', /before a picture of yours got there/), 'the file doesn\'t have the picture, so it\'s still offered', await text('B', '#lvLeftText'));
+      await page.B.click('#lvLeftAdd');
+      check(await savePdf('B'), 'put in, and saved');
+      fs.rmSync(file);
+      await again('B'); await wait(2000);
+      check(await pic('B') && !(await bar('B').isVisible()), 'the saved PDF has it now, and nothing more is offered');
     }
 
     if (!PART || PART === 'sheets') { // (its page was moved in the PDF after the session)

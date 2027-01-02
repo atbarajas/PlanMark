@@ -3037,6 +3037,7 @@ export async function exportPdf(baseBytes, items, { getAsset, layers, layerState
   const toWrite = writeMarkupAnnots(doc, res, items, layerRefs, { bbOrder, columnData, add: (page, ref) => page.node.addAnnot(ref) });
   await applyForm(doc, items.filter((it) => it.type === 'field'), formValues, getFont);
   storeAssets(doc, res, items, getAsset, { prunePhotos: true });
+  const pictures = [...(doc.catalog.lookupMaybe(PMASSETS, PDFDict)?.keys() || [])].map((key) => (key.decodeText ? key.decodeText() : String(key).slice(1)));
   if (idsAsWere?.size) putBackIds(doc, idsAsWere);
   else if (idsGiven && !doc.catalog.has(PMIDS)) doc.catalog.set(PMIDS, doc.context.obj(true));
   forgetLayerKeys(doc); // (each annotation says its own layer now)
@@ -3051,6 +3052,8 @@ export async function exportPdf(baseBytes, items, { getAsset, layers, layerState
   const saved = await saveWithForm(doc, pace ? { objectsPerTick: pace.speed } : {});
   saved.payWritten = paid;
   saved.idsAsWere = !!idsAsWere?.size;
+  // (which pictures went in: see filePictures in main.js)
+  saved.pictures = pictures;
   return saved;
 }
 

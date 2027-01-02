@@ -24786,8 +24786,8 @@ function liveOutFlush(tab = active) {
 // (saved: with nothing changed here while it was being written)
 function liveOutSaved(tab = active, bytes = null, saved = false) {
   if (get(tab, 'project')) return;
-  if (saved) filePictures.set(tab, new Set((get(tab, 'items') || []).flatMap(picturesOf).filter(hasPicture)));
-  if (saved) liveLeftSaved(tab);
+  if (bytes?.pictures) filePictures.set(tab, new Set(bytes.pictures)); // (as written: one can have come in since)
+  if (saved) liveLeftSaved(tab, new Set(bytes?.pictures || []));
   const L = get(tab, 'live');
   const path = get(tab, 'fileHandle')?.path;
   if (L) { liveAtSet(path, L.info.id, L.dir.slice(0, -L.info.id.length - 1), L.clock.last); return; }
@@ -26528,6 +26528,16 @@ async function liveLeftLook(tab, ids, info = null, asked = false) {
       const need = new Set([...F.ops.filter((o) => o.k === 'put').flatMap((o) => picturesOf(o.item)), ...F.pics]);
       const back = arrived ? await fetchPictures(F.dir, F.files, [...need], new Map()) : [];
       if (!here()) return;
+      // (ones that are in this file by now)
+      if (file && !get(tab, 'dirty')) {
+        const used = new Set(state.items.flatMap(picturesOf));
+        const inIt = F.pics.filter((p) => used.has(p) && filePictures.get(tab)?.has(p));
+        if (inIt.length) {
+          liveOverSet(id, { seen: [...new Set([...(liveOverOf(id)?.seen || []), ...inIt])] });
+          F.pics = F.pics.filter((p) => !inIt.includes(p));
+          if (!F.ops.length && !F.pics.length) { await liveLeftNote(root, id, F.info); if (!here()) return; continue; }
+        }
+      }
       const { put, ask, unfit, pics } = liveLeftNow(F);
       const n = put.length + ask.length;
       if (arrived && !n && !unfit && !pics.length) {
@@ -26609,8 +26619,8 @@ async function liveLeftAdd(tab) {
   $('#hint').textContent = `${put.length ? `Added ${put.length === 1 ? 'your change' : `your ${put.length} changes`}` : 'Added your picture'}. Save to keep ${put.length > 1 ? 'them' : 'it'} in the PDF; Undo takes ${put.length > 1 ? 'them' : 'it'} out again.`;
 }
 // The PDF they were put in is saved, as it is now: those in it needn't be kept any more. Ones taken out again
-// with Undo are, and ones that weren't put in, and markups whose picture isn't there.
-function liveLeftSaved(tab) {
+// with Undo are, and ones that weren't put in, and pictures that aren't in the file as it was written (pictures).
+function liveLeftSaved(tab, pictures) {
   const F = liveLeft.get(tab);
   if (!F?.added || (get(tab, 'fileHandle')?.path || null) !== F.path || liveOverOf(F.id)?.done) return;
   const items = new Map((get(tab, 'items') || []).map((it) => [it.id, it]));
@@ -26620,7 +26630,7 @@ function liveLeftSaved(tab) {
   for (const { id, rev, as } of F.put) if (still || (as ? items.has(id) && sameInPlace(items.get(id), as) : !items.has(id))) taken[id] = rev;
   const used = new Set([...items.values()].flatMap(picturesOf));
   const mine = new Set([...F.pics, ...F.ops.filter((o) => o.k === 'put' && taken[opId(o)] === revOf(o).join('|')).flatMap((o) => picturesOf(o.item))]);
-  const seen = [...new Set([...(was?.seen || []), ...[...mine].filter((p) => used.has(p) && hasPicture(p))])];
+  const seen = [...new Set([...(was?.seen || []), ...[...mine].filter((p) => used.has(p) && pictures.has(p))])];
   const left = F.ops.filter((o) => taken[opId(o)] !== revOf(o).join('|')).length;
   const pics = [...mine].filter((p) => !seen.includes(p)).length;
   liveOverSet(F.id, { taken, seen, ...(F.info?.got ? { n: left, pics } : {}) });
@@ -26909,14 +26919,14 @@ function askSession(text, now = null) {
     $('#ssFormTitle').textContent = now ? 'Change the session' : 'Start a session';
     $('#ssFormText').textContent = text;
     $('#ssFormOk').textContent = now ? 'Change' : 'Start';
-    $('#ssName').value = now ? sessionTitle(now) : state.fileName.replace(/\.pdf$/i, '');
+    $('#ssCalled').value = now ? sessionTitle(now) : state.fileName.replace(/\.pdf$/i, '');
     $('#ssYouRow').hidden = !!now;
     $('#ssYou').value = authorName || '';
     const ends = now ? sessionEnds(now) : ssEndIn(14);
     $('#ssEnds').value = ends == null ? '' : localTime(ends);
     ssChipsShow();
     openSessionsPanel();
-    setTimeout(() => { if (ssAsked) $(now || authorName ? '#ssName' : '#ssYou').focus(); }, 0);
+    setTimeout(() => { if (ssAsked) $(now || authorName ? '#ssCalled' : '#ssYou').focus(); }, 0);
   });
 }
 $('#ssEndChips').onclick = (e) => { const b = e.target.closest('button'); if (b) { $('#ssEnds').value = b.dataset.days === '' ? '' : localTime(ssEndIn(+b.dataset.days)); ssChipsShow(); } };
@@ -26935,7 +26945,7 @@ $('#ssForm').onsubmit = (e) => {
   const v = $('#ssEnds').value;
   const ends = v ? new Date(v).getTime() : null;
   if (v && !(ends > Date.now())) { alert('The end date has passed already. Pick a later one, or No end date.'); return; }
-  const name = $('#ssName').value.trim();
+  const name = $('#ssCalled').value.trim();
   document.activeElement?.blur?.();
   ssAsked.done({ ...(name ? { name } : {}), ...(ends ? { ends: new Date(ends).toISOString() } : {}) });
 };
@@ -42647,6 +42657,8 @@ const fileBytes = async (d = state, pace = null, set = dset, { breaks = false } 
   const out = d.diskBytes ? await appendChanges(d.diskBytes, bytes, cryptPw(d.crypt), { markups, lists, breaks, pages: !!d.asOpened && d.asOpened.base !== d.baseBytes }) : d.crypt ? await encryptPdf(await asAllowed(d, bytes, markups, breaks), d.crypt, pace) : bytes;
   if (out !== bytes && bytes.payWritten) out.payWritten = bytes.payWritten;
   out.idsAsWere = !!bytes.idsAsWere;
+  // (which pictures are in it. Not known where changes can be left out, to keep a signature or what it allows)
+  out.pictures = d.diskBytes || (out !== bytes && markups === false) ? undefined : bytes.pictures;
   return out;
 };
 

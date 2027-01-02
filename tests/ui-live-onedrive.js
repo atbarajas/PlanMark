@@ -751,7 +751,7 @@ const until = async (fn, ms = 15000) => { for (const t = Date.now(); Date.now() 
     }
 
     // ---- the session's name or end date changed, and OneDrive slow with that write ----
-    const rename = async (to) => { await page.A.click('#ssEndsPill'); await page.A.fill('#ssName', to); await page.A.click('#ssFormOk'); };
+    const rename = async (to) => { await page.A.click('#ssEndsPill'); await page.A.fill('#ssCalled', to); await page.A.click('#ssFormOk'); };
     // (the one everyone reads, not its copy in the session's own folder)
     const main = () => drive.evaluate(() => { const all = [...window.fg.items.values()]; return JSON.parse(new TextDecoder().decode(all.find((x) => x.name === 'session.json' && all.some((y) => y.parent === x.parent && y.name === 'drawing.pdf')).bytes)); });
     const slowEdit = (to) => ({ who: 'A', method: 'PUT', path: ROOTINFO, body: new RegExp(`"name": "${to}"`), how: 'hang' });
@@ -821,7 +821,7 @@ const until = async (fn, ms = 15000) => { for (const t = Date.now(); Date.now() 
       faults = [{ ...slowEdit('Renamed'), how: 'lost', then: [look] }];
       await rename('Renamed');
       check(await until(() => look.hit > 0), 'the answer is lost, and looking whether it got there is slow');
-      await page.A.click('#ssEndsPill'); await page.A.fill('#ssName', 'Second'); await page.A.click('#ssEndChips [data-days=""]'); await page.A.click('#ssFormOk');
+      await page.A.click('#ssEndsPill'); await page.A.fill('#ssCalled', 'Second'); await page.A.click('#ssEndChips [data-days=""]'); await page.A.click('#ssFormOk');
       await wait(3000); // (time for the second to be written, were it not to wait)
       faults = [];
       check(await until(async () => (await infos()).every((x) => x.name === 'Second' && !x.ends)), 'a second change goes in after it');
