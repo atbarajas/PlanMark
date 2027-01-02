@@ -265,7 +265,15 @@ sealed class FileSafety
         try { await before; } catch { }
         var all = ids.Select(SafeId).Where(x => x.Length > 0).Distinct().ToList();
         var mine = all.Where(asked.Add).ToList();
-        var found = await Task.Run(() => mine.Select(id => (Id: id, Note: Noted(id))).Where(x => x.Note.Path != null).ToList());
+        // (asked before, and no answer came or it couldn't be written: asked again, also if its share is open by now)
+        var looked = await Task.Run(() => mine.Select(id => (Id: id, Again: Unanswered(id), Note: Noted(id, Unanswered(id)))).ToList());
+        await Refuse(looked.Where(x => x.Again != null && x.Note.Path == null).Select(x => (x.Id, x.Again)).ToList()); // (and if that can't be: no)
+        var found = looked.Where(x => x.Note.Path != null).ToList();
+        // Noted with each copy before the question: whatever stops from here on, it's never taken for a yes. One that
+        // can't be noted isn't asked about: it's a PDF of its own this time.
+        var noted = await Rewrite(found.Select(x => (x.Id, x.Note.Path)), (meta, _) => meta["asking"] = true, keep: true);
+        lock (refused) foreach (var x in found.Where(x => !noted.Contains(x.Id))) refused.Add(x.Id);
+        found = found.Where(x => noted.Contains(x.Id)).ToList();
         var parts = found.Chunk(AskAtOnce).ToList();
         for (var i = 0; i < parts.Count; i++)
         {
@@ -273,7 +281,11 @@ sealed class FileSafety
             var q = new Ask(Each(parts[i].Select(x => x.Note.Path)), Each(parts[i].SelectMany(x => PathRules.SharesIn(x.Note.Note))), i + 1, parts.Count);
             var yes = false;
             try { yes = ask(q); } catch (Exception e) { Log.Write($"Recovery question: {e.GetType().Name}"); } // (not answered: no)
-            if (yes) foreach (var x in parts[i]) PathRules.AllowAgain(x.Note.Path, x.Note.Note);
+            if (yes)
+            {
+                foreach (var x in parts[i]) PathRules.AllowAgain(x.Note.Path, x.Note.Note);
+                await Rewrite(parts[i].Select(x => (x.Id, x.Note.Path)), (meta, _) => meta.Remove("asking"), keep: true);
+            }
             else await Refuse(parts[i].Select(x => (x.Id, x.Note.Path)).ToList());
         }
         lock (refused) return all.Where(refused.Contains).ToList();
@@ -281,30 +293,57 @@ sealed class FileSafety
 
     // No: from now on the copy is a PDF of its own, which mustn't replace the file it came from. Written with the
     // copy before anything else happens, so the answer stays, whatever stops next. If it can't be written, it's
-    // kept in mind for this run, and the next start asks again (the note of what was picked is still there then).
+    // kept in mind for this run, and the next start asks again ("asking" is still there then).
     async Task Refuse(List<(string Id, string Path)> those)
     {
+        if (those.Count == 0) return;
         lock (refused) foreach (var x in those) refused.Add(x.Id);
+        await Rewrite(those, (meta, path) =>
+        {
+            if (meta["notOver"] == null) meta["notOver"] = path;
+            meta["path"] = null;
+            meta["stamp"] = null;
+            meta.Remove("asking");
+        }, keep: false);
+    }
+
+    // Changes what's noted with these copies, if they're still of those files. keep: with the app's own note of what
+    // was picked. Gives back the ids of those it was written for.
+    async Task<HashSet<string>> Rewrite(IEnumerable<(string Id, string Path)> those, Action<JsonObject, string> change, bool keep)
+    {
+        var done = new HashSet<string>();
+        var list = those.ToList();
         await Queue(() =>
         {
-            foreach (var (id, path) in those)
-                try
-                {
-                    var meta = Sidecar(id, out _); // (without the note of what was picked)
-                    if (meta == null || (string)meta["path"] != path) continue;
-                    if (meta["notOver"] == null) meta["notOver"] = path;
-                    meta["path"] = null;
-                    meta["stamp"] = null;
-                    AtomicWrite(Path.Combine(Recovery, id + ".json"), Encoding.UTF8.GetBytes(meta.ToJsonString()));
-                }
-                catch (Exception e) { Log.Write($"Recovery answer: {e.GetType().Name}"); }
+            foreach (var (id, path) in list)
+                for (var i = 0; ; i++)
+                    try
+                    {
+                        var meta = Sidecar(id, out var picked);
+                        if (meta == null || (string)meta["path"] != path) break;
+                        change(meta, path);
+                        if (keep && picked != null) meta["picked"] = picked;
+                        AtomicWrite(Path.Combine(Recovery, id + ".json"), Encoding.UTF8.GetBytes(meta.ToJsonString()));
+                        done.Add(id);
+                        break;
+                    }
+                    // (Windows can refuse a file for a moment while something else has it: tried again)
+                    catch (Exception e) when (i < 4 && (e is IOException or UnauthorizedAccessException)) { Thread.Sleep(25 << i); }
+                    catch (Exception e) { Log.Write($"Recovery answer: {e.GetType().Name}"); break; }
         });
+        return done;
+    }
+
+    // The file of a copy that was asked about without an answer that could be written; else null.
+    string Unanswered(string id)
+    {
+        try { return Sidecar(id, out _) is JsonObject meta && meta["asking"] != null ? (string)meta["path"] : null; } catch { return null; }
     }
 
     public const int AskAtOnce = 6; // (as many as fit on a small screen, also with long paths)
     public record Ask(List<string> Files, List<string> Shares, int Part, int Parts);
 
-    (string Path, JsonObject Note) Noted(string id)
+    (string Path, JsonObject Note) Noted(string id, string again)
     {
         try
         {
@@ -315,7 +354,7 @@ sealed class FileSafety
             if (PickedSeal(id, path, note, File.ReadAllBytes(Path.Combine(Recovery, id + ".pdf"))) is not string right) return default;
             if (!CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(right), Encoding.UTF8.GetBytes(seal))) return default;
             var was = (JsonObject)JsonNode.Parse(note);
-            return PathRules.Forgotten(path, was) ? (path, was) : default;
+            return again != null || PathRules.Forgotten(path, was) ? (path, was) : default;
         }
         catch (Exception e) { Log.Write($"Recovery note: {e.GetType().Name}"); return default; }
     }
@@ -390,6 +429,7 @@ sealed class FileSafety
                     // A copy belonging to a PlanMark that's still running (not this one) isn't offered.
                     var pid = (int?)meta["pid"] ?? 0;
                     if (pid != 0 && pid != Environment.ProcessId && Alive(pid)) continue;
+                    meta.Remove("asking"); // (the app's own, see Reopen)
                     list.Add(new(id, pdf, meta));
                 }
             }

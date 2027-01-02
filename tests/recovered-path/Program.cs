@@ -128,7 +128,23 @@ namespace PlanMark
                 var h15 = Home("not-written");
                 Run(h15, "edit", pdf, "pick");
                 Check("the answer can't be written: it counts until PlanMark is closed", Run(h15, "not-written", pdf) == "asked 1, not one");
-                Check("...and the next start asks again", Run(h15, "recover", pdf) == "yes, 1 offered");
+                Check("...the next start asks again, also if something was opened on that share first, and no is a no", Run(h15, "open-first", pdf, other) == "asked 1, not one: a PDF of its own");
+                var h21 = Home("not-written-yes");
+                Run(h21, "edit", pdf, "pick");
+                Run(h21, "not-written", pdf);
+                Check("...and yes is a yes, and isn't asked about again", Run(h21, "recover", pdf) == "yes, 1 offered" && Run(h21, "open-first", pdf, other) == "asked 0, not : still that file's");
+                var h22 = Home("not-written-no-key");
+                Run(h22, "edit", pdf, "pick");
+                Run(h22, "not-written", pdf);
+                File.Delete(Path.Combine(h22, "local", "recovery-key"));
+                Check("...and if it can't be asked then: no", Run(h22, "open-first", pdf, other) == "asked 0, not one: a PDF of its own");
+                var h23 = Home("not-noted");
+                Run(h23, "edit", pdf, "pick");
+                Check("the question can't be noted with the copy first: it isn't asked, and that's a no", Run(h23, "not-noted", pdf) == "asked 0, not one");
+                var h24 = Home("unanswered");
+                Run(h24, "edit", pdf, "pick");
+                Run(h24, "stops-asking", pdf);
+                Check("PlanMark stops while the question is up: asked again, also if something was opened on that share first", Run(h24, "open-first", pdf, other) == "asked 1, not one: a PDF of its own");
                 var h16 = Home("saved-elsewhere");
                 Run(h16, "edit", pdf, "pick");
                 Check("saved somewhere else after a no: its next copy is that file's", Run(h16, "elsewhere", pdf, other) == "told no, then yes");
@@ -354,6 +370,24 @@ namespace PlanMark
                     var n = 0;
                     files.Reopen(all, _ => { n++; return true; }).Wait();
                     Console.WriteLine($"{MaySave()}, asked {n}, {list.Count} offered: {(list.All(r => OfItsOwn(r.Meta, pdf)) ? "a PDF of its own" : "still that file's")}");
+                    return 0;
+                }
+                if (what == "stops-asking") files.Reopen(all, _ => { Environment.Exit(0); return true; }).Wait();
+                if (what == "open-first")
+                {
+                    PathRules.Pick(a[1]);
+                    var n = 0;
+                    if (list.Any(r => r.Meta.ContainsKey("asking"))) Console.Write("(the page is told) ");
+                    var not = files.Reopen(all, _ => { n++; return false; }).Result;
+                    Console.WriteLine($"asked {n}, not {string.Join(" ", not)}: {(OfItsOwn(files.RecoveryList()[0].Meta, pdf) ? "a PDF of its own" : "still that file's")}");
+                    return 0;
+                }
+                if (what == "not-noted")
+                {
+                    var n = 0;
+                    using var h = new FileStream(Path.Combine(Path.GetDirectoryName(list[0].Path), "one.json"), FileMode.Open, FileAccess.Read, FileShare.Read);
+                    var not = files.Reopen(all, _ => { n++; return true; }).Result;
+                    Console.WriteLine($"asked {n}, not {string.Join(" ", not)}");
                     return 0;
                 }
                 if (what is "page-stops" or "page-stops-asking" or "not-written")
