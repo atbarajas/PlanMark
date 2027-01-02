@@ -11,6 +11,7 @@ import {
   PDFDocument, PDFParser, PDFObjectStreamParser, PDFContext, PDFWriter, PDFObjectCopier,
   PDFDict, PDFArray, PDFName, PDFNumber, PDFString, PDFHexString, PDFRawStream, PDFRef,
 } from '../vendor/pdf-lib.esm.min.js';
+import { wholeXref } from './xref.js';
 
 export class PasswordError extends Error {
   constructor(wrong) {
@@ -654,7 +655,7 @@ export async function encryptPdf(bytes, open, pace = null) { // (pace: a little 
   const copier = PDFObjectCopier.for(c.keep, ctx);
   ctx.trailerInfo.Encrypt = ctx.register(copier.copy(c.encDict));
   if (c.idArray) ctx.trailerInfo.ID = copier.copy(c.idArray);
-  return PDFWriter.forContext(ctx, pace ? pace.speed : Infinity).serializeToBuffer(); // classic xref, no object streams
+  return wholeXref(await PDFWriter.forContext(ctx, pace ? pace.speed : Infinity).serializeToBuffer()); // classic xref, no object streams
 }
 
 // Encrypts objects added to an encrypted file as an incremental update (a signature, or markups
