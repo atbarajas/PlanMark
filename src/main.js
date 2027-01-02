@@ -1086,6 +1086,7 @@ async function openBytesNow(bytes, name, handle, opts = {}) {
     computeSigLock();
     // (not noted, as in a copy an older version made: it may have anything)
     state.notAllowed = (opts.recovered || opts.edited) && state.sigLock?.p < 3 ? opts.recovered?.notAllowed || opts.notAllowed || ['contents'] : [];
+    state.notBack = opts.recovered?.notBack || null; // (Windows asked, and it isn't to be saved back where it was: see offerRecovery)
     state.notOver = opts.recovered?.notOver || null; // (the signed PDF this one was left behind by: see saveSignedAndReopen)
     renderSigs(); // (also with none: the panel may be open)
     syncPins();
@@ -37890,7 +37891,7 @@ const DOC_KEYS = [
   'currentPage', 'dirty', 'layers', 'layersAtOpen', 'layerKeys', 'activeLayer', 'ocConfig', 'removedLayers', 'renamedLayers', 'layerStates', 'layerStateCur', 'layerStatesTouched',
   'bookmarks', 'pageLabels', 'outlineDirty', 'labelsDirty', 'columns', 'formValues', 'foreign', 'fsel',
   'crypt', 'fileStamp', 'editSeq', 'autoSeq', 'lastEditAt', 'diskSeen', 'saveDir', 'sigs', 'diskBytes', 'asOpened', 'viewMode', 'fit',
-  'native', 'ocDefault', 'taking', 'sigLock', 'itemsAtOpen', 'listsAtOpen', 'notAllowed', 'notOver', 'idsGiven', 'idsSaved', 'hadRepeats', 'planAtOpen', 'pinsAtOpen', 'live', 'liveRemote', 'liveLeft', 'project', 'listView', 'stitch', 'takeEdits', 'looks',
+  'native', 'ocDefault', 'taking', 'sigLock', 'itemsAtOpen', 'listsAtOpen', 'notAllowed', 'notOver', 'notBack', 'idsGiven', 'idsSaved', 'hadRepeats', 'planAtOpen', 'pinsAtOpen', 'live', 'liveRemote', 'liveLeft', 'project', 'listView', 'stitch', 'takeEdits', 'looks',
   'planChanges', // (its plan changes: see planchange.js)
   'pinLog', // (its RFIs, submittals and change orders, when it isn't a set's: see pins.js)
   // Each PDF's own pay items, estimate and assemblies (2026-12-14: they weren't parked, so with two PDFs
@@ -37910,7 +37911,7 @@ const blankDoc = () => ({
   layers: [], layersAtOpen: null, layerKeys: null, activeLayer: '', ocConfig: null, removedLayers: [], renamedLayers: [], layerStates: [], layerStateCur: '', layerStatesTouched: false,
   bookmarks: [], pageLabels: null, outlineDirty: false, labelsDirty: false, columns: [], formValues: {}, foreign: [], fsel: null,
   crypt: null, fileStamp: null, editSeq: 0, autoSeq: 0, lastEditAt: 0, diskSeen: null, saveDir: null, sigs: [], diskBytes: null, asOpened: null,
-  viewMode: openViewMode(), fit: null, native: null, ocDefault: null, taking: [], sigLock: null, itemsAtOpen: undefined, listsAtOpen: null, notAllowed: [], notOver: null, idsGiven: null, idsSaved: false, hadRepeats: false, planAtOpen: undefined, pinsAtOpen: undefined, takeEdits: null, looks: null,
+  viewMode: openViewMode(), fit: null, native: null, ocDefault: null, taking: [], sigLock: null, itemsAtOpen: undefined, listsAtOpen: null, notAllowed: [], notOver: null, notBack: null, idsGiven: null, idsSaved: false, hadRepeats: false, planAtOpen: undefined, pinsAtOpen: undefined, takeEdits: null, looks: null,
   payItems: [], payItemsDirty: false, estimate: null, estimateDirty: false, assemblies: [], planChanges: null, pinLog: null,
   multi: null, csel: null, textSel: null, overwriteStamp: null,
   saveAsName: '', saveAsFor: null,
@@ -41950,6 +41951,7 @@ async function checkDiskBeforeSave(path) {
   if (now === undefined) return 'save';
   if (active.brought && now && !state.fileStamp) state.overwriteStamp = now; // (looked at just now, and not signed: only that version is replaced)
   if (now === null) {
+    if (state.notBack === path) return 'copy'; // (not moved or gone: Windows was told not there)
     return confirm(`“${baseName(path)}” is no longer where it was opened from (it may have been moved, renamed or deleted, for example by OneDrive).\n\nOK: save it there again. Cancel: don't save.`) ? 'save' : 'cancel';
   }
   if (sameStamp(state.fileStamp, now)) return 'save';
@@ -42167,7 +42169,10 @@ async function offerRecovery() {
   }
   if (v !== 'ok') return;
   // (Windows itself asks if they may be saved back to a network folder: this page's word isn't enough there)
-  if (IS_WIN) try { await setHost({ cmd: 'recoveryReopen', ids: list.map((r) => r.id) }); } catch {}
+  if (IS_WIN) try {
+    const no = await setHost({ cmd: 'recoveryReopen', ids: list.map((r) => r.id) });
+    for (const r of list) if (no?.includes(r.id)) r.notBack = r.path;
+  } catch {}
   const back = [];
   const not = []; // (each one's copy stays, and is offered again at the next start)
   for (const r of list) {

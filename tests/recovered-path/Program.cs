@@ -99,7 +99,7 @@ namespace PlanMark
                 Run(h8, "edit", pdf, "pick");
                 Check("the copy is read, and nobody was asked: still closed", Run(h8, "read", pdf) == "no, 1 offered");
                 Check("the question is up: still closed, and it names the file", Run(h8, "waiting", pdf) == $"no, asked about {pdf}");
-                Check("the answer is no: still closed, and it isn't asked again", Run(h8, "no", pdf) == "no, asked 1");
+                Check("the answer is no: still closed, and it isn't asked again", Run(h8, "no", pdf) == "no, asked 1, not one");
                 Check("...the next start asks again, and yes opens it", Run(h8, "recover", pdf) == "yes, 1 offered");
                 Check("a copy that isn't there isn't asked about", Run(h8, "wrong-ids", pdf) == "no, asked 0");
                 var h9 = Home("local");
@@ -242,8 +242,9 @@ namespace PlanMark
                 {
                     var n = 0;
                     if (what == "wrong-ids") all = new() { "two", "", "..", "one.json" };
-                    for (var i = 0; i < 2; i++) files.Reopen(all, _ => { n++; return what != "no"; }).Wait();
-                    Console.WriteLine($"{MaySave()}, asked {n}");
+                    var said = files.Reopen(all, _ => { n++; return what != "no"; }).Result;
+                    files.Reopen(all, _ => { n++; return what != "no"; }).Wait();
+                    Console.WriteLine($"{MaySave()}, asked {n}{(said.Count > 0 ? ", not " + string.Join(" ", said) : "")}");
                     return 0;
                 }
                 if (list.Any(r => r.Meta.ContainsKey("picked"))) { Console.WriteLine("the page is given the note"); return 1; }

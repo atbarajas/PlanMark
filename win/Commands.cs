@@ -409,7 +409,7 @@ static class Commands
             {
                 await Task.Yield(); // (the question is asked after the page's message has been taken in)
                 var ids = (b["ids"] as JsonArray ?? new JsonArray()).Select(x => x is JsonValue v && v.TryGetValue<string>(out var s) ? s : "");
-                await app.Files.Reopen(ids, paths =>
+                var no = await app.Files.Reopen(ids, paths =>
                 {
                     // Asked here, by the app, not by the page.
                     var yes = new TaskDialogButton("Save Back There");
@@ -422,7 +422,7 @@ static class Commands
                     };
                     return TaskDialog.ShowDialog(doc, ask) == yes;
                 });
-                return true;
+                return new JsonArray(no.Select(x => (JsonNode)x).ToArray());
             }
 
             case "recoveryList":

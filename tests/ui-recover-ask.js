@@ -11,29 +11,34 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
 
 (async () => {
   const b = await chromium.launch();
-  async function start({ win = true, fails = false } = {}) {
+  async function start({ win = true, fails = false, no = [] } = {}) {
     const p = await (await b.newContext({ viewport: { width: 1400, height: 900 } })).newPage();
     p.setDefaultTimeout(20000);
     p.on('pageerror', (e) => { console.log('page error:', e.message); failed++; });
     const read = [];
-    await p.addInitScript(([win, fails]) => {
+    const said = [];
+    p.on('dialog', (d) => { said.push(d.message()); return d.accept(); });
+    await p.addInitScript(([win, fails, no]) => {
       if (win) window.PLANMARK_WIN = true;
       window.__asked = [];
+      window.__saves = [];
       window.planmarkWinHost = {
         postMessage: async (m) => {
-          if (m.cmd === 'recoveryList') return ['one', 'two'].map((id) => ({ id, token: id, name: `${id}.pdf`, path: `\\\\server\\jobs\\${id}.pdf`, savedAt: Date.now() }));
+          if (m.cmd === 'recoveryList') return ['one', 'two'].map((id) => ({ id, token: id, name: `${id}.pdf`, path: `\\\\server\\jobs\\${id}.pdf`, savedAt: Date.now(), stamp: { mtime: 1, size: 1 } }));
+          if (m.cmd === 'fileInfo') return null; // (as Windows answers for a place that isn't allowed, or a file that's gone)
+          if (m.cmd === 'save') { window.__saves.push(m.path ? 'there' : 'picked'); return { name: 'copy.pdf', path: 'C:\\jobs\\copy.pdf' }; }
           if (m.cmd !== 'recoveryReopen') return undefined;
           window.__asked.push(m.ids.join());
           await new Promise((go) => { window.__answer = go; });
           if (fails) throw new Error('No');
-          return true;
+          return no;
         },
       };
-    }, [win, fails]);
+    }, [win, fails, no]);
     await p.route('**/__file/*', (route) => { read.push(route.request().url().split('/').pop()); return route.fulfill({ body: PDF }); });
     await p.goto('http://127.0.0.1:8765/index.html');
     await p.waitForSelector('#recoverDlg[open]');
-    return { p, read, asked: () => p.evaluate(() => window.__asked.join(' | ')), tabs: () => p.$$eval('#tabbar .tab', (l) => l.map((x) => x.textContent.trim()).filter((x) => /one|two/.test(x)).length) };
+    return { p, read, said, asked: () => p.evaluate(() => window.__asked.join(' | ')), tabs: () => p.$$eval('#tabbar .tab', (l) => l.map((x) => x.textContent.trim()).filter((x) => /one|two/.test(x)).length) };
   }
   const opened = (t) => t.p.waitForFunction(() => /Recovered/.test(document.querySelector('#hint').textContent));
 
@@ -49,6 +54,21 @@ const check = (ok, name, info) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}
     check(t.read.join() === 'one,two' && await t.tabs() === 2, fails ? 'the question fails: both open all the same' : 'once it\'s answered, both open');
     await t.p.context().close();
   }
+  // The answer was no for one of them: Save asks where to, and doesn't say its file is gone.
+  const no = await start({ no: ['two'] });
+  await no.p.click('#recoverDlg button[value=ok]');
+  await no.p.waitForFunction(() => window.__answer);
+  await no.p.evaluate(() => window.__answer());
+  await opened(no);
+  await no.p.keyboard.press('Control+s');
+  await no.p.waitForFunction(() => window.__saves.length);
+  check(await no.p.evaluate(() => window.__saves.join()) === 'picked' && !no.said.some((x) => /no longer where/.test(x)), 'not there: Save opens Save As', no.said.join(' | '));
+  await no.p.click('#tabbar .tab:has-text("one")');
+  await no.p.waitForTimeout(500);
+  await no.p.keyboard.press('Control+s');
+  await no.p.waitForFunction(() => window.__saves.length > 1);
+  check(await no.p.evaluate(() => window.__saves[1]) === 'there' && no.said.some((x) => /no longer where/.test(x)), 'one that\'s really gone is still said to be');
+  await no.p.context().close();
   const later = await start();
   await later.p.click('#recoverDlg button[value=later]');
   await later.p.waitForTimeout(700);

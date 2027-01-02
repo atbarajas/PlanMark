@@ -233,13 +233,16 @@ sealed class FileSafety
     // Recovery copies are about to be opened again. Where a file couldn't be saved back to its place by itself (on a
     // network share, until something is picked there), the user is asked, and their yes counts as picking it again.
     // ask: gets those files' paths and puts the question itself, in a window of the app: that the page says so isn't
-    // enough. Anything wrong with a copy's note and it isn't asked about; it opens all the same.
-    public async Task Reopen(IEnumerable<string> ids, Func<List<string>, bool> ask)
+    // enough. Anything wrong with a copy's note and it isn't asked about; it opens all the same. Gives back the ids of
+    // those the answer was no for.
+    public async Task<List<string>> Reopen(IEnumerable<string> ids, Func<List<string>, bool> ask)
     {
         var mine = ids.Select(SafeId).Where(x => x.Length > 0).Distinct().Where(asked.Add).ToList();
-        var found = await Task.Run(() => mine.Select(Noted).Where(x => x.Path != null).ToList());
-        if (found.Count == 0 || !ask(found.Select(x => x.Path).Distinct(StringComparer.OrdinalIgnoreCase).ToList())) return;
-        foreach (var (path, note) in found) PathRules.AllowAgain(path, note);
+        var found = await Task.Run(() => mine.Select(id => (Id: id, Note: Noted(id))).Where(x => x.Note.Path != null).ToList());
+        if (found.Count == 0) return new();
+        if (!ask(found.Select(x => x.Note.Path).Distinct(StringComparer.OrdinalIgnoreCase).ToList())) return found.Select(x => x.Id).ToList();
+        foreach (var x in found) PathRules.AllowAgain(x.Note.Path, x.Note.Note);
+        return new();
     }
 
     (string Path, JsonObject Note) Noted(string id)
